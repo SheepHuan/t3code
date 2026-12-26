@@ -531,6 +531,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Runs on each edit of the message, but not of an answer to a question. */
+  onPromptEdit?: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -2181,6 +2183,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
+    if (textChanged) props.onPromptEdit?.();
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);

@@ -369,6 +369,7 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useComposerEffectiveSkills } from "../hooks/useComposerEffectiveSkills";
+import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -3146,6 +3147,23 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo,
     tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
   });
+  const prepareWorktreeOnEdit = useStableCallback(() => {
+    if (
+      !isLocalDraftThread ||
+      sendEnvMode !== "worktree" ||
+      activeWorktreePath ||
+      worktreeRepositoryChoices.tracksGitRepositories
+    )
+      return;
+    createWorktreeWhileTyping(
+      appAtomRegistry,
+      vcsEnvironment,
+      serverConfig,
+      activeProject,
+      activeThreadBranch,
+      startFromOrigin,
+    );
+  });
   // Only a new thread's draft holds a choice; anything else leaves it to the server's default.
   const worktreeRepositories = resolveWorktreeRepositorySelection({
     choices: worktreeRepositoryChoices.choices,
@@ -5203,6 +5221,7 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

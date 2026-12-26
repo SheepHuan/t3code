@@ -148,8 +148,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Hide the subagent settled retention row when absent; older servers drop the setting patch. */
   subagentSettledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),
-  /** Sent by macOS servers, which honor the fastWorktreeCheckout setting. */
+  /** Sent by servers that honor the fastWorktreeCheckout setting. */
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
+  createWorktreeAhead: Schema.optionalKey(Schema.Boolean),
   /** Sent by macOS servers that can manage Spotlight Search Privacy for their T3 data directory. */
   spotlightExclusion: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlementScope: Schema.optionalKey(Schema.Boolean),

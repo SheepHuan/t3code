@@ -5308,7 +5308,10 @@ const layerWsRpc = (
             workspaceAccess
               .run(
                 input,
-                taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                (input.ahead
+                  ? Effect.succeed(null)
+                  : taskFolders.createForProjectFolder(input, { projectCommands })
+                ).pipe(
                   Effect.mapError(
                     (cause) =>
                       new GitCommandError({

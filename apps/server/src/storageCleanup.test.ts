@@ -1747,9 +1747,18 @@ describe("checkpoint ref cleanup", () => {
           yield* command(repo, ["update-ref", retained.at(-1)!, "HEAD"]);
           yield* command(repo, ["pack-refs", "--all"]);
           yield* command(repo, ["worktree", "remove", worktree]);
+          const hooks = `${repo}/.git/hooks`;
+          yield* fs.makeDirectory(hooks, { recursive: true });
+          yield* fs.writeFileString(
+            `${hooks}/reference-transaction`,
+            `#!/bin/sh\ntouch '${repo}/.git/hook-ran'\n`,
+          );
+          yield* fs.chmod(`${hooks}/reference-transaction`, 0o755);
+          yield* command(repo, ["config", "core.hooksPath", hooks]);
           yield* service.runNow;
           expect(yield* listRefs()).toEqual(retained.sort());
           expect(yield* listRefs(secondary)).toEqual([]);
+          expect(yield* fs.exists(`${repo}/.git/hook-ran`)).toBe(false);
           expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
           expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
         }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -12952,5 +12961,24 @@ describe("worktrees kept for local changes", () => {
           expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
         }),
       ),
+  );
+
+  it.live("removes a worktree whose earlier removal was stopped while it moved files", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, command } = yield* cleanupFixture();
+        const adminDir = (yield* command(worktree, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        const aside = `${worktree}.removing-abc123`;
+        yield* fs.makeDirectory(aside);
+        yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
+        yield* fs.writeFileString(`${adminDir}/t3-removing`, aside);
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* fs.exists(aside)).toBe(false);
+      }),
+    ),
   );
 });

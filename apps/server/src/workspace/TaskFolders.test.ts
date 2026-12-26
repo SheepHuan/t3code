@@ -28,6 +28,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -51,6 +52,7 @@ import {
   taskFoldersTestProjectId as projectId,
   type TaskFoldersTestState,
 } from "./TaskFolders.testkit.ts";
+import { withWorkspaceLease } from "./workspaceLease.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
 
@@ -1011,6 +1013,34 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
   ),
 );
 
+it.live("finishes removing a worktree after the client that asked disconnects", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const cwd = yield* repository("shop");
+      state.workspaceRoot = cwd;
+      const parent = path.join(tmp, "worktrees");
+      const worktreePath = path.join(parent, "feature");
+      yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const watching = yield* Deferred.make<void>();
+      const moving = yield* fileSystem
+        .watch(parent, { onReady: () => Deferred.doneUnsafe(watching, Effect.void) })
+        .pipe(Stream.runHead, Effect.forkScoped);
+      yield* Deferred.await(watching);
+      const request = yield* taskFolders
+        .removeWorktree({ cwd, path: worktreePath, force: true, projectCommands: "permitted" })
+        .pipe(Effect.forkScoped);
+      yield* Fiber.join(moving);
+      yield* Fiber.interrupt(request);
+
+      // The removal holds the lease until it is done.
+      yield* withWorkspaceLease(worktreePath, Effect.void);
+      assert.deepEqual(yield* fileSystem.readDirectory(parent), []);
+      assert.isFalse(yield* fileSystem.exists(path.join(cwd, ".git", "worktrees", "feature")));
+    }).pipe(Effect.scoped),
+  ),
+);
 it.live("keeps a worktree while another project's folder lies inside it", () =>
   withState((state) =>
     Effect.gen(function* () {

@@ -33,6 +33,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -456,6 +457,7 @@ const make = Effect.gen(function* () {
   const processes = yield* VcsProcess.VcsProcess;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
+  const removalScope = yield* Effect.scope;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
@@ -1979,44 +1981,51 @@ const make = Effect.gen(function* () {
     const found = yield* store.findContaining(target);
     const taskFolder =
       found !== null && (target === found.root || target === found.projectPath) ? found : null;
-    // A project added through a symbolic link into the worktree only matches once resolved.
-    const removedPaths = (yield* Effect.forEach(
-      taskFolder === null
-        ? [target]
-        : [taskFolder.root, ...taskFolder.repositories.map((entry) => entry.worktreePath)],
-      withRealPath,
-    )).flat();
-    const shells = yield* projects
-      .listShells()
-      .pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
-    for (const project of shells) {
-      const projectPaths = yield* withRealPath(path.resolve(project.workspaceRoot));
-      const inside = removedPaths.some((removedPath) =>
-        projectPaths.some((projectPath) => isSameOrInsideProjectPath(removedPath, projectPath)),
-      );
-      if (inside) {
+    // A client that disconnects interrupts its request. The removal goes on with its lease, and
+    // only a stopping server cuts it short.
+    const body = Effect.gen(function* () {
+      // A project added through a symbolic link into the worktree only matches once resolved.
+      const removedPaths = (yield* Effect.forEach(
+        taskFolder === null
+          ? [target]
+          : [taskFolder.root, ...taskFolder.repositories.map((entry) => entry.worktreePath)],
+        withRealPath,
+      )).flat();
+      const shells = yield* projects
+        .listShells()
+        .pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
+      for (const project of shells) {
+        const projectPaths = yield* withRealPath(path.resolve(project.workspaceRoot));
+        const inside = removedPaths.some((removedPath) =>
+          projectPaths.some((projectPath) => isSameOrInsideProjectPath(removedPath, projectPath)),
+        );
+        if (inside) {
+          return yield* new TaskFolderError({
+            operation: "remove",
+            detail: `The worktree is still used by the project "${project.title}".`,
+          });
+        }
+      }
+      if (taskFolder === null) {
+        return yield* git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });
+      }
+      const { kept } = yield* removeLocked(taskFolder, {
+        force: input.force,
+        forget: true,
+        projectCommands: input.projectCommands,
+      });
+      if (kept.length > 0) {
         return yield* new TaskFolderError({
           operation: "remove",
-          detail: `The worktree is still used by the project "${project.title}".`,
+          detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
         });
       }
-    }
-    if (taskFolder === null) {
-      return yield* git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });
-    }
-    const { kept } = yield* removeLocked(taskFolder, {
-      force: input.force,
-      forget: true,
-      projectCommands: input.projectCommands,
     });
-    if (kept.length > 0) {
-      return yield* new TaskFolderError({
-        operation: "remove",
-        detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
-      });
-    }
+    const removal = yield* (taskFolder === null ? withWorkspaceLease(target, body) : body).pipe(
+      Effect.forkIn(removalScope),
+    );
+    return yield* Fiber.join(removal);
   });
-
   // One rename at a time per repository: parallel launches can pick the same branch name.
   const branchRenameLocks = yield* KeyedLock.make<string>();
   const withBranchRenameLocks = <A, E>(
