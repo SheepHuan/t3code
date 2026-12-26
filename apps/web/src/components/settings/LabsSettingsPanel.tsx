@@ -11,8 +11,10 @@ import {
 } from "@t3tools/contracts";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { isElectron } from "~/env";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { isMacPlatform } from "~/lib/utils";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -35,7 +37,9 @@ import {
 } from "./useScopedSettings";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { hasDesktopNotifications, hasNotificationSound } from "~/threadNotifications";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
+import { useNotificationMode } from "./useNotificationMode";
 
 const LabsWarningAccepted = Schema.Boolean;
 
@@ -52,6 +56,7 @@ export function LabsSettingsPanel() {
         <BotBetaRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
+        {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
         <DeleteOldToolCallsRow />
         <ApksimBetaRow />
         <MeituanIntegrationBetaRow />
@@ -90,6 +95,47 @@ function LabsNotice() {
     </Alert>
   );
 }
+function KeepRunningInTrayRow() {
+  const searchableSetting = useSearchableSetting();
+  const { mode, setMode, requesting, permissionMessage } = useNotificationMode();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("keep-running-in-tray")}
+      devicePreference
+      description={
+        permissionMessage ??
+        gt`Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits T3 Code.`
+      }
+      control={
+        <>
+          {settings.keepRunningInTray && !hasDesktopNotifications(mode) ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={requesting}
+              onClick={() =>
+                void setMode(
+                  hasNotificationSound(mode) ? "notifications-and-sound" : "notifications",
+                )
+              }
+            >
+              <T>Turn on notifications</T>
+            </Button>
+          ) : null}
+          <Switch
+            checked={settings.keepRunningInTray}
+            onCheckedChange={(checked) => updateSettings({ keepRunningInTray: Boolean(checked) })}
+            aria-label={gt`Keep running in tray`}
+          />
+        </>
+      }
+    />
+  );
+}
+
 function BroadcastModeRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();

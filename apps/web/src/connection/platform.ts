@@ -37,6 +37,7 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -50,7 +51,10 @@ import { FetchHttpClient } from "effect/http";
 import * as Runtime from "../lib/runtime";
 import { APP_VERSION } from "../branding";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
-import { readPrimaryBrowserSessionAuthenticated } from "../environments/primary/auth";
+import {
+  readPrimaryBrowserSessionAuthenticated,
+  requestSessionStateEffect,
+} from "../environments/primary/auth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import {
   readPrimaryEnvironmentTarget,
@@ -463,14 +467,22 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
   },
 );
 
-export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
-  "web.connectionPlatform.resolvePrimaryEnvironmentAuthBearerToken",
-)(function* (
-  readDesktopBearerToken: () => Promise<string | null> = readDesktopPrimaryBearerToken,
-  readBrowserSessionAuthenticated: () => Promise<boolean> = readPrimaryBrowserSessionAuthenticated,
-): Effect.fn.Return<Option.Option<string>, ConnectionAttemptError> {
-  const bearerToken = yield* Effect.tryPromise({
-    try: readDesktopBearerToken,
+const PRIMARY_SESSION_CHECK_TIMEOUT = Duration.seconds(3);
+
+export const resolveDesktopPrimaryBearerToken = Effect.fn(
+  "web.connectionPlatform.primaryAuth.bearerToken",
+)(function* () {
+  // Replaces a token the server no longer accepts. The attempt itself reports a server that is down,
+  // and building the client dies when the desktop app has no address for its server yet.
+  if (typeof window !== "undefined" && window.desktopBridge !== undefined) {
+    yield* requestSessionStateEffect.pipe(
+      Effect.provide(Runtime.primaryHttpLayer),
+      Effect.timeoutOption(PRIMARY_SESSION_CHECK_TIMEOUT),
+      Effect.catchCause(() => Effect.void),
+    );
+  }
+  const token = yield* Effect.tryPromise({
+    try: () => readDesktopPrimaryBearerToken(),
     catch: (cause) =>
       new ConnectionTransientError({
         reason: "remote-unavailable",
@@ -479,8 +491,34 @@ export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
         ),
       }),
   });
-  if (bearerToken !== null) {
-    return Option.some(bearerToken);
+  return Option.fromNullishOr(token);
+});
+
+export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
+  "web.connectionPlatform.resolvePrimaryEnvironmentAuthBearerToken",
+)(function* (
+  readDesktopBearerToken: () => Promise<string | null> = readDesktopPrimaryBearerToken,
+  readBrowserSessionAuthenticated: () => Promise<boolean> = readPrimaryBrowserSessionAuthenticated,
+): Effect.fn.Return<Option.Option<string>, ConnectionAttemptError> {
+  if (readDesktopBearerToken === readDesktopPrimaryBearerToken) {
+    const desktopToken = yield* resolveDesktopPrimaryBearerToken();
+    if (Option.isSome(desktopToken)) {
+      return desktopToken;
+    }
+  } else {
+    const bearerToken = yield* Effect.tryPromise({
+      try: readDesktopBearerToken,
+      catch: (cause) =>
+        new ConnectionTransientError({
+          reason: "remote-unavailable",
+          ...translatableDetail(
+            msg`Could not load the desktop primary credential: ${{ cause: String(cause) }}`,
+          ),
+        }),
+    });
+    if (bearerToken !== null) {
+      return Option.some(bearerToken);
+    }
   }
   const authenticated = yield* Effect.tryPromise({
     try: readBrowserSessionAuthenticated,

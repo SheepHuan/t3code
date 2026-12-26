@@ -19595,5 +19595,10 @@
   "54f5e8078c35dae8": "Pinned tag",
   "84ec3a4f442055df": ["New thread in ", ["name"]],
   "e3dfebc5528f7afa": "Sidebar view options",
-  "7bc860e0e3025f5d": "Group by"
+  "7bc860e0e3025f5d": "Group by",
+  "bdbb9f9945e2b8cf": "Exit full screen",
+  "7263725d90c38e3d": "Turn on notifications",
+  "6ecda732248a7210": "Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits T3 Code.",
+  "49bce89fbd863d75": "Keep running in tray",
+  "5dab637fd6b25da1": "beta system tray background close window minimize hide server agents remote"
 }
