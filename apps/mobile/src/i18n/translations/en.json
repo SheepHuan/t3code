@@ -1076,8 +1076,6 @@
     ],
     " changed. Refresh before merging."
   ],
-  "197a84a626c54405": "Dog",
-  "197efb17fc82c6d7": "Squirrel",
   "19884bc2089327b0": "This project is a repository subdirectory. Choose another branch or add the repository root as a project to reuse this worktree.",
   "19a158e0e79f75a5": "Re-run CI",
   "19b00cde38765136": ["Linked a machine · ", ["access"]],
@@ -2633,7 +2631,6 @@
   "9cd256a649ccf009": "Usage access",
   "7328ef5a5167c6e2": "Advanced",
   "85a695899f0fee37": "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.",
-  "488894c9b68517b1": "Automatic updates",
   "0636e5ba7d87a000": "While no agent is working",
   "47df001126c2c3d8": "Status checks",
   "7fd508716da071e1": "Compact idle threads",
@@ -3095,6 +3092,8 @@
   ],
   "4004d4b5a854dac4": ["On ", ["label"], " via ", ["via"], " · Working"],
   "4033d210adc2073b": "assistant",
+  "57a990ffbe91cc3f": "pet style",
+  "b9f8ad7d1402bc0d": "entry position",
   "403fdca2e97382a8": "Files unavailable",
   "40402884ad2608fd": ["Next run tomorrow at ", ["time"]],
   "4049cded13bd35e9": "Show each paragraph or code block as it completes.",
@@ -3456,7 +3455,6 @@
   "497c9e51db9e4bce": "Drafts only",
   "498701a5b08b60f0": "Move thread to project",
   "49879f35d2028d77": "Pinned icons",
-  "49928aad37237042": "Fish",
   "499d4cb718be8538": "Usage limit reached",
   "49b406b255637447": "Preview limited to files under 50 MB.",
   "49bca132e5515463": "Rewriting guide",
@@ -4581,7 +4579,6 @@
   ],
   "656bc2938fa43ab7": "Works wherever this environment's address is reachable, for example over Tailscale or your own proxy. Link T3 Connect for a public URL.",
   "657347e47cac502f": "Video decoder fell behind. Reconnecting…",
-  "658cb68718bd810d": "Bird",
   "6595ad358d877e28": "Filter environments",
   "65981672e5826f72": "Saved drafts could not be loaded. Try again.",
   "659c3e2a86becef7": "Check linked issues",
@@ -5322,7 +5319,6 @@
   "729aee320c60dae6": "Hide all",
   "729baa5d3aa7b5be": "History window",
   "729c052f41fe0462": "Fault diagnosis",
-  "72cb295b5d94e20e": "Cat",
   "72f85d6723bd8725": "Native suggestions",
   "72fcf8a60ce58eb4": "Dark",
   "72ff7998c0bc5796": "Checking out files",
@@ -5743,7 +5739,6 @@
   ],
   "7aa72bb35c3ece19": "Eligible usage uses your ChatGPT plan. Credit settings and limits are managed in ChatGPT.",
   "7aabe96a369fbcab": ["Reading from ", ["label"], "…"],
-  "7ab5aabc55c32440": "Turtle",
   "7ab6ee084822c3f4": ["Set up ", ["product"]],
   "7ab883f5e0a44930": [
     [
@@ -5954,6 +5949,7 @@
   "80c7d5ba3fa1bc47": "Opens this agent's thread",
   "80cef7d8c9f3f8c4": "has conflicts",
   "80eea8bf570080ab": "Review",
+  "e169b445a1824e4a": "Switch",
   "80f2e896f90df81a": "The environment is not connected.",
   "f99a177868fc0817": "Could not check T3 Connect.",
   "06a651fec1e45057": ["Could not check T3 Connect: ", ["detail"]],
@@ -6741,7 +6737,6 @@
     ]
   ],
   "8d57196a7854d2e7": "Relay mobile device registration timed out.",
-  "8d5b874349226999": "Rabbit",
   "8d6121f852cb7856": "List queued messages",
   "8d666f2c01cecc2c": ["A project can cover up to ", ["max"], " folders."],
   "8d7d4c2cb1e435e6": ["Retrying provider (", ["progress"], ")"],
@@ -7987,6 +7982,16 @@
   "9fabd1c4972315bc": "Automatically link to new enabled locations",
   "9fad101f09918244": ["Failed to start on ", ["count"], " environments"],
   "9fb5b0ab2b41bf4d": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
+  "209fdeb2bdc2ea0d": "Dewey",
+  "5a20e728267cbf1d": "Pixel cat",
+  "1307b6a55206b9c1": "Mochi cat",
+  "fbb68321d08e4970": "Pixel art cat",
+  "dc38130d41d52691": "Above composer",
+  "c21fc97f2cc48857": "Rest the pet on the top edge of the chat composer.",
+  "6416532abdd548d3": "Top bar capsule",
+  "c3c94d8a2f5db3d9": "Show a compact status capsule in the top bar.",
+  "1af4e6abad28c803": "Corner pet",
+  "b3b022c0d1cf665a": "Pin the pet to the bottom-right corner of the workspace.",
   "9fbedce24b1cdb36": "Remove some context items from the draft before pasting more.",
   "9fbfd08266c021d7": "Waiting for connection…",
   "9fc74d4e879282e0": ["Moving to ", ["machine"], "…"],
@@ -9127,7 +9132,6 @@
   ],
   "b621c5f18bf15dbe": ["Update T3 Code on ", ["host"], " manually; it cannot update itself."],
   "b62a86a779ee0f28": "This context selection is too large to copy. Select fewer items.",
-  "b647f53a6b1b9128": "Icon",
   "b64f938e8214f6f9": "Copy line",
   "b655b62eded46c1a": "Could not load older threads. Retry",
   "b657e8b493467eb8": ["Reconnecting to ", ["environment"]],
@@ -9175,8 +9179,57 @@
   "b7d2b3e87fd73e81": [["remaining"], "% left"],
   "b7dc7d87177ab427": "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.",
   "b7ed9428405781b8": "Usage source",
-  "b7f70175024b98b0": "Robot",
   "b7f929d875734460": "Active & deliveries",
+  "7c092214a86b8aa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " more across ", ["machines"], " machines"],
+        "other": [["count"], " more across ", ["machines"], " machines"]
+      }
+    ]
+  ],
+  "c5bcf210bc26a9c3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " more on ", ["machine"]],
+        "other": [["count"], " more on ", ["machine"]]
+      }
+    ]
+  ],
+  "1a4494b93438242a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs your call across ", ["machines"], " machines"],
+        "other": [["count"], " need your call across ", ["machines"], " machines"]
+      }
+    ]
+  ],
+  "4b13e78f751def8e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs your call on ", ["machine"]],
+        "other": [["count"], " need your call on ", ["machine"]]
+      }
+    ]
+  ],
+  "fc490d6ce5b5cca0": [
+    "Switch to ",
+    ["machine"],
+    ", ",
+    ["count"],
+    " pending across ",
+    ["machines"],
+    " machines"
+  ],
+  "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
   "b7fb5519c4fee282": "remote",
   "b7fc3c8b11777d62": ["Open ", ["name"]],
   "b803ef611bdcd5e1": "No files inferred yet",
@@ -9517,7 +9570,6 @@
       }
     ]
   ],
-  "be86ca085649c26f": "Cat paw",
   "be8d454af1a073e6": "The key was taken out of your draft. Paste it again to retry.",
   "be92b27f88d00bca": "response streaming",
   "be9c037310085460": [
@@ -11491,6 +11543,12 @@
   "e3e59889b55da4b1": "automations",
   "e4069c27c3532b77": "Checks running",
   "e408c57aea8cdeb9": "Identity",
+  "054d9bc74d78a225": "Pet style",
+  "d8c9a345f6ee89b2": "Override the environment pet style on this device only.",
+  "0850c6d3d0ab7c02": "Follow environment",
+  "51ffef2c3cf63c7d": "This device: Dewey",
+  "b85bd984bbddad8e": "This device: Pixel cat",
+  "1f61542aae3d271a": "Entry position",
   "e414418592c89ec9": "Leave submodules empty for a setup script.",
   "e43699e47fa07e86": [
     [
@@ -12956,7 +13014,6 @@
   "368eb73a01ecd1b4": "Sync",
   "548aaf47a2ff1ba1": "This skill is set to local-only and stays isolated on its origin environment.",
   "bdd9d29335cb297f": "No skill-sync capable environments are currently connected.",
-  "bc180ba81f137d59": "Update available",
   "f01cc711fdfa5553": "Could not sync skills across environments.",
   "8f761dd2e82d6d3d": "Syncing…",
   "c330e8c99a941676": "Host management",
@@ -12970,7 +13027,6 @@
   "7dfbbb07f64b689c": "Connect an environment with skill sync enabled, or manage skills on a single host.",
   "56b74515b80d312a": "Search skills",
   "5f014d7bc67f460f": ["Needs attention (", ["count"], ")"],
-  "969c6dfdfacd5f51": "Needs attention",
   "de7f446026fe37da": [
     [
       "count",

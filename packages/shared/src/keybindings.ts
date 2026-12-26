@@ -95,7 +95,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+f", command: "projectSearch.toggle", when: "!terminalFocus" },
   { key: "mod+u", command: "usage.open", when: "!terminalFocus" },
   { key: "mod+.", command: "bot.panel.toggle", when: "!terminalFocus" },
-  { key: "mod+shift+.", command: "bot.brief.open", when: "!terminalFocus" },
+  // Non-Mac binds Ctrl+Shift+. to `composer.increaseEffort`, so use Ctrl+Alt+Shift+. there.
+  { key: "cmd+shift+.", command: "bot.brief.open", when: "!terminalFocus && isMac" },
+  { key: "ctrl+alt+shift+.", command: "bot.brief.open", when: "!terminalFocus && !isMac" },
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },
   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },

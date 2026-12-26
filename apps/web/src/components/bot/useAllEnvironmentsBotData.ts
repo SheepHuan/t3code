@@ -136,7 +136,7 @@ export function useAllEnvironmentsBotData(options?: {
     })),
   );
 
-  let totalWorkingCount = aggregated.totalRunningLaneCount;
+  let totalSupervisedWorkingCount = 0;
   let anyBotWorking = false;
   let fallbackPendingCount = 0;
   for (const entry of targets) {
@@ -146,11 +146,12 @@ export function useAllEnvironmentsBotData(options?: {
       threads: visibleThreads,
     });
     if (summary.botWorking) anyBotWorking = true;
-    totalWorkingCount = Math.max(totalWorkingCount, summary.workingSupervisedCount);
+    totalSupervisedWorkingCount += summary.workingSupervisedCount;
     if (entry.overview === null) {
       fallbackPendingCount += summary.pendingSupervisedCount + (summary.botNeedsInput ? 1 : 0);
     }
   }
+  const totalWorkingCount = Math.max(aggregated.totalRunningLaneCount, totalSupervisedWorkingCount);
 
   const effectivePendingCount = aggregated.totalPendingCount + fallbackPendingCount;
   const visualState = deriveBotPetVisualState({

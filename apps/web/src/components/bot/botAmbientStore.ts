@@ -1,14 +1,5 @@
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
-
-export interface BotAmbientContext {
-  readonly environmentId: EnvironmentId | null;
-  readonly threadId: ThreadId | null;
-  readonly projectId: ProjectId | null;
-  readonly projectTitle: string | null;
-  readonly branch: string | null;
-  readonly threadTitle: string | null;
-}
 
 export type BotAmbientTab = "decisions" | "active" | "brain";
 
@@ -17,24 +8,13 @@ interface BotAmbientState {
   readonly activeTab: BotAmbientTab;
   readonly filterEnvironmentId: EnvironmentId | null;
   readonly focusedItemKey: string | null;
-  readonly context: BotAmbientContext;
 }
-
-const EMPTY_CONTEXT: BotAmbientContext = {
-  environmentId: null,
-  threadId: null,
-  projectId: null,
-  projectTitle: null,
-  branch: null,
-  threadTitle: null,
-};
 
 let state: BotAmbientState = {
   open: false,
   activeTab: "decisions",
   filterEnvironmentId: null,
   focusedItemKey: null,
-  context: EMPTY_CONTEXT,
 };
 
 const listeners = new Set<() => void>();
@@ -54,7 +34,7 @@ function getSnapshot(): BotAmbientState {
   return state;
 }
 
-export function openBotAmbientSheet(options?: {
+function openBotAmbientSheet(options?: {
   readonly tab?: BotAmbientTab | undefined;
   readonly filterEnvironmentId?: EnvironmentId | null | undefined;
   readonly focusedItemKey?: string | null | undefined;
@@ -96,22 +76,6 @@ export function setBotAmbientTab(tab: BotAmbientTab): void {
 export function setBotAmbientFilterEnvironmentId(environmentId: EnvironmentId | null): void {
   if (state.filterEnvironmentId === environmentId) return;
   state = { ...state, filterEnvironmentId: environmentId };
-  emit();
-}
-
-export function setBotAmbientContext(context: BotAmbientContext): void {
-  const prev = state.context;
-  if (
-    prev.environmentId === context.environmentId &&
-    prev.threadId === context.threadId &&
-    prev.projectId === context.projectId &&
-    prev.projectTitle === context.projectTitle &&
-    prev.branch === context.branch &&
-    prev.threadTitle === context.threadTitle
-  ) {
-    return;
-  }
-  state = { ...state, context };
   emit();
 }
 

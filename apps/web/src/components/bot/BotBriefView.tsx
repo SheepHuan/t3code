@@ -738,8 +738,9 @@ export function BotBriefView({
             <div className="shrink-0 pt-1">
               <BotPetIcon
                 icon={primaryBotIcon}
+                petStyle={dispatchTarget?.effectivePetStyle}
+                environmentId={dispatchTarget?.environmentId}
                 visualState={botData.visualState}
-                usePreferredAppearance
                 iconClassName="size-10"
               />
             </div>

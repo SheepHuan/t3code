@@ -44,7 +44,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 const MAX_SETTLED_RECEIPTS = 24;
-export const MULTI_ENV_ACTION_GUARD_MS = 300;
+const MULTI_ENV_ACTION_GUARD_MS = 300;
 
 export interface MultiEnvBotInboxPermissions extends BotInboxPrimaryPermissions {
   readonly canDismiss: boolean;

@@ -6509,7 +6509,14 @@
   "521642b9445bb6f1": "Show linked items",
   "1157f537c401b4c1": "Show subagents",
   "75568720b45735bd": "Delivery ledger",
+  "9ef6843220b21902": "Daily brief overview",
+  "9dbb1980b891edfd": "Needs your call now",
+  "bee3ca526db00489": "Focus review",
+  "4fefddedf8aaf5bf": "All caught up: no approvals, questions, or blockers waiting right now.",
+  "20fac084e25bd255": "Background progress",
+  "b35acd3b0669c043": "No supervised threads, active deliveries, or queued todos right now.",
   "2253c87f462cc888": "New external issue",
+  "ea05ee75b4b6ae07": ["Toggle ", ["name"], " floating panel"],
   "b7fc3c8b11777d62": ["Open ", ["name"]],
   "1fa3bde3cf81b2ea": ["Review ", ["name"], " pending decisions"],
   "c4a57796810f295b": "Open workflows",
@@ -8973,6 +8980,7 @@
   "984c25ffcae69300": "Add backend",
   "08570ee0982df89d": "Pairing...",
   "3bbae7c96b6cbfc3": "Open app",
+  "210a46b88d2986db": "Recovery paused",
   "8802e6b9ae8df7b9": [
     [
       "count",
@@ -8993,6 +9001,76 @@
       }
     ]
   ],
+  "be092f98340f5e81": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pending"],
+        "other": [["count"], " pending"]
+      }
+    ]
+  ],
+  "7049422039b18067": [["name"], " · Recovery paused"],
+  "07b0e39047e619e5": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ]
+  ],
+  "e8d72b453f6c9cc3": [["name"], " · Working"],
+  "886c7a58ec042052": [["name"], " · All caught up"],
+  "bdfc705b068e6607": [["name"], " · Offline"],
+  "9675d761554ebee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " waiting for your call"],
+        "other": [["count"], " waiting for your call"]
+      }
+    ]
+  ],
+  "21d65e9b758e7d0d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your call"],
+        "other": [["count"], " decisions waiting for your call"]
+      }
+    ]
+  ],
+  "4c21ebf4d0f3f7f3": [
+    "All clear · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " supervised thread running"],
+        "other": [["count"], " supervised threads running"]
+      }
+    ]
+  ],
+  "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
+  "6aca0706c938f114": "Needs call",
   "08ef1a7f3bc1e938": "Show in Bot details",
   "1ae0f59f32d82ff4": "Reset to default",
   "cff83f587a9f214b": "Customize",
@@ -9164,6 +9242,12 @@
   "27dd210566cf50d3": "Edit standing instructions",
   "751b75e18218e6c0": "Auto-remediate on",
   "1eebe6d4278c0299": "Ask before fixing",
+  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
+  "80e5560a0128bca9": "Auto-remediate",
+  "bc8acc6a37e1df58": "Command approvals",
+  "6ef66fb46a69b476": "Always requires your approval",
+  "b7141133b21b574b": "MEMORY.md preview",
+  "763a490c5901c32b": "Open in brief",
   "ff2e239bd64ffa08": "Add standing rules for how Bot coordinates threads and deliveries…",
   "97979066245a093e": ["Show ", ["count"], " more"],
   "5d5b2941d2d6dddf": "No custom instructions yet.",
@@ -9180,6 +9264,9 @@
   "cab5ed22d0643853": "Expand contract",
   "a62a36833be4d506": "Could not start supervision",
   "dacf5e91681c0bf1": "Back",
+  "77b412babfa42110": "All machines",
+  "9d8b2c5046f4c25a": "Bot view mode",
+  "e2db01cec7ce378d": "Brief",
   "27015ebfa2b3dc76": "This supervision session has not started yet.",
   "e5cd3f018875d00d": "Give supervision its first instruction to open a clean single-thread timeline bound to this task.",
   "8133231ea27d79ab": "First instruction for supervision…",
@@ -9187,6 +9274,8 @@
   "d3dd33e8b9152c0b": "Start supervision",
   "aa5f46699bdddcc1": "This connection cannot start supervision.",
   "9f6c523d5c8281ea": "In progress",
+  "dc4a285f7683986d": "Brain & routines",
+  "ffbffa0110c99274": [["name"], " floating panel"],
   "5664e5b41918f53b": "In review",
   "512c0fd8ae5f4b68": "Archived",
   "40e87b26054f143d": "Close panel",
@@ -9250,6 +9339,73 @@
   "bdd6eaf3cddc8c35": ["PR #", ["number"], " · Closed"],
   "67dee8b6acc1781f": ["PR #", ["number"], " · Draft"],
   "1a3a682adce2dfc2": ["PR #", ["number"], " · Open"],
+  "94e0e59538e22bcd": [
+    "Moving ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " forward, with ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision"],
+        "other": [["count"], " decisions"]
+      }
+    ],
+    " waiting for your sign-off."
+  ],
+  "97933c30e5348ed9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your sign-off."],
+        "other": [["count"], " decisions waiting for your sign-off."]
+      }
+    ]
+  ],
+  "0fff7f26216ea2d9": [
+    "All decisions cleared. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "69f53a09ced9f3a8": [
+    "Nothing needs your call. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "4bcfd926b9e465d4": ["All decisions cleared. ", ["name"], " is standing by."],
+  "3e2cd8e85ee5a7b4": ["Everything is quiet. ", ["name"], " is standing by."],
+  "11c12ad43f813652": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine connected"],
+        "other": [["count"], " machines connected"]
+      }
+    ]
+  ],
   "667686c3802f6fdc": [["tracker"], " #", ["issueId"]],
   "3a5b9fc9f564899a": [["tracker"], " #", ["issueId"], " · PR ", ["merged"], "/", ["required"]],
   "e92dfeb97c2a385e": "Mission panel",
@@ -9266,6 +9422,15 @@
   "c84191ffb0cdb01a": "No approvals, questions, or blockers need your decision right now.",
   "b5989e8622fbd8b1": "Recent updates",
   "5984337e1afa96de": "Dismiss update",
+  "667cd62d560b4418": "No supervised threads running",
+  "85a13f5707cbcef8": [
+    "Threads supervised by ",
+    ["name"],
+    " across your connected machines will appear here."
+  ],
+  "b88b311fbef74019": "Supervised",
+  "e9d859fbe3015402": "Log",
+  "948dc536cbe5b2ce": "Could not update Bot settings",
   "e1f2224190b2e80d": "This question asks for multiple selections. Open the thread to answer.",
   "16fbe62fd6c2f9e3": [["count"], " questions in this request. Open the thread to answer."],
   "1da28759a8a75f98": "This question can no longer be answered here. Open the thread to continue.",
@@ -9347,6 +9512,7 @@
   "5f6677bb0fcc46da": "New todo",
   "9271f6464e102e5a": "Start thread",
   "8a0bcfd0b4616b9f": "Bot is turned off",
+  "e13c1c3e4c7cab95": "Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.",
   "24a55cd14f407625": "Open Labs settings",
   "6a8ef2400391c706": "No active supervision sessions",
   "51f60f0ac356c266": [
@@ -9375,15 +9541,6 @@
   "74530bd949bfe0d4": "Command preview is truncated. Direct approval is disabled until you inspect the full command in the thread.",
   "47e42d183b693f86": "Allow once",
   "9148cb7cf2b75dba": "Open thread to inspect",
-  "567a11a07df77a98": "Cat",
-  "e1a23cbbe3ca1d45": "Cat paw",
-  "e242198a3a07f580": "Dog",
-  "0bdb5879dd26a807": "Rabbit",
-  "099723eaa1d364f7": "Bird",
-  "cb27d6f6e93c7941": "Squirrel",
-  "79b998ed781acd98": "Turtle",
-  "fb35eb8972895b68": "Fish",
-  "ed42388526a032dd": "Robot",
   "f8d034acb8ab4c46": [
     [
       "count",
@@ -9490,6 +9647,9 @@
   "2c40da806a5376e4": "Open supervision lane",
   "f33394d811e7d388": "Watchdog",
   "34a6f0228697698b": "Supervised threads",
+  "c3fd681502db6612": "Pull request deliveries",
+  "ee93f85a12894877": ["PR ", ["merged"], "/", ["required"]],
+  "6701111ad2a9c010": "Ready to hand off",
   "fc34d6862d1c4697": "No active threads to supervise.",
   "2e082100bad0e2a6": [
     "No supervised threads yet. Mention @",
@@ -9547,18 +9707,6 @@
   "c7aa6b713c58215c": [["name"], " supervision"],
   "96196c3ed6a2d1ba": [["name"], " will supervise this thread"],
   "bebf3ae780747bac": [["name"], " will not supervise this thread"],
-  "848f2e1486636774": [
-    "Watching ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ]
-  ],
-  "0a306d69ea1dc8b9": "Other environment pending",
   "fecbd729b2d9938b": "Inbox & work items",
   "f85a87721d38e03d": "Supervised threads",
   "b097efe411bc02e6": "Standing instructions",
@@ -9598,6 +9746,7 @@
   "3547e6caee2b94cb": "Saved to the Delivery ledger Todo list.",
   "24de1a7b17d98490": "Issue ignored",
   "f52c17681e1de219": "It will not be proposed again.",
+  "d6ed8c212dd7edc0": "You can resume supervision anytime from Bot settings or the Watching panel.",
   "4ece402ab42212cd": [["seconds"], "s"],
   "8e4c1631604e90ae": [["minutes"], "m ", ["seconds"], "s"],
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
@@ -10137,6 +10286,14 @@
   "a5d211c810f56b07": "Decline",
   "37369a29116b293b": "Back to subagents",
   "10da7d087cc8511f": "Close",
+  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
+  "74e6bbfce3a29f8c": ["Hand off a task or question to ", ["name"], "…"],
+  "f1e655aece4f638c": ["Command for ", ["name"]],
+  "0acd6ee8b3fb042c": ["Send to ", ["name"]],
+  "3c1b66a2c683daa3": "Send",
+  "f962f0505cf7e726": "Open brief",
+  "e6c49804d4de09e6": "Close floating panel",
+  "ada7ab0d7427b14e": "Context detached",
   "7899725805bcb962": "The original parent thread is unavailable.",
   "5469a6d5a9a022fa": "Available when the main thread is idle.",
   "b5693089aafc77a2": "Available after a finished reply.",
@@ -13665,7 +13822,6 @@
   "321e5c241d85226d": "No available models. Set up a provider first.",
   "acd51e3666266cfb": "Choose model",
   "c5848590b4afbff0": "Provider and model",
-  "998729bed4259b9b": "Customize the assistant's name, icon, model, supervision scope, and instructions.",
   "b14d194f7917e3e9": [
     "Keep ",
     ["name"],
@@ -13680,11 +13836,19 @@
   "5e0152383b441891": "Reset name to default",
   "a5268f63b73fdad7": "Assistant name",
   "054d9bc74d78a225": "Pet style",
-  "807facd2d63bad72": ["Display a 5-state pixel cat or a classic linear icon for ", ["name"], "."],
+  "ee20b451ab80317e": ["Choose the default pet style for ", ["name"], " on this environment."],
+  "f5c37e2d365f5e7d": "Reset pet style to default",
+  "d6d07f117cd44831": "Pet style on this device",
+  "05577e313c3d198c": [
+    "Override ",
+    ["name"],
+    "'s pet style on this client independently from the environment default."
+  ],
+  "0c5ed79ca8f5ed9c": "Reset device pet style to follow environment",
+  "d43dde52998dfeed": ["Follow environment (", ["style"], ")"],
   "60889c1f65056321": "Pixel cat",
-  "709ee1ad9d9296fc": "Linear icon",
-  "696e2f6963a5edb4": "Pet icon",
-  "1a114128eae6fb95": "Choose the icon displayed in the sidebar, top bar, and @ mention picker.",
+  "9c4f233b1d2d0ed5": "Dewey",
+  "165c1e4b646c24e6": "Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.",
   "c64ab020a8d1c210": "Model",
   "49ee7a3938fe801e": [
     "Choose a dedicated model for ",
@@ -13711,6 +13875,7 @@
   "dfe2a4f6a996f025": "Supervision scope",
   "40db74a7474e7f34": "Supervise all active threads",
   "9843153505d93ac0": "Only threads I @-mention",
+  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
   "bf57517c9501d227": "Automatically supervise every active thread on this environment.",
   "6932ec76c72d59ce": ["Supervise threads you @-mention or threads started by ", ["name"], "."],
   "871c766bd858d8db": "Background watchdog",
@@ -13731,14 +13896,11 @@
   "452bc12ca1b9cf8a": ["Add custom instructions for ", ["name"], "…"],
   "8da2cb2319c96a81": "Discard",
   "1f61542aae3d271a": "Entry position",
-  "32f5db26f021c4fc": [
-    "Choose whether ",
-    ["name"],
-    " also shows a quick entry above the chat composer."
-  ],
+  "3558f59d22c297ae": ["Choose where ", ["name"], " appears in chat."],
   "eb9cb5c4e4b97254": "Reset entry position to default",
-  "2d87cf632a27b033": "Sidebar & above chat composer",
-  "625616475cbc2494": "Sidebar only",
+  "3c78564a78f7f5c0": "Top bar capsule",
+  "5a1d126a9f849d3d": "Bottom-right corner pet",
+  "651ec02ac944d951": "Composer pet (default)",
   "8030a993864dc034": "Semantic stall inspection",
   "12cc5bfc81f0d166": "Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.",
   "7df866bcbeaac25a": "Pre-triage newly assigned issues",
@@ -14641,6 +14803,8 @@
   "356ea4cc1804d63c": "Preview & diff",
   "6e5333e2ae0c75fd": "Appearance",
   "4b286598d9c558e5": "Other",
+  "550ab663ec51fd1c": "Bot: Toggle Floating Panel",
+  "b73fb556773cfb9d": "Bot: Open Daily Brief",
   "13aa523ca765bf2e": "Open Requirements Board",
   "4a8e8711b4bc9801": "Composer: Opposite Queue or Steer Action",
   "e576e5296c0e150a": "Composer: Start in Background",
@@ -16530,6 +16694,7 @@
   "e0b808b15d869b20": "Search matches",
   "4afab85ec995a8cb": "Current match",
   "5933fca88a9e6e44": "Context",
+  "a6b521cce2970309": "Detach thread context",
   "a304b478ac9d5bd6": "Sidebar background",
   "93bcc448d9f131d0": "Sidebar controls",
   "5351d8c32e601f49": "Sidebar selection",
@@ -17204,9 +17369,8 @@
   "c1d65ff684515b18": "Scheduled tasks",
   "c8a2c3a7d2405635": "WeChat & channels",
   "34470f8c3ca0e791": "Watchdog diagnostics",
-  "c1f180a0bb17cf05": "Use linear icon",
-  "d3f16ca611972016": "Use pixel cat",
   "18cbbfcdac8c0c40": "Bot settings",
+  "4a72f95448f6c722": "Autonomy boundaries",
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
   "e3c934558953f8ae": "Sharing & access",
@@ -17300,8 +17464,9 @@
   "0601149630bdfde3": "beta bot assistant pet coordinator supervise fleet pull requests threads",
   "70c4276eea57cad1": "Bot name",
   "2b903c50e700cfb4": "bot name nickname display mention",
-  "5c1ec404a353a411": "bot icon pet cat paw dog rabbit bird squirrel turtle fish robot",
-  "2e5bbb95e42599df": "bot entry position placement sidebar footer composer top above chat",
+  "c57ea821f9331bce": "bot pet style dewey pixel cat icon appearance",
+  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
+  "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
   "d76f19fd9cb818b4": "bot details card panel customize show hide lineage agent tasks machine load supervised threads",
   "9c7cd9ccf2084bcf": "bot subagent side chat history time range window last hour day week all",
   "132539b8ef83b8b7": "bot wechat connection enable toggle remote chat",
@@ -18336,6 +18501,17 @@
   "6020eee942ef7e7b": "Discover",
   "368eb73a01ecd1b4": "Sync",
   "86a99c2fdac34df7": "Manage",
+  "da783d68992e95e8": "Brain & autonomy boundaries",
+  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
+  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
+  "2df69a8962204a35": "Command execution",
+  "f9eb3067ae4bb2a8": "MEMORY.md",
+  "70e8f735504fe53d": "View & edit",
+  "66cb6e2231059100": "None active",
+  "8236b82e12043256": "Semantic check on",
+  "9b20686f86e54e54": "Basic check",
+  "7b49068216386b6c": "Command preview is truncated. Direct approval is disabled to prevent blind approval. Inspect the full command in the original thread first.",
+  "6c60051077909a67": "This request cannot be approved directly from this view. Open the original thread to inspect or continue.",
   "7008e11eb1cfa3ca": [
     "Upgrade server on ",
     ["environments"],
@@ -18380,6 +18556,8 @@
   "9ab246ee32e66160": ["What should ", ["name"], " track?"],
   "579aee6d3c03fabd": "Target project",
   "9ef7fc9ce17c3a92": "Hand off",
+  "e4053a11fa662875": ["Assign a note or task to ", ["name"], "…"],
+  "b68dd852cbf4fd9e": ["Assign a task to ", ["name"]],
   "8a097ea6d349b8f5": ["Paused (", ["count"], ")"],
   "69c48a5d233ba2e0": "Notifications",
   "d714369829c86fd6": "Dismiss notification",
@@ -19184,6 +19362,14 @@
   "cabc718fa1a5c436": "Value",
   "34aabf4a37fed1e5": "Add a secret",
   "6b9a9acebe42c1e4": "Attach",
+  "c102ee2a41677577": "Across all connected workspaces",
+  "d0ac2ff90b2a5867": "Filter by machine",
+  "6c79ad6f0a56ba14": ["All machines (", ["count"], ")"],
+  "518e0d32f6cf4bd4": "Bot panel sections",
+  "c8b1f3c9ef3e91f6": "j / k to navigate",
+  "6ec109003b7d9e99": "Loading decisions…",
+  "34850565758a2ed0": "No decisions waiting",
+  "5d8615847602bb1c": "Approvals, questions, and delivery checks from every connected machine appear here.",
   "e5c66582b2bd9e12": "Attach files or a secret",
   "faa1b39d65f7cb62": "Secret…",
   "d081e3732b61a373": "Add a key or password, kept out of chat",

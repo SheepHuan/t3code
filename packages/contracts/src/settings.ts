@@ -1705,7 +1705,7 @@ const DelegationProfiles = Schema.Array(DelegationProfile).check(
 export type DelegationProfile = typeof DelegationProfile.Type;
 
 export const DEFAULT_BOT_NAME = "Bot" as const;
-export const BOT_ICON_IDS = [
+const BOT_ICON_IDS = [
   "cat",
   "paw",
   "dog",

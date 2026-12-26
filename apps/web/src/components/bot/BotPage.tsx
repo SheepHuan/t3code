@@ -27,12 +27,13 @@ import {
   type ServerSettings,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isElectron } from "../../env";
+import { selectAssistantCitationHref } from "../../lib/assistantCitationNavigation";
 import {
   getBotHandoffVersion,
   mergeBotHandoffPrompt,
@@ -106,6 +107,9 @@ export function BotPage() {
     from: "/_chat/bot",
     select: (search) => search.view,
   });
+  const hasAssistantCitation = useLocation({
+    select: (location) => selectAssistantCitationHref(location) !== null,
+  });
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
@@ -157,7 +161,7 @@ export function BotPage() {
     environments.find((env) => env.environmentId === resolvedTarget.environmentId)?.label ??
     String(resolvedTarget.environmentId);
 
-  if (routeView === undefined) {
+  if (routeView === undefined && !hasAssistantCitation) {
     return (
       <BotWorkspaceShell>
         <BotBriefView

@@ -4765,8 +4765,8 @@ export default function ChatView(props: ChatViewProps) {
                   <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                     <BotPetIcon
                       icon={settings.botIcon}
+                      environmentId={environmentId}
                       visualState={botPetVisualState}
-                      usePreferredAppearance
                       status={
                         activePendingApproval !== null ||
                         activePendingUserInput !== null ||

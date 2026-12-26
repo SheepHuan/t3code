@@ -6,21 +6,21 @@ Bot (Beta) gives an environment a single persistent coordinator session that act
 
 1. Bot is on by default. You can enable or configure it directly in **Settings → Bot** (on mobile: **Settings → Agents → Bot**), or turn it off in **Settings → Labs → Bot** (on mobile: **Settings → Maintenance → Bot**; on headless hosts: `"botEnabled": false` in `~/.t3/userdata/settings.json`).
 2. Core settings in **Settings → Bot**:
-   - **Name and icon** — Rename `Bot` (for example to a custom pet or assistant name) and pick its pet icon (`paw` by default, or `cat`, `dog`, `rabbit`, `bird`, `squirrel`, `turtle`, `fish`, or `bot`). Every entry point, menu item, and `@` mention updates to match your custom name and icon.
+   - **Name and pet** — Rename `Bot` (for example to a custom pet or assistant name) and pick its environment pet style (**Dewey** by default, or **Pixel cat**). You can also set a **This device** override to show a different pet on the current client without changing the environment default.
+   - **Entry position** — Choose where Bot stays visible on web and desktop: **Composer pet** (default, perched on the composer's top-right rim), **Top bar capsule** (next to the thread details controls), or **Corner pet** (bottom-right of the chat canvas).
    - **Model** — Keep **Automatic** to follow a ready default model on the environment, or pin a specific provider, model, and effort level for coordination.
    - **Supervision model** — Reuse Bot's model by default, or pick a lighter, faster model for background supervision and automated remediation.
    - **Supervision scope** — Choose **Only threads I @-mention** (default; this also covers threads Bot starts) or **Supervise all active threads**.
    - **Automatically fix issues before reporting** — Enabled by default; wakes background supervision only when a supervised thread needs recovery or follow-up. Tool and command permission approvals always require your confirmation.
    - **Custom instructions** — Optional coordination instructions synced into Bot's `AGENTS.md`.
-3. Additional options (**Entry position**, **Semantic stall inspection**, **Pre-triage newly assigned issues**, **Subagent and side chat history**, and **WeChat**) live under **Advanced** on the same page.
+3. Additional options (**Semantic stall inspection**, **Pre-triage newly assigned issues**, **Subagent and side chat history**, and **WeChat**) live under **Advanced** on the same page.
 
 ## Open Bot
 
-- **Web and desktop** — Open Bot from its sidebar or composer shortcut (depending on **Entry position**) or run **Open Bot** (using your custom name) from the command palette; clicking the same entry point again jumps back to your previous thread. `/bot` hosts the **Mission panel** and **Memory & instructions** inside the thread details panel:
-  - **Needs your call** — Collects permission approvals, agent questions, paused auto-retries, delivery checks, and new-issue triage in one queue where you can allow, decline, answer, or resume inline.
-  - **Active & deliveries** — Shows supervised threads, linked PR or delivery progress, expandable fault diagnosis and supervision notes, health checks, and a quick **To do** dock for capturing follow-ups and starting threads.
-  - **Memory & instructions** — Opens inside the details panel from the header to view or edit `MEMORY.md` and standing instructions.
-- **Mobile** — Tap the dedicated **Bot** tab (labeled with your custom name) in the bottom navigation bar. When decisions are waiting, a single-line banner under the header opens the same two-tab **Mission panel** (as a bottom sheet on phones or an inspector column on tablets), and **Memory & instructions** and **Bot settings** live in the header menu. When Bot is enabled and pushes the total tab count past five slots, **Usage** moves from the main bar into the top of **Settings** by default (and remains customizable under **Settings → Navigation tabs**).
+- **Web and desktop** — Click your Bot entry point or press **`⌘.`** (**`Ctrl+.`**) from anywhere to open the **floating Bot panel** without leaving your active thread or losing composer drafts. Press **`⌘⇧.`** (**`Ctrl+Alt+Shift+.`**), run **Open Bot** from the command palette, or open **Brief** from the floating panel to visit `/bot`. Both surfaces aggregate pending decisions, supervised threads, and updates across all connected machines while routing each approval to its owning machine:
+  - **Floating panel (`⌘.`)** — Quick inline sign-off on approvals, agent questions, paused retries, and delivery checks, plus current-thread context awareness and one-line task handoff.
+  - **Daily Brief (`/bot`)** — Focused editorial overview of decisions needing your call, active supervised threads and deliveries, and Bot's memory and scheduled routines, with a one-click switch to the full **Chat** conversation view and **Mission panel**.
+- **Mobile** — Tap the dedicated **Bot** tab (labeled with your custom name) in the bottom navigation bar. The tab badge and header aggregate pending decisions across all connected machines and let you jump straight to another machine when it needs your call; **Memory & instructions** and **Bot settings** live in the header menu. When Bot is enabled and pushes the total tab count past five slots, **Usage** moves from the main bar into the top of **Settings** by default (and remains customizable under **Settings → Navigation tabs**).
 
 ## How work and `@` mentions are routed
 

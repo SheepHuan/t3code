@@ -1,11 +1,6 @@
-import {
-  DEFAULT_BOT_PET_STYLE,
-  type BotPetStyle,
-  type BotRouterInboxItem,
-} from "@t3tools/contracts";
+import { type BotPetStyle, type BotRouterInboxItem } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import type { BotIndicatorState } from "../../lib/bot";
 
 export type BotPetVisualState =
@@ -20,15 +15,6 @@ export type BotPetVisualState =
 export type BotPetAppearance = BotPetStyle | "icon";
 
 const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
-
-export function setBotPetAppearance(next: BotPetAppearance): void {
-  const resolved: BotPetStyle = next === "pixel_cat" ? "pixel_cat" : DEFAULT_BOT_PET_STYLE;
-  void updateClientSettings({ botPetStyleOverride: resolved });
-}
-
-export function useBotPetAppearance(): BotPetStyle {
-  return useClientSettings((settings) => settings.botPetStyleOverride) ?? DEFAULT_BOT_PET_STYLE;
-}
 
 /**
  * Single source of truth for Bot pet state:

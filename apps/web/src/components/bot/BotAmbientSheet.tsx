@@ -165,15 +165,7 @@ function BotAmbientSheetOpen() {
           branch: currentThreadShell.branch?.trim() || null,
           threadTitle: currentThreadShell.title,
         }
-      : ambient.context.threadId !== null
-        ? {
-            environmentId: ambient.context.environmentId,
-            threadId: ambient.context.threadId,
-            projectTitle: ambient.context.projectTitle,
-            branch: ambient.context.branch,
-            threadTitle: ambient.context.threadTitle,
-          }
-        : null;
+      : null;
 
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimerRef = useRef<number | null>(null);
@@ -590,8 +582,9 @@ function BotAmbientSheetOpen() {
                 <div className="flex items-center gap-2.5 border-b border-border/65 px-4 py-3">
                   <BotPetIcon
                     icon={primaryBotIcon}
+                    petStyle={dispatchTarget?.effectivePetStyle}
+                    environmentId={dispatchTarget?.environmentId}
                     visualState={botData.visualState}
-                    usePreferredAppearance
                     iconClassName="size-4"
                   />
                   <input
@@ -835,8 +828,9 @@ function BotAmbientSheetOpen() {
                         <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
                           <BotPetIcon
                             icon={primaryBotIcon}
+                            petStyle={dispatchTarget?.effectivePetStyle}
+                            environmentId={dispatchTarget?.environmentId}
                             visualState={celebrating ? "celebrate" : botData.visualState}
-                            usePreferredAppearance
                             iconClassName="size-9"
                           />
                           <div className="flex max-w-xs flex-col gap-1">
