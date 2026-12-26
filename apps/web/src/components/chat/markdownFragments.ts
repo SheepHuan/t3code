@@ -3,8 +3,6 @@ import { githubHeadingSlug } from "@t3tools/shared/markdownStreamBlocks";
 
 import { hastPlainTextDeep } from "./markdownHast.logic";
 
-export { githubHeadingSlug };
-
 const SANITIZED_FRAGMENT_PREFIX = "user-content-";
 
 export function decodeMarkdownFragmentId(href: string): string {

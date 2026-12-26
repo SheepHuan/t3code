@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
-export const isWaylandSession = (
+const isWaylandSession = (
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
 ): boolean =>
