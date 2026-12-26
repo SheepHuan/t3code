@@ -7,14 +7,16 @@ import {
 import {
   BOT_ACTIVITY_WINDOWS,
   BOT_ENTRY_PLACEMENTS,
-  BOT_ICON_IDS,
+  BOT_PET_STYLES,
   DEFAULT_BOT_ACTIVITY_WINDOW,
   DEFAULT_BOT_ENTRY_PLACEMENT,
   DEFAULT_BOT_NAME,
+  DEFAULT_BOT_PET_STYLE,
   effectiveBotName,
+  normalizeBotEntryPlacement,
   type BotActivityWindow,
-  type BotEntryPlacement,
-  type BotIconId,
+  type BotPetStyle,
+  type CanonicalBotEntryPlacement,
   type EnvironmentId,
   type ModelSelection,
   type SelectProviderOptionDescriptor,
@@ -28,7 +30,11 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import {
+  updateClientSettings,
+  useClientSettings,
+  useEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   deriveProviderInstanceEntries,
@@ -37,8 +43,7 @@ import {
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { BOT_ICON_LABELS, BotPetIcon } from "../bot/BotPetIcon";
-import { setBotPetAppearance, useBotPetAppearance } from "../bot/botPetState";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import {
   ComposerEffortColumn,
   ComposerPickerFooter,
@@ -49,7 +54,6 @@ import type { TraitsSelectionInput } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
@@ -68,7 +72,6 @@ import {
 import { useSearchableSetting, type SettingsSearchItemId } from "./settingsSearch";
 
 const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
-  "bot-entry-placement",
   "bot-watchdog-semantic-inspection",
   "bot-auto-triage-new-issues",
   "bot-activity-window",
@@ -76,12 +79,14 @@ const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
   "bot-details-items",
 ];
 
-function isBotIconId(value: string): value is BotIconId {
-  return (BOT_ICON_IDS as readonly string[]).includes(value);
+function isBotPetStyle(value: string | null | undefined): value is BotPetStyle {
+  return value != null && (BOT_PET_STYLES as readonly string[]).includes(value);
 }
 
-function isBotEntryPlacement(value: string | null): value is BotEntryPlacement {
-  return value !== null && (BOT_ENTRY_PLACEMENTS as readonly string[]).includes(value);
+function isCanonicalBotEntryPlacement(
+  value: string | null | undefined,
+): value is CanonicalBotEntryPlacement {
+  return value != null && (BOT_ENTRY_PLACEMENTS as readonly string[]).includes(value);
 }
 
 function isBotActivityWindow(value: string | null): value is BotActivityWindow {
@@ -167,7 +172,7 @@ function BotEnableCard({
     <SettingsSection
       id="bot"
       title={botName}
-      icon={<BotPetIcon icon={settings.botIcon} />}
+      icon={<BotPetIcon environmentId={environmentId} />}
       description={gt`Turn on ${{ name: botName }} to configure its model, supervision scope, and instructions.`}
     >
       <SettingsRow
@@ -411,7 +416,6 @@ function BotAgentSettingsSection({
   readonly settings: ServerSettings;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const formId = useId();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "bot settings");
@@ -468,15 +472,17 @@ function BotAgentSettingsSection({
 
   const botDisplayName = effectiveBotName(settings.botName);
   const instructionsDirty = instructionsDraft !== settings.botCustomInstructions;
-
-  const petAppearance = useBotPetAppearance();
+  const clientPetStyleOverride = useClientSettings((client) => client.botPetStyleOverride);
+  const entryPlacement = normalizeBotEntryPlacement(settings.botEntryPlacement);
+  const envPetStyleLabel = settings.botPetStyle === "pixel_cat" ? gt`Pixel cat` : gt`Dewey`;
+  const clientOverrideSelectValue = clientPetStyleOverride ?? "follow";
 
   return (
     <SettingsSection
       id="bot"
       title={botDisplayName}
-      icon={<BotPetIcon icon={settings.botIcon} usePreferredAppearance />}
-      description={gt`Customize the assistant's name, icon, model, supervision scope, and instructions.`}
+      icon={<BotPetIcon environmentId={environmentId} />}
+      description={gt`Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.`}
     >
       <SettingsRow
         serverScoped
@@ -536,71 +542,149 @@ function BotAgentSettingsSection({
       />
 
       <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-pet-style")}
         title={gt`Pet style`}
-        description={gt`Display a 5-state pixel cat or a classic linear icon for ${{ name: botDisplayName }}.`}
+        settingKeys={["botPetStyle"]}
+        description={gt`Choose the default pet style for ${{ name: botDisplayName }} on this environment.`}
+        resetAction={
+          settings.botPetStyle !== DEFAULT_BOT_PET_STYLE ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset pet style to default`}
+              onClick={() => void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE })}
+            />
+          ) : null
+        }
         control={
           <ToggleGroup
             variant="outline"
             size="sm"
             aria-label={gt`Pet style`}
-            value={[petAppearance]}
+            value={[settings.botPetStyle]}
             onValueChange={(next) => {
               const selected = next[0];
-              if (selected === "pixel_cat" || selected === "icon") {
-                setBotPetAppearance(selected);
+              if (isBotPetStyle(selected) && selected !== settings.botPetStyle) {
+                void patchSettings({ botPetStyle: selected });
               }
             }}
           >
-            <Toggle value="pixel_cat">
-              <BotPetIcon icon={settings.botIcon} appearance="pixel_cat" />
-              {gt`Pixel cat`}
+            <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
+              <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
+              {gt`Dewey`}
             </Toggle>
-            <Toggle value="icon">
-              <BotPetIcon icon={settings.botIcon} appearance="icon" />
-              {gt`Linear icon`}
+            <Toggle value="pixel_cat" disabled={isSaving("botPetStyle") || !permitted}>
+              <BotPetIcon petStyle="pixel_cat" iconClassName="size-4.5" />
+              {gt`Pixel cat`}
             </Toggle>
           </ToggleGroup>
         }
       />
 
       <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-icon")}
-        title={gt`Pet icon`}
-        settingKeys={["botIcon"]}
-        description={gt`Choose the icon displayed in the sidebar, top bar, and @ mention picker.`}
+        devicePreference
+        {...searchableSetting("bot-pet-style-override")}
+        title={gt`Pet style on this device`}
+        description={gt`Override ${{ name: botDisplayName }}'s pet style on this client independently from the environment default.`}
+        resetAction={
+          clientPetStyleOverride !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset device pet style to follow environment`}
+              onClick={() => void updateClientSettings({ botPetStyleOverride: null })}
+            />
+          ) : null
+        }
         control={
-          <ToggleGroup
-            variant="outline"
-            size="sm"
-            aria-label={gt`Pet icon`}
-            value={[settings.botIcon]}
-            onValueChange={(next) => {
-              const selected = next[0];
-              if (selected && isBotIconId(selected) && selected !== settings.botIcon) {
-                void patchSettings({ botIcon: selected });
-              }
-            }}
-          >
-            {BOT_ICON_IDS.map((iconId) => {
-              const label = m(BOT_ICON_LABELS[iconId]);
-              return (
-                <SharedTooltipTrigger
-                  key={iconId}
-                  label={label}
-                  render={
-                    <Toggle
-                      value={iconId}
-                      aria-label={label}
-                      disabled={isSaving("botIcon") || !permitted}
-                    />
+          <div className="w-full sm:w-64">
+            <Select
+              value={clientOverrideSelectValue}
+              onValueChange={(value) => {
+                if (value === "follow") {
+                  if (clientPetStyleOverride !== null) {
+                    void updateClientSettings({ botPetStyleOverride: null });
                   }
-                >
-                  <BotPetIcon icon={iconId} />
-                </SharedTooltipTrigger>
-              );
-            })}
-          </ToggleGroup>
+                  return;
+                }
+                if (isBotPetStyle(value) && value !== clientPetStyleOverride) {
+                  void updateClientSettings({ botPetStyleOverride: value });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Pet style on this device`}>
+                <SelectValue>
+                  {clientPetStyleOverride === null ? (
+                    gt`Follow environment (${{ style: envPetStyleLabel }})`
+                  ) : (
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle={clientPetStyleOverride} iconClassName="size-4" />
+                      <span>
+                        {clientPetStyleOverride === "pixel_cat" ? gt`Pixel cat` : gt`Dewey`}
+                      </span>
+                    </span>
+                  )}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="follow">
+                  {gt`Follow environment (${{ style: envPetStyleLabel }})`}
+                </SelectItem>
+                <SelectItem value="dewey">
+                  <span className="inline-flex items-center gap-2">
+                    <BotPetIcon petStyle="dewey" iconClassName="size-4" />
+                    <span>{gt`Dewey`}</span>
+                  </span>
+                </SelectItem>
+                <SelectItem value="pixel_cat">
+                  <span className="inline-flex items-center gap-2">
+                    <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
+                    <span>{gt`Pixel cat`}</span>
+                  </span>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-entry-placement")}
+        title={gt`Entry position`}
+        settingKeys={["botEntryPlacement"]}
+        description={gt`Choose where ${{ name: botDisplayName }} appears in chat.`}
+        resetAction={
+          entryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset entry position to default`}
+              onClick={() => void patchSettings({ botEntryPlacement: DEFAULT_BOT_ENTRY_PLACEMENT })}
+            />
+          ) : null
+        }
+        control={
+          <div className="w-full sm:w-64">
+            <Select
+              value={entryPlacement}
+              disabled={isSaving("botEntryPlacement") || !permitted}
+              onValueChange={(value) => {
+                if (!isCanonicalBotEntryPlacement(value) || value === entryPlacement) return;
+                void patchSettings({ botEntryPlacement: value });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Entry position`}>
+                <SelectValue>
+                  {entryPlacement === "topbar_capsule"
+                    ? gt`Top bar capsule`
+                    : entryPlacement === "corner_pet"
+                      ? gt`Bottom-right corner pet`
+                      : gt`Composer pet (default)`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="composer_pet">{gt`Composer pet (default)`}</SelectItem>
+                <SelectItem value="topbar_capsule">{gt`Top bar capsule`}</SelectItem>
+                <SelectItem value="corner_pet">{gt`Bottom-right corner pet`}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
         }
       />
 
@@ -737,48 +821,6 @@ function BotAgentSettingsSection({
       </SettingsRow>
 
       <AdvancedSettings targetIds={ADVANCED_BOT_SETTING_IDS.map((id) => searchableSetting(id).id)}>
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-entry-placement")}
-          title={gt`Entry position`}
-          settingKeys={["botEntryPlacement"]}
-          description={gt`Choose whether ${{ name: botDisplayName }} also shows a quick entry above the chat composer.`}
-          resetAction={
-            settings.botEntryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset entry position to default`}
-                onClick={() =>
-                  void patchSettings({ botEntryPlacement: DEFAULT_BOT_ENTRY_PLACEMENT })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-64">
-              <Select
-                value={settings.botEntryPlacement}
-                disabled={isSaving("botEntryPlacement") || !permitted}
-                onValueChange={(value) => {
-                  if (!isBotEntryPlacement(value) || value === settings.botEntryPlacement) return;
-                  void patchSettings({ botEntryPlacement: value });
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Entry position`}>
-                  <SelectValue>
-                    {settings.botEntryPlacement === "composer_top"
-                      ? gt`Sidebar & above chat composer`
-                      : gt`Sidebar only`}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value="sidebar_footer">{gt`Sidebar only`}</SelectItem>
-                  <SelectItem value="composer_top">{gt`Sidebar & above chat composer`}</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-
         <SettingsRow
           serverScoped
           {...searchableSetting("bot-watchdog-semantic-inspection")}

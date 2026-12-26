@@ -1,7 +1,11 @@
-import type { BotRouterInboxItem } from "@t3tools/contracts";
+import {
+  DEFAULT_BOT_PET_STYLE,
+  type BotPetStyle,
+  type BotRouterInboxItem,
+} from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
-import { useSyncExternalStore } from "react";
 
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import type { BotIndicatorState } from "../../lib/bot";
 
 export type BotPetVisualState =
@@ -12,52 +16,18 @@ export type BotPetVisualState =
   | "idle"
   | "celebrate";
 
-export type BotPetAppearance = "pixel_cat" | "icon";
+/** Legacy alias kept while peer routes migrate off the removed linear-icon toggle. */
+export type BotPetAppearance = BotPetStyle | "icon";
 
-const STORAGE_KEY = "t3code:bot-pet-appearance";
 const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
 
-const listeners = new Set<() => void>();
-
-function readAppearance(): BotPetAppearance {
-  if (typeof window === "undefined") return "pixel_cat";
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw === "icon" ? "icon" : "pixel_cat";
-  } catch {
-    return "pixel_cat";
-  }
-}
-
-function subscribeAppearance(listener: () => void): () => void {
-  listeners.add(listener);
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY) listener();
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("storage", handleStorage);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (typeof window !== "undefined") {
-      window.removeEventListener("storage", handleStorage);
-    }
-  };
-}
-
 export function setBotPetAppearance(next: BotPetAppearance): void {
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // Ignore storage failures in restricted contexts.
-    }
-  }
-  for (const listener of listeners) listener();
+  const resolved: BotPetStyle = next === "pixel_cat" ? "pixel_cat" : DEFAULT_BOT_PET_STYLE;
+  void updateClientSettings({ botPetStyleOverride: resolved });
 }
 
-export function useBotPetAppearance(): BotPetAppearance {
-  return useSyncExternalStore(subscribeAppearance, readAppearance, () => "pixel_cat");
+export function useBotPetAppearance(): BotPetStyle {
+  return useClientSettings((settings) => settings.botPetStyleOverride) ?? DEFAULT_BOT_PET_STYLE;
 }
 
 /**
