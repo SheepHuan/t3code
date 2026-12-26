@@ -4,7 +4,6 @@ import {
   ActivityIcon,
   BookOpenIcon,
   CalendarClockIcon,
-  CatIcon,
   EllipsisIcon,
   MessageCircleIcon,
   PanelRightIcon,
@@ -17,7 +16,7 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { BotPetIcon } from "./BotPetIcon";
-import { setBotPetAppearance, useBotPetAppearance, type BotPetVisualState } from "./botPetState";
+import type { BotPetVisualState } from "./botPetState";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 
 function StatusPill({
@@ -240,7 +239,6 @@ export function BotRouterOverflowMenu({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const petAppearance = useBotPetAppearance();
 
   return (
     <Menu>
@@ -276,12 +274,6 @@ export function BotRouterOverflowMenu({
           {gt`Watchdog diagnostics`}
         </MenuItem>
         <MenuSeparator />
-        <MenuItem
-          onClick={() => setBotPetAppearance(petAppearance === "pixel_cat" ? "icon" : "pixel_cat")}
-        >
-          <CatIcon aria-hidden strokeWidth={1.5} />
-          {petAppearance === "pixel_cat" ? gt`Use linear icon` : gt`Use pixel cat`}
-        </MenuItem>
         <MenuItem onClick={() => void navigate({ to: "/settings/bot" })}>
           <SettingsIcon aria-hidden strokeWidth={1.5} />
           {gt`Bot settings`}

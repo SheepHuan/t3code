@@ -125,6 +125,11 @@ export function getAppModalReturnThreadTarget() {
   return appModalReturnThreadTarget;
 }
 
+/** Last recorded main-app href (non-utility, non-modal), used to return from utility pages. */
+export function getMainAppHref(): string | null {
+  return mainAppHref;
+}
+
 export function useNavigateToMainApp() {
   const navigate = useNavigate();
   return () => navigate({ href: mainAppHref ?? "/" });
