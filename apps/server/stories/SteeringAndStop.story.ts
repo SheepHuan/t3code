@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type OrchestrationV2ThreadProjection,
   RuntimeRequestId,
+  ScheduledTaskId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -319,6 +320,36 @@ describe("Spec: Steering & Completion Races", () => {
           }),
         ),
         Story.rejected("OrchestratorDispatchError", /is expired/),
+      );
+    },
+  );
+
+  it.effect(
+    "[#66535] a completion reported while a stopped turn's history is checked is kept",
+    () => {
+      const thread = Thread.ref("stopped-history-check");
+      const completed = Story.projection(thread, ({ providerTurns }) => {
+        assert.equal(providerTurns[0]?.status, "completed");
+        assert.isUndefined(providerTurns[0]?.promptDropped);
+      });
+      return Story.make({
+        name: "stopped-history-check",
+        providers: { codex: { scriptNativeTurnKept: true } },
+      })(
+        Story.runningTurn(thread, "first"),
+        Story.when(Thread.stop(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("3 seconds"),
+        Story.runs(thread, ["interrupted"]),
+        Story.when(Thread.send(thread, "second")),
+        Story.call(Provider.nativeTurnKept, { threadId: thread }),
+        Story.emit(Provider.turnCompleted(thread)),
+        completed,
+        Story.succeed(Provider.nativeTurnKept, false),
+        completed,
+        Story.turnStarts(thread, /second/),
+        Story.emit(Provider.turnCompleted(thread)),
       );
     },
   );
@@ -670,6 +701,50 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
+  it.effect(
+    "queued automatic notifications do not trip the same-sender barrier for agent auto sends",
+    () => {
+      const target = Thread.ref("notice-same-sender-barrier");
+      const agent = { createdBy: "agent", creationSource: "mcp", deliveryIntent: "auto" } as const;
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(
+          Thread.queue(target, "launch completed", {
+            createdBy: "agent",
+            creationSource: "server",
+            notification: {
+              source: { kind: "system" },
+              outcome: "completed",
+              summary: "Launched thread completed",
+            },
+          }),
+          Thread.queue(target, "Handoff succeeded.", {
+            createdBy: "agent",
+            creationSource: "server",
+            senderThreadId: target,
+            notification: {
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: "Resumed thread",
+            },
+          }),
+        ),
+        Story.when(
+          Thread.send(target, "scheduled check", {
+            ...agent,
+            scheduledTaskId: ScheduledTaskId.make("task:agent-scheduled"),
+          }),
+        ),
+        Story.call(Provider.steerTurn, { threadId: target, text: /scheduled check$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.send(target, "same thread check", { ...agent, senderThreadId: target })),
+        Story.call(Provider.steerTurn, { threadId: target, text: /same thread check$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(target, ["running", "queued", "queued"]),
+      );
+    },
+  );
+
   it.effect("[#58176] agent auto sends stop overtaking a turn queued for too long", () => {
     const target = Thread.ref("queued-turn-fairness");
     const agent = { createdBy: "agent", creationSource: "mcp", deliveryIntent: "auto" } as const;
@@ -708,20 +783,33 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
-  it.effect("[PR #16926] refuses a steer after Stop so a stopped run is never resurrected", () => {
+  it.effect("[PR #16926] refuses explicit steers after Stop and queues a composer steer", () => {
     const t1 = Thread.ref("no-steer-after-stop");
     return story(
       Story.runningTurn(t1, "first"),
       Story.when(Thread.stop(t1)),
       Story.call(Provider.interruptTurn, { threadId: t1 }),
 
-      // Stop is already committed (interrupt in flight); steering the stopped run must be refused.
+      // Stop is already committed (interrupt in flight); explicit target-run and agent steers fail.
       Story.when(Thread.steer(t1, "too late")),
       Story.rejected("OrchestratorDispatchError", /is stopping and cannot be steered/),
+      Story.when(
+        Thread.send(t1, "agent too late", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          deliveryIntent: "steer",
+        }),
+      ),
+      Story.rejected("OrchestratorDispatchError", /is stopping and cannot be steered/),
+
+      // A user composer steer in the same window queues cleanly instead of failing.
+      Story.when(Thread.send(t1, "follow up after stop", { deliveryIntent: "steer" })),
+      Story.runs(t1, ["running", "queued"]),
 
       Story.succeed(Provider.interruptTurn),
       Story.emit(Provider.turnInterrupted(t1)),
-      Story.runs(t1, ["interrupted"]),
+      Story.turnStarts(t1, "follow up after stop"),
+      Story.runs(t1, ["interrupted", "running"]),
     );
   });
 

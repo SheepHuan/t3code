@@ -98,7 +98,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { restartSteerPrompt } from "./restartSteerPrompt.ts";
+import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -259,8 +259,9 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
   return undefined;
 });
 
-const CUT_TURN_SETTLED = "cut-turn-settled";
-const RETRY_ADMISSION = "retry-admission";
+const CUT_TURN_SETTLED = "cut-turn-settled" as const;
+const EARLIER_TURN_ENDED = "earlier-turn-ended" as const;
+const RETRY_ADMISSION = "retry-admission" as const;
 
 /**
  * The latest cancelled or interrupted turn when no adapter said whether it kept the request. Later
@@ -498,6 +499,8 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly attemptId: RunAttemptId;
     readonly rootNodeId: NodeId;
     readonly message?: string;
+    /** Owner of a native thread that was never released; the next start releases it again. */
+    readonly unreleasedProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
 }
 
@@ -588,19 +591,24 @@ export const layer: Layer.Layer<
         loadPendingBackgroundTasks: (
           fallback: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
         ) =>
-          projectionStore.getThreadRecords(input.threadId, ["providerThreads"]).pipe(
-            Effect.map(
-              ({ providerThreads }) =>
-                providerThreads.find((stored) => stored.id === input.providerThreadId)
-                  ?.pendingBackgroundTasks,
+          projectionStore
+            // Without the filter this also reads the provider thread of every subagent the thread ever had.
+            .getThreadRecords(input.threadId, ["providerThreads"], {
+              providerThreadIds: [input.providerThreadId],
+            })
+            .pipe(
+              Effect.map(
+                ({ providerThreads }) =>
+                  providerThreads.find((stored) => stored.id === input.providerThreadId)
+                    ?.pendingBackgroundTasks,
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to read stored background tasks before a turn start.", {
+                  threadId: input.threadId,
+                  cause,
+                }).pipe(Effect.as(fallback)),
+              ),
             ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to read stored background tasks before a turn start.", {
-                threadId: input.threadId,
-                cause,
-              }).pipe(Effect.as(fallback)),
-            ),
-          ),
         readLatestProviderTurnOrdinal: (turn: {
           readonly threadId: ThreadId;
           readonly providerThreadId: OrchestrationV2ProviderThread["id"];
@@ -828,6 +836,85 @@ export const layer: Layer.Layer<
      * Moves the provider thread onto a compaction prepared while it worked. A compaction run then
      * ends without a provider turn; any other run starts again on the compacted session.
      */
+    /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
+    const settleJoinedSteers = Effect.fn("ProviderTurnStartService.settleJoinedSteers")(function* (
+      run: OrchestrationV2Run,
+      steers: Effect.Success<ReturnType<typeof joinWaitingSteers>>["steers"],
+    ) {
+      const { threadId, providerInstanceId } = run;
+      const { runs, attempts, nodes, messages } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runs", "attempts", "nodes", "messages"],
+        {
+          runStatuses: ["queued"],
+          attemptIds: steers.flatMap(({ queued }) => queued.activeAttemptId ?? []),
+          nodeIds: steers.flatMap(({ queued }) => queued.rootNodeId ?? []),
+          messageIds: steers.map(({ message }) => message.id),
+        },
+      );
+      const now = yield* DateTime.now;
+      const settled = { status: "cancelled" as const, completedAt: now };
+      const events: Array<OrchestrationV2DomainEvent> = [];
+      for (const steer of steers) {
+        const queued = runs.find(
+          (candidate) =>
+            candidate.id === steer.queued.id && candidate.steerWhenReadyRunId === run.id,
+        );
+        const attempt = attempts.find((candidate) => candidate.id === queued?.activeAttemptId);
+        const node = nodes.find((candidate) => candidate.id === queued?.rootNodeId);
+        // One edited while the prompt was in flight stays queued and is steered in as edited.
+        const message = messages.find(
+          (candidate) =>
+            candidate.id === steer.message.id &&
+            DateTime.Equivalence(candidate.updatedAt, steer.message.updatedAt),
+        );
+        if (!queued || !attempt || !node || !message) continue;
+        const delivered = {
+          ...Struct.omit(message, ["followsThreadSelection"]),
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          updatedAt: now,
+        };
+        const item: OrchestrationV2TurnItem = {
+          ...Struct.omit(delivered, ["role", "streaming", "createdAt"]),
+          id: idAllocator.derive.userTurnItem({ messageId: message.id }),
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          // The write places it after the run's other items.
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          type: "user_message",
+          messageId: message.id,
+          inputIntent: "promoted_queued_to_steer",
+        };
+        const cancelled = {
+          ...Struct.omit(queued, ["steerWhenReadyRunId"]),
+          ...settled,
+          queuePosition: null,
+        };
+        for (const update of [
+          { type: "run.updated", runId: queued.id, payload: cancelled },
+          { type: "run-attempt.updated", runId: queued.id, payload: { ...attempt, ...settled } },
+          { type: "node.updated", runId: queued.id, payload: { ...node, ...settled } },
+          { type: "message.updated", runId: run.id, payload: delivered },
+          { type: "turn-item.updated", runId: run.id, payload: item },
+        ] as const)
+          events.push({
+            ...update,
+            id: yield* idAllocator.allocate.event({ threadId }),
+            threadId,
+            providerInstanceId,
+            occurredAt: now,
+          });
+      }
+      if (events.length > 0) yield* eventSink.write({ events });
+    });
+
     const applyPreparedCompaction = Effect.fn(
       "orchestrationV2.providerTurnStart.applyPreparedCompaction",
     )(function* (input: {
@@ -1015,7 +1102,7 @@ export const layer: Layer.Layer<
       admissionValid: Effect.Effect<boolean> | undefined,
     ) {
       const { runId, threadId } = input;
-      const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      let projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -1635,9 +1722,13 @@ export const layer: Layer.Layer<
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "starting",
+            keepEndedProviderTurns: true,
             events: repairEvents,
           });
           if (!repaired.committed) return;
+          // The provider reported how a turn ended while this start waited for it to stop. That can
+          // change what this start must send, so read the stored outcome.
+          if (repaired.storedEvents.length < repairEvents.length) return EARLIER_TURN_ENDED;
           const repairedTurns = new Map(
             repairEvents.map((event) => [event.payload.id, event.payload]),
           );
@@ -1670,7 +1761,11 @@ export const layer: Layer.Layer<
         const fullTurnRecords = yield* Effect.cached(
           projection.omittedCompletedRuns
             ? projectionStore.getThreadRecords(threadId, ["runs", "attempts", "providerTurns"])
-            : Effect.succeed(projection),
+            : Effect.succeed({
+                runs: projection.runs,
+                attempts: projection.attempts,
+                providerTurns: projection.providerTurns,
+              }),
         );
         const deliveredHere = (turn: OrchestrationV2ThreadProjection["providerTurns"][number]) =>
           turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn);
@@ -1870,6 +1965,7 @@ export const layer: Layer.Layer<
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "starting",
+            whileProviderTurnsStopped: droppedCutTurns.map((dropped) => dropped.turn.id),
             events: [
               ...(yield* Effect.forEach(droppedCutTurns, (dropped) =>
                 Effect.map(allocateEventId(), (id) => ({
@@ -1909,9 +2005,12 @@ export const layer: Layer.Layer<
               )),
             ],
           });
-          if (!settled.committed) return;
+          if (!settled.committed && !(yield* isCurrentAttemptInStatus("starting"))) return;
           // The restarted start captures the same baseline; never let the two write at once.
           yield* baseline;
+          // Refused for a current run: the provider reported how a turn ended during the check, so
+          // read the stored outcome.
+          if (!settled.committed) return EARLIER_TURN_ENDED;
           return CUT_TURN_SETTLED;
         }
         const preparedCompaction =
@@ -3470,14 +3569,16 @@ export const layer: Layer.Layer<
             const prompted =
               context !== "" || missedAttachments.length > 0 || retryFailedWithoutNativeResume;
             // A resume that must be prompted still needs a request, or the agent has nothing to do.
+            // A resume has no text of its own; any other start may have steers joined to it.
             // Output instructions follow that prompt instead of replacing it.
+            const ownText = turnInput.resume ? userText : turnInput.message.text;
             const requestText =
               turnInput.resume && prompted
                 ? promptText === ""
                   ? `${RESUME_PROMPT}${outputSchemaInstructions}`
-                  : userText
-                : userText;
-            const text = slashCommand ? userText : withInlineContext(context, requestText);
+                  : ownText
+                : ownText;
+            const text = slashCommand ? ownText : withInlineContext(context, requestText);
             let offerRecorded = false;
             const onPromptOffer = Effect.suspend(() => {
               // An adapter can send the same prompt again, also after its delivery was recorded.
@@ -3526,7 +3627,7 @@ export const layer: Layer.Layer<
                             attachments: [...missedAttachments, ...turnInput.message.attachments],
                           }),
                     },
-                    ...(text === userText
+                    ...(text === ownText
                       ? {}
                       : { inlineContextLength: text.length - requestText.length }),
                     ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
@@ -3725,7 +3826,26 @@ export const layer: Layer.Layer<
           carriesPendingContext || retryFailedWithoutNativeResume
             ? makeDeliverySession(session, startWithHandoffs)
             : session;
-        return runExecution.startRootRun({
+        // Read last, so a steer edited or cancelled during startup is not sent as it was.
+        const alone = { steers: [], promptText: userText, attachments: promptAttachments };
+        const prompt =
+          attempt.reason === "initial" &&
+          !manualResume &&
+          run.outputSchema === undefined &&
+          run.restartContinuationOfRunId === undefined
+            ? yield* joinWaitingSteers({
+                run,
+                providerMessage,
+                promptText: userText,
+                attachments: promptAttachments,
+                session,
+              }).pipe(
+                Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+                // The run is already running; left queued, they are steered in once its turn starts.
+                Effect.orElseSucceed(() => alone),
+              )
+            : alone;
+        const launch = runExecution.startRootRun({
           commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
           appThread: projection.thread,
           providerSessionId,
@@ -3787,10 +3907,13 @@ export const layer: Layer.Layer<
               }),
             ),
           loadUnsettledWork: runControls.loadUnsettledWork,
+          ...(prompt.steers.length === 0
+            ? {}
+            : { onPromptAccepted: settleJoinedSteers(run, prompt.steers) }),
           message: {
             messageId: message.id,
-            text: userText,
-            attachments: promptAttachments,
+            text: prompt.promptText,
+            attachments: prompt.attachments,
             ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
             createdBy: providerMessage.createdBy,
             creationSource: providerMessage.creationSource,
@@ -3804,6 +3927,15 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
         });
+        return launch.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              // Provider startup and its one native-session retry are done. Event consumers
+              // can outlive the turn and only need the handoffs that were actually offered.
+              projection = { ...projection, contextHandoffs: [] };
+            }),
+          ),
+        );
       });
       const extraRoots = resolvedRuntimePolicy.workspaceFolders?.extraRoots ?? [];
       return yield* extraRoots.length === 0
@@ -3856,7 +3988,13 @@ export const layer: Layer.Layer<
           }
           // Settling a turn a restart cut off, or moving to a compacted session, changes what a
           // start reads, so it starts again; each can happen once.
-          const startAttempt = start(input, captureStartingRun, admission?.valid);
+          const firstAttempt = start(input, captureStartingRun, admission?.valid);
+          // Each repeat follows an earlier turn's reported end, so the thread's turns bound it.
+          const startAttempt = Effect.gen(function* () {
+            let started = yield* firstAttempt;
+            while (started === EARLIER_TURN_ENDED) started = yield* firstAttempt;
+            return started;
+          });
           const startSettled = startAttempt.pipe(
             Effect.filterOrElse(
               (started) => started !== CUT_TURN_SETTLED,
@@ -3990,7 +4128,7 @@ export const layer: Layer.Layer<
     return ProviderTurnStartServiceV2.of({
       start: startWithWorkspaceLease,
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
-        function* ({ threadId, runId, attemptId, rootNodeId, message }) {
+        function* ({ threadId, runId, attemptId, rootNodeId, message, unreleasedProviderThread }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
           const run = projection.runs.find((candidate) => candidate.id === runId);
           if (
@@ -4007,6 +4145,13 @@ export const layer: Layer.Layer<
           if (rootNode === undefined || attempt === undefined) {
             return yield* new ProviderTurnStartRunStateMissingError({ runId });
           }
+          const now = yield* DateTime.now;
+          const providerThread =
+            unreleasedProviderThread === undefined
+              ? undefined
+              : projection.providerThreads.find(
+                  (candidate) => candidate.id === unreleasedProviderThread.id,
+                );
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -4014,7 +4159,17 @@ export const layer: Layer.Layer<
             turnItems: projection.turnItems,
             signal: "provider-turn-start-failure",
             status: "failed",
-            now: yield* DateTime.now,
+            now,
+            ...(unreleasedProviderThread === undefined || providerThread === undefined
+              ? {}
+              : {
+                  providerThreadUpdate: {
+                    ...providerThread,
+                    providerInstanceId: unreleasedProviderThread.providerInstanceId,
+                    providerSessionId: unreleasedProviderThread.providerSessionId,
+                    updatedAt: now,
+                  },
+                }),
             providerInstanceId: run.providerInstanceId,
             itemProviderThreadId: run.providerThreadId,
             item: {

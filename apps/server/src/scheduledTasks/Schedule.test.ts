@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { isSameSchedule, nextScheduledRunAt, rezonedFixedTimeSlot } from "./Schedule.ts";
+import {
+  isSameSchedule,
+  makeSlotCorrections,
+  nextScheduledRunAt,
+  rezonedFixedTimeSlot,
+} from "./Schedule.ts";
 
 describe("scheduled task schedule calculation", () => {
   it("skips to the next matching fixed-time weekday", () => {
@@ -60,6 +65,24 @@ describe("scheduled task schedule calculation", () => {
     expect(at("2026-07-01T11:30:00.000Z")).toBe("2026-07-01T12:00:00.000Z");
     // A slot still ahead, such as one saved by an edit during the run, is kept.
     expect(at("2026-07-01T08:59:00.000Z")).toBe("2026-07-01T09:00:00.000Z");
+  });
+
+  it.each([
+    // A day ahead, the clock passed over the next day's run.
+    { savedAt: "2026-12-25T23:13:00.000Z", now: "2026-12-24T23:13:10.000Z", slot: 26, moved: 25 },
+    // Seconds ahead, today's 22:13 has just run and must not run again.
+    { savedAt: "2026-12-24T22:13:02.000Z", now: "2026-12-24T22:12:58.000Z", slot: 25, moved: null },
+  ])("a daily slot saved at $savedAt moves to $moved at $now", ({ savedAt, now, slot, moved }) => {
+    const corrected = makeSlotCorrections().correct(
+      "daily",
+      { type: "fixed_time", timeOfDay: "22:13" },
+      DateTime.makeUnsafe(`2026-12-${slot}T22:13:00.000Z`),
+      DateTime.makeZonedUnsafe(now, { timeZone: "UTC" }),
+      DateTime.makeUnsafe(savedAt),
+    );
+    expect(corrected ? DateTime.formatIso(corrected) : null).toBe(
+      moved === null ? null : `2026-12-${moved}T22:13:00.000Z`,
+    );
   });
 
   it("compares schedules structurally", () => {

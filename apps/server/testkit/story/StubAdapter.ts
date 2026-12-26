@@ -33,6 +33,7 @@ export interface StoryProviderConfig {
   readonly scriptOpenSession?: boolean;
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
+  readonly scriptNativeTurnKept?: boolean;
   readonly supportsResumeTurn?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly rollbackKeepsBackgroundWork?: true;
@@ -205,6 +206,14 @@ export const make = (input: {
           }
           return providerThread;
         }),
+        ...(input.config.scriptNativeTurnKept
+          ? {
+              nativeTurnKept: ({ providerThread, nativeTurnId }) =>
+                calls
+                  .suspend("nativeTurnKept", { ...threadOf(providerThread), nativeTurnId })
+                  .pipe(Effect.map((kept) => kept ?? true)),
+            }
+          : {}),
         ...(input.config.supportsResumeTurn
           ? {
               resumeTurn: Effect.fn("Story.StubAdapter.resumeTurn")(function* (

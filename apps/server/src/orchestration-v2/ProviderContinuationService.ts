@@ -1,5 +1,6 @@
 import {
   CommandId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type MessageId,
   type NodeId,
   type OrchestrationV2ThreadProjection,
@@ -14,6 +15,8 @@ import * as Stream from "effect/Stream";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { graphemeCutIndex } from "@t3tools/shared/String";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -21,6 +24,29 @@ import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+
+// The provider already has a buffered wake's text, so the stored copy can be cut to fit a message.
+function graphemePrefix(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const characters = Array.from(text);
+  let end = 0;
+  let length = 0;
+  while (end < characters.length) {
+    const nextLength = length + characters[end]!.length;
+    if (nextLength > maxChars) break;
+    length = nextLength;
+    end += 1;
+  }
+  return characters.slice(0, graphemeCutIndex(characters, end)).join("");
+}
+
+function bufferedWakeText(text: string): string {
+  const expanded = expandAssistantCitationsForProvider(text);
+  if (expanded.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS) return text;
+  const note = `\n\n[Shortened from ${expanded.length.toLocaleString("en-US")} characters. The agent received the full text.]`;
+  return `${graphemePrefix(expanded, PROVIDER_SEND_TURN_MAX_INPUT_CHARS - note.length)}${note}`;
+}
 const MAX_DELEGATED_COMPLETION_RETRY_ATTEMPTS = 10;
 const MAX_DELEGATED_COMPLETION_RETRY_CHECK_FAILURES = 3;
 const MAX_DELEGATED_COMPLETION_RETRY_DELAY_MS = 60_000;
@@ -369,13 +395,14 @@ export const layer = Layer.effectDiscard(
             ordinal: projection.messages.length + 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
+        const detail = request.detail ?? CONTINUATION_MESSAGE_TEXT;
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
             commandId,
             threadId: request.threadId,
             messageId,
-            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+            text: request.delivery === "message_text" ? detail : bufferedWakeText(detail),
             notification: request.notification ?? {
               source: { kind: "background_task" },
               outcome: "updated",

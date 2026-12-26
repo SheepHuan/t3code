@@ -76,6 +76,8 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
+import { isNetworkPath } from "@t3tools/shared/path";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -4765,7 +4767,14 @@ export const layerWithOptions = (
                 if (cwd !== null) {
                   const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                     Effect.map((stat) => stat.type === "Directory"),
-                    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+                    // Recovery re-checks skip network paths, so an outage there must not pause sending.
+                    Effect.catch((error) =>
+                      Effect.succeed(
+                        isNetworkPath(cwd)
+                          ? error.reason._tag !== "NotFound"
+                          : !isUnreachableFolder(error),
+                      ),
+                    ),
                   );
                   if (!workspaceIsDirectory) {
                     return yield* new ProviderWorkspaceMissingError({
@@ -5333,10 +5342,11 @@ export const layerWithOptions = (
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
             if (currentEntry?.supportsMultipleProviderThreads === true) {
               const projection = yield* Effect.option(
-                projectionStore.getThreadRecords(input.threadId, [
-                  "providerThreads",
-                  "providerTurns",
-                ]),
+                projectionStore.getThreadRecords(
+                  input.threadId,
+                  ["providerThreads", "providerTurns"],
+                  { runningProviderTurnsOnly: true },
+                ),
               );
               if (Option.isSome(projection)) {
                 const providerThreads = new Map(

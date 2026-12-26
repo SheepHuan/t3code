@@ -555,6 +555,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       let receivedAuthoritativeSnapshot = false;
       let snapshotRequired = false;
       let deltas: Array<ShellStreamEvent> = [];
+      const deletedThreads = new Set<ThreadId>();
       const receivedAtMs = yield* Clock.currentTimeMillis;
       const flushDeltas = () => {
         if (deltas.length > 0 && Option.isSome(next.snapshot)) {
@@ -619,6 +620,14 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           break;
         }
         if (item.kind !== "snapshot" && item.kind !== "synchronized") {
+          // Noted before deltas apply: a full snapshot that replaces dropped ones names no deletes.
+          if (
+            item.kind === "thread.removed" &&
+            item.deleted &&
+            item.sequence > (Option.getOrUndefined(next.snapshot)?.snapshotSequence ?? 0)
+          ) {
+            deletedThreads.add(item.threadId);
+          }
           deltas.push(item);
           continue;
         }
@@ -740,6 +749,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             ? undefined
             : { ...identity, snapshotAt: yield* Clock.currentTimeMillis };
         yield* Ref.set(origin, nextOrigin);
+      }
+      if (deletedThreads.size > 0) {
+        yield* Effect.forEach(
+          deletedThreads,
+          (threadId) =>
+            cache.removeThread(environmentId, threadId).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
+                  Effect.annotateLogs({
+                    environmentId,
+                    threadId,
+                    ...safeErrorLogAttributes(error),
+                  }),
+                ),
+              ),
+            ),
+          { discard: true },
+        ).pipe(Effect.forkIn(stateScope));
       }
       if (next === initial) return receivedAuthoritativeSnapshot;
       if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {

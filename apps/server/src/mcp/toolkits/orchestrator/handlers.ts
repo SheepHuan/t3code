@@ -988,12 +988,18 @@ const makeHandlers = Effect.gen(function* () {
           ),
         })),
     ),
-    t3_thread_read: McpToolAccess.readsHistory((input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.readThread(scope, input);
-      }),
+    t3_thread_read: McpToolAccess.afterForwarding(
+      McpToolAccess.readsHistory((input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.readThread(scope, input);
+        }),
+      ),
+      (input, _environmentId, read) =>
+        Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
+          OrchestratorMcpService.threadReadPageFor(scope, input, read),
+        ),
     ),
     t3_thread_update: McpToolAccess.writesThreads(
       (input) => [input.threadId],

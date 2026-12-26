@@ -557,6 +557,7 @@ const makeLayerConfigSources = () => {
     overrideService(ManagedProjectFolders.ManagedProjectFolders, {
       scratchRoot: Effect.succeedNone,
       settledScratchRoot: Effect.succeedNone,
+      relocateScratchProject: Effect.void,
       namedProjectsRoot: process.cwd(),
     }),
   ).pipe(Layer.provideMerge(platform));
@@ -2220,6 +2221,7 @@ it.effect(
           settledScratchRoot: Deferred.await(finishScratch).pipe(
             Effect.as(Option.some("/t3/scratch")),
           ),
+          relocateScratchProject: Effect.void,
           namedProjectsRoot: process.cwd(),
         }),
       );
