@@ -269,6 +269,9 @@ const SETTINGS_SEARCH_TERMS = {
     "冲突",
   ],
   SettingsProviderAccounts: [
+    msg("Automatic updates"),
+    msg("Status checks"),
+    msg("Compact idle threads"),
     msg({ context: "settings search keyword" })`provider accounts`,
     "codex",
     "claude",

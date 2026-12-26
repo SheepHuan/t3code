@@ -1088,6 +1088,7 @@ export function NewTaskFlowProvider(
           ? { initialScratchTagIds: [...draft.initialScratchTagIds] }
           : {}),
       },
+      sourceDraftKey: selectedProjectDraftKey,
       createdAt: metadata.createdAt,
     };
   };

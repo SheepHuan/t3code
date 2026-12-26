@@ -67,6 +67,7 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 
 import {
   clearComposerDraftContent,
+  flushComposerDrafts,
   getComposerDraftSnapshot,
   setComposerDraftInitialScratchTagIds,
   updateComposerDraftSettings,
@@ -803,6 +804,10 @@ export function NewTaskDraftScreen(props: {
       clearModelSelection: true,
       clearWorkspaceSelection: true,
       deferAttachmentCleanup: true,
+    });
+    // The outbox already holds the task; a kill before the debounced save would bring the draft back.
+    void flushComposerDrafts().catch((error) => {
+      console.warn("[composer-drafts] failed to persist a sent draft", error);
     });
     scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return message.messageId;
