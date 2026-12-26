@@ -5,6 +5,7 @@ import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import { unified } from "unified";
 
+import { markdownWithWholeDisplayMath } from "./markdownDisplayMath.ts";
 import { escapeFileLinkDollars } from "./markdownLinks.ts";
 
 const mathParser = unified()
@@ -14,7 +15,7 @@ const mathParser = unified()
   .freeze();
 
 export function parseMarkdownWithMath(source: string, parser = mathParser) {
-  const original = parser.parse(source);
+  const original = parser.parse(markdownWithWholeDisplayMath(source, false));
   const escaped = escapeFileLinkDollars(source, (links) =>
     markdownMathRanges(source, original, links),
   );

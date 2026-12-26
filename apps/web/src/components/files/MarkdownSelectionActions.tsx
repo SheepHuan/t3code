@@ -1,5 +1,4 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { joinMarkdownChunks, type MarkdownChunk } from "@t3tools/shared/markdownChunks";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useGT, useMessages } from "gt-react";
 import { QuoteIcon } from "lucide-react";
@@ -13,17 +12,24 @@ import {
   resolveVisibleSelectionPlacement,
 } from "./FileSelectionToolbar";
 import { countLineBreaks } from "./fullFileText";
+import type { MarkdownPiece } from "./markdownPieces";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
-function sourceLine(chunks: readonly MarkdownChunk[], node: Node, offset: number, end: boolean) {
+function sourceLine(
+  fullText: string,
+  pieces: readonly MarkdownPiece[],
+  node: Node,
+  offset: number,
+  end: boolean,
+) {
   const row = node.parentElement?.closest<HTMLElement>("[data-markdown-find-row]");
   if (!row) return null;
   const index = Number(row.dataset.markdownFindRow);
-  const chunk = chunks[index];
-  if (!chunk) return null;
+  const piece = pieces[index];
+  if (!piece) return null;
   const text = node.nodeValue;
   if (!text || node.parentElement?.closest("button, [role=button]")) return null;
-  const source = maskMarkdownFrontmatter(chunk.text).replace(/\r\n?/g, "\n");
+  const source = maskMarkdownFrontmatter(piece.source).replace(/\r\n?/g, "\n");
   const point = Math.max(0, end ? offset - 1 : offset);
   const start = text.slice(0, point).lastIndexOf("\n") + 1;
   const target = text.slice(start).split("\n", 1)[0]!.trim();
@@ -66,20 +72,22 @@ function sourceLine(chunks: readonly MarkdownChunk[], node: Node, offset: number
     const latest = source.lastIndexOf(target, limit - target.length);
     if (latest < match || source.slice(match, latest).includes("\n")) return null;
   }
-  let line = 1 + countLineBreaks(source.slice(0, match));
-  for (let previous = 0; previous < index; previous++) line += chunks[previous]!.lines;
-  return line;
+  return (
+    1 + countLineBreaks(fullText.slice(0, piece.start)) + countLineBreaks(source.slice(0, match))
+  );
 }
 
 export function MarkdownSelectionActions({
   container,
-  chunks,
+  text,
+  pieces,
   environmentId,
   projectId,
   onQuoteSelection,
 }: {
   container: HTMLElement | null;
-  chunks: readonly MarkdownChunk[];
+  text: string;
+  pieces: readonly MarkdownPiece[];
   environmentId: EnvironmentId;
   projectId: ProjectId | undefined;
   onQuoteSelection: (selection: ReadOnlySourceQuoteSelection) => void;
@@ -97,14 +105,20 @@ export function MarkdownSelectionActions({
       Array.from(selected.getClientRects()),
     );
     if (!placement) return null;
-    const startLine = sourceLine(chunks, selected.startContainer, selected.startOffset, false);
-    const endLine = sourceLine(chunks, selected.endContainer, selected.endOffset, true);
+    const startLine = sourceLine(
+      text,
+      pieces,
+      selected.startContainer,
+      selected.startOffset,
+      false,
+    );
+    const endLine = sourceLine(text, pieces, selected.endContainer, selected.endOffset, true);
     if (startLine === null || endLine === null || endLine < startLine) return null;
     return { range: { startLine, endLine }, placement };
   };
   const capture = (range: FileLineSelectionRange) => {
     container?.ownerDocument.getSelection()?.removeAllRanges();
-    return { ...range, contents: joinMarkdownChunks(chunks) };
+    return { ...range, contents: text };
   };
   const submit = (comment: string) => {
     if (!draft) return;

@@ -1,6 +1,6 @@
 import { pipe } from "effect/Function";
 import { IMAGE_DIMENSIONS_HEADER_BYTES } from "@t3tools/shared/imageDimensions";
-import { notebookOutputGroups, notebookStreamText } from "@t3tools/shared/notebookOutput";
+import { notebookOutputGroups } from "@t3tools/shared/notebookOutput";
 import { decodeHTMLAttribute } from "entities";
 import type JSZip from "jszip";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
@@ -770,7 +770,7 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
         if (group.kind === "stream") {
           return {
             kind: "text" as const,
-            text: notebookStreamText(group.text, notebookPlainText),
+            text: notebookPlainText(group.text),
           };
         }
         const output = record(group.output);
@@ -796,10 +796,7 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
             data["text/markdown"] ??
             tracebackLines(output.traceback),
         );
-        const text =
-          output.output_type === "stream"
-            ? notebookStreamText(raw, notebookPlainText)
-            : notebookPlainText(raw);
+        const text = notebookPlainText(raw);
         if (text.trim() || output.output_type !== "error") return { kind: "text" as const, text };
         const summary = [output.ename, output.evalue]
           .filter((part) => typeof part === "string")

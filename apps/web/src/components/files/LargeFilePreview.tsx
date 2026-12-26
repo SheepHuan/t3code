@@ -97,7 +97,8 @@ function MarkdownText(
 ) {
   return (
     <ChunkedMarkdown
-      {...useFullFileMarkdown(props.src, props.file.text)}
+      text={props.file.text}
+      pieces={useFullFileMarkdown(props.src, props.file.text)}
       onQuoteSelection={props.onQuoteSelection}
       loading={!props.file.done}
       cwd={props.markdownCwd}

@@ -7,7 +7,6 @@ import {
   WorkspaceRootId,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement, useState } from "react";
 import { createPortal } from "react-dom";
@@ -201,6 +200,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => {
 
 import ChatMarkdown from "./ChatMarkdown";
 import { ChunkedMarkdown } from "./files/ChunkedMarkdown";
+import { markdownPieces } from "./files/markdownPieces";
 import {
   chatMarkdownClipboardPayload,
   serializeRenderedMarkdownFragment,
@@ -1030,14 +1030,14 @@ describe("ChatMarkdown copy", () => {
 
   it("copies matching footnote labels from separate rendered file chunks", async () => {
     setup();
-    const markdown = splitMarkdown(
-      `Claim[^1].\n\n<!-- ${"x".repeat(4096)} -->\n\nAgain[^note].\n\n[^1]: First.\n[^note]: Second.`,
-    );
-    expect(markdown.chunks.length).toBeGreaterThan(1);
+    const text = `Claim[^1].\n\n${"Words. ".repeat(1300)}\n\nAgain[^note].\n\n[^1]: First.\n[^note]: Second.`;
+    const pieces = markdownPieces(text, false);
+    expect(pieces.length).toBeGreaterThan(1);
     await using screen = await render(
       <div className="flex h-[600px] flex-col">
         <ChunkedMarkdown
-          {...markdown}
+          text={text}
+          pieces={pieces}
           cwd="/tmp/project"
           relativePath="notes.md"
           threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}

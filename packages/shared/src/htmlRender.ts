@@ -319,6 +319,73 @@ export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
 }
 
+const GROWTH_PAUSE_MS = 300;
+
+/**
+ * Holds the frame of a page that chases its height: for good once it keeps changing direction, or
+ * until it shrinks or changes width once it keeps growing. A chasing page is quiet while the frame
+ * pauses and grows right after; the second pause is longer, so steady growth cannot match both.
+ */
+export function htmlRenderHeightFollower() {
+  let previous: number | undefined;
+  let previousWidth: number | undefined;
+  let direction = 0;
+  let flips: number[] = [];
+  let flipHeld = false;
+  let grows: number[] = [];
+  let chases = 0;
+  let resumedAt = -Infinity;
+  let pause: ReturnType<typeof setTimeout> | undefined;
+  return (reported: number, width: number, apply: (height: number) => void) => {
+    const now = performance.now();
+    const paused = pause !== undefined;
+    clearTimeout(pause);
+    pause = undefined;
+    if (flipHeld) return apply(previous!);
+    // Changes count as the frame shows them, so a page past the fit cap is never held.
+    const height = clampHtmlRenderHeight(reported);
+    const shown = previous ?? height;
+    const next = Math.sign(height - shown);
+    const resized = width !== previousWidth;
+    previousWidth = width;
+    if (next !== 0 && next === -direction) {
+      flips = [...flips.filter((at) => now - at < 1000), now];
+      flipHeld = flips.length >= 4;
+    }
+    if (next !== 0) direction = next;
+    if (flipHeld) {
+      previous = Math.max(height, shown);
+      return apply(previous);
+    }
+    if (resized || next < 0 || paused) {
+      grows = [];
+      chases = 0;
+    } else if (next > 0) {
+      if (chases === 2) return apply(shown);
+      grows = [...grows.filter((at) => now - at < 2000), now];
+      chases = now - resumedAt <= GROWTH_PAUSE_MS ? chases + 1 : 0;
+      if (chases > 0 || grows.length >= 8) {
+        if (chases < 2) {
+          // oxlint-disable-next-line effecttsgo/global-timers -- runs in the browser, outside Effect
+          pause = setTimeout(
+            () => {
+              pause = undefined;
+              grows = [];
+              resumedAt = performance.now();
+              previous = height;
+              apply(height);
+            },
+            GROWTH_PAUSE_MS * (chases + 1),
+          );
+        }
+        return apply(shown);
+      }
+    }
+    previous = height;
+    apply(height);
+  };
+}
+
 export function readHtmlRenderLinkRequest(data: unknown):
   | {
       readonly id: string | number;

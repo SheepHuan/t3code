@@ -52,6 +52,7 @@ import type {
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { Menu } from "../components/ui/Menu";
+import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
 import { Button } from "../components/ui/Button";
 import { useEnrichedLinkVariants } from "./useEnrichedLinkVariants";
 import { useRetryingImageSource } from "./useRetryingImageSource";
@@ -238,7 +239,10 @@ function codeBlockElement(
       <View style={{ minWidth: 0 }}>
         <EnrichedMarkdownText
           // A blank line would end the paragraph, and so the math, early.
-          markdown={`$$\n${block.code.replace(/\n\s*\n/g, "\n").trim()}\n$$`}
+          markdown={markdownWithWholeDisplayMath(
+            `$$\n${block.code.replace(/\n\s*\n/g, "\n").trim()}\n$$`,
+            true,
+          )}
           markdownStyle={markdownStyle}
           md4cFlags={{ latexMath: true }}
           containerStyle={{ flexShrink: 1, minWidth: 0 }}
