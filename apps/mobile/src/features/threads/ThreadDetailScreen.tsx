@@ -69,7 +69,7 @@ import type {
   ResponseContextRecord,
 } from "@t3tools/contracts";
 import {
-  appendCodexArtifactTemplateUsePrompt,
+  codexArtifactTemplatePromptToAppend,
   type CodexArtifactTemplate,
 } from "@t3tools/shared/codexArtifactTemplates";
 import {
@@ -1611,7 +1611,9 @@ function ThreadDetailBody(
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
-    const nextDraft = appendCodexArtifactTemplateUsePrompt(draftMessage, template);
+    const prompt = codexArtifactTemplatePromptToAppend(draftMessage, template);
+    const prefix = draftMessage.length > 0 && !/\s$/.test(draftMessage) ? " " : "";
+    const nextDraft = prompt === null ? draftMessage : `${draftMessage}${prefix}${prompt}`;
     if (nextDraft !== draftMessage) props.onChangeDraftMessage(nextDraft);
     requestAnimationFrame(() => {
       composerEditorRef.current?.focus();

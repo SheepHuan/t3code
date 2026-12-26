@@ -92,6 +92,13 @@ it.each([
     chip: true,
     prompt: `\`\`\`ts\nx\n\`\`\`\n${formatInlineContextReference(image)} `,
   },
+  {
+    name: "the caret on the empty line below a divider",
+    content: [{ type: "horizontalRule" }, { type: "paragraph" }],
+    select: (editor: Editor) => editor.commands.setTextSelection(2),
+    chip: true,
+    prompt: `---\n${formatInlineContextReference(image)} `,
+  },
 ])("replaces $name with the pasted image", ({ content, select, chip, prompt }) => {
   const editor = createEditor({ type: "doc", content });
   try {

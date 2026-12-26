@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createAccessEnvironmentsAtom } from "@t3tools/client-runtime/access-matrix";
+import {
+  createAccessEnvironmentsAtom,
+  refreshAccessEnvironment,
+} from "@t3tools/client-runtime/access-matrix";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { forgetEndedPairingLinks } from "@t3tools/client-runtime/created-pairing-links";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -11,11 +15,18 @@ import { environmentPresentations } from "../../../state/presentation";
 import { environmentSession } from "../../../state/session";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 
-export const accessEnvironmentsAtom = createAccessEnvironmentsAtom({
-  presentationsAtom: environmentPresentations.presentationsAtom,
+const accessReads = {
   sessionStateAtom: environmentSession.sessionStateAtom,
   accessChanges: authEnvironment.accessChanges,
+};
+
+export const accessEnvironmentsAtom = createAccessEnvironmentsAtom({
+  presentationsAtom: environmentPresentations.presentationsAtom,
+  ...accessReads,
 });
+
+export const refreshAccess = (environmentId: EnvironmentId) =>
+  refreshAccessEnvironment(appAtomRegistry, accessReads, environmentId);
 
 /** The environments the Settings filter shows, without client-matrix timers. */
 export function useFilteredAccessEnvironments() {

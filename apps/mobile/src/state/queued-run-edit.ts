@@ -22,6 +22,7 @@ import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-m
 import {
   makeQueuedRunEditStore,
   resolveQueuedEditExit,
+  withoutRemovedScreenshots,
   type QueuedRunsAtom,
 } from "@t3tools/client-runtime/queued-run-edit";
 
@@ -286,8 +287,10 @@ export function resolveQueuedEditPayload(input: {
       "id" in attachment && attachment.id ? [attachment.id] : [],
     ),
   );
-  const records = rebound.records.filter(
-    (record) => !("attachmentId" in record) || liveIds.has(record.attachmentId),
+  const records = withoutRemovedScreenshots(
+    rebound.records.filter(
+      (record) => !("attachmentId" in record) || liveIds.has(record.attachmentId),
+    ),
   );
   return {
     attachments,

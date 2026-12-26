@@ -31,6 +31,7 @@ import * as Result from "effect/Result";
 import { T, Var, useMessages } from "gt-react";
 import { CheckIcon, LinkIcon, MinusIcon, XIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { textDirection } from "~/textDirection";
 
 import {
   useEnvironmentScope,
@@ -147,7 +148,11 @@ function PendingLinkRequest(props: {
             ? t("Link a machine to this environment")
             : t("Link {target} to this environment", { target })}
         </p>
-        {item.reason.trim() ? <p className="text-sm text-muted-foreground">{item.reason}</p> : null}
+        {item.reason.trim() ? (
+          <p dir={textDirection(item.reason)} className="text-sm text-muted-foreground">
+            {item.reason}
+          </p>
+        ) : null}
       </div>
       {error !== null ? (
         <p role="alert" className="text-xs text-destructive">
@@ -583,7 +588,7 @@ function LinkRequestDialog(props: {
                             </T>
                           ) : (
                             t(
-                              "Create a link on {machine}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
+                              "Create a link on {machine}: Settings → Sharing & access → Clients → Create link, then paste its code here.",
                               { machine: targetName },
                             )
                           )}

@@ -10,6 +10,7 @@ import type { Nodes } from "hast";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
+import type { GuideDiffFocus } from "@t3tools/client-runtime/review-guide-tour";
 
 import { isMarkdownHardBreak, markdownHtmlComments, markdownTree } from "~/markdown/wordsHast";
 import { PREVIEW_BLOCK_TAGS } from "./pullRequestMarkdown.logic";
@@ -1395,6 +1396,13 @@ export function buildPullRequestReferenceContext(
 /** The pull request chip a fix hand-off attaches, so the two dedupe in one draft. */
 export function buildPullRequestContext(input: PullRequestContextMetadata): ReviewCommentContext {
   return pullRequestContextComment(input, []);
+}
+
+/** A file the Code tab is asked to show, at one of its lines when given. `nonce` tells asks apart. */
+export interface PullRequestCodeReveal {
+  readonly path: string;
+  readonly at?: GuideDiffFocus | undefined;
+  readonly nonce: number;
 }
 
 /** A remark the reader can bring into the chat: a conversation on a line, or one comment. */

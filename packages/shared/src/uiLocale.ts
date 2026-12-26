@@ -6028,6 +6028,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "Link an environment": "关联环境",
   "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.":
     "关联后，此处的智能体可在目标环境中启动会话、发送消息并等待结果。该连接会显示在目标环境的“共享与访问 → 已授权客户端”中，可随时撤销。",
+  "Agents here can then launch, message and wait on threads there. It appears under Clients in that environment's Sharing & access, where it can be revoked.":
+    "关联后，此处的智能体可在目标环境中启动会话、发送消息并等待结果。该连接会显示在目标环境的“共享与访问 → 客户端”中，可随时撤销。",
+  "Agents here can then launch, message and wait on threads there. It appears under Clients in that machine's Sharing & access, where it can be revoked.":
+    "关联后，此处的智能体可在该机器中启动会话、发送消息并等待结果。该连接会显示在该机器的“共享与访问 → 客户端”中，可随时撤销。",
   "Already linked. Linking again renews it with the access you pick.":
     "已关联。再次关联会续期，并应用所选权限。",
   "This app has no address for {environment} that another machine can reach. Enter its https or Tailscale address.":
@@ -6035,6 +6039,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "From Sharing & access there, or t3 pair": "从目标环境的“共享与访问”获取，或在该环境运行 t3 pair",
   "Create a link on {environment}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.":
     "在 {environment} 中打开“设置 → 共享与访问 → 已授权客户端 → 创建链接”，然后将配对码粘贴到此处。",
+  "Create a link on {environment}: Settings → Sharing & access → Clients → Create link, then paste its code here.":
+    "在 {environment} 中打开“设置 → 共享与访问 → 客户端 → 创建链接”，然后将配对码粘贴到此处。",
+  "Create a link on {machine}: Settings → Sharing & access → Clients → Create link, then paste its code here.":
+    "在 {machine} 中打开“设置 → 共享与访问 → 客户端 → 创建链接”，然后将配对码粘贴到此处。",
   "Your session on {host} cannot create SSH bridge credentials. Sign in with access management on {host} to link other machines through its bridge.":
     "你在 {host} 上的会话无法创建 SSH 桥接凭据。请使用具备访问管理权限的会话登录 {host} 后再通过其桥接关联其他机器。",
   "Connect to {host} first to link machines through its SSH bridge.":

@@ -10489,19 +10489,12 @@
   "0019e97b2f3494a0": "Turn on",
   "d9490cd0395a943f": "Turn off",
   "985e9f1dac7c604e": "Search projects",
-  "16a8dea865f34121": "Destination project",
   "0ee67c40e79362f8": "Workspace folder missing",
   "32cfc1bf9dd250a7": "Change project folder",
   "23e7449cfd05fb45": "Choose folder",
   "9f7c800f44d9f94c": "Continue without project",
-  "8c9cb890056dbc1b": "Move thread to project",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
-  "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
-  "6837963e9a802a65": "Current folder",
-  "cf13d3cec58613fb": "No project",
-  "08ff4b5e32bc46b8": "No matching projects.",
   "7ac4455553fe632a": "Continue",
-  "dbdefddd97dbdbac": "Move thread",
   "2eb5dc55455e0d27": "(empty response)",
   "b4d65967585aebbc": ["Jump to message: ", ["text"]],
   "2e428efbedf8ca48": "Previous turn",
@@ -10525,6 +10518,8 @@
   "799ec087e40f686e": "File",
   "ff8499f923b0d7d6": "Thread moved from",
   "f58539dda26ef3a3": "Thread moved",
+  "37217296b2d03faf": "Move to project…",
+  "d9923c1b9b9b32f5": "Move",
   "bec2ae5558e973aa": "from another machine",
   "dd551f89d570c20b": "Open original thread",
   "071df873d735b899": "Agent",
@@ -10786,6 +10781,7 @@
   "3711f35d0ee40449": "Still bringing attached context into this message.",
   "1d6c2422201ab3f4": "Send again once its chip resolves.",
   "c1a07f59c7c5db2e": "Retry or remove failed uploads before saving.",
+  "742ce4cd7cd769fd": "Some attachments were not restored",
   "bd992b8d589981a8": "Supervised",
   "112aa42155af0019": "Ask before commands and file changes.",
   "1d90e83ff6260ec8": "Auto-accept edits",
@@ -11800,6 +11796,7 @@
   "c6cd4fa0f73cfbee": "Anyone",
   "74f2a3cac928b01b": "Show all",
   "012b7628608bc604": "No matching projects.",
+  "738085a6e9a14231": "Files don't move",
   "166e4903e8ae7b37": "Labels",
   "08247dd39b0c85ff": "Assignee",
   "5cad5a7879c8d38c": "No labels found",
@@ -12702,8 +12699,27 @@
   "f812675493d85e09": "Loading people",
   "6c14b6f2efbf820c": "Check the review guide model in Settings → Source control & issues.",
   "0ca61af04ea4ec60": "Reading the change...",
-  "89fe22755a8eca0f": "Could not rewrite this guide. Check the review guide model in Settings → Source control.",
   "d951ede18d88ab8c": "Rewrite",
+  "beb4b0b41f673e16": [
+    "Check the review guide model in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Source control & issues"
+    },
+    "."
+  ],
+  "82308d8855704225": [
+    "Could not rewrite this guide. Check the review guide model in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Settings → Source control & issues"
+    },
+    "."
+  ],
   "ed94b223bff0eb75": "Technical details",
   "67a25c6e94bff34b": [
     {
@@ -12718,6 +12734,18 @@
     }
   ],
   "40aef797726fc7a7": ["Searching every host for “", ["query"], "”"],
+  "8797da8e9b2e9e27": [
+    ["error"],
+    " ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " more project could not be searched."],
+        "other": [["count"], " more projects could not be searched."]
+      }
+    ]
+  ],
   "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words.",
   "904ba7dd648e09c0": "All",
   "497c9e51db9e4bce": "Drafts only",
@@ -13084,6 +13112,7 @@
   "5a1271fb492ed596": "Commented",
   "d68811ce81b1937b": "Pending",
   "bffbde386696893e": "Could not save the description",
+  "096b3d102dab8453": ["Open ", ["path"], " in Code"],
   "50dad6540af5b344": [
     "Link",
     " ",
@@ -13133,6 +13162,14 @@
   "adb95d3bb4905033": "Sort pull requests",
   "096c369a6b22480b": "Sort",
   "8101d1c902969bf7": "Could not load pull requests",
+  "89156df0382ac23d": [
+    "Could not finish searching for “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ],
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
@@ -13641,6 +13678,7 @@
   "d5fc596e8730f22e": "Limited",
   "21a479a4e2ae9e93": ["Link created at ", ["time"]],
   "9e63ae73ea8df3f1": "Pairing link scopes",
+  "d4d45994d85bd037": "It may have been used already. This connection can't tell.",
   "7e1af7e45a4afe12": "Copy code",
   "dbe183a9dbab32db": "Show link",
   "ed2bb78baf496744": "Hosted app pairing link",
@@ -14843,6 +14881,7 @@
   "dfe66420cf2c4485": ["Conflicts with ", ["commands"], ", and more."],
   "123d5a1dc0423a93": ["Conflicts with ", ["commands"], "."],
   "8650e93d25b476e7": ["Negate ", ["condition"]],
+  "1cd8d919f66783f2": "Negate condition",
   "9ccdc3db777ed5db": ["Edit shortcut for ", ["command"], ": ", ["shortcut"]],
   "5cc061b32f25fe0a": "Unassigned",
   "8ef4d5c2e49aae58": ["Keybinding for ", ["command"]],
@@ -14977,7 +15016,7 @@
     ]
   ],
   "8112633d1af1aafb": "Link multiple machines",
-  "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
+  "5a7a9cc6bf56f8b1": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Clients in that machine's Sharing & access, where it can be revoked.",
   "e1c2c3bd84d7bcd7": "This app is not connected to any of the machines you picked.",
   "c2553b323479499a": "This app knows no other machines. Add them under Environments first.",
   "18b1d4d42b945b34": "Machines",
@@ -17403,6 +17442,7 @@
   "083607c9731cf2e5": "dev nightly latest channel artwork pill label hide none",
   "d63f5cf5fed19b5b": "typography family size system sans",
   "12133f2f0cd67b83": "typography family size composer input",
+  "08b028810a47dcf4": "Typography",
   "f6fb2301f2796641": "typography family size monospace code blocks diffs file previews",
   "a129ff57c65b1a19": "typography family size monospace output",
   "932e49c46f8e0f81": "Separate fonts",
@@ -17458,6 +17498,7 @@
   "a2fbf8687257120c": "speech voice keyboard hotkey hold toggle auto",
   "44d69927a8fbc618": "Transcription language",
   "4313846f0ecda368": "speech voice translate english auto detect",
+  "8acdb96ca18744ad": "Translate to English",
   "855880dd1df18bb9": "Your dictionary",
   "81770023a27be38a": "speech voice transcription vocabulary names glossary alias",
   "49db3568f5951da3": "Project dictionary",
@@ -17476,6 +17517,7 @@
   "fe315230bfb476ef": "Transcription models",
   "38657e412d1087e0": "speech voice stt download whisper parakeet canary moonshine accuracy speed benchmark languages",
   "9bd6e73a2b1ac6a1": "Transcription hardware and model unloading",
+  "41672160686ac197": "Unload model",
   "e2b3e1ffabd297cf": "speech voice stt advanced gpu cpu acceleration memory unload idle",
   "ab732b0fa2fbcd09": "Streaming transcription",
   "0a12250d0feedcf4": "speech voice stt advanced native live preview batch after stopping slow lag",
@@ -17567,6 +17609,9 @@
   "4caaafb5bd6e5556": "Legal",
   "625344d95c2375c8": "Third-party notices",
   "5201b8c26ff58c79": "keyboard shortcuts hotkeys commands bindings json",
+  "b4b040ea31e8cc1f": "Show in Usage",
+  "4bf2add612400e42": "Command",
+  "c2beebce85252a36": "Display name",
   "ae70d2bfb7757d6b": "agents cli codex claude cursor grok opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
   "c7d523a8080278d1": "Usage providers",
   "5adabd515ad931c3": "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
@@ -17576,6 +17621,7 @@
   "17705d2a5c2f4986": "refresh availability versions auth state models background probes seconds off",
   "d0a704131bf21945": "tools mcp server add edit remove sign in sign out oauth gateway connector token revoke",
   "b5b5a05a41937584": "import mcp servers claude codex grok cursor antigravity config",
+  "fe07417ad744e88c": "Agent access",
   "9218dce2812c9f0d": "allow disable enable open drive preview tools sessions project override",
   "b29f24537a1881ef": "Device sources",
   "71c41218b5993fc7": "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
@@ -17603,11 +17649,13 @@
   "0d1bb202bd4a864f": "preview chrome edge brave arc vivaldi cdp remote debugging devtools endpoint loopback",
   "34a037e67da52cde": "preview zen firefox bridge code connect credential",
   "2d1dde7291f55d13": "Browser recording frame rate",
+  "b67fe984ae0fbbf8": "Recordings",
   "6daf0356ef584cdb": "Show key presses in recordings",
   "32eb627b10b0c354": "browser preview keyboard shortcuts keystrokes overlay capture",
   "0178014012c115e9": "Show mouse presses in recordings",
   "6836bff6bce71512": "browser preview clicks buttons drag overlay capture",
   "ea2aa53884b638f2": "links default browser in-app browser external open",
+  "82af8a0e0d14fc69": "Custom search URL",
   "40d1fbb1d4441fae": "address bar duckduckgo google bing brave kagi ecosia custom url",
   "895464babf5c9670": "Auto-show floating preview",
   "527d82ce175782b7": "agent opens browser device simulator pop into view hide",
@@ -17623,6 +17671,8 @@
   "92a25b63cc3bf98d": "Server environment",
   "21eb8942d936fa12": "Git fetch interval",
   "ae890328c0aa7f00": "automatic remote branch refresh background credentials security keys seconds off",
+  "74676ac4a7cd9524": "Branch prefix",
+  "ea59a37d51ad7dd7": "Branch naming instructions",
   "c7dc5fc7033b8b8f": "Branches",
   "da27e07cec27dd20": "static semantic prefix custom prompt instructions feat fix refactor chore",
   "1cd07ed99a80c170": "Commit and pull request writing",

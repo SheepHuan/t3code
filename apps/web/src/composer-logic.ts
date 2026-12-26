@@ -33,8 +33,16 @@ export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "a
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
   query: string;
+  searchQuery?: string;
   rangeStart: number;
   rangeEnd: number;
+}
+
+/** Past a space, an `@` search that no name fits may be prose, so it shows no menu and owns no keys. */
+export function isComposerMenuShown(trigger: ComposerTrigger | null, itemCount: number): boolean {
+  return (
+    trigger !== null && (itemCount > 0 || trigger.kind !== "path" || !/\s/u.test(trigger.query))
+  );
 }
 
 export function isPathSuggestionCurrent(
@@ -47,7 +55,8 @@ export function isPathSuggestionCurrent(
     trigger?.kind === "path" &&
     searchTarget.environmentId === environmentId &&
     searchTarget.cwd === cwd &&
-    searchTarget.query === trigger.query.trim()
+    // Past a space the menu only offers names that contain the query, whichever search found them.
+    (searchTarget.query === trigger.query.trim() || /\s/u.test(trigger.query))
   );
 }
 

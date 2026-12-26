@@ -1,6 +1,7 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewGuideStop } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { ScrollTextIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useEffectEvent } from "react";
 
@@ -54,7 +55,6 @@ export function PullRequestGuideTab({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const resolve = useMessages();
   const { query, data, running, canWrite, write } = useReviewGuideWriter({
     environmentId,
     reference,
@@ -130,17 +130,28 @@ export function PullRequestGuideTab({
               : t("Could not write a review guide")}
         </p>
         <p className="max-w-md text-xs text-muted-foreground">
-          {running
-            ? (query.error ??
-              t(
-                "An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.",
-              ))
-            : failure === null
-              ? (query.error ??
-                t(
-                  "A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.",
-                ))
-              : resolve(FAILURE_HINT)}
+          {running ? (
+            (query.error ??
+            t(
+              "An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.",
+            ))
+          ) : failure === null ? (
+            (query.error ??
+            t(
+              "A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.",
+            ))
+          ) : (
+            <T>
+              Check the review guide model in{" "}
+              <Link
+                to="/settings/source-control"
+                className="underline underline-offset-2 hover:text-foreground"
+              >
+                Settings → Source control &amp; issues
+              </Link>
+              .
+            </T>
+          )}
         </p>
         {writeButton(failure === null ? gt`Write guide` : gt`Try again`, "sm")}
         {failure === null || running ? null : <FailureDetails detail={failure} />}
@@ -159,7 +170,16 @@ export function PullRequestGuideTab({
             t("Written before the latest push.")
           ) : (
             <>
-              {gt`Could not rewrite this guide. Check the review guide model in Settings → Source control.`}
+              <T>
+                Could not rewrite this guide. Check the review guide model in{" "}
+                <Link
+                  to="/settings/source-control"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  Settings → Source control &amp; issues
+                </Link>
+                .
+              </T>
               <FailureDetails detail={failure} />
             </>
           )}
@@ -191,8 +211,6 @@ export function PullRequestGuideTab({
     </GuideProseContext>
   );
 }
-
-const FAILURE_HINT = msg("Check the review guide model in Settings → Source control & issues.");
 
 function FailureDetails({ detail }: { detail: string }) {
   return (

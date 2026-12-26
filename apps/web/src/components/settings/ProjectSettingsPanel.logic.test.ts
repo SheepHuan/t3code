@@ -118,6 +118,7 @@ describe("project removal confirmation", () => {
       members: [local],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [
         { id: parentId, environmentId: local.environmentId, projectId: local.id, lineage: listed },
@@ -155,6 +156,7 @@ describe("project removal confirmation", () => {
         members: [{ ...local, title: "Cancel {count}" }],
         groupMemberCount: 2,
         hasOtherMembers: false,
+        checkouts: [local, remote],
         displayName: "Repo",
         threads: plan.projectThreads,
       },
@@ -170,6 +172,7 @@ describe("project removal confirmation", () => {
       members: [remote],
       groupMemberCount: 1,
       hasOtherMembers: true,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });
@@ -186,6 +189,7 @@ describe("project removal confirmation", () => {
         members: [remote],
         groupMemberCount: 1,
         hasOtherMembers: true,
+        checkouts: [local, remote],
         displayName: "Repo",
         threads: [],
       },
@@ -202,6 +206,7 @@ describe("project removal confirmation", () => {
       members: [local, remote],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });
@@ -215,6 +220,7 @@ describe("project removal confirmation", () => {
         members: [local, remote],
         groupMemberCount: 2,
         hasOtherMembers: false,
+        checkouts: [local, remote],
         displayName: "Repo",
         threads: [],
         unloadedThreadCount: 2,
@@ -224,6 +230,27 @@ describe("project removal confirmation", () => {
     expect(translated.confirmationMessage).toBe(
       "移除项目“Repo”并删除其中的 2 个会话？\n这将移除 2 个分组项目记录。\n这些会话和所有已归档会话将从 T3 Code 中删除，服务商会话会保留。\n此操作只移除项目记录，不删除磁盘上的文件。\n此操作无法撤销。",
     );
+  });
+
+  it("moves unsent work only to a checkout that is still there, on its own machine first", () => {
+    const clone = { ...remote, id: ProjectId.make("clone") };
+    const checkouts = [local, remote, clone];
+    const { draftMoves } = planProjectRemoval({
+      members: checkouts,
+      groupMemberCount: 3,
+      hasOtherMembers: false,
+      checkouts,
+      displayName: "Repo",
+      threads: [],
+    });
+    expect(draftMoves([remote])).toEqual([{ from: remote, to: clone }]);
+    // Removing the project stopped at its last checkout, which then takes the work of the others.
+    expect(draftMoves([remote, clone])).toEqual([
+      { from: remote, to: local },
+      { from: clone, to: local },
+    ]);
+    // With all gone nothing moves, so no files upload to a machine that lost the project.
+    expect(draftMoves(checkouts).map(({ to }) => to)).toEqual([undefined, undefined, undefined]);
   });
 });
 

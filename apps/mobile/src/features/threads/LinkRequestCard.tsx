@@ -28,6 +28,7 @@ import {
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
+import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
@@ -156,7 +157,12 @@ function PendingLinkRequest(props: {
             : gt`Link ${{ target: linkDestination(item.url) }} to this environment`}
         </Text>
         {item.reason.trim() ? (
-          <Text className="font-sans text-sm leading-5 text-foreground-muted">{item.reason}</Text>
+          <Text
+            className="font-sans text-sm leading-5 text-foreground-muted"
+            style={{ writingDirection: textDirection(item.reason) }}
+          >
+            {withTextDirectionMark(item.reason)}
+          </Text>
         ) : null}
       </View>
       {error !== null ? (
@@ -434,7 +440,7 @@ function LinkRequestSheet(props: {
         <View className="gap-1">
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             {t(
-              "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
+              "Agents here can then launch, message and wait on threads there. It appears under Clients in that machine's Sharing & access, where it can be revoked.",
             )}
           </Text>
           {item.url !== undefined && target.kind === "machine" ? (
@@ -563,13 +569,13 @@ function LinkRequestSheet(props: {
                 <Text className="font-sans text-xs text-foreground-muted">
                   {targetName === null ? (
                     <T>
-                      Create a link on a machine: Settings → Sharing & access → Authorized clients →
-                      Create link, then paste its code here.
+                      Create a link on a machine: Settings → Sharing & access → Clients → Create
+                      link, then paste its code here.
                     </T>
                   ) : (
                     <T>
                       Create a link on <Var>{targetName}</Var>: Settings → Sharing & access →
-                      Authorized clients → Create link, then paste its code here.
+                      Clients → Create link, then paste its code here.
                     </T>
                   )}
                 </Text>

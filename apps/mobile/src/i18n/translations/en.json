@@ -2458,14 +2458,6 @@
   "3282ec1a1be28f04": "Live Update Settings",
   "3285a72e3c54dfb1": "Unknown device",
   "3286abe604774ebb": "Waiting for an answer in the original thread",
-  "328711cef53afae8": [
-    "Create a link on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ": Settings → Sharing & access → Authorized clients → Create link, then paste its code here."
-  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -3301,6 +3293,7 @@
   "42e35a6d1296e101": "Too many attachments",
   "42ea98e35c9634c1": ["Every ", ["provider"], " host is turned off."],
   "42fe2a15ae1a545c": "preview browser",
+  "cc274ca68179cb42": "Agent browser access",
   "43041d19ddc9da7c": ["Clone ", ["provider"], " ", ["hint"]],
   "4324218013bcca9f": [
     [
@@ -6660,6 +6653,15 @@
     },
     " that another machine can reach. Enter its https or Tailscale address."
   ],
+  "0f50fb9f56cfb67d": "Create a link on a machine: Settings → Sharing & access → Clients → Create link, then paste its code here.",
+  "2dda864ac26b7a41": [
+    "Create a link on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": Settings → Sharing & access → Clients → Create link, then paste its code here."
+  ],
   "891185dfc2702cf2": "Select an environment to view its settings and access.",
   "89170f30e5543893": [
     [
@@ -7908,6 +7910,7 @@
   "9a76539bee663935": "A pairing link lets one more device connect to this environment.",
   "9a7af577fc282616": "Generate the complete name with no added prefix or suffix.",
   "9a835a956650e76e": "Worktree branch naming",
+  "ea59a37d51ad7dd7": "Branch naming instructions",
   "9a8534c8e2ca9b28": "Limited",
   "9a8b3449e0fcf103": "Dark",
   "9aaa21da01497d8d": "Offline for a while, so its T3 Connect tunnel was removed. Start T3 Code on that computer and update it to the latest version to reconnect.",
@@ -9337,7 +9340,6 @@
     ]
   ],
   "b53051b56dba06cd": ["Stack, ", ["position"], " of ", ["total"]],
-  "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
   "b554ce38015db36b": "The environment rejected the authentication request.",
   "b55a46e7bc8068f6": [["environment"], " doesn't share its localhost"],
   "b574088365d63a31": ["Hide model: ", ["provider"], ", ", ["model"]],
@@ -10626,6 +10628,7 @@
       }
     ]
   ],
+  "5a7a9cc6bf56f8b1": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Clients in that machine's Sharing & access, where it can be revoked.",
   "d0d71d3cd006e0d1": "Archive project",
   "d0d9c69b2d8345d7": "Create new link",
   "d0e3ae662a3549dc": "For example: Backend",
@@ -11234,6 +11237,9 @@
   "dbd54874f8c4c135": "The route order must list every saved route once.",
   "dbdf2bf688ab29ef": "Stop",
   "dbe4d4294fc7cffa": "unarchive",
+  "b4b040ea31e8cc1f": "Show in Usage",
+  "4bf2add612400e42": "Command",
+  "c2beebce85252a36": "Display name",
   "dbeaf897cd7b5927": [
     "An MCM plan session is running for #",
     ["issueId"],
@@ -11999,7 +12005,6 @@
   "e81ec06986c421be": "Search labels…",
   "e8218ab1e3f848fe": [["count"], "m ago"],
   "e821adbeb7085e2f": "Later",
-  "e8235ebb43ad7228": "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
   "e829707b333ba513": ["Show ", ["item"], " as"],
   "e83195b8efce45d6": "The side chat is no longer available.",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",

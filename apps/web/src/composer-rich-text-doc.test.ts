@@ -4,6 +4,7 @@ import { TaskList } from "@tiptap/extension-task-list";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
+import { insertInlineContextReference } from "./lib/composerContextReferences";
 import { collapseExpandedComposerCursor, pastedPathQueryLength } from "./composer-logic";
 
 import {
@@ -435,6 +436,20 @@ describe("composer rich text document model", () => {
     expect(stored).toBe("````\ninitial\n```\nsecret\n````");
     expect(buildDocJson(stored, () => ({ label: "", description: null })).content).toHaveLength(1);
     expect(roundTrip(stored).value).toBe(stored);
+  });
+
+  it("keeps a rule when a chip is inserted on the empty line below it", () => {
+    const skillLabelFor = (name: string) => ({ label: name, description: null });
+    const doc = ProseMirrorNode.fromJSON(schema, buildDocJson("---", skillLabelFor));
+    const map = serializeEditorDoc(doc);
+    const caret = flatToMarkdown(map, pmToFlat(map, TextSelection.atEnd(doc).from));
+    const { prompt } = insertInlineContextReference(map.value, caret, {
+      kind: "image",
+      contextId: "image_1",
+      label: "shot.png",
+    });
+    const blocks = buildDocJson(prompt, skillLabelFor).content.map((node) => node.type);
+    expect(blocks).toEqual(["horizontalRule", "paragraph"]);
   });
 
   it("keeps a chip's source in a fence as literal text", () => {

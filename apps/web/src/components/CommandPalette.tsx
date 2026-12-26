@@ -214,7 +214,6 @@ import {
   buildLinkedThreadActionItems,
   buildCommandPaletteRows,
   enumerateCommandPaletteItems,
-  newThreadNoProjectIndex,
   findHighlightedCommandPaletteItem,
   type CommandPaletteActionItem,
   type CommandPaletteOpenIntent,
@@ -252,6 +251,7 @@ import {
 } from "./CommandPaletteLookups";
 import {
   buildNewThreadInProjectItems,
+  NEW_THREAD_NO_PROJECT_VALUE,
   buildProjectSearchItems,
 } from "./CommandPaletteProjectItems";
 import {
@@ -336,8 +336,6 @@ function openIntentView(
       return null;
   }
 }
-
-const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
 
 function CommandPalettePopupMountMarker() {
   useCommandPalettePopupMount();
@@ -1147,69 +1145,51 @@ function OpenCommandPaletteDialog(props: {
     true,
   );
 
+  const currentProjectEntry =
+    currentProjectId === null ? undefined : projectPickerEntries.find((entry) => entry.isPreferred);
   const openingOrderThreadItems = useOrderWhileOpen(
-    (() => {
-      const isScratch = (project: CommandPaletteProject) =>
-        isScratchProject(project, scratchWorkspaceRootFor(project.environmentId));
-      const currentEntry =
-        currentProjectId === null
-          ? undefined
-          : projectPickerEntries.find((entry) => entry.isPreferred);
-      const isInNewThreadSubmenu = currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP;
-      const projectItems = buildNewThreadInProjectItems({
-        projects: pickerProjects.filter((project) => !isScratch(project)),
-        currentProjectKey:
-          currentEntry && currentEntry.targetProject.environmentId === currentProjectEnvironmentId
-            ? `${currentEntry.targetProject.environmentId}:${currentEntry.targetProject.id}`
-            : null,
-        projectGroupByTargetKey,
-        locationByEnvironmentId: projectEnvironmentLocationById,
-        pin: projectPin,
-        ...(isInNewThreadSubmenu
-          ? {
-              checked: (project) =>
-                canSelectNewThreadProject(project)
-                  ? (newThreadSelection?.projectIds.includes(project.id) ?? false)
-                  : undefined,
-              keepOpen: canSelectNewThreadProject,
-              disabled: (project) =>
-                newThreadSelection !== null && !canSelectNewThreadProject(project),
-            }
-          : {}),
-        runProject: async (project) => {
-          if (isInNewThreadSubmenu && canSelectNewThreadProject(project)) {
-            toggleNewThreadProjectSelection(project);
-            return;
+    buildNewThreadInProjectItems({
+      entries: projectPickerEntries,
+      isScratch: (project) =>
+        isScratchProject(project, scratchWorkspaceRootFor(project.environmentId)),
+      currentProjectKey:
+        currentProjectEntry &&
+        currentProjectEntry.targetProject.environmentId === currentProjectEnvironmentId
+          ? `${currentProjectEntry.targetProject.environmentId}:${currentProjectEntry.targetProject.id}`
+          : null,
+      projectGroupByTargetKey,
+      locationByEnvironmentId: projectEnvironmentLocationById,
+      pin: projectPin,
+      ...(currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP
+        ? {
+            checked: (project) =>
+              canSelectNewThreadProject(project)
+                ? (newThreadSelection?.projectIds.includes(project.id) ?? false)
+                : undefined,
+            keepOpen: canSelectNewThreadProject,
+            disabled: (project) =>
+              newThreadSelection !== null && !canSelectNewThreadProject(project),
           }
-          await handleNewThread(scopeProjectRef(project.environmentId, project.id));
-        },
-      });
-      if (scratchTargetEnvironmentId === null) return projectItems;
-
-      const noProjectIndex = newThreadNoProjectIndex(
-        projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
-          isScratch: isScratchProject(
-            targetProject,
-            scratchWorkspaceRootFor(targetProject.environmentId),
-          ),
-          pinned: group.pinned,
-          isPreferred,
-        })),
-      );
-      return [
-        ...projectItems.slice(0, noProjectIndex),
-        {
-          kind: "action" as const,
-          value: NEW_THREAD_NO_PROJECT_VALUE,
-          searchTerms: ["no project", "without project", "none"],
-          title: t("No project"),
-          icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-          shortcutCommand: "chat.newWithoutProject" as const,
-          run: () => startScratchThread(scratchTargetEnvironmentId),
-        },
-        ...projectItems.slice(noProjectIndex),
-      ];
-    })(),
+        : {}),
+      runProject: async (project) => {
+        if (
+          currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP &&
+          canSelectNewThreadProject(project)
+        ) {
+          toggleNewThreadProjectSelection(project);
+          return;
+        }
+        await handleNewThread(scopeProjectRef(project.environmentId, project.id));
+      },
+      noProject:
+        scratchTargetEnvironmentId === null
+          ? null
+          : {
+              title: t("No project"),
+              shortcutCommand: "chat.newWithoutProject" as const,
+              run: () => startScratchThread(scratchTargetEnvironmentId),
+            },
+    }),
     rowOrderKey("new-thread-in"),
     true,
   );

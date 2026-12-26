@@ -79,7 +79,7 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
         },
         references,
       );
-      const { parent } = editor.state.doc.resolve(from);
+      const { parent, parentOffset } = editor.state.doc.resolve(from);
       const acceptsReference =
         !parent.isTextblock || parent.type.contentMatch.matchType(nodeType) !== null;
       const content = acceptsReference
@@ -92,7 +92,9 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
         content.unshift(editor.schema.text(" "));
       const replaceEnd = flatToPm(map, markdownToFlat(map, edit.end));
       const tr = editor.state.tr;
-      if (parent.isTextblock && acceptsReference && edit.text.startsWith("\n")) tr.split(from);
+      // Below a divider the caret is already on its own line, which the Markdown leaves out.
+      if (parent.isTextblock && parentOffset > 0 && acceptsReference && edit.text.startsWith("\n"))
+        tr.split(from);
       tr.replaceWith(tr.mapping.map(from), tr.mapping.map(replaceEnd), content);
       editor.view.dispatch(
         markAsClipboardEdit(tr, "paste").setMeta(INSERTION_ORDER_META, {

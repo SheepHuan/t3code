@@ -67,6 +67,19 @@ export function textDirectionIsolate(text: string): string {
   return direction === "rtl" ? "\u2067" : direction === "ltr" ? "\u2066" : "\u2068";
 }
 
+export const DIRECTION_MARK = { ltr: "\u200e", rtl: "\u200f" } as const;
+
+/**
+ * Native text takes its direction from its first letter. When that disagrees with
+ * `textDirection`, a leading mark that the renderer reads first corrects it.
+ */
+export function withTextDirectionMark(text: string, direction = textDirection(text)): string {
+  const first = LETTER.exec(text)?.[0];
+  return direction && first && textDirection(first) !== direction
+    ? DIRECTION_MARK[direction] + text
+    : text;
+}
+
 const MARKDOWN_CODE_OR_URL =
   /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`{1,2})(?!`)[\s\S]*?(?<!`)\2(?!`)|<https?:\/\/[^\s<>]+>|https?:\/\/\S+/gi;
 
