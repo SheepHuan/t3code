@@ -627,6 +627,16 @@ async function restoreTarget(path: string): Promise<string> {
   throw new Error(`Too many symbolic links resolving ${path}.`);
 }
 
+function isOutOfSpace(error: unknown): boolean {
+  const { code, errcode } = error as { readonly code?: unknown; readonly errcode?: unknown };
+  // SQLite reports a full disk as SQLITE_FULL; extended codes keep the primary code in the low byte.
+  return (
+    code === "ENOSPC" ||
+    code === "EDQUOT" ||
+    (typeof errcode === "number" && (errcode & 0xff) === 13)
+  );
+}
+
 async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
@@ -1128,8 +1138,13 @@ export class Launcher {
   async #deferForDiskSpace(retry: () => Promise<void>): Promise<boolean> {
     const reason = await this.#serviceStartDiskSpaceBlocker();
     if (reason === undefined) return false;
-    // A stop during the probe must not arm a retry that outlives it.
-    if (this.#stopRequested) return true;
+    this.#waitForDiskSpace(reason, retry);
+    return true;
+  }
+
+  #waitForDiskSpace(reason: string, retry: () => Promise<void>): void {
+    // A stop during the probe or the restore must not arm a retry that outlives it.
+    if (this.#stopRequested) return;
     this.#clearTimer();
     this.#releaseServing();
     this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
@@ -1144,7 +1159,6 @@ export class Launcher {
         }),
       DISK_SPACE_RETRY_MS,
     );
-    return true;
   }
 
   async #selectState(next: ServiceState): Promise<void> {
@@ -1604,9 +1618,18 @@ export class Launcher {
       this.#child = null;
       await this.#terminate(child.process);
     }
-    if (await this.#deferForDiskSpace(() => this.#returnToPrevious(pending, status, reason)))
+    const retry = () => this.#returnToPrevious(pending, status, reason);
+    if (await this.#deferForDiskSpace(retry)) return;
+    try {
+      await restoreDatabaseBackup(this.#baseDir, pending);
+    } catch (error) {
+      if (!isOutOfSpace(error)) throw error;
+      this.#waitForDiskSpace(
+        `No room to restore the database after a failed update: ${error instanceof Error ? error.message : String(error)}.`,
+        retry,
+      );
       return;
-    await restoreDatabaseBackup(this.#baseDir, pending);
+    }
     const outcome = terminalUpdate({ pending, status, reason });
     const next: ServiceState = {
       ...this.#state,

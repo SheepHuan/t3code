@@ -232,13 +232,15 @@ function formatHelpersFor<State>(
   return created;
 }
 
-/** Returns null on read failure; caching it as empty would hide usage until size/mtime changes. */
+/** Returns null on read failure or abort; caching it as empty would hide usage until size/mtime changes. */
 export async function readTranscriptRecords<State>(
   filePath: string,
   format: TranscriptUsageFormat<State>,
   resumeFrom?: TranscriptParsePosition,
-  options?: { readonly streamingThresholdBytes?: number },
+  options?: { readonly streamingThresholdBytes?: number; readonly signal?: AbortSignal },
 ): Promise<TranscriptParseResult | null> {
+  const signal = options?.signal;
+  if (signal?.aborted) return null;
   const streamingThresholdBytes = options?.streamingThresholdBytes ?? STREAMING_THRESHOLD_BYTES;
   const compressed = filePath.endsWith(".jsonl.zst");
   let handle: NodeFSP.FileHandle;
@@ -329,6 +331,7 @@ export async function readTranscriptRecords<State>(
       decoder = undefined;
     };
     for await (const chunk of readChunks(handle, start, compressed)) {
+      signal?.throwIfAborted();
       let lineStart = 0;
       while (lineStart < chunk.length) {
         const newlineIndex = chunk.indexOf(NEWLINE, lineStart);

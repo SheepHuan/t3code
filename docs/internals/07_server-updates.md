@@ -25,7 +25,9 @@ restarts never depend on npm cache eviction or a moving tag.
    HTTP, and hold long-running roots at the activation gate before reporting `prepared`.
 4. Only after the launcher commits the new version durably and replies `committed` may the child
    release activation gates and accept work. A failed or timed-out trial stops and restores the
-   snapshot before booting the old version.
+   snapshot before booting the old version. A restore that runs out of space waits and retries
+   inside the launcher: exiting would use up the service manager's restart limit and leave the
+   service down after space is freed.
 
 ## Client acknowledgement
 
