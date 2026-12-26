@@ -1,23 +1,34 @@
 import { useAtomValue } from "@effect/atom-react";
-import { resolveBotPendingDecisionCount } from "@t3tools/client-runtime/bot-inbox";
+import {
+  aggregateMultiEnvBotInbox,
+  resolveBotPendingDecisionCount,
+  type MultiEnvBotInboxAggregation,
+} from "@t3tools/client-runtime/bot-inbox";
 import {
   DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
   effectiveBotName,
   type BotIconId,
+  type BotPetStyle,
   type BotRouterOverviewSnapshot,
   type EnvironmentId,
   type ServerConfig,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import type { ActiveBotTarget, BotEnvironmentSnapshot } from "../features/bot/bot.logic";
+import {
+  resolveEffectiveBotPetStyle,
+  type ActiveBotTarget,
+  type BotEnvironmentSnapshot,
+} from "../features/bot/bot.logic";
 import { appAtomRegistry } from "./atom-registry";
-import { mobilePreferencesAtom } from "./preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "./preferences";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { workspaceConnections } from "./workspace";
 
 export type { ActiveBotTarget, BotEnvironmentSnapshot };
+export { resolveEffectiveBotPetStyle };
+export const botPreferencesSaveCommand = saveMobilePreferences;
 
 const TRANSIENT_RECONNECT_STATES = new Set(["connecting", "reconnecting"]);
 
@@ -175,6 +186,52 @@ export const activeBotIconAtom = Atom.make((get): BotIconId => {
   return get(activeBotTargetAtom)?.settings.botIcon ?? DEFAULT_BOT_ICON;
 }).pipe(Atom.withLabel("mobile:active-bot-icon"));
 
+export const botPetStyleOverrideAtom = Atom.make((get): BotPetStyle | null => {
+  const preferences = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(preferences)
+    ? (preferences.value.botPetStyleOverride ?? null)
+    : null;
+}).pipe(Atom.withLabel("mobile:bot-pet-style-override"));
+
+export const activeBotPetStyleAtom = Atom.make((get): BotPetStyle => {
+  const override = get(botPetStyleOverrideAtom);
+  const envPetStyle = get(activeBotTargetAtom)?.settings.botPetStyle;
+  return resolveEffectiveBotPetStyle(override, envPetStyle);
+}).pipe(Atom.withLabel("mobile:active-bot-pet-style"));
+
+/** Live Bot overview snapshots across every connected Bot-enabled environment. */
+export const allConnectedBotOverviewsAtom = Atom.make(
+  (get): ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null> => {
+    const targets = get(activeBotTargetsAtom);
+    const entries = new Map<EnvironmentId, BotRouterOverviewSnapshot | null>();
+    for (const target of targets) {
+      const result = get(
+        serverEnvironment.botRouterOverview({ environmentId: target.environmentId, input: {} }),
+      );
+      entries.set(target.environmentId, AsyncResult.isSuccess(result) ? result.value : null);
+    }
+    return entries;
+  },
+).pipe(Atom.withLabel("mobile:all-connected-bot-overviews"));
+
+/** Multi-machine Bot inbox aggregation across every connected Bot-enabled environment. */
+export const allConnectedBotInboxAtom = Atom.make((get): MultiEnvBotInboxAggregation => {
+  const targets = get(activeBotTargetsAtom);
+  const overviews = get(allConnectedBotOverviewsAtom);
+  return aggregateMultiEnvBotInbox(
+    targets.map((target) => ({
+      environmentId: target.environmentId,
+      environmentLabel: target.label,
+      overview: overviews.get(target.environmentId) ?? null,
+    })),
+  );
+}).pipe(Atom.withLabel("mobile:all-connected-bot-inbox"));
+
+/** Unified pending decision count aggregated across every connected Bot-enabled environment. */
+export const allConnectedBotPendingCountAtom = Atom.make((get): number => {
+  return get(allConnectedBotInboxAtom).totalPendingCount;
+}).pipe(Atom.withLabel("mobile:all-connected-bot-pending-count"));
+
 export function useActiveBotTargets(): ReadonlyArray<ActiveBotTarget> {
   return useAtomValue(activeBotTargetsAtom);
 }
@@ -195,6 +252,42 @@ export function useActiveBotIcon(): BotIconId {
   return useAtomValue(activeBotIconAtom);
 }
 
+export function useBotPetStyleOverride(): BotPetStyle | null {
+  return useAtomValue(botPetStyleOverrideAtom);
+}
+
+export function useActiveBotPetStyle(): BotPetStyle {
+  return useAtomValue(activeBotPetStyleAtom);
+}
+
+export function useEffectiveBotPetStyle(envPetStyle?: BotPetStyle | null): BotPetStyle {
+  const override = useBotPetStyleOverride();
+  return resolveEffectiveBotPetStyle(override, envPetStyle);
+}
+
+export function useEnvironmentBotPetStyle(environmentId: EnvironmentId | null): BotPetStyle {
+  const override = useBotPetStyleOverride();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const envPetStyle =
+    environmentId === null ? undefined : configs.get(environmentId)?.settings.botPetStyle;
+  return resolveEffectiveBotPetStyle(override, envPetStyle);
+}
+
+export function useAllConnectedBotOverviews(): ReadonlyMap<
+  EnvironmentId,
+  BotRouterOverviewSnapshot | null
+> {
+  return useAtomValue(allConnectedBotOverviewsAtom);
+}
+
+export function useAllConnectedBotInbox(): MultiEnvBotInboxAggregation {
+  return useAtomValue(allConnectedBotInboxAtom);
+}
+
+export function useAllConnectedBotPendingCount(): number {
+  return useAtomValue(allConnectedBotPendingCountAtom);
+}
+
 export function usePreferredBotEnvironmentId(): EnvironmentId | null {
   return useAtomValue(preferredBotEnvironmentIdAtom);
 }
@@ -203,9 +296,22 @@ export function useWorkspaceBotEnvironmentId(): EnvironmentId | null | undefined
   return useAtomValue(effectiveWorkspaceBotEnvironmentIdAtom);
 }
 
-const EMPTY_BOT_ROUTER_OVERVIEW_ATOM = Atom.make(
-  AsyncResult.success<BotRouterOverviewSnapshot | null>(null),
-).pipe(Atom.withLabel("mobile:bot-router-overview:empty"));
+const ZERO_BOT_PENDING_COUNT_ATOM = Atom.make(0).pipe(
+  Atom.withLabel("mobile:bot-pending-count:zero"),
+);
+
+const botPendingCountForEnvironmentAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): number => {
+    const environments = get(workspaceConnections.environmentsAtom);
+    const connected = environments.some(
+      (environment) =>
+        environment.environmentId === environmentId && environment.connectionState === "connected",
+    );
+    if (!connected) return 0;
+    const result = get(serverEnvironment.botRouterOverview({ environmentId, input: {} }));
+    return activeBotPendingDecisionCount(AsyncResult.isSuccess(result) ? result.value : null);
+  }).pipe(Atom.withLabel(`mobile:bot-pending-count:${environmentId}`)),
+);
 
 export function activeBotPendingDecisionCount(
   overview: BotRouterOverviewSnapshot | null | undefined,
@@ -213,26 +319,19 @@ export function activeBotPendingDecisionCount(
   return resolveBotPendingDecisionCount(overview);
 }
 
+/**
+ * Without an environmentId, returns the unified pending count aggregated across all connected
+ * Bot environments (used by iOS/Android tab badges). With an explicit environmentId, returns that
+ * environment's pending count.
+ */
 export function useActiveBotPendingCount(environmentId?: EnvironmentId | null): number {
-  const target = useActiveBotTarget();
-  const targetEnvironmentId =
-    environmentId !== undefined ? environmentId : (target?.environmentId ?? null);
-  const environments = useAtomValue(workspaceConnections.environmentsAtom);
-  const connected =
-    targetEnvironmentId !== null &&
-    environments.some(
-      (environment) =>
-        environment.environmentId === targetEnvironmentId &&
-        environment.connectionState === "connected",
-    );
-  const queryAtom =
-    connected && targetEnvironmentId !== null
-      ? serverEnvironment.botRouterOverview({ environmentId: targetEnvironmentId, input: {} })
-      : EMPTY_BOT_ROUTER_OVERVIEW_ATOM;
-  const result = useAtomValue(
-    queryAtom as Atom.Atom<AsyncResult.AsyncResult<BotRouterOverviewSnapshot | null, unknown>>,
+  return useAtomValue(
+    environmentId === undefined
+      ? allConnectedBotPendingCountAtom
+      : environmentId === null
+        ? ZERO_BOT_PENDING_COUNT_ATOM
+        : botPendingCountForEnvironmentAtom(environmentId),
   );
-  return activeBotPendingDecisionCount(AsyncResult.isSuccess(result) ? result.value : null);
 }
 
 export function useBotEnvironmentSnapshot(

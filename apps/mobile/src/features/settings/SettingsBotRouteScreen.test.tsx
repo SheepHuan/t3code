@@ -1,4 +1,4 @@
-import { EnvironmentId, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { EnvironmentId, DEFAULT_SERVER_SETTINGS, type BotPetStyle } from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,6 +10,8 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: {
     availableTargets: [] as SettingsTarget[],
     selectedTargets: [] as SettingsTarget[],
+    devicePetStyleOverride: null as BotPetStyle | null,
+    savePreferences: vi.fn(async (_patch: Record<string, unknown>) => ({ _tag: "Success" })),
     writeSettings: vi.fn(
       async (
         _targets: unknown,
@@ -160,7 +162,6 @@ vi.mock("../../components/ui/Sheet", () => ({
     <div data-sheet-title={title}>{children}</div>
   ),
 }));
-vi.mock("../../lib/cn", () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(" ") }));
 vi.mock("../../lib/modelOptions", () => ({
   buildModelOptions: () => [
     {
@@ -174,6 +175,10 @@ vi.mock("../../lib/modelOptions", () => ({
   ],
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
+vi.mock("../../state/bot", () => ({
+  botPreferencesSaveCommand: { kind: "saveMobilePreferences" },
+  useBotPetStyleOverride: () => mocks.devicePetStyleOverride,
+}));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: (environmentId: string | null) =>
     environmentId === null ? null : { settings: {} },
@@ -190,7 +195,10 @@ vi.mock("../../state/session", () => ({
     new Set(targets.map((entry) => entry.environmentId)),
   readEnvironmentScope: () => true,
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (resource: { readonly kind?: string }) =>
+    resource?.kind === "saveMobilePreferences" ? mocks.savePreferences : vi.fn(),
+}));
 vi.mock("../bot/BotPetIcon", () => ({ BotPetIcon: () => null }));
 vi.mock("./appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -306,6 +314,8 @@ beforeEach(() => {
   root = createRoot(container);
   mocks.availableTargets = [];
   mocks.selectedTargets = [];
+  mocks.devicePetStyleOverride = null;
+  mocks.savePreferences.mockClear();
   mocks.writeSettings.mockClear();
   mocks.toggleEnvironment.mockClear();
   mocks.selectAll.mockClear();
@@ -451,6 +461,9 @@ describe("SettingsBotRouteScreen", () => {
         selected: row.dataset.selected,
       })),
     ).toEqual([
+      { label: "Above composer", selected: "true" },
+      { label: "Top bar capsule", selected: "false" },
+      { label: "Corner pet", selected: "false" },
       { label: "Supervise all active threads", selected: "true" },
       { label: "Only threads I @-mention", selected: "false" },
     ]);
@@ -553,18 +566,80 @@ describe("SettingsBotRouteScreen", () => {
     expect(menuButtons()).toEqual([]);
   });
 
+  it("replaces the legacy 9-icon grid with Dewey and Pixel cat pet styles", () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    renderScreen("a");
+
+    expect(iconButton("Dewey")).not.toBeNull();
+    expect(iconButton("Pixel cat")).not.toBeNull();
+    for (const legacyLabel of ["Dog", "Fish", "Rabbit", "Turtle", "Robot", "Cat paw"]) {
+      expect(iconButton(legacyLabel)).toBeNull();
+    }
+  });
+
   it("writes each change only to the environment on screen", async () => {
     mocks.availableTargets = [machineA, machineB];
     mocks.selectedTargets = [machineA, machineB];
     renderScreen("a");
 
-    await act(async () => iconButton("Dog")!.click());
-    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botIcon: "dog" } }]]);
+    await act(async () => iconButton("Pixel cat")!.click());
+    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botPetStyle: "pixel_cat" } }]]);
 
     await act(async () => buttonByLabel("Machine B")!.click());
-    await act(async () => iconButton("Fish")!.click());
+    await act(async () => iconButton("Dewey")!.click());
     expect(writes()).toHaveLength(2);
-    expect(writes()[1]).toEqual([{ environmentId: id("b"), patch: { botIcon: "fish" } }]);
+    expect(writes()[1]).toEqual([{ environmentId: id("b"), patch: { botPetStyle: "dewey" } }]);
+  });
+
+  it("persists local device pet style override without writing server settings", async () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    renderScreen("a");
+
+    await act(async () => iconButton("This device: Pixel cat")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({ botPetStyleOverride: "pixel_cat" });
+    expect(writes()).toEqual([]);
+
+    mocks.devicePetStyleOverride = "pixel_cat";
+    renderScreen("a");
+    await act(async () => iconButton("Follow environment")!.click());
+    expect(mocks.savePreferences).toHaveBeenLastCalledWith({ botPetStyleOverride: null });
+    expect(writes()).toEqual([]);
+  });
+
+  it("syncs all three entry placements and normalizes legacy placement values", async () => {
+    const legacyTarget = target("legacy", "Legacy Machine", {
+      botEnabled: true,
+      botName: "Legacy",
+      botEntryPlacement: "composer_top",
+    });
+    mocks.availableTargets = [legacyTarget];
+    mocks.selectedTargets = [legacyTarget];
+    renderScreen("legacy");
+
+    const choiceRows = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('[data-row="choice"]')].slice(0, 3);
+    expect(
+      choiceRows().map((row) => ({
+        label: row.textContent?.trim(),
+        selected: row.dataset.selected,
+      })),
+    ).toEqual([
+      { label: "Above composer", selected: "true" },
+      { label: "Top bar capsule", selected: "false" },
+      { label: "Corner pet", selected: "false" },
+    ]);
+
+    await act(async () => buttonByLabel("Top bar capsule")!.click());
+    expect(writes()).toEqual([
+      [{ environmentId: id("legacy"), patch: { botEntryPlacement: "topbar_capsule" } }],
+    ]);
+
+    await act(async () => buttonByLabel("Corner pet")!.click());
+    expect(writes()[1]).toEqual([
+      { environmentId: id("legacy"), patch: { botEntryPlacement: "corner_pet" } },
+    ]);
   });
 
   it("queues a second change on the same environment without crossing machines", async () => {
@@ -583,7 +658,7 @@ describe("SettingsBotRouteScreen", () => {
     expect(input).not.toBeNull();
     await typeInto(input!, "Renamed");
 
-    await act(async () => iconButton("Dog")!.click());
+    await act(async () => iconButton("Pixel cat")!.click());
     expect(writes()).toHaveLength(1);
 
     // Leaving while Machine A still writes saves the unfinished name edit onto Machine A. It has
@@ -592,7 +667,7 @@ describe("SettingsBotRouteScreen", () => {
     expect(writes()).toHaveLength(1);
 
     // Machine B stays usable while Machine A's write is pending.
-    await act(async () => iconButton("Fish")!.click());
+    await act(async () => iconButton("Dewey")!.click());
     expect(writes()).toHaveLength(2);
     expect(writes()[1]!.map((write) => write.environmentId)).toEqual([id("b")]);
 

@@ -13,7 +13,12 @@ import {
 } from "../layout/workspace/navigation-tab-order";
 import { botSymbolName } from "../bot/bot.logic";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { useActiveBotEnabled, useActiveBotIcon, useActiveBotName } from "../../state/bot";
+import {
+  useActiveBotEnabled,
+  useActiveBotIcon,
+  useActiveBotName,
+  useActiveBotPetStyle,
+} from "../../state/bot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
@@ -42,6 +47,7 @@ export function SettingsNavigationRouteScreen() {
   const botEnabled = useActiveBotEnabled();
   const botName = useActiveBotName();
   const botIcon = useActiveBotIcon();
+  const botPetStyle = useActiveBotPetStyle();
   const { layout } = useAdaptiveWorkspaceLayout();
   const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
   // The Material bottom bar and the split-view rail both hold all five primary tabs.
@@ -89,7 +95,11 @@ export function SettingsNavigationRouteScreen() {
             .map((tab, index) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
                 {tab === "bot" ? (
-                  <BotPetIcon icon={botIcon} size={22} color={themeVariables["--color-icon"]} />
+                  <BotPetIcon
+                    petStyle={botPetStyle}
+                    size={22}
+                    color={themeVariables["--color-icon"]}
+                  />
                 ) : (
                   <SymbolView name={tabIcon(tab)} size={22} tintColorClassName="accent-icon" />
                 )}

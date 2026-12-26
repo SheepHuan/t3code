@@ -1,4 +1,4 @@
-import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
+import { effectiveBotName } from "@t3tools/contracts";
 import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
@@ -9,7 +9,12 @@ import {
   useHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { useActiveBotIcon, useActiveBotName } from "../../state/bot";
+import {
+  resolveEffectiveBotPetStyle,
+  useActiveBotName,
+  useActiveBotPetStyle,
+  useBotPetStyleOverride,
+} from "../../state/bot";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
@@ -278,6 +283,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
   const { themeVariables } = useAppearancePreferences();
   const { availableTargets, selectedTargets, projectGroups, selectedProjectKey } =
     useSettingsEnvironmentFilter();
+  const petStyleOverride = useBotPetStyleOverride();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -330,7 +336,10 @@ function useSettingsIndexSections(): SettingsListSection[] {
                 id: "SettingsBot",
                 leading: (
                   <BotPetIcon
-                    icon={botTarget.serverConfig.settings.botIcon ?? DEFAULT_BOT_ICON}
+                    petStyle={resolveEffectiveBotPetStyle(
+                      petStyleOverride,
+                      botTarget.serverConfig.settings.botPetStyle,
+                    )}
                     size={20}
                     color={themeVariables["--color-icon"]}
                   />
@@ -379,7 +388,7 @@ function useOverflowRows(): SettingsListRow[] {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
-  const botIcon = useActiveBotIcon();
+  const botPetStyle = useActiveBotPetStyle();
   const { layout } = useAdaptiveWorkspaceLayout();
   const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
   // The material bottom bar holds all five primary tabs; the split-view rail holds them too.
@@ -393,7 +402,9 @@ function useOverflowRows(): SettingsListRow[] {
     id: tab,
     ...(tab === "bot"
       ? {
-          leading: <BotPetIcon icon={botIcon} size={20} color={themeVariables["--color-icon"]} />,
+          leading: (
+            <BotPetIcon petStyle={botPetStyle} size={20} color={themeVariables["--color-icon"]} />
+          ),
         }
       : { icon: NAVIGATION_TAB_ICONS[tab] }),
     label: tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]),

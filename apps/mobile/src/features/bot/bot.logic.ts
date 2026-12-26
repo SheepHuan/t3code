@@ -5,15 +5,25 @@ import {
   isBotThread,
   isThreadSupervisedByBot,
 } from "@t3tools/client-runtime/bot";
-import { rankBotRouterInboxItems } from "@t3tools/client-runtime/bot-inbox";
+import {
+  aggregateMultiEnvBotInbox,
+  rankBotRouterInboxItems,
+  reconcileBotRouterOverviewWithShells,
+  type BotSupervisionLiveShell,
+  type MultiEnvBotInboxAggregation,
+  type MultiEnvBotInboxSource,
+} from "@t3tools/client-runtime/bot-inbox";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
   DEFAULT_BOT_ICON,
+  DEFAULT_BOT_PET_STYLE,
   type BotIconId,
+  type BotPetStyle,
   type BotRouterInboxItem,
+  type BotRouterOverviewSnapshot,
   type EnvironmentId,
   type ServerSettings,
   type WechatState,
@@ -115,6 +125,144 @@ export function botSymbolName(icon: BotIconId | null | undefined): BotSymbolName
 export function botNativeIosSfSymbol(icon: BotIconId | null | undefined): string {
   const symbol = botSymbolName(icon);
   return symbol === "robot" ? "cpu" : symbol;
+}
+
+export function resolveEffectiveBotPetStyle(
+  clientOverride: BotPetStyle | null | undefined,
+  envPetStyle: BotPetStyle | null | undefined,
+): BotPetStyle {
+  return clientOverride ?? envPetStyle ?? DEFAULT_BOT_PET_STYLE;
+}
+
+/** Symbol fallback when a native surface only accepts SF Symbol / Android drawable names. */
+export function botPetStyleSymbolName(_style?: BotPetStyle | null): BotSymbolName {
+  return "cat";
+}
+
+export function botPetStyleNativeIosSfSymbol(_style?: BotPetStyle | null): string {
+  return "cat";
+}
+
+export interface CrossMachinePendingTarget {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly pendingCount: number;
+  readonly firstTitle: string | null;
+  readonly hasDanger: boolean;
+}
+
+export interface CrossMachinePendingSummary {
+  readonly totalPendingCount: number;
+  readonly localPendingCount: number;
+  readonly localFirstTitle: string | null;
+  readonly localHasDanger: boolean;
+  readonly otherPendingCount: number;
+  readonly otherMachineCount: number;
+  readonly otherHasDanger: boolean;
+  readonly primaryOtherTarget: CrossMachinePendingTarget | null;
+  readonly hasAnyOverview: boolean;
+  readonly aggregation: MultiEnvBotInboxAggregation;
+}
+
+/**
+ * Reconciles overviews for every connected Bot environment against live thread shells and
+ * aggregates them with `aggregateMultiEnvBotInbox`, splitting out the active machine vs sibling
+ * machines so mobile surfaces share one cross-machine count and switch target.
+ */
+export function buildMobileCrossMachinePendingSummary(input: {
+  readonly targets: ReadonlyArray<Pick<ActiveBotTarget, "environmentId" | "label">>;
+  readonly activeEnvironmentId: EnvironmentId | null;
+  readonly activeTargetLabel?: string | null | undefined;
+  readonly overviewsByEnv: ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null>;
+  readonly activeOverviewOverride?: BotRouterOverviewSnapshot | null | undefined;
+  readonly threadShells: ReadonlyArray<BotSupervisionLiveShell>;
+}): CrossMachinePendingSummary {
+  const sources: MultiEnvBotInboxSource[] = [];
+  const includedIds = new Set<EnvironmentId>();
+  let hasAnyOverview = false;
+
+  for (const target of input.targets) {
+    includedIds.add(target.environmentId);
+    const rawOverview =
+      target.environmentId === input.activeEnvironmentId &&
+      input.activeOverviewOverride !== undefined &&
+      input.activeOverviewOverride !== null
+        ? input.activeOverviewOverride
+        : (input.overviewsByEnv.get(target.environmentId) ?? null);
+    if (rawOverview !== null) hasAnyOverview = true;
+    const overview = reconcileBotRouterOverviewWithShells(
+      rawOverview,
+      target.environmentId,
+      input.threadShells,
+    );
+    sources.push({
+      environmentId: target.environmentId,
+      environmentLabel: target.label,
+      overview,
+    });
+  }
+
+  if (
+    input.activeEnvironmentId !== null &&
+    !includedIds.has(input.activeEnvironmentId) &&
+    input.activeOverviewOverride !== undefined &&
+    input.activeOverviewOverride !== null
+  ) {
+    hasAnyOverview = true;
+    const overview = reconcileBotRouterOverviewWithShells(
+      input.activeOverviewOverride,
+      input.activeEnvironmentId,
+      input.threadShells,
+    );
+    sources.push({
+      environmentId: input.activeEnvironmentId,
+      environmentLabel: input.activeTargetLabel ?? String(input.activeEnvironmentId),
+      overview,
+    });
+  }
+
+  const aggregation = aggregateMultiEnvBotInbox(sources);
+  const localEntry =
+    input.activeEnvironmentId !== null
+      ? aggregation.byEnvironment.get(input.activeEnvironmentId)
+      : undefined;
+  const localNeedsYou =
+    input.activeEnvironmentId !== null
+      ? aggregation.needsYou.filter((entry) => entry.environmentId === input.activeEnvironmentId)
+      : [];
+  const otherNeedsYou = aggregation.needsYou.filter(
+    (entry) => entry.environmentId !== input.activeEnvironmentId,
+  );
+  const otherEnvironmentsWithPending = [...aggregation.byEnvironment.values()].filter(
+    (entry) => entry.environmentId !== input.activeEnvironmentId && entry.pendingCount > 0,
+  );
+  const primaryOtherItem = otherNeedsYou[0] ?? null;
+  const primaryOtherSummary =
+    primaryOtherItem !== null
+      ? (aggregation.byEnvironment.get(primaryOtherItem.environmentId) ?? null)
+      : null;
+
+  return {
+    totalPendingCount: aggregation.totalPendingCount,
+    localPendingCount: localEntry?.pendingCount ?? 0,
+    localFirstTitle: localNeedsYou[0]?.item.targetTitle ?? null,
+    localHasDanger: localEntry?.hasDanger ?? false,
+    otherPendingCount: otherNeedsYou.length,
+    otherMachineCount: otherEnvironmentsWithPending.length,
+    otherHasDanger: otherEnvironmentsWithPending.some((entry) => entry.hasDanger),
+    primaryOtherTarget:
+      primaryOtherItem !== null
+        ? {
+            environmentId: primaryOtherItem.environmentId,
+            environmentLabel: primaryOtherItem.environmentLabel,
+            pendingCount: primaryOtherSummary?.pendingCount ?? 1,
+            firstTitle: primaryOtherItem.item.targetTitle.trim() || null,
+            hasDanger: primaryOtherSummary?.hasDanger ?? false,
+          }
+        : null,
+    hasAnyOverview,
+    aggregation,
+  };
 }
 
 export type MobileWechatStatus =

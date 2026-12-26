@@ -7,6 +7,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import { Inspector, useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import type { BotTabChromeProps } from "./bot-tab-chrome.types";
+import { setPreferredBotEnvironmentId } from "../../state/bot";
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
@@ -102,6 +103,13 @@ export function BotDirectThreadFallback(props: {
   const openSettings = () => {
     navigation.dispatch(StackActions.push("SettingsBot", { environmentId: String(environmentId) }));
   };
+  const switchEnvironment = (targetEnvironmentId: EnvironmentId) => {
+    setPreferredBotEnvironmentId(targetEnvironmentId);
+    navigation.dispatch(StackActions.push("Bot", { environmentId: String(targetEnvironmentId) }));
+  };
+  const hasTopBanner =
+    queueSummary.count > 0 ||
+    (queueSummary.otherPendingCount > 0 && queueSummary.primaryOtherTarget !== null);
   const botTab: BotTabChromeProps = {
     title: botName,
     actions: [
@@ -132,17 +140,22 @@ export function BotDirectThreadFallback(props: {
         ],
       },
     ],
-    topBanner:
-      queueSummary.count > 0 ? (
-        <BotQueueBanner
-          count={queueSummary.count}
-          firstTitle={queueSummary.firstTitle}
-          onPress={() => {
-            setActiveTab("queue");
-            showInspector();
-          }}
-        />
-      ) : undefined,
+    topBanner: hasTopBanner ? (
+      <BotQueueBanner
+        count={queueSummary.count}
+        firstTitle={queueSummary.firstTitle}
+        danger={queueSummary.danger}
+        onPress={() => {
+          setActiveTab("queue");
+          showInspector();
+        }}
+        otherPendingCount={queueSummary.otherPendingCount}
+        otherMachineCount={queueSummary.otherMachineCount}
+        otherHasDanger={queueSummary.otherHasDanger}
+        primaryOtherTarget={queueSummary.primaryOtherTarget}
+        onSwitchEnvironment={switchEnvironment}
+      />
+    ) : undefined,
   };
   return (
     <>

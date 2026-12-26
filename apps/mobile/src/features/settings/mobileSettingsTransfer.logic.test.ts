@@ -121,3 +121,20 @@ it("preserves notificationsOnlyWhenNeeded in the mobile backup and omits it from
     "notificationsOnlyWhenNeeded",
   );
 });
+
+it("transfers botPetStyleOverride in mobile backup and shared client settings", () => {
+  const preferences = { botPetStyleOverride: "pixel_cat" as const };
+  expect(decodeMobileTransferPreferences(exportMobileTransferPreferences(preferences))).toEqual(
+    preferences,
+  );
+  expect(mobileClientSettingsForExport(preferences)).toEqual({
+    botPetStyleOverride: "pixel_cat",
+    favorites: [],
+  });
+  expect(mobilePreferencesFromClientSettings({ botPetStyleOverride: "dewey" })).toEqual({
+    botPetStyleOverride: "dewey",
+  });
+  expect(mobilePreferencesFromClientSettings({ botPetStyleOverride: null })).toEqual({
+    botPetStyleOverride: null,
+  });
+});

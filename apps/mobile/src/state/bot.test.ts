@@ -1,8 +1,10 @@
 import {
   DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
+  DEFAULT_BOT_PET_STYLE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type BotRouterOverviewSnapshot,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -20,14 +22,30 @@ interface StubConfig {
   readonly settings: ServerSettings;
 }
 
+const overviewAtomsByEnv = new Map<
+  EnvironmentId,
+  Atom.Writable<AsyncResult.AsyncResult<BotRouterOverviewSnapshot | null, never>>
+>();
+
+function overviewAtomFor(environmentId: EnvironmentId) {
+  const existing = overviewAtomsByEnv.get(environmentId);
+  if (existing !== undefined) return existing;
+  const created = Atom.make<AsyncResult.AsyncResult<BotRouterOverviewSnapshot | null, never>>(
+    AsyncResult.success(null),
+  );
+  overviewAtomsByEnv.set(environmentId, created);
+  return created;
+}
+
 // state/bot only reads these atoms, so stub them with writable atoms. This keeps the unit test off
 // the connection runtime (and React Native) behind the real modules.
 vi.mock("./server", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
+  const { Atom } = await import("effect/reactivity");
   return {
     environmentServerConfigsAtom: Atom.make(new Map<EnvironmentId, StubConfig>()),
     serverEnvironment: {
-      botRouterOverview: () => Atom.make(AsyncResult.success(null)),
+      botRouterOverview: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+        overviewAtomFor(environmentId),
     },
   };
 });
@@ -41,6 +59,7 @@ vi.mock("./preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {
     mobilePreferencesAtom: Atom.make(AsyncResult.success<Preferences>({})),
+    saveMobilePreferences: {},
   };
 });
 
@@ -51,8 +70,12 @@ import {
   activeBotIconAtom,
   activeBotNameAtom,
   activeBotPendingDecisionCount,
+  activeBotPetStyleAtom,
   activeBotTargetAtom,
   activeBotTargetsAtom,
+  allConnectedBotInboxAtom,
+  allConnectedBotPendingCountAtom,
+  botPetStyleOverrideAtom,
   effectiveWorkspaceBotEnvironmentIdAtom,
   preferredBotEnvironmentIdAtom,
   setPreferredBotEnvironmentId,
@@ -85,12 +108,19 @@ const collectedAtom = Atom.make<EnvironmentId | null>(null);
 
 function configFor(
   label: string,
-  settings: Partial<Pick<ServerSettings, "botEnabled" | "botName" | "botIcon">>,
+  settings: Partial<Pick<ServerSettings, "botEnabled" | "botName" | "botIcon" | "botPetStyle">>,
 ): StubConfig {
   return {
     environment: { label },
     settings: { ...DEFAULT_SERVER_SETTINGS, ...settings },
   };
+}
+
+function setOverview(
+  environmentId: EnvironmentId,
+  overview: BotRouterOverviewSnapshot | null,
+): void {
+  appAtomRegistry.set(overviewAtomFor(environmentId), AsyncResult.success(overview));
 }
 
 function setEnvironments(environments: ReadonlyArray<StubEnvironment>): void {
@@ -118,6 +148,9 @@ beforeEach(() => {
   appAtomRegistry.set(preferencesAtom, AsyncResult.success<Preferences>({}));
   appAtomRegistry.set(serverConfigsAtom, new Map());
   appAtomRegistry.set(environmentsAtom, []);
+  for (const atom of overviewAtomsByEnv.values()) {
+    appAtomRegistry.set(atom, AsyncResult.success(null));
+  }
 });
 
 afterEach(() => {
@@ -465,4 +498,126 @@ it("activeBotPendingDecisionCount counts only unresolved decision blockers, not 
       ],
     } as never),
   ).toBe(1);
+});
+
+it("resolves activeBotPetStyleAtom from environment settings and local device override", () => {
+  setEnvironments([{ environmentId: envA, connectionState: "connected" }]);
+  setConfigs([
+    [envA, configFor("Gmac", { botEnabled: true, botName: "Bot", botPetStyle: "pixel_cat" })],
+  ]);
+
+  expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBeNull();
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("pixel_cat");
+
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({ botPetStyleOverride: "dewey" }),
+  );
+  expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBe("dewey");
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("dewey");
+
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({ botPetStyleOverride: null }),
+  );
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("pixel_cat");
+
+  setConfigs([[envA, configFor("Gmac", { botEnabled: false })]]);
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe(DEFAULT_BOT_PET_STYLE);
+});
+
+it("aggregates pending decisions across all connected Bot environments", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+    { environmentId: envC, connectionState: "offline" },
+  ]);
+  setConfigs([
+    [envA, configFor("Machine A", { botEnabled: true, botName: "Alpha" })],
+    [envB, configFor("Machine B", { botEnabled: true, botName: "Beta" })],
+    [envC, configFor("Machine C", { botEnabled: true, botName: "Gamma" })],
+  ]);
+  setOverview(envA, {
+    inboxItems: [
+      {
+        id: "approval:a1",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Run build on A",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        resolvedAt: null,
+      },
+      {
+        id: "mention:a1",
+        kind: "mention",
+        targetThreadId: null,
+        targetTitle: "Noise on A",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:01Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+  setOverview(envB, {
+    inboxItems: [
+      {
+        id: "watchdog:b1",
+        kind: "watchdog_circuit_open",
+        targetThreadId: null,
+        targetTitle: "Stalled job on B",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:02Z",
+        resolvedAt: null,
+      },
+      {
+        id: "approval:b2",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Deploy on B",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:03Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+  setOverview(envC, {
+    inboxItems: [
+      {
+        id: "approval:c1",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Offline item on C",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:04Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+
+  const aggregated = appAtomRegistry.get(allConnectedBotInboxAtom);
+  expect(appAtomRegistry.get(allConnectedBotPendingCountAtom)).toBe(3);
+  expect(aggregated.totalPendingCount).toBe(3);
+  expect(aggregated.hasDanger).toBe(true);
+  expect(aggregated.byEnvironment.get(envA)?.pendingCount).toBe(1);
+  expect(aggregated.byEnvironment.get(envB)?.pendingCount).toBe(2);
+  expect(aggregated.byEnvironment.has(envC)).toBe(false);
 });

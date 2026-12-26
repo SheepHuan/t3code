@@ -9,8 +9,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BOT_SYMBOL_BY_ICON,
   botNativeIosSfSymbol,
+  botPetStyleNativeIosSfSymbol,
+  botPetStyleSymbolName,
   botSymbolName,
   buildMobileBotSupervisionPatch,
+  buildMobileCrossMachinePendingSummary,
   filterMobileNonBotProjects,
   formatMobileCompactAge,
   formatMobileTokenUsage,
@@ -20,6 +23,7 @@ import {
   mobileContextUsagePercent,
   mobileWechatHeader,
   rankMobileInboxItems,
+  resolveEffectiveBotPetStyle,
 } from "./bot.logic";
 import {
   resolveAndroidMachineStripScrollX,
@@ -368,6 +372,154 @@ describe("Bot icon mapping", () => {
     // The custom "robot" glyph has no SF Symbol, so iOS uses the system cpu icon.
     expect(botNativeIosSfSymbol("bot")).toBe("cpu");
     expect(botNativeIosSfSymbol("cat")).toBe("cat");
+  });
+
+  it("resolves effective pet style with local device override precedence and cat symbol fallbacks", () => {
+    expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle(null, "pixel_cat")).toBe("pixel_cat");
+    expect(resolveEffectiveBotPetStyle("dewey", "pixel_cat")).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle("pixel_cat", "dewey")).toBe("pixel_cat");
+    expect(botPetStyleSymbolName("dewey")).toBe("cat");
+    expect(botPetStyleSymbolName("pixel_cat")).toBe("cat");
+    expect(botPetStyleNativeIosSfSymbol("dewey")).toBe("cat");
+    expect(botPetStyleNativeIosSfSymbol("pixel_cat")).toBe("cat");
+  });
+});
+
+describe("buildMobileCrossMachinePendingSummary", () => {
+  const envA = "env-a" as EnvironmentId;
+  const envB = "env-b" as EnvironmentId;
+  const envC = "env-c" as EnvironmentId;
+
+  const makeOverview = (items: ReadonlyArray<Record<string, unknown>>) =>
+    ({
+      botThreadId: null,
+      inboxItems: items,
+      lanes: [],
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: 0,
+      totalEscalatedEventCount: 0,
+      updatedAt: "2026-01-01T00:00:00Z",
+    }) as never;
+
+  it("aggregates pending decisions across sibling machines and picks the highest-priority switch target", () => {
+    const summary = buildMobileCrossMachinePendingSummary({
+      targets: [
+        { environmentId: envA, label: "Machine A" },
+        { environmentId: envB, label: "Machine B" },
+        { environmentId: envC, label: "Machine C" },
+      ],
+      activeEnvironmentId: envA,
+      overviewsByEnv: new Map([
+        [envA, makeOverview([])],
+        [
+          envB,
+          makeOverview([
+            {
+              id: "triage:b1",
+              kind: "triage_proposal",
+              targetThreadId: null,
+              targetTitle: "Triage ticket on B",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:05Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+        [
+          envC,
+          makeOverview([
+            {
+              id: "watchdog:c1",
+              kind: "watchdog_circuit_open",
+              targetThreadId: null,
+              targetTitle: "Circuit open on C",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:01Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+      ]),
+      threadShells: [],
+    });
+
+    expect(summary.totalPendingCount).toBe(2);
+    expect(summary.localPendingCount).toBe(0);
+    expect(summary.otherPendingCount).toBe(2);
+    expect(summary.otherMachineCount).toBe(2);
+    expect(summary.otherHasDanger).toBe(true);
+    expect(summary.primaryOtherTarget).toEqual({
+      environmentId: envC,
+      environmentLabel: "Machine C",
+      pendingCount: 1,
+      firstTitle: "Circuit open on C",
+      hasDanger: true,
+    });
+  });
+
+  it("splits local and remote pending items when both active and sibling machines need decisions", () => {
+    const summary = buildMobileCrossMachinePendingSummary({
+      targets: [
+        { environmentId: envA, label: "Machine A" },
+        { environmentId: envB, label: "Machine B" },
+      ],
+      activeEnvironmentId: envA,
+      overviewsByEnv: new Map([
+        [
+          envB,
+          makeOverview([
+            {
+              id: "approval:b1",
+              kind: "approval",
+              targetThreadId: null,
+              targetTitle: "Approve deploy on B",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:02Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+      ]),
+      activeOverviewOverride: makeOverview([
+        {
+          id: "approval:a1",
+          kind: "approval",
+          targetThreadId: null,
+          targetTitle: "Approve local command",
+          laneThreadId: null,
+          summary: "",
+          detail: null,
+          requestId: null,
+          createdAt: "2026-01-01T00:00:03Z",
+          resolvedAt: null,
+        },
+      ]),
+      threadShells: [],
+    });
+
+    expect(summary.totalPendingCount).toBe(2);
+    expect(summary.localPendingCount).toBe(1);
+    expect(summary.localFirstTitle).toBe("Approve local command");
+    expect(summary.otherPendingCount).toBe(1);
+    expect(summary.otherMachineCount).toBe(1);
+    expect(summary.primaryOtherTarget).toEqual({
+      environmentId: envB,
+      environmentLabel: "Machine B",
+      pendingCount: 1,
+      firstTitle: "Approve deploy on B",
+      hasDanger: false,
+    });
   });
 });
 

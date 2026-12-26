@@ -17,6 +17,7 @@ import {
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  type BotPetStyle,
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
@@ -218,6 +219,7 @@ export interface Preferences {
   /** Thread row context menu layout (quick icons, primary, secondary, hidden). */
   readonly threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly workingShelfEnabled?: boolean;
+  readonly botPetStyleOverride?: BotPetStyle | null;
   readonly boringSidebarEnabled?: boolean;
   readonly boringSidebarMultilineRows?: boolean;
   readonly sidebarGroupBy?: SidebarGroupBy;
@@ -348,6 +350,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadRowLayoutSetAt?: string;
     threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
     workingShelfEnabled?: boolean;
+    botPetStyleOverride?: BotPetStyle | null;
     boringSidebarEnabled?: boolean;
     boringSidebarMultilineRows?: boolean;
     sidebarGroupBy?: SidebarGroupBy;
@@ -593,6 +596,13 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;
+  }
+  if (
+    parsed.botPetStyleOverride === null ||
+    parsed.botPetStyleOverride === "dewey" ||
+    parsed.botPetStyleOverride === "pixel_cat"
+  ) {
+    preferences.botPetStyleOverride = parsed.botPetStyleOverride;
   }
   if (typeof parsed.boringSidebarEnabled === "boolean") {
     preferences.boringSidebarEnabled = parsed.boringSidebarEnabled;
