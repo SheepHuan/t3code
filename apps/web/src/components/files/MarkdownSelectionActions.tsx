@@ -1,7 +1,6 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useGT, useMessages } from "gt-react";
-import type { Nodes } from "hast";
 import { QuoteIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -15,6 +14,13 @@ import {
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
+
+const MAX_NEIGHBOR_ANCHOR_SCAN = 16;
+
+const pieceWindowCache = new WeakMap<
+  readonly MarkdownPiece[],
+  Map<number, readonly [number, number]>
+>();
 
 function toNormalizedOffset(raw: string, rawOffset: number): number {
   if (rawOffset <= 0 || !raw.includes("\r")) return rawOffset;
@@ -38,41 +44,11 @@ function isFootnotesOnlyPiece(piece: MarkdownPiece): boolean {
   );
 }
 
-function collectPieceTokens(piece: MarkdownPiece): string[] {
-  const tokens: string[] = [];
-  const pushText = (value: string) => {
-    for (const line of value.split("\n")) {
-      const token = line.trim();
-      if (token) tokens.push(token);
-    }
-  };
-  if (piece.plainText !== undefined) {
-    pushText(piece.plainText);
-    return tokens;
-  }
-  const visit = (current: Nodes) => {
-    if (current.type === "text") {
-      pushText(current.value);
-      return;
-    }
-    if (current.type !== "element" && current.type !== "root") return;
-    if (
-      current.type === "element" &&
-      (current.tagName === "button" ||
-        current.tagName === "svg" ||
-        current.properties.role === "button" ||
-        (current.tagName === "section" && current.properties.dataFootnotes !== undefined) ||
-        (Array.isArray(current.properties.className) &&
-          current.properties.className.includes("sr-only")))
-    ) {
-      return;
-    }
-    for (const child of current.children) visit(child);
-  };
-  visit(piece.tree);
-  return tokens;
-}
-
+/**
+ * Finds the tightest `[start, end)` window in `normalizedFull` guaranteed to contain `pieces[index]`
+ * using only exact sourcepos anchors from nearby positioned pieces, keeping distant lazy pieces
+ * unparsed and preventing entity-decoded neighbor text from overshooting into `pieces[index]`.
+ */
 function pieceSourceWindow(
   fullText: string,
   normalizedFull: string,
@@ -80,58 +56,47 @@ function pieceSourceWindow(
   index: number,
 ): readonly [number, number] {
   if (pieces.length <= 1) return [0, normalizedFull.length];
+  let byIndex = pieceWindowCache.get(pieces);
+  const cached = byIndex?.get(index);
+  if (cached) return cached;
+
   const piece = pieces[index]!;
   const ownStart = piece.source.length > 0 ? toNormalizedOffset(fullText, piece.start) : null;
   const ownEnd = ownStart !== null ? ownStart + piece.source.replace(/\r\n?/g, "\n").length : null;
+
   let windowStart = 0;
-  for (let i = 0; i < index; i++) {
+  const minPrev = Math.max(0, index - MAX_NEIGHBOR_ANCHOR_SCAN);
+  for (let i = index - 1; i >= minPrev; i--) {
     const previous = pieces[i]!;
-    if (isFootnotesOnlyPiece(previous)) continue;
-    let cursor = windowStart;
-    if (previous.source.length > 0) {
-      const prevStart = toNormalizedOffset(fullText, previous.start);
-      if (prevStart > cursor && (ownStart === null || prevStart <= ownStart)) {
-        cursor = prevStart;
-      }
-      const prevEnd = prevStart + previous.source.replace(/\r\n?/g, "\n").length;
-      if (prevEnd > windowStart && (ownStart === null || prevEnd <= ownStart)) {
-        windowStart = prevEnd;
-      }
+    if (isFootnotesOnlyPiece(previous) || previous.source.length === 0) continue;
+    const prevEnd =
+      toNormalizedOffset(fullText, previous.start) + previous.source.replace(/\r\n?/g, "\n").length;
+    if (ownStart === null || prevEnd <= ownStart) {
+      windowStart = prevEnd;
+      break;
     }
-    for (const token of collectPieceTokens(previous)) {
-      const found = normalizedFull.indexOf(token, cursor);
-      if (found < 0) continue;
-      const next = found + token.length;
-      if (ownStart !== null && next > ownStart) break;
-      cursor = next;
-    }
-    if (cursor > windowStart) windowStart = cursor;
   }
+
   let windowEnd = normalizedFull.length;
-  for (let i = pieces.length - 1; i > index; i--) {
+  const maxNext = Math.min(pieces.length - 1, index + MAX_NEIGHBOR_ANCHOR_SCAN);
+  for (let i = index + 1; i <= maxNext; i++) {
     const following = pieces[i]!;
-    if (isFootnotesOnlyPiece(following)) continue;
-    const lowerBound = ownEnd ?? windowStart;
-    let limit = windowEnd;
-    if (following.source.length > 0) {
-      const nextStart = toNormalizedOffset(fullText, following.start);
-      if (nextStart < windowEnd && nextStart >= lowerBound) {
-        windowEnd = nextStart;
-      }
-      const nextEnd = nextStart + following.source.replace(/\r\n?/g, "\n").length;
-      if (nextEnd < limit && nextEnd >= lowerBound) {
-        limit = nextEnd;
-      }
+    if (isFootnotesOnlyPiece(following) || following.source.length === 0) continue;
+    const nextStart = toNormalizedOffset(fullText, following.start);
+    if (nextStart >= (ownEnd ?? windowStart)) {
+      windowEnd = nextStart;
+      break;
     }
-    for (const token of collectPieceTokens(following).reverse()) {
-      if (limit < token.length) break;
-      const found = normalizedFull.lastIndexOf(token, limit - token.length);
-      if (found < lowerBound) continue;
-      limit = found;
-    }
-    if (limit < windowEnd) windowEnd = limit;
   }
-  return windowEnd > windowStart ? [windowStart, windowEnd] : [0, normalizedFull.length];
+
+  const result: readonly [number, number] =
+    windowEnd > windowStart ? [windowStart, windowEnd] : [0, normalizedFull.length];
+  if (!byIndex) {
+    byIndex = new Map();
+    pieceWindowCache.set(pieces, byIndex);
+  }
+  byIndex.set(index, result);
+  return result;
 }
 
 function findMatchInSource(
