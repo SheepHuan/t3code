@@ -3,6 +3,7 @@ import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 
 import { worktreeSetupStageLabel } from "@t3tools/client-runtime/contract-labels";
 import { Button } from "../../components/ui/Button";
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
   WORKTREE_SETUP_STAGE_ORDER,
   type WorktreeSetupSnapshot,
@@ -24,6 +25,7 @@ import { useVisibleElapsedClock } from "./use-visible-second-clock";
 import { worktreeSetupCardMode } from "./worktree-setup-state";
 
 export interface WorktreeSetupCardProps {
+  environmentId: EnvironmentId;
   snapshot: WorktreeSetupSnapshot;
   turnStarted: boolean;
   onCancel: () => void;
@@ -31,10 +33,12 @@ export interface WorktreeSetupCardProps {
 }
 
 function Elapsed({
+  environmentId,
   startedAt,
   endedAt,
   live,
 }: {
+  environmentId: EnvironmentId;
   startedAt: string | null;
   endedAt: string | null;
   live: boolean;
@@ -42,7 +46,10 @@ function Elapsed({
   const m = useMessages();
   const start = Date.parse(startedAt ?? "");
   const running = live && !endedAt;
-  const now = useVisibleElapsedClock(running && Number.isFinite(start) ? start : null);
+  const now = useVisibleElapsedClock(
+    environmentId,
+    running && Number.isFinite(start) ? start : null,
+  );
   const duration = (running ? now : Date.parse(endedAt ?? "")) - start;
   if (!Number.isFinite(duration)) return null;
   return (
@@ -108,7 +115,12 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsCon
     <View accessibilityLabel={gt`Worktree setup`} className="py-1">
       <View className="min-h-11 flex-row items-center gap-2 border-b border-border px-1">
         <HeaderLabel label={label} active={running && !detailsOpen} failed={failed} />
-        <Elapsed startedAt={snapshot.startedAt} endedAt={snapshot.endedAt} live={running} />
+        <Elapsed
+          environmentId={props.environmentId}
+          startedAt={snapshot.startedAt}
+          endedAt={snapshot.endedAt}
+          live={running}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Worktree setup details`}
@@ -137,6 +149,7 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsCon
           .map((stage) => (
             <StageRow
               key={stage.id}
+              environmentId={props.environmentId}
               stage={stage}
               scriptName={snapshot.setupScript?.name ?? null}
               setupEndedAt={snapshot.endedAt}
@@ -209,7 +222,12 @@ function WorktreeSetupSummaryRow(props: WorktreeSetupCardProps & SetupDetailsCon
       <Text numberOfLines={1} className="flex-1 text-sm text-danger-foreground">
         {label}
       </Text>
-      <Elapsed startedAt={snapshot.startedAt} endedAt={snapshot.endedAt} live={false} />
+      <Elapsed
+        environmentId={props.environmentId}
+        startedAt={snapshot.startedAt}
+        endedAt={snapshot.endedAt}
+        live={false}
+      />
       <SymbolView name="chevron.right" size={10} tintColorClassName="accent-icon-muted" />
     </Pressable>
   );
@@ -238,7 +256,14 @@ export function WorktreePreparingHeader() {
       </View>
       <View className="pt-1 pb-2">
         {PREPARING_STAGES.map((stage) => (
-          <StageRow key={stage.id} stage={stage} scriptName={null} setupEndedAt={null} compact />
+          <StageRow
+            key={stage.id}
+            environmentId={null}
+            stage={stage}
+            scriptName={null}
+            setupEndedAt={null}
+            compact
+          />
         ))}
       </View>
     </View>
@@ -277,6 +302,7 @@ function HeaderLabel({
 }
 
 export function WorktreeSetupDetails({
+  environmentId,
   snapshot,
   turnStarted,
   onCancel,
@@ -303,6 +329,7 @@ export function WorktreeSetupDetails({
           .map((stage) => (
             <View key={stage.id}>
               <StageRow
+                environmentId={environmentId}
                 stage={stage}
                 scriptName={snapshot.setupScript?.name ?? null}
                 setupEndedAt={snapshot.endedAt}
@@ -347,12 +374,15 @@ export function WorktreeSetupDetails({
 }
 
 function StageRow({
+  environmentId,
   stage,
   scriptName,
   setupEndedAt,
   compact = false,
   animate = true,
 }: {
+  /** Null on a placeholder row, whose stage has no start to time from. */
+  environmentId: EnvironmentId | null;
   stage: WorktreeSetupStage;
   scriptName: string | null;
   setupEndedAt: string | null;
@@ -429,8 +459,9 @@ function StageRow({
           {detail}
         </Text>
       ) : null}
-      {stage.status !== "pending" && stage.status !== "skipped" ? (
+      {environmentId !== null && stage.status !== "pending" && stage.status !== "skipped" ? (
         <Elapsed
+          environmentId={environmentId}
           startedAt={stage.startedAt}
           endedAt={stage.endedAt ?? setupEndedAt}
           live={stage.status === "running"}

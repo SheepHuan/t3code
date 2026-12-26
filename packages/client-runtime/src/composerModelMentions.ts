@@ -1,3 +1,4 @@
+import { composerCodeBlockRanges } from "./composerEditor/codeFence.ts";
 import { rankModelPickerSearch, type ModelPickerSearchableModel } from "./modelSearch.ts";
 
 const COMPOSER_MODEL_MENTION_LIMIT = 8;
@@ -92,4 +93,33 @@ export function collectComposerModelMentions(
     occurrences.push({ instanceId, model, source: text.slice(start, end), start, end });
   }
   return occurrences;
+}
+
+/** Leaves out mentions in fenced code blocks, where the web composer and sent messages show plain code. */
+function collectModelMentionsOutsideCodeBlocks(
+  text: string,
+): ReadonlyArray<ComposerModelMentionOccurrence> {
+  const mentions = collectComposerModelMentions(text);
+  if (mentions.length === 0) return mentions;
+  const blocks = composerCodeBlockRanges(text);
+  if (blocks.length === 0) return mentions;
+  return mentions.filter(
+    (mention) => !blocks.some((block) => mention.start < block.end && mention.end > block.start),
+  );
+}
+
+/** Writes each model mention as its label, for one-line plain text; an unknown model stays raw. */
+export function composerModelMentionsToPlainText(
+  text: string,
+  labelFor: (source: string, mention: ComposerModelMentionOccurrence) => string | undefined,
+): string {
+  let result = "";
+  let cursor = 0;
+  for (const mention of collectModelMentionsOutsideCodeBlocks(text)) {
+    const label = labelFor(mention.source, mention);
+    if (label === undefined) continue;
+    result += text.slice(cursor, mention.start) + label;
+    cursor = mention.end;
+  }
+  return result + text.slice(cursor);
 }

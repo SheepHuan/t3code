@@ -296,6 +296,10 @@
       "types": "./src/promptLinks.ts",
       "default": "./src/promptLinks.ts"
     },
+    "./composer-editor/code-fence": {
+      "types": "./src/composerEditor/codeFence.ts",
+      "default": "./src/composerEditor/codeFence.ts"
+    },
     "./composer-editor/trigger-continuation": {
       "types": "./src/composerEditor/triggerContinuation.ts",
       "default": "./src/composerEditor/triggerContinuation.ts"
@@ -823,6 +827,10 @@
     "./work-log/item-detail": {
       "types": "./src/work-log/itemDetail.ts",
       "default": "./src/work-log/itemDetail.ts"
+    },
+    "./work-log/attempt-nodes": {
+      "types": "./src/work-log/attemptNodes.ts",
+      "default": "./src/work-log/attemptNodes.ts"
     },
     "./work-log/thread-feed": {
       "types": "./src/work-log/threadFeed.ts",

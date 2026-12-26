@@ -95,6 +95,7 @@ describe("addProjectToMachine", () => {
         remoteUrl: "https://github.com/acme/repo.git",
         destinationPath: "/work/repo",
         files: [],
+        base64: true,
       },
       { waitUntilReady: true },
     );
@@ -123,6 +124,7 @@ describe("addProjectToMachine", () => {
         remoteUrl: "https://github.com/acme/repo.git",
         destinationPath: "/work/repo",
         files: [".env"],
+        base64: false,
       },
       { waitUntilReady: true },
     );

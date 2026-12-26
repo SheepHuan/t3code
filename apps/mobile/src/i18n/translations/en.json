@@ -5029,7 +5029,6 @@
       }
     ]
   ],
-  "6a566abbb26c0730": ["Retrying in ", ["delay"], "s."],
   "6a66deb361123960": "Posting comment",
   "6a725327493f7e12": "Open skills",
   "6a7eefcdebd51956": "The environment credential is invalid.",
@@ -11743,7 +11742,6 @@
   "e2ee6e4a9f2bcaaa": "Turned off in settings. T3 Code still holds its sign-in.",
   "e2fb20ffcf133b45": "Changed files",
   "e302d19ce54a659b": "Open a device in the Device panel",
-  "e30ed48a0b98a0ca": ["Retrying in ", ["delay"], "ms."],
   "e312df138d5ee316": [
     [
       "term",
@@ -13221,5 +13219,29 @@
     ]
   ],
   "fffe0c4762768026": "Reset all",
-  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there."
+  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
+  "89070b90c828c15d": [["changeRequest"], " #", ["number"], " already merged"],
+  "2241e48a05295b69": [["changeRequest"], " #", ["number"], " already closed"],
+  "c0d96bfefa386713": [
+    [
+      "watching",
+      "plural",
+      {
+        "one": ["Watching ", ["watching"], " pull request, ", ["unwatched"], " not watched"],
+        "other": ["Watching ", ["watching"], " pull requests, ", ["unwatched"], " not watched"]
+      }
+    ]
+  ],
+  "47941cb21442b684": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Did not watch ", ["count"], " pull request"],
+        "other": ["Did not watch ", ["count"], " pull requests"]
+      }
+    ]
+  ],
+  "50d8a6c06dd7907e": ["Waiting ", ["delay"], "ms before retry."],
+  "9a4d11b95b014f0e": ["Waiting ", ["delay"], "s before retry."]
 }

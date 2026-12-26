@@ -15,7 +15,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { resolveWorktreeSetupAnchorIndex } from "./worktree-setup-state";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { Sheet } from "../../components/ui/Sheet";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
@@ -503,6 +503,7 @@ export interface ThreadFeedProps {
   readonly runRetry?: ThreadWorkLogProps["runRetry"];
   readonly toolCallVisibility?: ToolCallVisibility;
   readonly windowsHost?: boolean;
+  readonly cutOffRun?: ThreadFeedDisplay["cutOffRun"];
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -2117,7 +2118,6 @@ function RunFoldWorking(props: {
   rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
 }) {
   const nowMs = toServerClock(props.environmentId, useVisibleSecondClock(true));
-  const seconds = Math.floor((nowMs - Date.parse(props.startedAt)) / 1_000);
   const gt = useGT();
   const messages = useMessages();
   const t = useUiTranslation();
@@ -2133,7 +2133,7 @@ function RunFoldWorking(props: {
       className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
     >
       {gt`Working for ${{
-        duration: seconds > 0 ? formatDuration(seconds * 1_000, messages) : gt`${{ seconds: 0 }}s`,
+        duration: formatWholeSecondsDuration(nowMs - Date.parse(props.startedAt), messages),
       }}`}
       {outputTokensPerSecond === undefined
         ? null
@@ -3527,6 +3527,7 @@ function useThreadFeedPresentation(
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
         revealedMessageId,
         windowsHost: props.windowsHost ?? false,
+        cutOffRun: props.cutOffRun,
       },
       messages,
       locale,

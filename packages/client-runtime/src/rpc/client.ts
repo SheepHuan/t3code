@@ -262,6 +262,14 @@ const withLongLivedSpanAnnotation = <A, E, R>(
     ...LONG_LIVED_SPAN_ATTRIBUTES,
   }));
 
+// Indexing this with a generic tag gives one method. Casting `session.client[tag]` instead makes the
+// type-aware lint rules resolve the union of every unary method, which takes seconds.
+type UnaryRpcMethods = {
+  readonly [TTag in EnvironmentUnaryRpcTag]: (
+    input: EnvironmentRpcInput<TTag>,
+  ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+};
+
 export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes: routineSpan })(
   function* <TTag extends EnvironmentUnaryRpcTag>(
     session: RpcSession,
@@ -275,9 +283,8 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
     });
     yield* authorizeRequest(tag, input);
     const observer = yield* EnvironmentRpcRequestObserver;
-    const method = session.client[tag] as (
-      input: EnvironmentRpcInput<TTag>,
-    ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+    const methods: UnaryRpcMethods = session.client;
+    const method = methods[tag];
     const completeObservation = yield* observer.observe({
       environmentId: supervisor.target.environmentId,
       environmentLabel: supervisor.target.label,

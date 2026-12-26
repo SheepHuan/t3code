@@ -14,6 +14,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import {
   EMPTY_THREAD_HISTORY_META,
+  threadFamilyRead,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
 } from "@t3tools/client-runtime/state/threads";
@@ -660,6 +661,25 @@ const threadHasSubagentsAtomFamily = Atom.family((key: string) => {
 export function useThreadHasSubagents(ref: ScopedThreadRef | null): boolean {
   return useAtomValue(
     ref === null ? NO_SUBAGENTS_ATOM : threadHasSubagentsAtomFamily(threadKey(ref)),
+  );
+}
+
+const threadSubagentFamilySettledAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  return Atom.make(
+    (get) =>
+      threadFamilyRead(get(threadFamilies.familyAtom(ref.environmentId, ref.threadId))) ===
+      "settled",
+  ).pipe(Atom.withLabel(`web-thread-subagents-family-settled:${key}`));
+});
+
+/**
+ * Whether `ref`'s descendant shells are backed by a settled family read, so a settled delegated
+ * child missing from them was archived or deleted.
+ */
+export function useSubagentChildShellsComplete(ref: ScopedThreadRef | null): boolean {
+  return useAtomValue(
+    ref === null ? NO_SUBAGENTS_ATOM : threadSubagentFamilySettledAtomFamily(threadKey(ref)),
   );
 }
 

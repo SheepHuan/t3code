@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./repositoryProjects": {
+      "types": "./src/repositoryProjects.ts",
+      "default": "./src/repositoryProjects.ts"
+    },
     "./virtualModels": "./src/virtualModels.ts",
     "./virtualModelEditor": "./src/virtualModelEditor.ts",
     "./codexByok": {

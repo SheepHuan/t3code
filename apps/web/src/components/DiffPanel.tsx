@@ -836,7 +836,7 @@ export default function DiffPanel({
       ? getRenderablePatchSections(
           shownSections,
           `diff-panel:${resolvedTheme}`,
-          undefined,
+          { source: checkpointDiffData },
           messages,
         )
       : getRenderablePatch(
@@ -844,6 +844,7 @@ export default function DiffPanel({
           `diff-panel:${resolvedTheme}`,
           {
             compactPartialHunkOffsets: isGitSelection,
+            source: selectedPatchData,
             ...(toolCallSelection ? { ignoreWhitespace: diffIgnoreWhitespace } : {}),
           },
           messages,

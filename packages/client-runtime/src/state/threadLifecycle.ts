@@ -16,6 +16,28 @@ import {
   shellCommandHistoryInvalidated,
 } from "./shell.ts";
 
+const appliedRows = new WeakMap<
+  object,
+  { readonly source: OrchestrationV2ThreadShell; readonly row: OrchestrationV2ThreadShell }
+>();
+
+/**
+ * `apply(source)`, or the row it gave last time for the same `update` and `source`, so a change
+ * to one thread leaves the rows of the others waiting as they are. Held per update, not per row:
+ * the queue's readers can briefly see different updates for one row.
+ */
+export function applyOnce(
+  update: object,
+  source: OrchestrationV2ThreadShell,
+  apply: (source: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell,
+): OrchestrationV2ThreadShell {
+  const held = appliedRows.get(update);
+  if (held?.source === source) return held.row;
+  const row = apply(source);
+  appliedRows.set(update, { source, row });
+  return row;
+}
+
 interface PendingThreadUpdate {
   readonly threadId: ThreadId;
   readonly apply: (thread: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell;
@@ -50,7 +72,7 @@ export function createOptimisticThreadLifecycle(
         ...snapshot,
         threads: snapshot.threads.map((thread) =>
           (byThread.get(thread.id) ?? []).reduce(
-            (current, update) => update.apply(current),
+            (current, update) => applyOnce(update, current, update.apply),
             thread,
           ),
         ),

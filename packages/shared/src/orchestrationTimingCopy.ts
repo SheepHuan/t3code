@@ -7,6 +7,13 @@ export function formatLiveDuration(elapsedMs: number, resolve: M = mSource): str
   return resolve(msg`${{ seconds: (tenths / 10).toFixed(1) }}s`);
 }
 
+export function formatWholeSecondsDuration(durationMs: number, resolve: M = mSource): string {
+  const totalSeconds =
+    Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs / 1_000) : 0;
+  if (totalSeconds < 60) return resolve(msg`${{ seconds: totalSeconds }}s`);
+  return formatDuration(totalSeconds * 1_000, resolve);
+}
+
 /** @public */
 export function formatDuration(durationMs: number, resolve: M = mSource): string {
   if (!Number.isFinite(durationMs) || durationMs < 0) return resolve(msg`${{ ms: 0 }}ms`);

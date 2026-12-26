@@ -327,6 +327,16 @@ describe("tool text output formatting", () => {
       expect(turnItemOutputText(toolItem({ content: [{ type: "text", text }] }))).toBe(text);
     },
   );
+  it("shows the lines of a structured file read past the excerpt cap, not its JSON", () => {
+    const filePath = "/repo/src/main.ts";
+    const content = Array.from({ length: 2_001 }, (_, index) => `line ${index + 1}`).join("\n");
+    const item = {
+      ...toolItem({ type: "text", file: { filePath, content, startLine: 1, numLines: 2_001 } }),
+      toolName: "Read",
+      input: { file_path: filePath },
+    };
+    expect(turnItemOutputText(item)).toBe(content);
+  });
 });
 
 describe("ACP tool call content output", () => {

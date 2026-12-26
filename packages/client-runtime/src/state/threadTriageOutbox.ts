@@ -24,6 +24,7 @@ import {
 import { EnvironmentRpcUnavailableError, isRpcClientError } from "../rpc/client.ts";
 import type { EnvironmentShellStatus, ShellCommandReceipt } from "./shell.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
+import { applyOnce } from "./threadLifecycle.ts";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
 
@@ -63,6 +64,12 @@ function seenState(thread: OrchestrationV2ThreadShell, withOrder = true) {
 const sameEntries = (a: PendingThreadTriages, b: PendingThreadTriages) =>
   a.length === b.length && a.every((entry, index) => entry.commandId === b[index]!.commandId);
 
+/** `stored` with the entries `current` already holds: storage decodes new objects on every read. */
+function reuseEntries(current: PendingThreadTriages, stored: PendingThreadTriages) {
+  const held = new Map(current.map((entry) => [entry.commandId, entry]));
+  return stored.map((entry) => held.get(entry.commandId) ?? entry);
+}
+
 /**
  * Settle and snooze for an environment that is not connected: the change is stored on the
  * device, shown at once, and sent when the environment's shell is synchronized again.
@@ -99,8 +106,9 @@ export function createThreadTriageOutbox<R, E, SendError, RE>(input: {
     return yield* store.update(change).pipe(
       Effect.tap((entries) =>
         Effect.sync(() => {
-          if (!sameEntries(registry.get(entriesAtom), entries)) {
-            registry.set(entriesAtom, entries);
+          const current = registry.get(entriesAtom);
+          if (!sameEntries(current, entries)) {
+            registry.set(entriesAtom, reuseEntries(current, entries));
           }
         }),
       ),
@@ -215,7 +223,8 @@ export function createThreadTriageOutbox<R, E, SendError, RE>(input: {
         ...snapshot,
         threads: snapshot.threads.map((thread) => {
           const entry = byThread.get(thread.id);
-          return entry === undefined ? thread : input.apply(thread, entry.action, entry.queuedAt);
+          if (entry === undefined) return thread;
+          return applyOnce(entry, thread, (row) => input.apply(row, entry.action, entry.queuedAt));
         }),
       };
     }),
