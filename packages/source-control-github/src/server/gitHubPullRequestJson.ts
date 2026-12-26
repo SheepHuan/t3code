@@ -1374,6 +1374,9 @@ export function toHeadWorkflowRuns(
 export interface GitHubPullRequestChecksRead {
   readonly state: PullRequestState;
   readonly headSha: string;
+  readonly headBranch: string;
+  readonly headRepositoryOwner: string | null;
+  readonly isCrossRepository: boolean;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly workflowRuns: GitHubCheckSuiteWorkflowRuns;
 }
@@ -1385,12 +1388,14 @@ export function toPullRequestChecksRead(
   const pr = result.repository?.pullRequest;
   const page = toPullRequestCheckContextsPage(result);
   const workflowRuns = toHeadWorkflowRuns(result);
-  if (pr == null || page === null || page.nextCursor !== null) return null;
-  // An approval is only told from another pull request's by its branch, which the detail has.
-  if (workflowRuns === undefined || workflowRuns.awaitingApproval) return null;
+  if (pr == null || page === null || page.nextCursor !== null || workflowRuns === undefined)
+    return null;
   return {
     state: toState(pr),
     headSha: page.headSha,
+    headBranch: pr.headRefName,
+    headRepositoryOwner: trimmed(pr.headRepositoryOwner?.login),
+    isCrossRepository: pr.isCrossRepository,
     checks: pullRequestChecksFromContexts(page.contexts).checks,
     workflowRuns,
   };

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   EnvironmentId,
   ProjectId,
+  type SourceControlDiscoveryResult,
   WorkspaceRootId,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 
 import {
   findExistingAddProject,
@@ -17,6 +19,7 @@ import {
   getDefaultCloneUrl,
   getProjectFolderImportLocations,
   githubIncompleteOwnerRepositoryMessage,
+  type KnownSourceControlHosts,
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
   selectProjectFolders,
@@ -186,6 +189,81 @@ describe("add project shared logic", () => {
     expect(
       normalizePastedCloneUrl("https://alice:example@gitlab.com/workspace/repo/-/tree/master/"),
     ).toBe("https://alice:example@gitlab.com/workspace/repo");
+    expect(normalizePastedCloneUrl("https://gitlab.com/gitlab-org/cli#installation")).toBe(
+      "https://gitlab.com/gitlab-org/cli",
+    );
+    expect(
+      normalizePastedCloneUrl(
+        "https://gitlab.example.test:8443/group/sub/repo/?ref_type=heads#usage",
+      ),
+    ).toBe("https://gitlab.example.test:8443/group/sub/repo");
+    expect(normalizePastedCloneUrl("https://git.example.test/group/repo#usage")).toBe(
+      "https://git.example.test/group/repo#usage",
+    );
+  });
+
+  it("clones the repository from a page on a host only the environment knows is GitHub", () => {
+    const github = SourceControlProviderKind.make("github");
+    const unknown: KnownSourceControlHosts = { discovery: null, settings: null, projects: [] };
+    const ghLogin: SourceControlDiscoveryResult = {
+      versionControlSystems: [],
+      sourceControlProviders: [
+        {
+          kind: github,
+          label: "GitHub",
+          status: "available",
+          version: Option.none(),
+          installHint: "Install gh.",
+          detail: Option.none(),
+          auth: {
+            status: "authenticated",
+            account: Option.some("octocat"),
+            host: Option.some("github.com"),
+            detail: Option.none(),
+            accounts: ["github.com", "code.example.com"].map((host) => ({
+              host,
+              account: "octocat",
+              active: true,
+              authenticated: true,
+            })),
+          },
+        },
+      ],
+    };
+    const savedToken = (token: string) => ({
+      sourceControlHosts: { github: { tokens: { "code.example.com": token } } },
+    });
+    const project = (provider: SourceControlProviderKind) => ({
+      repositoryIdentity: {
+        canonicalKey: "code.example.com/acme/api",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "git@code.example.com:acme/api.git",
+        },
+        provider,
+      },
+    });
+    const unidentified = project(SourceControlProviderKind.make("unknown"));
+    const page = "https://code.example.com/acme/web/tree/main";
+    for (const [source, known] of Object.entries({
+      "gh login": { ...unknown, discovery: ghLogin },
+      "saved token": { ...unknown, settings: savedToken("••••••") },
+      project: { ...unknown, projects: [unidentified, project(github)] },
+    })) {
+      expect
+        .soft(normalizePastedCloneUrl(page, known), source)
+        .toBe("https://code.example.com/acme/web");
+      const otherHost = "https://other.example.com/acme/web/tree/main";
+      expect.soft(normalizePastedCloneUrl(otherHost, known), source).toBe(otherHost);
+    }
+    expect(
+      normalizePastedCloneUrl(page, {
+        ...unknown,
+        settings: savedToken(""),
+        projects: [unidentified],
+      }),
+    ).toBe(page);
   });
 
   it("uses each provider's default clone transport", () => {

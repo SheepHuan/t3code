@@ -747,7 +747,7 @@ const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description:
-    "Push a branch, open or reuse its PR, and link it. Use repositoryAlias to select a workspace checkout or head to name a branch.",
+    "Push a branch, open or reuse its PR, and link it. Use repositoryAlias to select a workspace checkout or head to name a branch. First check `head` out in a worktree.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     repositoryAlias: RepositoryAlias,

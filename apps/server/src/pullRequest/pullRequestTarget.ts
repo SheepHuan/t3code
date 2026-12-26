@@ -297,10 +297,14 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
       ? new PullRequestUrlUnavailableError({})
       : new PullRequestRepositoryInvalidError({});
   }
+  // The hostname alone may not say which forge's spelling this is, but the project's forge does.
+  const key =
+    definition?.canonicalRepositoryKey?.(`${host}/${repository}`, true) ?? `${host}/${repository}`;
+  const separator = key.indexOf("/");
   return {
     ...normalizeThreadPullRequestKey({
-      host,
-      repository,
+      host: key.slice(0, separator),
+      repository: key.slice(separator + 1),
       number: input.number,
       ...(input.target === undefined ? {} : { target: input.target }),
       url,

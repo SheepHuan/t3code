@@ -305,7 +305,6 @@ describe("gitHubViewerPermissions", () => {
         state: detail.state,
         checks: detail.checks,
         workflowApprovalsRequired: 1,
-        detail,
       });
       expect(detail.workflowApprovalsRequired).toBe(1);
       expect(detail.checks).toEqual([
@@ -371,6 +370,24 @@ describe("gitHubViewerPermissions", () => {
               ],
               comments: [],
               commits: [],
+            }),
+          getPullRequestChecks: () =>
+            Effect.succeed({
+              state: "open",
+              isCrossRepository: true,
+              headRepositoryOwner: "octocat",
+              headSha: "abc123",
+              headBranch: "feat/page",
+              checks: [
+                {
+                  name: "manual gate",
+                  status: "action-required",
+                  description: null,
+                  url: "https://example.com/manual-gate",
+                },
+                { name: "build", status: "success", description: null, url: null },
+              ],
+              workflowRuns: { awaitingApproval: true, unfinished: [] },
             }),
           listHeadWorkflowRuns: () => Effect.succeed({ unfinished: [], pullRequestRuns: [] }),
           listWorkflowRunsRequiringApproval: () =>
@@ -468,6 +485,9 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
           Effect.succeed({
             state: "open",
             headSha: openDetail.headSha,
+            headBranch: openDetail.headBranch,
+            headRepositoryOwner: openDetail.headRepositoryOwner,
+            isCrossRepository: false,
             checks: sameRepositoryChecks,
             workflowRuns: {
               awaitingApproval: false,
@@ -863,6 +883,9 @@ it.effect(
               Effect.succeed({
                 state: "open" as const,
                 headSha: "abc123",
+                headBranch: openDetail.headBranch,
+                headRepositoryOwner: openDetail.headRepositoryOwner,
+                isCrossRepository: openDetail.isCrossRepository,
                 checks: [],
                 workflowRuns: { awaitingApproval: false, unfinished: [] },
               }),

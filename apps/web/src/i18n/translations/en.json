@@ -19600,5 +19600,6 @@
   "7263725d90c38e3d": "Turn on notifications",
   "6ecda732248a7210": "Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits T3 Code.",
   "49bce89fbd863d75": "Keep running in tray",
-  "5dab637fd6b25da1": "beta system tray background close window minimize hide server agents remote"
+  "5dab637fd6b25da1": "beta system tray background close window minimize hide server agents remote",
+  "d22ff87215e7cd15": "Resolve all threads before merging"
 }
