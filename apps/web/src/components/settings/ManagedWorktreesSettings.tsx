@@ -507,6 +507,7 @@ function EnvironmentWorktrees({
                   )}
                 </p>
                 <CleanupResults
+                  environmentId={environmentId}
                   environmentLabel={label}
                   report={{
                     ...report.data,

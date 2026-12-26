@@ -341,6 +341,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
           layerWorkspacePaths,
           layerGit,
           layerGitWorkflow,
+          layerDb,
           layerNode,
         ),
       ),
