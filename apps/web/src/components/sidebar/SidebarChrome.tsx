@@ -324,8 +324,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       onClick: handleSkillsClick,
     },
   ];
-  // The Bot entry now lives pinned at the top of the sidebar thread list (`SidebarBotTopEntry`),
-  // so the utility footer no longer duplicates the Bot icon button.
+  // Bot uses its ambient anchor (composer pet, topbar capsule, or corner pet) rather than the sidebar.
   if (pullRequestsSupported && !hiddenEntries.includes("pullRequests")) {
     shortcuts.push({
       id: "pullRequests",

@@ -319,6 +319,7 @@ import {
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { filterNonBotProjects } from "../lib/bot";
+import { BotCornerPet, BotTopbarCapsule } from "./bot/BotAmbientAnchors";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { BotEmptyWelcome } from "./bot/BotEmptyWelcome";
 import { DraftBotSupervisionToggle } from "./bot/DraftBotSupervisionToggle";
@@ -4838,6 +4839,7 @@ export default function ChatView(props: ChatViewProps) {
                       : {})}
                     {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
                   />
+                  <BotTopbarCapsule environmentId={environmentId} />
                   {chatHeaderPanelControls}
                 </>
               )}
@@ -4873,6 +4875,12 @@ export default function ChatView(props: ChatViewProps) {
               <PanelShortcutsFloatingDock
                 shortcuts={panelToggleControlProps.shortcuts}
                 inlineDetailsPanelOpen={inlineDetailsPanelOpen}
+              />
+            ) : null}
+            {!embedded && !botPage ? (
+              <BotCornerPet
+                environmentId={environmentId}
+                narrowBottomOffset={composerReservedHeight + 12}
               />
             ) : null}
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}

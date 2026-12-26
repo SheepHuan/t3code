@@ -153,7 +153,6 @@ import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from
 import { RepositoryScopePicker } from "./RepositoryScopePicker";
 import { ScratchThreadTagDialog, TagEditDialog } from "./ScratchThreadTagDialog";
 import { SidebarViewOptionsMenu } from "./sidebar/SidebarViewOptionsMenu";
-import { SidebarBotTopEntry } from "./bot/SidebarBotTopEntry";
 import {
   SidebarTagGroupHeader,
   TAG_GROUP_DROP_PREFIX,
@@ -4206,13 +4205,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         ) : (
           <SidebarGroup className="flex-1" role="presentation">
-            {!isSearchingThreads ? (
-              <SidebarBotTopEntry
-                isDragging={dragState !== null}
-                preferredEnvironmentId={footerPreferredEnvironmentId}
-                visibleEnvironmentIds={visibleEnvironmentIds}
-              />
-            ) : null}
             {isSearchingThreads ? (
               threadSearchResults.length > 0 ? (
                 <DndContext

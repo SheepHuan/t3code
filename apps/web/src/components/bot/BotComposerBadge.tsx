@@ -1,107 +1,96 @@
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
-import { useLocation, useNavigate } from "@tanstack/react-router";
-import { part, plural, useGT } from "gt-react";
-import { memo } from "react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { useLocation } from "@tanstack/react-router";
+import { useGT } from "gt-react";
+import type { MouseEvent, PointerEvent } from "react";
 
-import {
-  resolveBotIndicatorState,
-  resolveBotTarget,
-  summarizeBotStatus,
-  type BotEnvironmentTarget,
-} from "../../lib/bot";
-import { useQuietThreadShells, useServerConfigs } from "../../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
 import { cn } from "../../lib/utils";
-import { ComposerBanner } from "../chat/ComposerBanner";
+import {
+  BotPetCountBadge,
+  BotPetMicroBubble,
+  resolveBotAnchorAriaLabel,
+  resolveBotAnchorMicroBubble,
+  useBotPetHop,
+} from "./BotAmbientAnchors";
+import { toggleBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
 import { BotPetIcon } from "./BotPetIcon";
+import { useAllEnvironmentsBotData } from "./useAllEnvironmentsBotData";
 
-function BotComposerBadgeContent({
-  target,
-  hasLeadingShoulder,
-}: {
-  readonly target: BotEnvironmentTarget;
+export function BotComposerBadge(props: {
+  /** Whether the stash badge already claims the right shoulder beside the composer. */
   readonly hasLeadingShoulder: boolean;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const visibleThreads = useQuietThreadShells();
-
-  const status = summarizeBotStatus({
-    environmentId: target.environmentId,
-    settings: target.settings,
-    threads: visibleThreads,
-  });
-  const indicator = resolveBotIndicatorState(status);
-  const name = effectiveBotName(target.settings.botName);
-
-  let statusText: string | null = null;
-  if (status.botNeedsInput) {
-    statusText = gt`Needs input`;
-  } else if (status.botWorking) {
-    statusText = gt`Working`;
-  } else if (status.pendingSupervisedCount > 0) {
-    const count = status.pendingSupervisedCount;
-    statusText = gt`${plural({ count }, { one: part`${{ count }} pending`, other: part`${{ count }} pending` })}`;
-  } else if (status.workingSupervisedCount > 0) {
-    const count = status.workingSupervisedCount;
-    statusText = gt`${plural({ count }, { one: part`${{ count }} active`, other: part`${{ count }} active` })}`;
-  }
-
-  const tooltipLabel = statusText !== null ? `${name} · ${statusText}` : name;
-
-  return (
-    <ComposerBanner.Root
-      density="comfortable"
-      width="content"
-      data-composer-shoulder-tab
-      className={cn(!hasLeadingShoulder && "ml-auto")}
-    >
-      <ComposerBanner.Row
-        render={<button type="button" />}
-        data-testid="bot-composer-badge"
-        aria-label={tooltipLabel}
-        className="text-muted-foreground transition-colors duration-200 hover:text-foreground"
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => {
-          void navigate({ to: "/bot", search: { env: target.environmentId } });
-        }}
-      >
-        <ComposerBanner.Icon>
-          <BotPetIcon icon={target.settings.botIcon} status={indicator} usePreferredAppearance />
-        </ComposerBanner.Icon>
-        <ComposerBanner.Content>{name}</ComposerBanner.Content>
-        {statusText !== null ? (
-          <ComposerBanner.Actions className="max-sm:hidden">
-            <span className="ps-1 pe-2 text-2xs text-muted-foreground">{statusText}</span>
-          </ComposerBanner.Actions>
-        ) : null}
-      </ComposerBanner.Row>
-    </ComposerBanner.Root>
-  );
-}
-
-export const BotComposerBadge = memo(function BotComposerBadge(props: {
-  /** Whether the stash badge already claims the left side of the shoulder row. */
-  readonly hasLeadingShoulder: boolean;
-  /** The active thread's environment; scopes the badge to that environment's Bot. */
+  /** The active thread's environment; prefers that environment when picking the primary Bot. */
   readonly environmentId?: EnvironmentId | null;
-  /** Hides the badge when banners, pending questions, or completion menus claim the dock width. */
+  /** Hides the perched pet when top banners, pending questions, or completion menus claim the dock. */
   readonly hidden?: boolean;
 }) {
+  const gt = useGT();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const serverConfigs = useServerConfigs();
+  const ambientState = useBotAmbientState();
+  const data = useAllEnvironmentsBotData({ preferredEnvironmentId: props.environmentId });
+  const { hopping, triggerHop } = useBotPetHop();
 
-  if (props.hidden || pathname === "/bot") return null;
+  if (
+    props.hidden ||
+    pathname === "/bot" ||
+    data.activeTarget === null ||
+    data.placement !== "composer_pet"
+  ) {
+    return null;
+  }
 
-  const target = resolveBotTarget({
-    connectedEnvironmentIds,
-    serverConfigs,
-    preferredEnvironmentId: props.environmentId ?? primaryEnvironmentId,
-    strictPreferred: props.environmentId != null,
-  });
-  if (target === null || target.settings.botEntryPlacement !== "composer_top") return null;
+  const pendingCount = data.aggregated.totalPendingCount;
+  const ariaLabel = resolveBotAnchorAriaLabel(data, gt);
+  const microBubble = ambientState.open ? null : resolveBotAnchorMicroBubble(data, gt);
 
-  return <BotComposerBadgeContent target={target} hasLeadingShoulder={props.hasLeadingShoulder} />;
-});
+  const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+  };
+
+  const handleActivate = (event: MouseEvent<HTMLButtonElement>) => {
+    triggerHop(event);
+    toggleBotAmbientSheet();
+  };
+
+  return (
+    <div
+      data-bot-anchor="composer_pet"
+      className={cn(
+        "pointer-events-none absolute bottom-[calc(100%-3px)] z-20 flex items-end gap-1.5",
+        props.hasLeadingShoulder ? "right-28" : "right-4",
+      )}
+    >
+      {microBubble !== null ? (
+        <div className="mb-1.5">
+          <BotPetMicroBubble
+            bubble={microBubble}
+            ariaLabel={ariaLabel}
+            onPointerDown={handlePointerDown}
+            onClick={handleActivate}
+          />
+        </div>
+      ) : null}
+      <button
+        type="button"
+        data-testid="bot-composer-badge"
+        aria-label={ariaLabel}
+        aria-expanded={ambientState.open}
+        aria-pressed={ambientState.open}
+        onPointerDown={handlePointerDown}
+        onClick={handleActivate}
+        className={cn(
+          "pointer-events-auto relative inline-flex cursor-pointer items-end justify-center rounded-xl text-foreground/90 outline-none transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none",
+          hopping && "-translate-y-1.5",
+          ambientState.open && "text-foreground",
+        )}
+      >
+        <BotPetIcon
+          petStyle={data.effectivePetStyle}
+          visualState={data.visualState}
+          hideCornerCue={pendingCount > 0}
+          iconClassName="size-9"
+        />
+        <BotPetCountBadge count={pendingCount} hasDanger={data.aggregated.hasDanger} />
+      </button>
+    </div>
+  );
+}
