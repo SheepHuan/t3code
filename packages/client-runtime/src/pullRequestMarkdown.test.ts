@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import {
+  expandGithubEmojiAliasesInMarkdown,
   makePullRequestMediaKindAtom,
   splitPullRequestBody,
   type PullRequestBodySegment,
@@ -480,5 +481,38 @@ describe("change request media urls", () => {
       { kind: "markdown", text: `![shot](${upload("shot.png")})` },
     ]);
     expect(splitPullRequestBody(body, () => [])).toMatchObject([{ kind: "markdown", text: body }]);
+  });
+});
+
+describe("expandGithubEmojiAliasesInMarkdown", () => {
+  it("expands aliases in prose while leaving code spans, fences, and HTML comments intact", () => {
+    expect(expandGithubEmojiAliasesInMarkdown("ship :rocket:")).toBe("ship 🚀");
+    expect(
+      expandGithubEmojiAliasesInMarkdown(
+        [
+          "done :rocket: `:rocket:`",
+          "",
+          "```txt",
+          ":rocket:",
+          "```",
+          "",
+          "<!-- :rocket: -->",
+          "",
+          "after :tada:",
+        ].join("\n"),
+      ),
+    ).toBe(
+      [
+        "done 🚀 `:rocket:`",
+        "",
+        "```txt",
+        ":rocket:",
+        "```",
+        "",
+        "<!-- :rocket: -->",
+        "",
+        "after 🎉",
+      ].join("\n"),
+    );
   });
 });
