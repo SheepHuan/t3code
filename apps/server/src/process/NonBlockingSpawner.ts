@@ -26,7 +26,7 @@ export const AccessProbe = Context.Reference<typeof NodeFSP.access>(
  * Lets an uninterruptible spawn be interrupted during its path checks, and only there: once the
  * native launch begins, its caller must get the pid to signal the process.
  */
-export const InterruptiblePathChecks = Context.Reference<boolean>(
+const InterruptiblePathChecks = Context.Reference<boolean>(
   "t3/process/NonBlockingSpawner/InterruptiblePathChecks",
   { defaultValue: () => false },
 );
