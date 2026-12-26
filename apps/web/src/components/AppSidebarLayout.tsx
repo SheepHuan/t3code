@@ -31,6 +31,7 @@ import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { readPagePanelRef } from "../state/pagePanel";
 import { cn } from "../lib/utils";
 import {
   useMacosWindowControlsVisible,
@@ -106,7 +107,10 @@ function isKeybindingCaptureTarget(event: KeyboardEvent) {
 
 function readRoutePanelsOpen(router: AnyRouter) {
   const routeThreadRef = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
-  if (!routeThreadRef) return { terminalOpen: false, previewOpen: false, rightPanelOpen: false };
+  if (!routeThreadRef) {
+    const rightPanelOpen = isRightPanelOpen(readPagePanelRef(router.state.location.pathname));
+    return { terminalOpen: false, previewOpen: false, rightPanelOpen };
+  }
   return {
     terminalOpen: selectThreadTerminalUiState(
       useTerminalUiStateStore.getState().terminalUiStateByThreadKey,

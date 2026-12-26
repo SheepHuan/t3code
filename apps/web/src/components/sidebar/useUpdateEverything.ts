@@ -2,9 +2,9 @@ import { getMessages, msg, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 
-import { APP_VERSION } from "~/branding";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
+import { useRunningAppVersion } from "~/state/desktopUpdate";
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
@@ -57,6 +57,7 @@ export function useUpdateEverything(
 ) {
   const { environments } = useEnvironments();
   const resolve = useMessages();
+  const appVersion = useRunningAppVersion();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const sessionStates = useAtomValue(environmentSessionStatesAtom(environmentIds));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
@@ -72,7 +73,7 @@ export function useUpdateEverything(
     canUpdateOverSsh: canUpdateServerOverSsh(environment.environmentId),
     updateState: updateStates[index]!,
   }));
-  const targetVersion = localUpdateVersion ?? APP_VERSION;
+  const targetVersion = localUpdateVersion ?? appVersion;
   const { targets: servers, skipped } = channelSwitch
     ? collectChannelSwitchTargets(machines, channelSwitch, resolve)
     : collectServerUpdateTargets(machines, targetVersion, resolve);

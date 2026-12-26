@@ -1046,17 +1046,25 @@ export default function DiffPanel({
   const isPreviewFilePending = pendingFiles.some(
     (file) => !fileStates.get(resolveFileDiffPath(file))?.error,
   );
+  const loadPlaceholderFile = useStableCallback((fileKey: string) => {
+    const file = renderableFileEntries.find((entry) => entry.fileKey === fileKey);
+    if (!file?.fileDiff.cacheKey?.endsWith(":pending")) return false;
+    requestFile(resolveFileDiffPath(file.fileDiff));
+    return true;
+  });
   // Only the selected file contributes height; loading other files cannot restore its position.
   const codeViewScroll = useCodeViewScrollRestore(
     collapseScopeKey,
     !isRefreshingDiff && !isPreviewFilePending,
+    null,
+    lazySource ? loadPlaceholderFile : null,
   );
   const attachCodeView = useStableCallback((handle: AnnotatableCodeViewHandle | null) => {
     codeViewScroll.attach(handle);
     codeViewReveal.attach(handle);
   });
   const flushCodeView = useStableCallback(() => {
-    codeViewScroll.flush();
+    codeViewScroll.flushAfterRender();
     codeViewReveal.flush();
   });
   const revealDiffFile = (filePath: string) => {

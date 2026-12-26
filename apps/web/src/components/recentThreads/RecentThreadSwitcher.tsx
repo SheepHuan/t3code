@@ -30,6 +30,7 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "../../state/environments";
+import { readPagePanelRef } from "../../state/pagePanel";
 import { environmentThreadShells } from "../../state/threads";
 import {
   buildThreadRouteParams,
@@ -156,13 +157,16 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     return { keys, options: { backwards, covered, ownCount } };
   };
 
+  const readShortcutContext = () =>
+    threadShortcutContext(routeThreadRef() ?? readPagePanelRef(router.state.location.pathname));
+
   const onKeyDown = (event: KeyboardEvent) => {
     takeEvent(event);
     const command = resolveShortcutCommand(event, registry.get(primaryServerKeybindingsAtom), {
       matchCommand: (candidate) =>
         candidate === "thread.recent.next" || candidate === "thread.recent.previous",
       readContext: () => ({
-        ...threadShortcutContext(routeThreadRef()),
+        ...readShortcutContext(),
         editableFocus: isEditableFocused(event.target),
       }),
     });
@@ -215,7 +219,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
         },
         {
           capture: true,
-          context: () => threadShortcutContext(routeThreadRef()),
+          context: readShortcutContext,
           keybindings: () => registry.get(primaryServerKeybindingsAtom),
         },
       ),
