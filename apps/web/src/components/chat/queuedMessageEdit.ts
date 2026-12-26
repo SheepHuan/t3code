@@ -49,7 +49,6 @@ import {
   previewAnnotationContextRecord,
   previewAnnotationContextReference,
   previewAnnotationFromRecord,
-  reviewCommentContextId,
   reviewCommentContextReference,
   reviewCommentFromRecord,
   terminalContextDraftFromRecord,
@@ -135,7 +134,6 @@ export interface HydratedQueuedEditContext {
   readonly originalPreviewAnnotations: ReadonlyMap<string, PreviewAnnotationContextRecord>;
   /** Older annotations count elements they hold no details for, which a draft cannot represent. */
   readonly lossyAnnotationIds: ReadonlySet<string>;
-  readonly rewrittenChips: ReadonlyMap<string, string>;
 }
 
 export function draftContextRecords(
@@ -287,54 +285,7 @@ export function hydrateQueuedEditContext(input: {
     previewAnnotations,
     originalPreviewAnnotations,
     lossyAnnotationIds,
-    rewrittenChips,
   };
-}
-
-/**
- * An edit saved by an app version that did not load these records holds only their chips. A save
- * drops what the draft does not hold, so the records come back first, except those whose chip the
- * user deleted.
- */
-export function backfillResumedQueuedEditDraft(
-  target: ComposerThreadTarget,
-  hydrated: HydratedQueuedEditContext,
-): void {
-  const store = useComposerDraftStore.getState();
-  const draft = store.getComposerDraft(target);
-  if (!draft) return;
-  const prompt = rewriteChips(draft.prompt, hydrated.rewrittenChips);
-  if (prompt !== draft.prompt) store.setPrompt(target, prompt);
-  const chipIds = new Set<string>(collectInlineContextIds(prompt));
-  const missing = <T extends { readonly id: string }>(
-    loaded: ReadonlyArray<T>,
-    saved: ReadonlyArray<T>,
-    contextId: (entry: T) => string,
-  ) =>
-    loaded.filter(
-      (entry) => chipIds.has(contextId(entry)) && !saved.some(({ id }) => id === entry.id),
-    );
-
-  const terminals = missing(
-    hydrated.terminalContexts,
-    draft.terminalContexts,
-    (context) => terminalContextReference(context).contextId,
-  );
-  if (terminals.length > 0) {
-    store.setTerminalContexts(target, [...draft.terminalContexts, ...terminals]);
-  }
-  const comments = missing(hydrated.reviewComments, draft.reviewComments, (comment) =>
-    reviewCommentContextId(comment.id),
-  );
-  if (comments.length > 0) {
-    store.setReviewComments(target, [...draft.reviewComments, ...comments]);
-  }
-  const annotations = missing(hydrated.previewAnnotations, draft.previewAnnotations, (annotation) =>
-    previewAnnotationContextId(annotation.id),
-  );
-  if (annotations.length > 0) {
-    store.setPreviewAnnotations(target, [...draft.previewAnnotations, ...annotations]);
-  }
 }
 
 export function discardQueuedEditDraft(target: ComposerThreadTarget): void {

@@ -67,7 +67,7 @@ export function textDirectionIsolate(text: string): string {
   return direction === "rtl" ? "\u2067" : direction === "ltr" ? "\u2066" : "\u2068";
 }
 
-export const DIRECTION_MARK = { ltr: "\u200e", rtl: "\u200f" } as const;
+const DIRECTION_MARK = { ltr: "\u200e", rtl: "\u200f" } as const;
 
 /**
  * Native text takes its direction from its first letter. When that disagrees with
