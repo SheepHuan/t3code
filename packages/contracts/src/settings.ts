@@ -602,6 +602,10 @@ const clientSettingsBaseFields = {
   ),
   // Bot details card section ids, top first. Empty means the default order.
   botDetailsOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  // Optional client-local override for Bot pet style; null follows the active environment's botPetStyle.
+  botPetStyleOverride: Schema.NullOr(Schema.Literals(["dewey", "pixel_cat"])).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   // Sidebar thread row item ids per line ("top", "title", "bottom", "hidden"). Ids missing from
   // every line use the client's default line, so new items appear and unknown ids survive a downgrade.
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
@@ -1716,10 +1720,35 @@ export const BotIconId = Schema.Literals(BOT_ICON_IDS);
 export type BotIconId = typeof BotIconId.Type;
 export const DEFAULT_BOT_ICON: BotIconId = "paw";
 
-export const BOT_ENTRY_PLACEMENTS = ["sidebar_footer", "composer_top"] as const;
-export const BotEntryPlacement = Schema.Literals(BOT_ENTRY_PLACEMENTS);
+export const BOT_PET_STYLES = ["dewey", "pixel_cat"] as const;
+export const BotPetStyle = Schema.Literals(BOT_PET_STYLES);
+export type BotPetStyle = typeof BotPetStyle.Type;
+export const DEFAULT_BOT_PET_STYLE: BotPetStyle = "dewey";
+
+export const BOT_ENTRY_PLACEMENTS = ["topbar_capsule", "composer_pet", "corner_pet"] as const;
+export type CanonicalBotEntryPlacement = (typeof BOT_ENTRY_PLACEMENTS)[number];
+const LEGACY_BOT_ENTRY_PLACEMENTS = ["sidebar_footer", "composer_top"] as const;
+export const BotEntryPlacement = Schema.Literals([
+  ...BOT_ENTRY_PLACEMENTS,
+  ...LEGACY_BOT_ENTRY_PLACEMENTS,
+]);
 export type BotEntryPlacement = typeof BotEntryPlacement.Type;
-export const DEFAULT_BOT_ENTRY_PLACEMENT: BotEntryPlacement = "composer_top";
+export const DEFAULT_BOT_ENTRY_PLACEMENT: CanonicalBotEntryPlacement = "composer_pet";
+
+export function normalizeBotEntryPlacement(
+  placement: BotEntryPlacement | null | undefined,
+): CanonicalBotEntryPlacement {
+  switch (placement) {
+    case "topbar_capsule":
+    case "composer_pet":
+    case "corner_pet":
+      return placement;
+    case "composer_top":
+    case "sidebar_footer":
+    default:
+      return DEFAULT_BOT_ENTRY_PLACEMENT;
+  }
+}
 
 export const BOT_ACTIVITY_WINDOWS = ["1h", "6h", "24h", "7d", "all"] as const;
 export const BotActivityWindow = Schema.Literals(BOT_ACTIVITY_WINDOWS);
@@ -2214,6 +2243,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_NAME)),
   ),
   botIcon: BotIconId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_ICON))),
+  botPetStyle: BotPetStyle.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_PET_STYLE))),
   botEntryPlacement: BotEntryPlacement.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_ENTRY_PLACEMENT)),
   ),
@@ -3073,6 +3103,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   botName: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(80))),
   botIcon: Schema.optionalKey(BotIconId),
+  botPetStyle: Schema.optionalKey(BotPetStyle),
   botEntryPlacement: Schema.optionalKey(BotEntryPlacement),
   botActivityWindow: Schema.optionalKey(BotActivityWindow),
   botWechatEnabled: Schema.optionalKey(Schema.Boolean),
@@ -3272,6 +3303,7 @@ export const ClientSettingsPatch = Schema.Struct({
   threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   botDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   botDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
+  botPetStyleOverride: Schema.optionalKey(Schema.NullOr(BotPetStyle)),
   sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarProjectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),
