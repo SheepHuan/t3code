@@ -35,6 +35,7 @@ export interface StoryProviderConfig {
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
+  readonly rollbackKeepsBackgroundWork?: true;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
@@ -308,7 +309,12 @@ export const make = (input: {
               Effect.map(
                 (snapshot) =>
                   snapshot ?? {
-                    providerThread: rollback.providerThread,
+                    providerThread: {
+                      ...rollback.providerThread,
+                      ...(input.config.rollbackKeepsBackgroundWork === true
+                        ? { rollbackKeptBackgroundWork: true as const }
+                        : {}),
+                    },
                     messages: [],
                     runtimeRequests: [],
                   },

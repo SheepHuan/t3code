@@ -28,6 +28,20 @@ import {
 
 const decodeDesktopHostMessage = Schema.decodeUnknownSync(DesktopHostTelemetryMessage);
 
+const nativeProbe = vi.hoisted(() => ({
+  execFileSync: vi.fn<(file: string, ...rest: Array<unknown>) => unknown>(),
+  originalSync: undefined as unknown as (file: string, ...rest: Array<unknown>) => unknown,
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  nativeProbe.originalSync = original.execFileSync as typeof nativeProbe.originalSync;
+  return {
+    ...original,
+    execFileSync: nativeProbe.execFileSync.mockImplementation(nativeProbe.originalSync),
+  };
+});
+
 describe("readEnvironmentFromLoginShell", () => {
   // Opt in with an explicit binary, like the provider live probes; CI need not install Nu.
   it.runIf(process.env.T3_TEST_NU_PATH !== undefined)(
@@ -657,6 +671,35 @@ effectIt.layer(NodeServices.layer)("resolveSpawnCommand", (it) => {
         const linux = setup({ platform: "linux", gitOnPath: "/usr/bin/git", xcrunGit: XCODE_GIT });
         expect(yield* linux.resolve).toBe("git");
       }).pipe(Effect.provideService(CommandResolutionCache, new Map())),
+    );
+
+    it.effect(
+      "does not spawn a developer tools shim when no developer directory is installed",
+      () =>
+        Effect.gen(function* () {
+          const shims: Array<string> = [];
+          nativeProbe.execFileSync.mockImplementation((file) => {
+            if (file.startsWith("/usr/bin/") && !file.endsWith("/xcode-select")) shims.push(file);
+            throw new Error("no developer tools were found");
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() =>
+              nativeProbe.execFileSync.mockImplementation(nativeProbe.originalSync),
+            ),
+          );
+
+          const { command } = yield* resolveSpawnCommand("git", ["status"], {
+            env: { PATH: "/usr/bin" },
+          }).pipe(
+            Effect.provideService(HostProcess.Platform, "darwin"),
+            Effect.provideService(SpawnExecutableResolution, (file) =>
+              file === "git" || file === "/usr/bin/git" ? "/usr/bin/git" : undefined,
+            ),
+          );
+
+          expect(shims).toEqual([]);
+          expect(["git", "/usr/bin/git"]).not.toContain(command);
+        }).pipe(Effect.scoped, Effect.provideService(CommandResolutionCache, new Map())),
     );
   });
 });

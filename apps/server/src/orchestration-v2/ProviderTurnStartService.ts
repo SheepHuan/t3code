@@ -82,6 +82,7 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffBudget,
+  handoffWindow,
   attachmentTokenAllowance,
   estimateTextTokens,
   contextUsageForHandoff,
@@ -1663,6 +1664,40 @@ export const layer: Layer.Layer<
           sourceOrdinalWithinScope,
         });
         const brokenNativeThread = providerThread.status === "error";
+        const initialNativeThreadId = brokenNativeThread
+          ? undefined
+          : providerThread.nativeThreadRef?.nativeId;
+        const fullTurnRecords = yield* Effect.cached(
+          projection.omittedCompletedRuns
+            ? projectionStore.getThreadRecords(threadId, ["runs", "attempts", "providerTurns"])
+            : Effect.succeed(projection),
+        );
+        const deliveredHere = (turn: OrchestrationV2ThreadProjection["providerTurns"][number]) =>
+          turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn);
+        const hasDeliveredTurn = projection.providerTurns.some(deliveredHere);
+        const importedProviderThreadId =
+          initialNativeThreadId == null
+            ? undefined
+            : idAllocator.derive.providerThread({
+                driver: providerThread.driver,
+                providerInstanceId: providerThread.providerInstanceId,
+                nativeThreadId: initialNativeThreadId,
+              });
+        // An imported session whose history was never copied and that ran no turn here: T3 holds
+        // nothing to carry into a fresh session, so a reply there would start an unrelated conversation.
+        const requireExistingSession =
+          importedProviderThreadId !== undefined &&
+          providerThread.forkedFrom === null &&
+          (providerThread.id === importedProviderThreadId ||
+            providerThread.id ===
+              IdAllocator.deriveReimportedProviderThread(
+                importedProviderThreadId,
+                projection.thread.id,
+              )) &&
+          projection.thread.historyOrigin !== "v1_import" &&
+          !hasDeliveredTurn &&
+          // The start window holds only some completed runs, so it can leave out an older delivered turn.
+          !(yield* fullTurnRecords).providerTurns.some(deliveredHere);
         // Opened without the broken native id, a session that was not live starts fresh.
         const opensFreshSession =
           brokenNativeThread &&
@@ -1677,9 +1712,8 @@ export const layer: Layer.Layer<
             ...(existingSessionProjection === undefined
               ? {}
               : { resumeFromSession: existingSessionProjection }),
-            ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
-              ? {}
-              : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+            ...(initialNativeThreadId == null ? {} : { initialNativeThreadId }),
+            ...(requireExistingSession ? { requireExistingSession } : {}),
             ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
               ? {}
               : {
@@ -1880,11 +1914,6 @@ export const layer: Layer.Layer<
           yield* baseline;
           return CUT_TURN_SETTLED;
         }
-        const fullTurnRecords = yield* Effect.cached(
-          projection.omittedCompletedRuns
-            ? projectionStore.getThreadRecords(threadId, ["runs", "attempts", "providerTurns"])
-            : Effect.succeed(projection),
-        );
         const preparedCompaction =
           session.applyPreparedCompaction === undefined ||
           cutTurn !== undefined ||
@@ -2209,26 +2238,31 @@ export const layer: Layer.Layer<
                 .filter((source) => source.status === "rolled_back")
                 .map((source) => source.id),
             );
-            return yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
-              const acceptedNatively =
-                item.providerThreadId === providerThread.id &&
-                item.runId !== null &&
-                (nativeInputRunIds.has(item.runId) ||
-                  (legacyInputRunIds.has(item.runId) &&
-                    !coveredItemIds.has(item.id) &&
-                    !legacyRecoveredRunIds.has(item.runId) &&
-                    !rolledBackRunIds.has(item.runId)));
-              if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
-                return 0;
-              const historical = historicalMessage(item);
-              const nativeAttachments =
-                item.type === "user_message" && acceptedNatively
-                  ? attachmentTokenAllowance(item.attachments)
-                  : 0;
-              return (
-                (historical === null ? 0 : estimateTextTokens(historical.text)) + nativeAttachments
-              );
-            });
+            return yield* projectionStore.sumTurnStartHistory(
+              input.threadId,
+              (item) => {
+                const acceptedNatively =
+                  item.providerThreadId === providerThread.id &&
+                  item.runId !== null &&
+                  (nativeInputRunIds.has(item.runId) ||
+                    (legacyInputRunIds.has(item.runId) &&
+                      !coveredItemIds.has(item.id) &&
+                      !legacyRecoveredRunIds.has(item.runId) &&
+                      !rolledBackRunIds.has(item.runId)));
+                if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
+                  return 0;
+                const historical = historicalMessage(item);
+                const nativeAttachments =
+                  item.type === "user_message" && acceptedNatively
+                    ? attachmentTokenAllowance(item.attachments)
+                    : 0;
+                return (
+                  (historical === null ? 0 : estimateTextTokens(historical.text)) +
+                  nativeAttachments
+                );
+              },
+              handoffWindow({ providerThread: budgetProviderThread, modelContextWindow }),
+            );
           });
           const modelContextWindow =
             knownModelWindow ??
@@ -2839,10 +2873,7 @@ export const layer: Layer.Layer<
           // Dispatch prepares no import handoff for a session import: its history is in the native session.
           const importedNativeSession =
             projection.thread.historyOrigin === "v1_import" &&
-            !providerTurns.some(
-              (turn) =>
-                turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
-            ) &&
+            !hasDeliveredTurn &&
             !projection.contextHandoffs.some(
               (handoff) =>
                 handoff.toProviderThreadId === providerThread.id &&
@@ -2954,11 +2985,13 @@ export const layer: Layer.Layer<
           resumedRetryHandoff = undefined;
           if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
           // Recovery must not split a live native thread, send its history to another connection,
-          // or open a fresh session when the provider may have resumed without answering.
+          // open a fresh session when the provider may have resumed without answering, or replace
+          // an import with nothing to carry over.
           if (
             resumed._tag === "Failure" &&
             (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
               resumed.failure._tag === "ProviderAdapterConnectionMismatchError" ||
+              requireExistingSession ||
               outcomeUnknown(resumed.failure) ||
               isAntigravityNoAvailableModelsError(resumed.failure))
           ) {
@@ -3124,8 +3157,10 @@ export const layer: Layer.Layer<
           });
           return;
         }
+        const { rollbackKeptBackgroundWork: _superseded, ...currentProviderThread } =
+          loadedProviderThread;
         const runningProviderThread: OrchestrationV2ProviderThread = {
-          ...loadedProviderThread,
+          ...currentProviderThread,
           contextUsage: handoffUsage,
           id: providerThread.id,
           driver: session.driver,
@@ -3582,6 +3617,7 @@ export const layer: Layer.Layer<
           ) {
             if (
               resumeFellBack ||
+              requireExistingSession ||
               !nativeSessionLoadFailed(error) ||
               outcomeUnknown(error) ||
               !(yield* isCurrentAttemptInStatus("running")) ||

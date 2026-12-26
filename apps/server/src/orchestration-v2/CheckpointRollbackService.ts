@@ -486,7 +486,11 @@ export const layer: Layer.Layer<
       // A first prompt stopped before the provider started left no native conversation to rewind.
       const providerNeverStarted =
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
-      const providerRollbackRequired = runsToRollback.length > 0 && !providerNeverStarted;
+      const nothingToDiscard = runsToRollback.length === 0;
+      // Work an earlier rewind to this point left running could overwrite the restored files.
+      const endsKeptWork =
+        nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
+      const providerRollbackRequired = (endsKeptWork || !nothingToDiscard) && !providerNeverStarted;
       // A provider that cannot truncate replaces its native conversation anyway. A cold session
       // would only be started to throw that session away, so reset the thread without opening it.
       const providerCanTruncate =
@@ -539,7 +543,7 @@ export const layer: Layer.Layer<
       }
       const finishRollback = Effect.gen(function* () {
         let snapshot: { readonly providerThread: typeof providerThread };
-        if (runsToRollback.length === 0 || providerNeverStarted) {
+        if ((nothingToDiscard && !endsKeptWork) || providerNeverStarted) {
           snapshot = { providerThread };
         } else if (session !== undefined) {
           snapshot = yield* session.rollbackThread({
@@ -547,6 +551,7 @@ export const layer: Layer.Layer<
             target: rollbackTarget,
             runtimePolicy: resolvedRuntimePolicy,
             providerThreadTurns,
+            restoreFiles,
           });
         } else {
           // The session stays cold; the next turn starts a fresh native conversation.

@@ -495,6 +495,7 @@ it.layer(
       const npmBinDir = NodePath.join(tempDir, "npm-bin");
       const npmPath = NodePath.join(npmBinDir, "npm");
       writeExecutable(npmPath);
+      writeExecutable(NodePath.join(npmBinDir, "vp"));
       const vitePlusNodePath = NodePath.join(tempDir, "vite-plus-node/bin/node");
       const binaryPath = NodePath.join(tempDir, ".vite-plus/bin/package-tool");
       writeExecutable(binaryPath);
@@ -789,6 +790,7 @@ it.layer(
         ]);
         // A version manager's Node, which only the provider's settings put on PATH.
         const providerEnv = { PATH: NodePath.join(tempDir, "bin") };
+        writeExecutable(NodePath.join(tempDir, "bin", "npm"));
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
@@ -856,6 +858,7 @@ it.layer(
           "@example",
           "package-tool",
         ]);
+        writeExecutable(NodePath.join(tempDir, "bin", "npm"));
         const dispatcherDir = NodePath.join(tempDir, ".local/share/omarchy/agent-accounts/bin");
         NodeFS.mkdirSync(dispatcherDir, { recursive: true });
         NodeFS.writeFileSync(
@@ -1320,10 +1323,16 @@ it.layer(
           "package-tool",
         ]);
 
-        const updateCommand = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+        const pnpmBinDir = NodePath.join(tempDir, "pnpm-bin");
+        writeExecutable(NodePath.join(pnpmBinDir, "pnpm"));
+
+        const updateCommand = (
+          spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+          path = pnpmBinDir,
+        ) =>
           resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
             binaryPath: link,
-            env: { PATH: "" },
+            env: { PATH: path },
           }).pipe(
             Effect.map((capabilities) => capabilities.update),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -1345,6 +1354,8 @@ it.layer(
         expect((yield* updateCommand(noSpawn))?.command).toBe(
           "pnpm add -g @example/package-tool@latest",
         );
+        // Without pnpm on PATH the update could only fail, so it stays manual.
+        expect(yield* updateCommand(noSpawn, "")).toBeNull();
       }),
   );
 
@@ -1767,6 +1778,7 @@ it.layer(
     Effect.gen(function* () {
       const tempDir = yield* makeTempDir("t3-bun-capabilities");
       const bunBinDir = NodePath.join(tempDir, ".bun", "bin");
+      writeExecutable(NodePath.join(bunBinDir, "bun"));
       writeExecutable(NodePath.join(bunBinDir, "package-tool"));
 
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
@@ -1896,6 +1908,7 @@ it.layer(
         writeExecutable(NodePath.join(prefix, "lib", packageBin, "native-package-tool.exe"));
         const launcher = NodePath.join(prefix, "bin", "native-package-tool");
         NodeFS.mkdirSync(NodePath.dirname(launcher), { recursive: true });
+        writeExecutable(NodePath.join(prefix, "bin", "npm"));
         NodeFS.symlinkSync(
           NodePath.join("..", "lib", packageBin, "native-package-tool.exe"),
           launcher,
@@ -1903,7 +1916,7 @@ it.layer(
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           nativePackageToolUpdate,
-          { binaryPath: launcher, env: { PATH: "" } },
+          { binaryPath: launcher, env: { PATH: NodePath.join(prefix, "bin") } },
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
         expect(capabilities.update).toMatchObject({
@@ -1932,13 +1945,14 @@ it.layer(
         writeExecutable(target);
         const link = NodePath.join(tempDir, "bin", "package-tool");
         NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
+        writeExecutable(NodePath.join(tempDir, "bin", "npm"));
         NodeFS.symlinkSync(target, link);
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
           {
             binaryPath: link,
-            env: { PATH: "" },
+            env: { PATH: NodePath.join(tempDir, "bin") },
           },
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
@@ -2482,6 +2496,7 @@ it.layer(
         writeExecutable(target);
         NodeFS.mkdirSync(NodePath.dirname(binaryPath), { recursive: true });
         NodeFS.symlinkSync(target, binaryPath);
+        writeExecutable(NodePath.join(mise.miseBinDir, "npm"));
 
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(miseToolUpdate, {
           binaryPath,
@@ -2786,10 +2801,11 @@ it.layer(
         "@example",
         "package-tool",
       ]);
+      writeExecutable(NodePath.join(tempDir, "bin", "yarn"));
 
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
         binaryPath: link,
-        env: { PATH: "" },
+        env: { PATH: NodePath.join(tempDir, "bin") },
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
       expect(capabilities.update).toMatchObject({
@@ -2813,9 +2829,10 @@ it.layer(
         writeExecutable(shim);
         const link = NodePath.join(voltaHome, "bin", "package-tool");
         NodeFS.symlinkSync(shim, link);
+        writeExecutable(NodePath.join(voltaHome, "bin", "volta"));
         const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
           binaryPath: link,
-          env: { PATH: "" },
+          env: { PATH: NodePath.join(voltaHome, "bin") },
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
         expect((yield* resolve).update).toBeNull();
