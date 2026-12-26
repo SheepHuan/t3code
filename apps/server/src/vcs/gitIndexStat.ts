@@ -3,8 +3,6 @@ import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
 
 export const IN_PROCESS_INDEX_MAX_BYTES = 16 * 1024 * 1024;
-// Two-index path comparison runs on the event loop; larger pairs fall back to Git.
-export const IN_PROCESS_INDEX_DIFF_MAX_BYTES = 1024 * 1024;
 
 /** What Git compares in an index entry's stat data. Numbers are already truncated to 32 bits. */
 export interface IndexEntryStat {
