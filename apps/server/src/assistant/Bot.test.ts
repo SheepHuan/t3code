@@ -25228,6 +25228,300 @@ describe("Bot Wave 3 supervision regressions", () => {
   );
 
   it.effect(
+    "skips archived projects without supervised branch threads and deduplicates single-repo projects by canonicalKey",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweeper-dedupe-",
+        });
+        const botThreadId = ThreadId.make("thread:bot-sweep-dedupe");
+        const duplicateThreadId = ThreadId.make("thread:sweep-dup-branch");
+        const archivedThreadId = ThreadId.make("thread:sweep-archived-active-branch");
+        const primaryProjectId = ProjectId.make("project:app-primary");
+        const duplicateProjectId = ProjectId.make("project:app-duplicate");
+        const archivedIdleProjectId = ProjectId.make("project:archived-idle");
+        const archivedActiveProjectId = ProjectId.make("project:archived-active");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const duplicateThreadShell = makeThreadShell({
+          id: duplicateThreadId,
+          projectId: duplicateProjectId,
+          title: "Duplicate checkout branch thread",
+          branch: "feat/dup-801",
+        });
+        const archivedThreadShell = makeThreadShell({
+          id: archivedThreadId,
+          projectId: archivedActiveProjectId,
+          title: "Archived project still-active thread",
+          branch: "feat/archived-802",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, botShell],
+          [duplicateThreadId, duplicateThreadShell],
+          [archivedThreadId, archivedThreadShell],
+        ]);
+        const projectList: ReadonlyArray<OrchestrationProjectShell> = [
+          {
+            id: primaryProjectId,
+            title: "App Primary",
+            workspaceRoot: "/tmp/acme-app-1",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/app",
+              provider: "github",
+              owner: "acme",
+              name: "app",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: duplicateProjectId,
+            title: "App Duplicate",
+            workspaceRoot: "/tmp/acme-app-2",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "GITHUB.COM/ACME/APP",
+              provider: "github",
+              owner: "acme",
+              name: "app",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: archivedIdleProjectId,
+            title: "Archived Idle",
+            workspaceRoot: "/tmp/acme-archived-idle",
+            archivedAt: NOW_ISO,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/archived-idle",
+              provider: "github",
+              owner: "acme",
+              name: "archived-idle",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: archivedActiveProjectId,
+            title: "Archived Active",
+            workspaceRoot: "/tmp/acme-archived-active",
+            archivedAt: NOW_ISO,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/archived-active",
+              provider: "github",
+              owner: "acme",
+              name: "archived-active",
+            },
+          } as unknown as OrchestrationProjectShell,
+        ];
+        const listedProjectIds: Array<ProjectId> = [];
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly projectId: ProjectId | undefined;
+          readonly number: number | undefined;
+        }> = [];
+        const makeListedPr = (input: {
+          readonly projectId: ProjectId;
+          readonly repository: string;
+          readonly number: number;
+          readonly headBranch: string;
+        }): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId: input.projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make(input.repository),
+          number: PositiveInt.make(input.number),
+          title: TrimmedNonEmptyString.make(`PR ${input.number}`),
+          url: TrimmedNonEmptyString.make(
+            `https://github.com/${input.repository}/pull/${input.number}`,
+          ),
+          author: null,
+          headBranch: GitRefName.make(input.headBranch),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        });
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 2,
+                    snapshotSequence: 1,
+                    threads: [...shells.values()],
+                    archivedThreads: [],
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed(projectList),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: (input: { readonly projectId?: ProjectId }) =>
+                  Effect.sync(() => {
+                    if (input.projectId !== undefined) listedProjectIds.push(input.projectId);
+                    if (input.projectId === primaryProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [
+                          makeListedPr({
+                            projectId: primaryProjectId,
+                            repository: "acme/app",
+                            number: 801,
+                            headBranch: "feat/dup-801",
+                          }),
+                        ],
+                        errors: [],
+                        truncated: false,
+                        nextCursors: {},
+                      };
+                    }
+                    if (input.projectId === archivedActiveProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [
+                          makeListedPr({
+                            projectId: archivedActiveProjectId,
+                            repository: "acme/archived-active",
+                            number: 802,
+                            headBranch: "feat/archived-802",
+                          }),
+                          makeListedPr({
+                            projectId: archivedActiveProjectId,
+                            repository: "acme/archived-active",
+                            number: 803,
+                            headBranch: "feat/orphan-on-archived",
+                          }),
+                        ],
+                        errors: [],
+                        truncated: false,
+                        nextCursors: {},
+                      };
+                    }
+                    return {
+                      viewers: {},
+                      providers: [],
+                      entries: [],
+                      errors: [],
+                      truncated: false,
+                      nextCursors: {},
+                    };
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    watchCalls.push({
+                      threadId: input.threadId,
+                      projectId: input.projectId,
+                      number: input.target.number,
+                    });
+                    return { watching: true, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust("10 minutes");
+
+          // Archived idle project is skipped; duplicate canonical repository is listed only once.
+          assert.deepEqual(listedProjectIds, [primaryProjectId, archivedActiveProjectId]);
+          // Matching branch thread on duplicate project gets watched under its own projectId;
+          // archived project's active branch thread is watched, while its orphan PR is ignored.
+          assert.deepEqual(watchCalls, [
+            { threadId: duplicateThreadId, projectId: duplicateProjectId, number: 801 },
+            { threadId: archivedThreadId, projectId: archivedActiveProjectId, number: 802 },
+          ]);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "lists authored PRs across projects concurrently with bounded parallelism while attaching watches in project order",
     () =>
       Effect.gen(function* () {
