@@ -69,7 +69,6 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
-import { getLocalStorageItem } from "./hooks/useLocalStorage";
 import { readThreadPreviewState } from "./previewStateStore";
 import {
   readInstanceCustomModels,
@@ -109,7 +108,8 @@ import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
-import { createDeferredStorage, createMemoryStorage } from "./lib/storage";
+import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
+import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import {
   replaceComposerContextReferences,
@@ -145,12 +145,14 @@ type ComposerPersistState =
 
 const composerDraftBaseStorage =
   typeof localStorage !== "undefined" ? localStorage : createMemoryStorage();
+const composerDraftImages = createComposerDraftImageStorage(composerDraftBaseStorage);
 
 interface ComposerDraftWrite {
   readonly text: string;
   /** This tab's own state as of the write; entries it still matches were not edited here. */
   readonly local: PersistedComposerDraftStoreState;
   readonly merged: PersistedComposerDraftStoreState;
+  readonly images: ReadonlyMap<string, string>;
   readonly cleared: ReadonlySet<string>;
 }
 let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
@@ -163,32 +165,20 @@ const composerDraftClearedKeys = new Set<string>();
 
 function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null {
   const text = composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
-  if (typeof text !== "string") return null;
-  if (text === composerDraftLastWrite?.text) return composerDraftLastWrite.merged;
-  try {
-    const parsed = JSON.parse(text) as StorageValue<PersistedComposerDraftStoreState>;
-    return parsed.version === COMPOSER_DRAFT_STORAGE_VERSION ? parsed.state : null;
-  } catch {
-    return null;
+  if (typeof text === "string" && text === composerDraftLastWrite?.text) {
+    return composerDraftLastWrite.merged;
   }
+  let parsed: StorageValue<PersistedComposerDraftStoreState> | null = null;
+  try {
+    if (typeof text === "string") parsed = JSON.parse(text);
+  } catch {}
+  composerDraftImages.restore(parsed);
+  return parsed?.version === COMPOSER_DRAFT_STORAGE_VERSION ? parsed.state : null;
 }
 
-function mergeDraftRecord<V>(
-  stored: Readonly<Record<string, V>> | undefined,
-  local: Readonly<Record<string, V>>,
-  baseline: Readonly<Record<string, V>>,
-  mergeChanged?: (value: V, previous: V, stored: V | undefined, key: string) => V,
-): Record<string, V> {
-  const merged = { ...stored };
-  for (const key of new Set([...Object.keys(local), ...Object.keys(baseline)])) {
-    if (Equal.equals(local[key], baseline[key])) continue;
-    const value = local[key];
-    if (value === undefined) delete merged[key];
-    else if (mergeChanged && baseline[key] !== undefined)
-      merged[key] = mergeChanged(value, baseline[key], stored?.[key], key);
-    else merged[key] = value;
-  }
-  return merged;
+/** Drafts saved by every tab, including ones this tab never loaded into memory. */
+export function readStoredComposerDrafts() {
+  return Object.values(readStoredComposerDraftState()?.draftsByThreadKey ?? {});
 }
 
 /** Writes only what this tab changed since its last write over what other tabs saved since. */
@@ -203,7 +193,7 @@ function mergeComposerDraftStates(
     return value === undefined ? {} : { [key]: value };
   };
   return {
-    draftsByThreadKey: mergeDraftRecord(
+    draftsByThreadKey: mergeTabRecord(
       stored.draftsByThreadKey,
       local.draftsByThreadKey,
       baseline.draftsByThreadKey,
@@ -217,12 +207,12 @@ function mergeComposerDraftStates(
           ? { ...draft, attachments: saved?.attachments ?? [] }
           : draft,
     ),
-    draftThreadsByThreadKey: mergeDraftRecord(
+    draftThreadsByThreadKey: mergeTabRecord(
       stored.draftThreadsByThreadKey,
       local.draftThreadsByThreadKey,
       baseline.draftThreadsByThreadKey,
     ),
-    logicalProjectDraftThreadKeyByLogicalProjectKey: mergeDraftRecord(
+    logicalProjectDraftThreadKeyByLogicalProjectKey: mergeTabRecord(
       stored.logicalProjectDraftThreadKeyByLogicalProjectKey,
       local.logicalProjectDraftThreadKeyByLogicalProjectKey,
       baseline.logicalProjectDraftThreadKeyByLogicalProjectKey,
@@ -257,8 +247,9 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   );
   const merged =
     stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
-  const text = JSON.stringify({ state: merged, version: value.version });
-  composerDraftPendingWrite = { text, local, merged, cleared };
+  const { state, images } = composerDraftImages.extract(merged);
+  const text = JSON.stringify({ state, version: value.version });
+  composerDraftPendingWrite = { text, local, merged, images, cleared };
   return text;
 }
 
@@ -273,8 +264,10 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
-        composerDraftBaseStorage.setItem(name, text);
-        if (composerDraftPendingWrite?.text === text) {
+        if (composerDraftPendingWrite?.text !== text) {
+          composerDraftBaseStorage.setItem(name, text);
+        } else {
+          composerDraftImages.write(name, text, composerDraftPendingWrite.images);
           composerDraftLastWrite = composerDraftPendingWrite;
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
@@ -289,6 +282,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     removeItem: (name) => {
       try {
         composerDraftBaseStorage.removeItem(name);
+        composerDraftImages.clear();
       } catch {
         // Ignore storage removal errors.
       }
@@ -307,7 +301,14 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
     if (typeof raw !== "string") {
       return null;
     }
-    return JSON.parse(raw) as StorageValue<ComposerPersistState>;
+    const parsed = JSON.parse(raw) as StorageValue<PersistedComposerDraftStoreState>;
+    composerDraftImages.restore(parsed);
+    try {
+      composerDraftImages.removeUnused();
+    } catch {
+      // Unused pictures only take space; the next load tries again.
+    }
+    return parsed;
   },
   setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
   removeItem: (name) => composerDebouncedStorage.removeItem(name),
@@ -523,11 +524,6 @@ const PersistedComposerDraftStoreState = Schema.Struct({
   stickyActiveProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
 });
 type PersistedComposerDraftStoreState = typeof PersistedComposerDraftStoreState.Type;
-
-const PersistedComposerDraftStoreStorage = Schema.Struct({
-  version: Schema.Number,
-  state: PersistedComposerDraftStoreState,
-});
 
 export interface ComposerContextAddOptions {
   appendReference?: boolean;
@@ -2881,14 +2877,7 @@ function readPersistedAttachmentsFromStorage(
     return [];
   }
   try {
-    const persisted = getLocalStorageItem(
-      COMPOSER_DRAFT_STORAGE_KEY,
-      PersistedComposerDraftStoreStorage,
-    );
-    if (!persisted || persisted.version !== COMPOSER_DRAFT_STORAGE_VERSION) {
-      return [];
-    }
-    return persisted.state.draftsByThreadKey[threadKey]?.attachments ?? [];
+    return readStoredComposerDraftState()?.draftsByThreadKey[threadKey]?.attachments ?? [];
   } catch {
     return [];
   }

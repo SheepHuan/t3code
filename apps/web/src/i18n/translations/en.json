@@ -10867,6 +10867,9 @@
   "95954cda3130bded": "Send approval feedback without attachments or added context.",
   "39ca71ea767d048c": "Clipboard API is unavailable while copying failed message.",
   "9c010b165435c01c": "Failed to copy failed message to the clipboard.",
+  "28846ef77c2a6f87": "Message not sent",
+  "c069c56a37d2e044": "Your new draft was kept.",
+  "c88afa0588d3f7a7": "Open draft",
   "5df7a0256a6d139b": "Restore this prompt after the agent's question is answered.",
   "5608ecc50b01947d": "Stashed machines can't go in an answer",
   "3a642798c6a63f6d": "Stashed thread mentions belong to another environment",
@@ -11422,6 +11425,16 @@
   "2344a4d2b1304376": "Reset reading size",
   "fa7de5b27d4622aa": "Open in new tab",
   "c505637f45050dc1": "Open preview",
+  "078164415705e2c6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Download ", ["count"], " file"],
+        "other": ["Download ", ["count"], " files"]
+      }
+    ]
+  ],
   "2a318dcf1e4415f9": [["error"], " Click to retry."],
   "3b55146d5c9d672a": "Switch to side-by-side layout",
   "6d702d69afd5f47f": "Switch to top-bottom layout",
@@ -11440,6 +11453,16 @@
       {
         "one": ["Preview limited to the first 1 MB of a ", ["formatted"], " byte file."],
         "other": ["Preview limited to the first 1 MB of a ", ["formatted"], " byte file."]
+      }
+    ]
+  ],
+  "4e60689cde19adc6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Save ", ["count"], " file"],
+        "other": ["Save ", ["count"], " files"]
       }
     ]
   ],
@@ -11672,6 +11695,17 @@
   "11ac2059c450348e": "You can paste it when the download finishes.",
   "21394636104a9b95": "Copying file…",
   "5b1c5de444b1e917": "Could not download file",
+  "f7546885f7689f27": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Downloading ", ["count"], " file…"],
+        "other": ["Downloading ", ["count"], " files…"]
+      }
+    ]
+  ],
+  "687716a9a272fdbc": ["Could not download ", ["name"]],
   "d498e8e9a32fe62b": "Could not reach the server.",
   "0f6d03b1323bca27": "Something went wrong. Try again.",
   "d6cc08524015978e": "Waiting for approval",

@@ -924,26 +924,26 @@ function IssueDetailContent({
           }
         >
           <div className="flex flex-col gap-2">
-            {editing === "body" ? (
-              <PullRequestMarkdownEditor
-                value={detail.body}
-                cwd={cwd}
-                environmentId={environmentId}
-                threadRef={threadRef}
-                label={t("Description")}
-                completionScope={null}
-                saving={saving}
-                allowEmpty
-                onSave={(next) => void save({ body: next })}
-                onCancel={() => cancelEditing("body")}
-              />
-            ) : detail.bodyFormat === "html" ? (
-              <div data-privacy="message">
-                <DocumentPages html={detail.body} name={detail.title} output flush />
-              </div>
-            ) : (
-              <div data-privacy={detail.body.trim().length > 0 ? "message" : undefined}>
-                <PullRequestMarkdownContext value={markdownContext}>
+            <PullRequestMarkdownContext value={markdownContext}>
+              {editing === "body" ? (
+                <PullRequestMarkdownEditor
+                  value={detail.body}
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  label={t("Description")}
+                  completionScope={null}
+                  saving={saving}
+                  allowEmpty
+                  onSave={(next) => void save({ body: next })}
+                  onCancel={() => cancelEditing("body")}
+                />
+              ) : detail.bodyFormat === "html" ? (
+                <div data-privacy="message">
+                  <DocumentPages html={detail.body} name={detail.title} output flush />
+                </div>
+              ) : (
+                <div data-privacy={detail.body.trim().length > 0 ? "message" : undefined}>
                   <PullRequestMarkdown
                     text={
                       detail.body.trim().length > 0 ? detail.body : t("_No description provided._")
@@ -952,9 +952,9 @@ function IssueDetailContent({
                     environmentId={environmentId}
                     threadRef={threadRef}
                   />
-                </PullRequestMarkdownContext>
-              </div>
-            )}
+                </div>
+              )}
+            </PullRequestMarkdownContext>
             {detail.reactions !== undefined ? (
               <IssueReactionBar
                 reactions={detail.reactions}

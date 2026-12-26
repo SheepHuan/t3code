@@ -24,7 +24,13 @@ export type TurnFoldReplyEntry =
   | { readonly kind: "question-answer" }
   | { readonly kind: "interactive-pause" }
   | { readonly kind: "reasoning" }
-  | { readonly kind: "work"; readonly toolName?: string | undefined };
+  | { readonly kind: "wake" }
+  | {
+      readonly kind: "work";
+      readonly toolName?: string | undefined;
+      /** A task's own row. A follow-up to a finished task adds one after the turn's answer. */
+      readonly subagent?: true;
+    };
 
 type AssistantReply = Extract<TurnFoldReplyEntry, { readonly kind: "assistant" }>;
 
@@ -80,6 +86,8 @@ export function turnItemFoldReplyEntry(
   if (item !== undefined && INTERACTIVE_REQUEST_TYPES.has(item.type)) {
     return { kind: "interactive-pause" };
   }
+  if (item?.type === "notification") return { kind: "wake" };
+  if (item?.type === "subagent") return { kind: "work", subagent: true };
   return {
     kind: "work",
     toolName: item?.type === "dynamic_tool" ? (item.toolName ?? undefined) : undefined,
@@ -185,8 +193,18 @@ export function selectRetainedTurnFoldAssistantIds(
         return pause;
       });
       if (reply === null || reply.phase === "commentary") continue;
-      const text = reply.text.trim();
-      if (crossedPause || (text.length >= 120 && !isShortInterimNarration(text))) {
+      if (crossedPause || isSubstantiveReply(reply)) {
+        retained.add(reply.id);
+      }
+    }
+    if (entry.kind === "wake") {
+      const reply = replyBefore(
+        entries,
+        index,
+        (skipped) =>
+          isAsyncAssistantReply(skipped) || (skipped.kind === "work" && skipped.subagent === true),
+      );
+      if (reply !== null && reply.phase !== "commentary" && isSubstantiveReply(reply)) {
         retained.add(reply.id);
       }
     }
