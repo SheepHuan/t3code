@@ -34,6 +34,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import appCss from "~/index.css?inline";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -283,6 +284,10 @@ it("reports a first send that stopped because the user left, and keeps the draft
 });
 
 it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   const other = EnvironmentId.make("environment-render-other");
   using _environment = installFakeEnvironment([], {
     extraProjects: [{ id: ProjectId.make("project-docs"), title: "docs" }],
@@ -397,8 +402,20 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
     await userEvent.keyboard("{Enter}");
     if (wait === "base")
       await vi.waitFor(() => expect(listRefs).toHaveBeenCalledWith(expect.anything(), other));
-    await userEvent.click(page.getByRole("combobox", { name: "render" }));
-    await userEvent.click(page.getByRole("option", { name: /docs\s*On / }));
+    await userEvent.click(page.getByRole("button", { name: "render", exact: true }));
+    await userEvent.click(page.getByTestId("repository-picker-env-trigger"));
+    const otherEnvOption = await vi.waitFor(() => {
+      const match = page
+        .getByTestId("repository-picker-env-option")
+        .elements()
+        .find((el) => el.getAttribute("data-environment-id") === other);
+      expect(match).toBeDefined();
+      return match!;
+    });
+    await userEvent.click(page.elementLocator(otherEnvOption));
+    await userEvent.click(page.getByRole("button", { name: "Clear selection", exact: true }));
+    await userEvent.click(page.getByRole("option", { name: /^docs/ }));
+    await userEvent.click(page.getByRole("button", { name: "Use docs", exact: true }));
     await vi.waitFor(() => expect(store.getDraftSession(switched)?.environmentId).toBe(other));
     loaded.resolve();
     // The message was meant for the first project, so nothing may start in the picked one.
