@@ -20,7 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { Argument, CliError, Command, Flag, GlobalFlag } from "effect/cli";
 import { HttpClient, HttpClientError } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -116,6 +116,10 @@ export class ProjectTitleEmptyError extends Schema.TaggedError<ProjectTitleEmpty
   override get message(): string {
     return "Project title cannot be empty.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectIdentifierEmptyError extends Schema.TaggedError<
@@ -127,6 +131,10 @@ export class ProjectIdentifierEmptyError extends Schema.TaggedError<
 }) {
   override get message(): string {
     return "Project identifier cannot be empty.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -143,6 +151,10 @@ export class ProjectNotFoundError extends Schema.TaggedError<
   override get message(): string {
     return `No active project found for '${this.identifier}'.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectAmbiguousError extends Schema.TaggedError<ProjectAmbiguousError>()(
@@ -155,6 +167,10 @@ export class ProjectAmbiguousError extends Schema.TaggedError<ProjectAmbiguousEr
 ) {
   override get message(): string {
     return `'${this.identifier}' matches several projects (${this.workspaceRoots.join(", ")}). Use a project id or one of those paths.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -169,6 +185,10 @@ export class ProjectAlreadyExistsError extends Schema.TaggedError<
   override get message(): string {
     return `An active project already exists for '${this.workspaceRoot}'.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectTooManyTrackedFoldersError extends Schema.TaggedError<ProjectTooManyTrackedFoldersError>()(
@@ -182,6 +202,10 @@ export class ProjectTooManyTrackedFoldersError extends Schema.TaggedError<Projec
   override get message(): string {
     return `--track names ${this.count} folders, but a project tracks at most ${this.max}.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTrackedFolderEmptyError>()(
@@ -190,6 +214,10 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
 ) {
   override get message(): string {
     return "--track folder path cannot be empty.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -205,6 +233,10 @@ export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyErro
   override get message(): string {
     return `Project ${this.projectId} (${this.title}) is not empty. Pass --force to remove it and its threads.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyError>()(
@@ -214,6 +246,10 @@ export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyEr
   override get message(): string {
     return "Project path cannot be empty.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<ProjectPathTrailingWhitespaceError>()(
@@ -222,6 +258,10 @@ export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<Proje
 ) {
   override get message(): string {
     return "Project paths cannot end in whitespace. Rename the folder before adding it.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -394,6 +434,13 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
     resolved = matches[0];
   }
   if (!resolved) {
+    // An unreadable path may still belong to a project, so report why it could not be checked.
+    if (
+      normalizedWorkspaceRootResult._tag === "Failure" &&
+      normalizedWorkspaceRootResult.failure._tag === "WorkspaceRootStatFailedError"
+    ) {
+      return yield* normalizedWorkspaceRootResult.failure;
+    }
     return yield* new ProjectNotFoundError({
       operation: "resolveProjectTarget",
       identifier: input.identifier,

@@ -79,6 +79,11 @@ export const probeTimeout = (origin: string, bridged = false) => {
 };
 /** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(5);
+/**
+ * One failing peer holds up the whole listing, so this is shorter than a real call's retry delay.
+ * It must still outlast a network drop of up to 0.4 s, or a live peer lists as unreachable.
+ */
+const LIST_PROBE_RETRY_DELAY = Duration.millis(500);
 /** Bridged SSH links may cold-wake an SSH tunnel on the relay host before answering. */
 const LIST_BRIDGED_PROBE_TIMEOUT = Duration.seconds(20);
 
@@ -259,6 +264,32 @@ const connectionCode = (cause: unknown) =>
   [cause, Predicate.hasProperty(cause, "cause") ? cause.cause : undefined]
     .map((error) => (Predicate.hasProperty(error, "code") ? error.code : undefined))
     .find(Predicate.isString);
+
+/** What a silent linked peer reads as, wherever it is told. */
+export const didNotAnswer = (peer: {
+  readonly label: string;
+  readonly urls: ReadonlyArray<string>;
+}) => `${peer.label} did not answer at ${peer.urls.join(", ")}.`;
+
+/**
+ * No address of a linked peer answered as that peer. It names the peer and the addresses tried,
+ * so a caller that says more about the failure builds its own sentence from them. Clients
+ * receive it as the `PeerLinkError` it is.
+ */
+export class LinkedPeerSilent extends PeerLinkError.extend<LinkedPeerSilent>("LinkedPeerSilent")({
+  label: Schema.String,
+  urls: Schema.Array(Schema.String),
+}) {
+  static at(peer: { readonly label: string; readonly urls: ReadonlyArray<string> }) {
+    return new LinkedPeerSilent({
+      reason: "unreachable",
+      message: didNotAnswer(peer),
+      label: peer.label,
+      urls: peer.urls,
+    });
+  }
+}
+export const isLinkedPeerSilent = Schema.is(LinkedPeerSilent);
 
 /** HTTP statuses a gateway or offline origin returns instead of a T3 Code answer. */
 const GATEWAY_OFFLINE_STATUSES: ReadonlySet<number> = new Set([
@@ -511,7 +542,11 @@ const make = Effect.gen(function* () {
   };
 
   /** The environment answering at `url`, or why nothing there answers as T3 Code. */
-  const probe = Effect.fn("PeerLinks.probe")(function* (url: string, bridgeToken?: string) {
+  const probe = Effect.fn("PeerLinks.probe")(function* (
+    url: string,
+    bridgeToken?: string,
+    retryDelay = Duration.seconds(1),
+  ) {
     const timeout = probeTimeout(url);
     return yield* resolveTransportUrl(url).pipe(
       Effect.flatMap((effectiveUrl) => clientFor(effectiveUrl, bridgeToken)),
@@ -520,7 +555,7 @@ const make = Effect.gen(function* () {
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
       Effect.retry({
         times: 1,
-        schedule: Schedule.spaced("1 second"),
+        schedule: Schedule.spaced(retryDelay),
         while: (error) => certificateErrorCode(error) === undefined,
       }),
       Effect.timeout(timeout),
@@ -536,8 +571,9 @@ const make = Effect.gen(function* () {
     url: string,
     environmentId: EnvironmentId,
     bridgeToken?: string,
+    retryDelay?: Duration.Duration,
   ) {
-    const found = yield* probe(url, bridgeToken).pipe(Effect.option);
+    const found = yield* probe(url, bridgeToken, retryDelay).pipe(Effect.option);
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
@@ -1037,7 +1073,9 @@ const make = Effect.gen(function* () {
     const bridgeToken = yield* readBridgeToken(bridgeSecretName);
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
-        answersAs(url, link.environmentId, bridgeToken).pipe(Effect.flatMap(Effect.fromOption)),
+        answersAs(url, link.environmentId, bridgeToken, LIST_PROBE_RETRY_DELAY).pipe(
+          Effect.flatMap(Effect.fromOption),
+        ),
       ),
     ).pipe(Effect.timeoutOption(listProbeTimeout(link)), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
@@ -1230,13 +1268,9 @@ const make = Effect.gen(function* () {
               ),
             ).pipe(Effect.option);
       if (Option.isNone(answered)) {
-        return yield* new PeerLinkError({
-          reason: "unreachable",
-          message:
-            link.urls.length === 0
-              ? NOISE_LINK_POLICY_BLOCKED
-              : `${link.label} did not answer at ${link.urls.join(", ")}.`,
-        });
+        return yield* link.urls.length === 0
+          ? new PeerLinkError({ reason: "unreachable", message: NOISE_LINK_POLICY_BLOCKED })
+          : LinkedPeerSilent.at(link);
       }
       const { url, peer } = answered.value;
       // A link made before the peer had to fence linked work, or a peer moved
