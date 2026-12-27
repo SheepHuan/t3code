@@ -15,18 +15,28 @@ import { markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
 import { useClientSettings } from "~/hooks/useSettings";
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
-import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
+import {
+  lineAtSearchableOffset,
+  visibleFootnoteProjection,
+  visibleMarkdownProjection,
+  type VisibleMarkdownProjection,
+} from "./markdownSelectionSource";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
-function findMatchInSource(
-  source: string,
+const SYNTHETIC_UI_TEXT_SELECTOR =
+  "button, [role=button], a[data-footnote-ref], a[data-footnote-backref]";
+
+function findMatchedLineInProjection(
+  projection: VisibleMarkdownProjection,
   root: HTMLElement,
   node: Node,
   start: number,
   target: string,
+  offsetInTarget: number,
   skipFootnotes: boolean,
 ): number | null {
-  if (!source.includes(target)) return null;
+  const { searchable } = projection;
+  if (!searchable.includes(target)) return null;
   // Always bound the match by surrounding rendered text so HTML entities or repeated prose
   // cannot snap to an identical literal match elsewhere in the piece.
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -34,7 +44,7 @@ function findMatchInSource(
   const following: string[] = [];
   let pastTarget = false;
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-    if (current.parentElement?.closest("button, [role=button]")) continue;
+    if (current.parentElement?.closest(SYNTHETIC_UI_TEXT_SELECTOR)) continue;
     if (skipFootnotes && current.parentElement?.closest("section[data-footnotes]")) continue;
     const parts = current.nodeValue?.split("\n") ?? [];
     let partStart = 0;
@@ -51,20 +61,24 @@ function findMatchInSource(
         following.push(token);
         continue;
       }
-      const found = source.indexOf(token, cursor);
+      const found = searchable.indexOf(token, cursor);
       if (found >= 0) cursor = found + token.length;
     }
   }
-  const match = source.indexOf(target, cursor);
+  const match = searchable.indexOf(target, cursor);
   if (!pastTarget || match < 0) return null;
-  let limit = source.length;
+  let limit = searchable.length;
   for (const token of following.reverse()) {
-    const found = source.lastIndexOf(token, limit - token.length);
+    const found = searchable.lastIndexOf(token, limit - token.length);
     if (found >= cursor) limit = found;
   }
-  const latest = source.lastIndexOf(target, limit - target.length);
-  if (latest < match || source.slice(match, latest).includes("\n")) return null;
-  return match;
+  const latest = searchable.lastIndexOf(target, limit - target.length);
+  if (latest < match) return null;
+  const line = lineAtSearchableOffset(projection, match + offsetInTarget);
+  if (latest !== match && lineAtSearchableOffset(projection, latest + offsetInTarget) !== line) {
+    return null;
+  }
+  return line;
 }
 
 function sourceLine(
@@ -81,11 +95,14 @@ function sourceLine(
   const piece = pieces[index];
   if (!piece) return null;
   const text = node.nodeValue;
-  if (!text || node.parentElement?.closest("button, [role=button]")) return null;
+  if (!text || node.parentElement?.closest(SYNTHETIC_UI_TEXT_SELECTOR)) return null;
   const point = Math.max(0, end ? offset - 1 : offset);
   const start = text.slice(0, point).lastIndexOf("\n") + 1;
-  const target = text.slice(start).split("\n", 1)[0]!.trim();
+  const rawPart = text.slice(start).split("\n", 1)[0]!;
+  const target = rawPart.trim();
   if (!target) return null;
+  const leadTrim = rawPart.length - rawPart.trimStart().length;
+  const offsetInTarget = Math.min(Math.max(0, point - start - leadTrim), target.length - 1);
 
   // Footnote sections render in citation order (including nested citations) and simple items
   // carry no data-sourcepos. Resolve each rendered <li> to its exact winning definition line via Words.
@@ -101,38 +118,51 @@ function sourceLine(
     if (footnoteLines === null || footnoteLines.length !== footnoteItems.length) return null;
     const defStartLine = footnoteLines[itemIndex];
     if (defStartLine === undefined || defStartLine === null) return null;
-    const footnoteSource = visibleFootnoteSource(maskedFull, defStartLine);
-    if (footnoteSource === null) return null;
-    const match = findMatchInSource(
-      footnoteSource,
+    const footnoteProjection = visibleFootnoteProjection(maskedFull, defStartLine);
+    if (footnoteProjection === null) return null;
+    const matchedLine = findMatchedLineInProjection(
+      footnoteProjection,
       footnoteItems[itemIndex]!,
       node,
       start,
       target,
+      offsetInTarget,
       false,
     );
-    return match === null
-      ? null
-      : 1 + defStartLine + countLineBreaks(footnoteSource.slice(0, match));
+    return matchedLine === null ? null : 1 + defStartLine + matchedLine;
   }
 
   const maskedFull = maskMarkdownFrontmatter(fullText);
   if (pieces.length === 1) {
-    const bodySource = visibleMarkdownSource(maskedFull);
-    const match = findMatchInSource(bodySource, row, node, start, target, true);
-    return match === null ? null : 1 + countLineBreaks(bodySource.slice(0, match));
+    const bodyProjection = visibleMarkdownProjection(maskedFull);
+    const matchedLine = findMatchedLineInProjection(
+      bodyProjection,
+      row,
+      node,
+      start,
+      target,
+      offsetInTarget,
+      true,
+    );
+    return matchedLine === null ? null : 1 + matchedLine;
   }
 
   // Multi-piece files only resolve within a piece's own sourcepos range, refusing unpositioned
   // prose rather than risking a cross-piece line mismatch or eager parsing of neighbor pieces.
   if (piece.source.length === 0) return null;
-  const pieceSource = visibleMarkdownSource(piece.source, maskedFull);
-  const match = findMatchInSource(pieceSource, row, node, start, target, true);
-  return match === null
+  const pieceProjection = visibleMarkdownProjection(piece.source, maskedFull);
+  const matchedLine = findMatchedLineInProjection(
+    pieceProjection,
+    row,
+    node,
+    start,
+    target,
+    offsetInTarget,
+    true,
+  );
+  return matchedLine === null
     ? null
-    : 1 +
-        countLineBreaks(fullText.slice(0, piece.start)) +
-        countLineBreaks(pieceSource.slice(0, match));
+    : 1 + countLineBreaks(fullText.slice(0, piece.start)) + matchedLine;
 }
 
 export function MarkdownSelectionActions({

@@ -1333,18 +1333,48 @@ describe("source file highlight quoting", () => {
 
     const selectTextNode = (element: HTMLElement, expectedText: string) => {
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
       let textNode: Text | null = null;
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push(node as Text);
         if (node.nodeValue?.trim() === expectedText) {
           textNode = node as Text;
           break;
         }
       }
-      expect(textNode).not.toBeNull();
-      expect(textNode!.nodeType).toBe(Node.TEXT_NODE);
       const range = document.createRange();
-      range.setStart(textNode!, 0);
-      range.setEnd(textNode!, textNode!.data.length);
+      if (textNode !== null) {
+        expect(textNode.nodeType).toBe(Node.TEXT_NODE);
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, textNode.data.length);
+      } else {
+        const joined = nodes.map((node) => node.data).join("");
+        const matchStart = joined.indexOf(expectedText);
+        expect(matchStart).toBeGreaterThanOrEqual(0);
+        const matchEnd = matchStart + expectedText.length;
+        let offset = 0;
+        let startNode: Text | null = null;
+        let startOffset = 0;
+        let endNode: Text | null = null;
+        let endOffset = 0;
+        for (const node of nodes) {
+          const next = offset + node.data.length;
+          if (startNode === null && matchStart < next) {
+            startNode = node;
+            startOffset = matchStart - offset;
+          }
+          if (matchEnd <= next) {
+            endNode = node;
+            endOffset = matchEnd - offset;
+            break;
+          }
+          offset = next;
+        }
+        expect(startNode).not.toBeNull();
+        expect(endNode).not.toBeNull();
+        range.setStart(startNode!, startOffset);
+        range.setEnd(endNode!, endOffset);
+      }
       const selection = window.getSelection()!;
       selection.removeAllRanges();
       selection.addRange(range);
@@ -1552,11 +1582,53 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L4",
       },
       {
-        contents: "[a `b\nc` **target**](https://example.com)",
+        contents: "[a `b\nc` **target**](https://example.com)\n\nb c target",
         selector: "a strong",
         matchIndex: 0,
         text: "target",
         expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "[a `b\nc` **target**](https://example.com)\n\nb c target",
+        selector: "a code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L1 to L2",
+      },
+      {
+        contents: "> `b\n>   c` **target**\n\nb c target",
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "> [a `b\n> ]c` **target**](https://example.com)\n\nb ]c target",
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "- `b\n    c` **target**\n\nb c target",
+        selector: "li strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "Intro[^a] **target**\n\n1 target\n\n[^a]: footnote",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "[1 <n < 10](<https://example.com>)",
+        selector: "a",
+        matchIndex: 0,
+        text: "1 <n < 10",
+        expectedLineLabel: "Comment on lines L1",
       },
       {
         contents: "[![alt\nmore](image)hello](url)",

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownHtmlComments, markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
-import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
+import {
+  lineAtSearchableOffset,
+  visibleFootnoteSource,
+  visibleMarkdownProjection,
+  visibleMarkdownSource,
+} from "./markdownSelectionSource";
 import {
   EMPTY_FIND_SEARCH,
   type FindSearch,
@@ -77,6 +82,8 @@ describe("visibleMarkdownSource", () => {
       "![".repeat(32_000),
       "<a ".repeat(32_000),
       '<a "'.repeat(32_000),
+      '<a x="'.repeat(32_000),
+      "<a " + 'a=" <a b=" '.repeat(4_000) + "!",
       "`".repeat(32_000) + "a`",
       "][".repeat(32_000),
       "-".repeat(32_000) + "\u2028x",
@@ -85,6 +92,15 @@ describe("visibleMarkdownSource", () => {
       const projected = visibleMarkdownSource(sample);
       expect(projected).toBe(sample);
       expect(projected.split("\n")).toHaveLength(1);
+    }
+    for (const sample of [
+      "<?".repeat(16_000) + "\n\n?>",
+      "<![CDATA[".repeat(8_000) + "\n\n]]>",
+      "<!A".repeat(16_000) + "\n\n>",
+    ]) {
+      const projected = visibleMarkdownSource(sample);
+      expect(projected).toBe(sample);
+      expect(projected.split("\n")).toHaveLength(3);
     }
     // Opening fence lines render no visible text, and scan linearly even with U+2028/U+2029.
     expect(visibleMarkdownSource("`".repeat(32_000))).toBe("");
@@ -125,11 +141,57 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C")).toBe(
       "[Read]\n\n\n\nABC",
     );
-    // Multiline links with code spans or nested images keep every line at its original line index.
-    expect(visibleMarkdownSource("[a `b\nc` **target**](https://example.com)")).toBe(
-      "[a `b\nc` **target**]",
+    // Multiline links with code spans or nested images keep every line at its original line index,
+    // while `searchable` normalizes inline code newlines/continuations to spaces with exact line maps.
+    const multiCodeProj = visibleMarkdownProjection(
+      "[a `b\nc` **target**](https://example.com)\n\nb c target",
     );
+    expect(multiCodeProj.source).toBe("[a `b\nc` **target**]\n\nb c target");
+    expect(multiCodeProj.searchable).toBe("[a `b c` **target**]\n\nb c target");
+    expect(lineAtSearchableOffset(multiCodeProj, multiCodeProj.searchable.indexOf("b c"))).toBe(0);
+    expect(lineAtSearchableOffset(multiCodeProj, multiCodeProj.searchable.indexOf("b c") + 2)).toBe(
+      1,
+    );
+    expect(lineAtSearchableOffset(multiCodeProj, multiCodeProj.searchable.indexOf("target"))).toBe(
+      1,
+    );
+    const quotedCodeProj = visibleMarkdownProjection("> `b\n>   c` **target**\n\nb c target");
+    expect(quotedCodeProj.searchable).toBe("> `b c` **target**\n\nb c target");
+    expect(
+      lineAtSearchableOffset(quotedCodeProj, quotedCodeProj.searchable.indexOf("target")),
+    ).toBe(1);
+    const lazyQuotedCodeProj = visibleMarkdownProjection("> `a\nb\n> c` **target**");
+    expect(lazyQuotedCodeProj.searchable).toBe("> `a b c` **target**");
+    expect(
+      lineAtSearchableOffset(lazyQuotedCodeProj, lazyQuotedCodeProj.searchable.indexOf("target")),
+    ).toBe(2);
+    expect(visibleMarkdownProjection("> `a\n>     \n> c` **target**").searchable).toBe(
+      "> `a\n>     \n> c` **target**",
+    );
+    const quotedBracketLinkProj = visibleMarkdownProjection(
+      "> [a `b\n> ]c` **target**](https://example.com)\n\nb ]c target",
+    );
+    expect(quotedBracketLinkProj.searchable).toBe("> [a `b ]c` **target**]\n\nb ]c target");
+    expect(
+      lineAtSearchableOffset(
+        quotedBracketLinkProj,
+        quotedBracketLinkProj.searchable.indexOf("target"),
+      ),
+    ).toBe(1);
+    const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
+    expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
+    expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);
     expect(visibleMarkdownSource("[![alt\nmore](image)hello](url)")).toBe("[\nhello]");
+    expect(visibleMarkdownSource("[1 <n < 10](<https://example.com>)")).toBe("[1 <n < 10]");
+    expect(visibleMarkdownSource("[1 <n ](https://example.com) and x > y")).toBe(
+      "[1 <n ] and x > y",
+    );
+    expect(visibleMarkdownSource("[1 <?php ] ?> y](https://example.com)")).toBe("[1  y]");
+    expect(visibleMarkdownSource("[1 <![CDATA[ ] ]]> y](https://example.com)")).toBe("[1  y]");
+    expect(visibleMarkdownSource("[1 <!DOCTYPE ]> y](https://example.com)")).toBe("[1  y]");
+    expect(visibleMarkdownSource("[1 <https://a.com/]>](https://example.com)")).toBe(
+      "[1 https://a.com/]]",
+    );
     // Spoofed raw HTML data-sourcepos tags and short HTML comments cannot corrupt real code/list spans.
     expect(
       visibleMarkdownSource(
