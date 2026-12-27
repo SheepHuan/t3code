@@ -1913,21 +1913,39 @@ export function escapeAsterisksOutsideMath(text: string): string {
   return escaped + escapeAsterisks(text.slice(from));
 }
 
+/**
+ * Returns a short (<= 10 chars) private-use marker guaranteed not to occur anywhere in `text`,
+ * in a single O(N) pass so repeated insertions stay O(N) in both time and space.
+ */
 function uniquePrivateMarker(text: string): string {
   if (!text.includes("\uE000")) return "\uE000";
-  let maxRun = 0;
-  let i = 0;
-  while (i < text.length) {
-    if (text.charCodeAt(i) === 0xe000) {
-      let run = 1;
-      while (i + run < text.length && text.charCodeAt(i + run) === 0xe000) run += 1;
-      if (run > maxRun) maxRun = run;
-      i += run;
-    } else {
-      i += 1;
+  const used = new Set<number>();
+  let i = text.indexOf("\uE000");
+  while (i >= 0) {
+    const limit = Math.min(text.length, i + 10);
+    let parsed = 0;
+    let digits = 0;
+    for (let k = i + 1; k < limit; k++) {
+      const code = text.charCodeAt(k);
+      if (code === 0xe001) {
+        if (digits > 0) used.add(parsed);
+        break;
+      }
+      if (code >= 48 && code <= 57) {
+        parsed = parsed * 36 + (code - 48);
+        digits += 1;
+      } else if (code >= 97 && code <= 122) {
+        parsed = parsed * 36 + (code - 87);
+        digits += 1;
+      } else {
+        break;
+      }
     }
+    i = text.indexOf("\uE000", i + 1);
   }
-  return "\uE000".repeat(maxRun + 1);
+  for (let id = 0; ; id++) {
+    if (!used.has(id)) return `\uE000${id.toString(36)}\uE001`;
+  }
 }
 
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
@@ -2002,19 +2020,309 @@ function leadingWhitespaceColumns(
   return { next: i, columns, endCol: col };
 }
 
+function advanceLeadingColumns(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+  count: number,
+): {
+  readonly next: number;
+  readonly col: number;
+  readonly pendingSpaces: number;
+} | null {
+  let remaining = count;
+  let pos = start;
+  let col = startCol;
+  let pending = pendingSpaces;
+  if (pending > 0) {
+    const take = Math.min(pending, remaining);
+    pending -= take;
+    col += take;
+    remaining -= take;
+  }
+  while (pos < line.length && remaining > 0) {
+    const code = line.charCodeAt(pos);
+    if (code === 32) {
+      remaining -= 1;
+      col += 1;
+      pos += 1;
+    } else if (code === 9) {
+      const step = 4 - (col % 4);
+      if (step <= remaining) {
+        remaining -= step;
+        col += step;
+        pos += 1;
+      } else {
+        col += remaining;
+        pending = step - remaining;
+        pos += 1;
+        remaining = 0;
+      }
+    } else {
+      return null;
+    }
+  }
+  return remaining === 0 ? { next: pos, col, pendingSpaces: pending } : null;
+}
+
+function stripBlockquotePrefixForList(line: string): {
+  readonly depth: number;
+  readonly next: number;
+  readonly col: number;
+  readonly pendingSpaces: number;
+} {
+  let pos = 0;
+  let col = 0;
+  let pendingSpaces = 0;
+  let depth = 0;
+  while (pos < line.length) {
+    const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+    if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
+    depth += 1;
+    pos = ws.next + 1;
+    col = ws.endCol + 1;
+    pendingSpaces = 0;
+    if (line[pos] === " ") {
+      pos += 1;
+      col += 1;
+    } else if (line[pos] === "\t") {
+      const step = 4 - (col % 4);
+      pos += 1;
+      col += 1;
+      pendingSpaces = step - 1;
+    }
+  }
+  return { depth, next: pos, col, pendingSpaces };
+}
+
+function matchListMarker(
+  line: string,
+  pos: number,
+  col: number,
+  pendingSpaces: number,
+): {
+  readonly width: number;
+  readonly next: number;
+  readonly col: number;
+  readonly pendingSpaces: number;
+} | null {
+  const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+  if (ws.columns >= 4 || ws.next >= line.length) return null;
+  const p = ws.next;
+  const ch = line[p]!;
+  let markerLen = 0;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    markerLen = 1;
+  } else if (ch >= "0" && ch <= "9") {
+    let d = p;
+    while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+    if (d < line.length && (line[d] === "." || line[d] === ")")) {
+      markerLen = d - p + 1;
+    }
+  }
+  if (markerLen === 0) return null;
+  const afterMarkerPos = p + markerLen;
+  const afterMarkerCol = ws.endCol + markerLen;
+  const after = leadingWhitespaceColumns(line, afterMarkerPos, afterMarkerCol, 0);
+  if (after.next === line.length) {
+    return {
+      width: ws.columns + markerLen + 1,
+      next: after.next,
+      col: after.endCol,
+      pendingSpaces: 0,
+    };
+  }
+  if (after.columns < 1) return null;
+  if (after.columns <= 4) {
+    return {
+      width: ws.columns + markerLen + after.columns,
+      next: after.next,
+      col: after.endCol,
+      pendingSpaces: 0,
+    };
+  }
+  const oneCol = advanceLeadingColumns(line, afterMarkerPos, afterMarkerCol, 0, 1);
+  if (oneCol === null) return null;
+  return {
+    width: ws.columns + markerLen + 1,
+    next: oneCol.next,
+    col: oneCol.col,
+    pendingSpaces: oneCol.pendingSpaces,
+  };
+}
+
+function matchFenceLine(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+): { readonly char: "`" | "~"; readonly length: number; readonly hasInfoBacktick: boolean } | null {
+  const ws = leadingWhitespaceColumns(line, start, startCol, pendingSpaces);
+  if (ws.columns >= 4 || ws.next >= line.length) return null;
+  const ch = line[ws.next];
+  if (ch !== "`" && ch !== "~") return null;
+  let end = ws.next;
+  while (end < line.length && line[end] === ch) end += 1;
+  const length = end - ws.next;
+  if (length < 3) return null;
+  return { char: ch, length, hasInfoBacktick: ch === "`" && line.indexOf("`", end) >= 0 };
+}
+
+function isFenceCloseLine(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+  char: "`" | "~",
+  minLength: number,
+): boolean {
+  const ws = leadingWhitespaceColumns(line, start, startCol, pendingSpaces);
+  if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== char) return false;
+  let i = ws.next;
+  while (i < line.length && line[i] === char) i += 1;
+  if (i - ws.next < minLength) return false;
+  while (i < line.length) {
+    const code = line.charCodeAt(i);
+    if (code !== 32 && code !== 9) return false;
+    i += 1;
+  }
+  return true;
+}
+
 /**
- * Linear (non-regex) scanner recognizing a candidate `[^label]:` definition line at top level
- * or nested inside blockquotes/lists with CommonMark 4-column tab stops.
+ * Computes, for each line index in `lines`, the active enclosing list-item content indentation
+ * (in columns relative to the line's blockquote prefix) so footnote definitions on list
+ * continuation lines are recognized without misclassifying top-level indented code blocks.
  */
-export function scanFootnoteDefCandidate(line: string): FootnoteDefCandidate | null {
+export function computeEnclosingListIndents(lines: readonly string[]): readonly number[] {
+  const indents: number[] = new Array(lines.length).fill(0);
+  const stack: Array<{ readonly quoteDepth: number; readonly contentCol: number }> = [];
+  let fence: {
+    readonly char: "`" | "~";
+    readonly length: number;
+    readonly quoteDepth: number;
+  } | null = null;
+  let sawBlank = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const bq = stripBlockquotePrefixForList(line);
+    const ws = leadingWhitespaceColumns(line, bq.next, bq.col, bq.pendingSpaces);
+    const blank = ws.next === line.length;
+
+    if (fence !== null) {
+      if (bq.depth < fence.quoteDepth) {
+        fence = null;
+      } else {
+        const closed = isFenceCloseLine(
+          line,
+          bq.next,
+          bq.col,
+          bq.pendingSpaces,
+          fence.char,
+          fence.length,
+        );
+        if (closed) fence = null;
+        continue;
+      }
+    }
+
+    while (stack.length > 0 && stack.at(-1)!.quoteDepth > bq.depth) {
+      stack.pop();
+    }
+
+    if (blank) {
+      sawBlank = true;
+      indents[i] = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
+      continue;
+    }
+
+    while (
+      stack.length > 0 &&
+      stack.at(-1)!.quoteDepth === bq.depth &&
+      ws.columns < stack.at(-1)!.contentCol
+    ) {
+      if (
+        !sawBlank &&
+        matchListMarker(line, bq.next, bq.col, bq.pendingSpaces) === null &&
+        matchFenceLine(line, bq.next, bq.col, bq.pendingSpaces) === null &&
+        scanFootnoteDefCandidate(line) === null
+      ) {
+        break;
+      }
+      stack.pop();
+    }
+
+    const baseIndent = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
+    indents[i] = baseIndent;
+    sawBlank = false;
+
+    const afterList =
+      baseIndent > 0
+        ? advanceLeadingColumns(line, bq.next, bq.col, bq.pendingSpaces, baseIndent)
+        : { next: bq.next, col: bq.col, pendingSpaces: bq.pendingSpaces };
+    if (afterList === null) continue;
+
+    const openFence = matchFenceLine(line, afterList.next, afterList.col, afterList.pendingSpaces);
+    if (openFence !== null && !openFence.hasInfoBacktick) {
+      fence = { char: openFence.char, length: openFence.length, quoteDepth: bq.depth };
+      continue;
+    }
+
+    // Consume nested list markers started on this line (e.g. `- outer`, `  - inner`).
+    let curPos = afterList.next;
+    let curCol = afterList.col;
+    let curPending = afterList.pendingSpaces;
+    let curBase = baseIndent;
+    while (curPos < line.length) {
+      const marker = matchListMarker(line, curPos, curCol, curPending);
+      if (marker === null) break;
+      curBase += marker.width;
+      stack.push({ quoteDepth: bq.depth, contentCol: curBase });
+      curPos = marker.next;
+      curCol = marker.col;
+      curPending = marker.pendingSpaces;
+    }
+  }
+  return indents;
+}
+
+/**
+ * Linear (non-regex) scanner recognizing a candidate `[^label]:` definition line at top level,
+ * on a list continuation line (`enclosingListIndent`), or nested inside blockquotes/lists with
+ * CommonMark 4-column tab stops.
+ */
+export function scanFootnoteDefCandidate(
+  line: string,
+  enclosingListIndent = 0,
+): FootnoteDefCandidate | null {
   let pos = 0;
   let col = 0;
   let pendingSpaces = 0;
   let quoteDepth = 0;
   let listIndent = 0;
   let continuationPrefix = "";
+  let appliedEnclosingList = false;
 
   while (pos < line.length) {
+    if (!appliedEnclosingList && enclosingListIndent > 0) {
+      const bqPeek = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+      if (bqPeek.columns < 4 && bqPeek.next < line.length && line[bqPeek.next] === ">") {
+        // Consume enclosing blockquotes before stripping list continuation indentation.
+      } else {
+        const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingListIndent);
+        if (stripped !== null) {
+          listIndent += enclosingListIndent;
+          continuationPrefix += " ".repeat(enclosingListIndent);
+          pos = stripped.next;
+          col = stripped.col;
+          pendingSpaces = stripped.pendingSpaces;
+        }
+        appliedEnclosingList = true;
+      }
+    }
+
     const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
     if (ws.columns >= 4 || ws.next >= line.length) return null;
     const p = ws.next;
@@ -2047,6 +2355,7 @@ export function scanFootnoteDefCandidate(line: string): FootnoteDefCandidate | n
         pos = afterMarker.next;
         col = afterMarker.endCol;
         pendingSpaces = 0;
+        appliedEnclosingList = true;
         continue;
       }
       break;
@@ -2069,6 +2378,7 @@ export function scanFootnoteDefCandidate(line: string): FootnoteDefCandidate | n
           pos = afterMarker.next;
           col = afterMarker.endCol;
           pendingSpaces = 0;
+          appliedEnclosingList = true;
           continue;
         }
       }
@@ -2115,6 +2425,18 @@ function stripOneSeparatorColumn(rest: string, startCol: number): string {
   return rest;
 }
 
+function isThematicBreakStart(trimmedRest: string): boolean {
+  const marker = trimmedRest[0];
+  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
+  let count = 0;
+  for (let i = 0; i < trimmedRest.length; i++) {
+    const ch = trimmedRest[i]!;
+    if (ch === marker) count += 1;
+    else if (ch !== " " && ch !== "\t") return false;
+  }
+  return count >= 3;
+}
+
 function startsBlockInFootnote(trimmedRest: string): boolean {
   if (trimmedRest.length === 0) return false;
   const first = trimmedRest[0]!;
@@ -2123,8 +2445,10 @@ function startsBlockInFootnote(trimmedRest: string): boolean {
     while (run < trimmedRest.length && trimmedRest[run] === first) run += 1;
     if (run >= 3) return true;
   }
-  if (first === ">" || first === "#") return true;
-  if (trimmedRest.startsWith("<!--")) return true;
+  // Treat HTML openers (`<div>`, `<!--`, etc.), blockquotes, headings, tables, display math, and breaks as blocks.
+  if (first === "<" || first === ">" || first === "#" || first === "|") return true;
+  if (trimmedRest.startsWith("$$")) return true;
+  if (isThematicBreakStart(trimmedRest)) return true;
   if (
     (first === "-" || first === "*" || first === "+") &&
     (trimmedRest[1] === " " || trimmedRest[1] === "\t")
@@ -2145,27 +2469,147 @@ function startsBlockInFootnote(trimmedRest: string): boolean {
   return false;
 }
 
+interface FootnoteRenderSignature {
+  readonly bodyRefs: readonly string[];
+  readonly items: readonly {
+    readonly refs: readonly string[];
+    readonly backrefs: readonly string[];
+    readonly text: string;
+    readonly resolvedLine: number | null;
+  }[];
+}
+
+function collectFootnoteSignature(
+  tree: Root,
+  mark?: string,
+  lineCount?: number,
+): FootnoteRenderSignature {
+  const bodyRefs: string[] = [];
+  const collectRefs = (node: Root | Element, out: string[], skipFootnotes: boolean) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (
+        skipFootnotes &&
+        child.tagName === "section" &&
+        child.properties.dataFootnotes !== undefined
+      ) {
+        continue;
+      }
+      if (child.tagName === "a" && child.properties.dataFootnoteRef !== undefined) {
+        out.push(String(child.properties.href ?? ""));
+      } else {
+        collectRefs(child, out, skipFootnotes);
+      }
+    }
+  };
+  const collectBackrefs = (node: Element, out: string[]) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (child.tagName === "a" && child.properties.dataFootnoteBackref !== undefined) {
+        out.push(String(child.properties.href ?? ""));
+      } else {
+        collectBackrefs(child, out);
+      }
+    }
+  };
+
+  collectRefs(tree, bodyRefs, true);
+
+  const section = tree.children.find(
+    (child): child is Element =>
+      isElement(child, "section") && child.properties.dataFootnotes !== undefined,
+  );
+  const list = section?.children.find((child): child is Element => isElement(child, "ol"));
+  if (!list) return { bodyRefs, items: [] };
+
+  const items: FootnoteRenderSignature["items"][number][] = [];
+  for (const child of list.children) {
+    if (!isElement(child, "li")) continue;
+    const refs: string[] = [];
+    const backrefs: string[] = [];
+    collectRefs(child, refs, false);
+    collectBackrefs(child, backrefs);
+    let rawText = textOf(child);
+    let resolvedLine: number | null = null;
+    if (mark !== undefined && lineCount !== undefined) {
+      const start = rawText.indexOf(mark);
+      if (start >= 0) {
+        const numStart = start + mark.length;
+        const end = rawText.indexOf(mark, numStart);
+        if (end >= 0) {
+          const parsed = Number(rawText.slice(numStart, end));
+          if (Number.isInteger(parsed) && parsed >= 0 && parsed < lineCount) {
+            resolvedLine = parsed;
+            rawText = rawText.slice(0, start) + rawText.slice(end + mark.length);
+          }
+        }
+      }
+    }
+    items.push({
+      refs,
+      backrefs,
+      text: rawText.replace(/\s+/g, " ").trim(),
+      resolvedLine,
+    });
+  }
+  return { bodyRefs, items };
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
  * Returns, in rendered `<section data-footnotes> > ol > li` order, the 0-based source line index
- * of the winning footnote definition Words actually renders for each item (including footnotes
- * inside blockquotes/lists, skipping commented/code definitions, and following nested citations).
+ * of the winning footnote definition Words actually renders for each item, verified against an
+ * unmodified Words render with the same options (`math`, directives, etc.). Returns `null` if the
+ * probe perturbs footnote structure or citation order so callers never attach a comment to the wrong line.
  */
-export function markdownRenderedFootnoteLines(markdown: string): ReadonlyArray<number | null> {
+export function markdownRenderedFootnoteLines(
+  markdown: string,
+  math = false,
+): ReadonlyArray<number | null> | null {
   if (!markdown.includes("[^")) return [];
   const normalized = markdown.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
+  const listIndents = computeEnclosingListIndents(lines);
   const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
   let foundAny = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (!line.includes("[^")) continue;
-    const cand = scanFootnoteDefCandidate(line);
+    const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
     if (cand !== null) {
       candidates[i] = cand;
       foundAny = true;
     }
   }
   if (!foundAny) return [];
+
+  const renderOptions: RenderOptions = {
+    math,
+    texDelimiters: math,
+    autolinkBoundaries: true,
+    cjk: true,
+    singleTilde: true,
+    leadingWhitespace: false,
+    windowsPaths: true,
+    codeMeta: true,
+    directives: CODEX_DIRECTIVES,
+  };
+  const prepareForRender = (source: string): string => {
+    if (!math) return source;
+    const baseTree = parse(source, renderOptions);
+    const escaped = escapeFileLinkDollars(source, (links) => mathRanges(baseTree, links));
+    return markdownWithWholeDisplayMath(escaped ? escaped.source : source, false);
+  };
+
+  const actualSig = collectFootnoteSignature(parse(prepareForRender(normalized), renderOptions));
+  if (actualSig.items.length === 0) return [];
 
   const mark = uniquePrivateMarker(normalized);
   const probeLines = lines.slice();
@@ -2185,46 +2629,36 @@ export function markdownRenderedFootnoteLines(markdown: string): ReadonlyArray<n
     const afterSep = stripOneSeparatorColumn(rest, cand.afterColonCol);
     const afterSepCols = leadingWhitespaceColumns(afterSep, 0, cand.afterColonCol + 1, 0).columns;
     if (afterSepCols >= 4 || startsBlockInFootnote(trimmedRest)) {
-      probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${afterSep}`;
+      const nextBlock = afterSepCols >= 4 ? afterSep : trimmedRest;
+      probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${nextBlock}`;
     } else {
       probeLines[i] = `${head} ${token} ${trimmedRest}`;
     }
   }
 
-  const tree = parse(probeLines.join("\n"), {
-    windowsPaths: true,
-    autolinkBoundaries: true,
-    cjk: true,
-    singleTilde: true,
-    leadingWhitespace: false,
-  });
-  const section = tree.children.find(
-    (child): child is Element =>
-      isElement(child, "section") && child.properties.dataFootnotes !== undefined,
+  const probeSig = collectFootnoteSignature(
+    parse(prepareForRender(probeLines.join("\n")), renderOptions),
+    mark,
+    lines.length,
   );
-  if (!section) return [];
-  const list = section.children.find((child): child is Element => isElement(child, "ol"));
-  if (!list) return [];
-
-  const resolved: Array<number | null> = [];
-  for (const child of list.children) {
-    if (!isElement(child, "li")) continue;
-    const text = textOf(child);
-    const start = text.indexOf(mark);
-    if (start < 0) {
-      resolved.push(null);
-      continue;
-    }
-    const numStart = start + mark.length;
-    const end = text.indexOf(mark, numStart);
-    if (end < 0) {
-      resolved.push(null);
-      continue;
-    }
-    const parsed = Number(text.slice(numStart, end));
-    resolved.push(Number.isInteger(parsed) && parsed >= 0 && parsed < lines.length ? parsed : null);
+  if (
+    !sameStringArray(actualSig.bodyRefs, probeSig.bodyRefs) ||
+    actualSig.items.length !== probeSig.items.length
+  ) {
+    return null;
   }
-  return resolved;
+  for (let i = 0; i < actualSig.items.length; i++) {
+    const actual = actualSig.items[i]!;
+    const probe = probeSig.items[i]!;
+    if (
+      !sameStringArray(actual.refs, probe.refs) ||
+      !sameStringArray(actual.backrefs, probe.backrefs) ||
+      actual.text !== probe.text
+    ) {
+      return null;
+    }
+  }
+  return probeSig.items.map((item) => item.resolvedLine);
 }
 
 const footnoteRefAnchor = (node: Element) => {

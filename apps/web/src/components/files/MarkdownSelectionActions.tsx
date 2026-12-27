@@ -12,6 +12,7 @@ import {
   resolveVisibleSelectionPlacement,
 } from "./FileSelectionToolbar";
 import { markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
+import { useClientSettings } from "~/hooks/useSettings";
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
 import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
@@ -72,6 +73,7 @@ function sourceLine(
   node: Node,
   offset: number,
   end: boolean,
+  math: boolean,
 ) {
   const row = node.parentElement?.closest<HTMLElement>("[data-markdown-find-row]");
   if (!row) return null;
@@ -95,8 +97,8 @@ function sourceLine(
     const itemIndex = footnoteItems.findIndex((item) => item.contains(node));
     if (itemIndex < 0) return null;
     const maskedFull = maskMarkdownFrontmatter(fullText);
-    const footnoteLines = markdownRenderedFootnoteLines(maskedFull);
-    if (footnoteLines.length !== footnoteItems.length) return null;
+    const footnoteLines = markdownRenderedFootnoteLines(maskedFull, math);
+    if (footnoteLines === null || footnoteLines.length !== footnoteItems.length) return null;
     const defStartLine = footnoteLines[itemIndex];
     if (defStartLine === undefined || defStartLine === null) return null;
     const footnoteSource = visibleFootnoteSource(maskedFull, defStartLine);
@@ -150,6 +152,7 @@ export function MarkdownSelectionActions({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const math = useClientSettings((settings) => settings.mathRenderingEnabled);
   const [draft, setDraft] = useState<(ReadOnlySourceQuoteSelection & { id: string }) | null>(null);
   const resolveSelection = () => {
     const selection = container?.ownerDocument.getSelection();
@@ -167,8 +170,9 @@ export function MarkdownSelectionActions({
       selected.startContainer,
       selected.startOffset,
       false,
+      math,
     );
-    const endLine = sourceLine(text, pieces, selected.endContainer, selected.endOffset, true);
+    const endLine = sourceLine(text, pieces, selected.endContainer, selected.endOffset, true, math);
     if (startLine === null || endLine === null || endLine < startLine) return null;
     return { range: { startLine, endLine }, placement };
   };

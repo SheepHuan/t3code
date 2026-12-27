@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
+import { markdownHtmlComments, markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
 import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
 import {
   EMPTY_FIND_SEARCH,
@@ -93,24 +93,33 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2028x")).toBe("");
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2029x")).toBe("");
     expect(markdownRenderedFootnoteLines("[^a]:" + " ".repeat(32_000) + "\u2028x")).toEqual([]);
+    // Private-use marker generation stays O(N) in time and space even when input floods `\uE000`.
+    const puaPrefix = "\uE000".repeat(16_384) + "\n\n";
+    expect(markdownHtmlComments(puaPrefix + "<!--".repeat(16_384))).toEqual([
+      { start: puaPrefix.length, end: puaPrefix.length + 16_384 * 4 },
+    ]);
+    expect(markdownRenderedFootnoteLines(puaPrefix + "[^a]: a\n".repeat(16_384))).toEqual([]);
   });
 
-  it("preserves escaped backticks, link-contained backticks, invalid ref defs, and mixed-tab code", () => {
+  it("preserves escaped backticks, link-contained backticks, invalid ref defs, and tab stops", () => {
     expect(visibleMarkdownSource("``a ` b`` and `A &amp; B`")).toBe("``a ` b`` and `A &amp; B`");
     expect(visibleMarkdownSource("\\` and `A &amp; B`")).toBe("` and `A &amp; B`");
+    expect(visibleMarkdownSource("\\``A &amp; B`")).toBe("``A &amp; B`");
     expect(visibleMarkdownSource("[x](https://a.com/`b) and `A &amp; B`")).toBe(
       "[x] and `A &amp; B`",
     );
     expect(visibleMarkdownSource("arr[0][1]")).toBe("arr[0][1]");
     expect(visibleMarkdownSource("arr[0][1]\n\n[1]:")).toBe("arr[0][1]\n\n[1]:");
+    expect(visibleMarkdownSource("[x]: /ok\n\n[x]: foo\\ bar")).toBe("\n\n[x]: foo\\ bar");
     expect(visibleMarkdownSource("    A &amp; B")).toBe("    A &amp; B");
     expect(visibleMarkdownSource("  \tA &amp; B")).toBe("  \tA &amp; B");
+    expect(visibleMarkdownSource(">  \tA &amp; B")).toBe(">  \tA & B");
     expect(visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C")).toBe(
       "[Read]\n\n\n\nABC",
     );
   });
 
-  it("resolves rendered footnote definitions across comments, blockquotes, lists, and nested citations", () => {
+  it("resolves rendered footnote definitions across comments, blockquotes, lists, HTML blocks, and math", () => {
     const outOfOrder = "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello";
     expect(markdownRenderedFootnoteLines(outOfOrder)).toEqual([4, 2]);
     expect(visibleFootnoteSource(outOfOrder, 4)).toBe("hello");
@@ -123,6 +132,22 @@ describe("visibleMarkdownSource", () => {
     const quoted = "Intro[^a]\n\n> [^a]: hello\n\n[^a]: hello";
     expect(markdownRenderedFootnoteLines(quoted)).toEqual([2]);
     expect(visibleFootnoteSource(quoted, 2)).toBe("hello");
+
+    const listContinuation = "Intro[^a]\n\n- item\n\n    [^a]: hello\n\n[^a]: second";
+    expect(markdownRenderedFootnoteLines(listContinuation)).toEqual([4]);
+    expect(visibleFootnoteSource(listContinuation, 4)).toBe("hello");
+
+    const spaceTabFootnote = "Intro[^a]\n\n[^a]: \tA &amp; B";
+    expect(markdownRenderedFootnoteLines(spaceTabFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(spaceTabFootnote, 2)).toBe("\tA & B");
+
+    const htmlBlockInFootnote =
+      "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same";
+    expect(markdownRenderedFootnoteLines(htmlBlockInFootnote)).toEqual([2, 6, 8]);
+
+    const mathInFootnote =
+      "Intro[^a]\n\n[^a]: $x[^c]$\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same";
+    expect(markdownRenderedFootnoteLines(mathInFootnote, true)).toEqual([2, 6, 8]);
 
     const nested = "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other";
     expect(markdownRenderedFootnoteLines(nested)).toEqual([2, 4]);

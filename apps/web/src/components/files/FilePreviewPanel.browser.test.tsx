@@ -1458,6 +1458,50 @@ describe("source file highlight quoting", () => {
         text: "other",
         expectedLineLabel: "Comment on lines L5",
       },
+      {
+        contents:
+          "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "same",
+        expectedLineLabel: "Comment on lines L7",
+      },
+      {
+        contents:
+          "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 1,
+        text: "same",
+        expectedLineLabel: "Comment on lines L9",
+      },
+      {
+        contents: "Intro[^a]\n\n- item\n\n    [^a]: hello\n\n[^a]: second",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: ">  \tA &amp; B",
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: \tA &amp; B",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "\\``A &amp; B`",
+        selector: "code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
     ] as const;
 
     for (const testCase of positiveCases) {

@@ -1,6 +1,7 @@
 import { decodeHTML } from "entities";
 
 import {
+  computeEnclosingListIndents,
   markdownHtmlComments,
   markdownReferenceDefinitions,
   scanFootnoteDefCandidate,
@@ -52,7 +53,11 @@ function leadingColumns(line: string, startCol = 0): number {
   return col - startCol;
 }
 
-function stripLeadingColumns(line: string, count: number, startCol = 0): string {
+function stripLeadingColumns(
+  line: string,
+  count: number,
+  startCol = 0,
+): { readonly rest: string; readonly startCol: number } {
   let remaining = count;
   let col = startCol;
   let i = 0;
@@ -69,62 +74,80 @@ function stripLeadingColumns(line: string, count: number, startCol = 0): string 
         col += step;
         i += 1;
       } else {
-        return " ".repeat(step - remaining) + line.slice(i + 1);
+        return {
+          rest: " ".repeat(step - remaining) + line.slice(i + 1),
+          startCol: col + remaining,
+        };
       }
     } else {
       break;
     }
   }
-  return line.slice(i);
+  return { rest: line.slice(i), startCol: col };
 }
 
-function stripBlockquotePrefix(line: string): { readonly depth: number; readonly rest: string } {
+function stripBlockquotePrefix(
+  line: string,
+  initialCol = 0,
+): { readonly depth: number; readonly rest: string; readonly startCol: number } {
   let rest = line;
+  let startCol = initialCol;
   let depth = 0;
   while (rest.length > 0) {
-    const cols = leadingColumns(rest);
+    const cols = leadingColumns(rest, startCol);
     if (cols >= 4) break;
     let i = 0;
     while (i < rest.length && isSpaceOrTab(rest.charCodeAt(i))) i += 1;
     if (rest[i] !== ">") break;
     depth += 1;
+    const afterGtCol = startCol + cols + 1;
     rest = rest.slice(i + 1);
     if (rest.startsWith(" ")) {
       rest = rest.slice(1);
+      startCol = afterGtCol + 1;
     } else if (rest.startsWith("\t")) {
-      const tabStep = 4 - ((cols + 1) % 4);
+      const tabStep = 4 - (afterGtCol % 4);
       rest = " ".repeat(tabStep - 1) + rest.slice(1);
+      startCol = afterGtCol + 1;
+    } else {
+      startCol = afterGtCol;
     }
   }
-  return { depth, rest };
+  return { depth, rest, startCol };
 }
 
 function stripExactContainerPrefix(
   line: string,
   quoteDepth: number,
   listIndent: number,
-): string | null {
+): { readonly rest: string; readonly startCol: number } | null {
   let rest = line;
+  let startCol = 0;
   for (let q = 0; q < quoteDepth; q++) {
-    const cols = leadingColumns(rest);
+    const cols = leadingColumns(rest, startCol);
     if (cols >= 4) return null;
     let i = 0;
     while (i < rest.length && isSpaceOrTab(rest.charCodeAt(i))) i += 1;
     if (rest[i] !== ">") return null;
+    const afterGtCol = startCol + cols + 1;
     rest = rest.slice(i + 1);
     if (rest.startsWith(" ")) {
       rest = rest.slice(1);
+      startCol = afterGtCol + 1;
     } else if (rest.startsWith("\t")) {
-      const tabStep = 4 - ((cols + 1) % 4);
+      const tabStep = 4 - (afterGtCol % 4);
       rest = " ".repeat(tabStep - 1) + rest.slice(1);
+      startCol = afterGtCol + 1;
+    } else {
+      startCol = afterGtCol;
     }
   }
-  if (isBlankLine(rest)) return "";
+  if (isBlankLine(rest)) return { rest: "", startCol };
   if (listIndent > 0) {
-    if (leadingColumns(rest) < listIndent) return null;
-    rest = stripLeadingColumns(rest, listIndent);
+    if (leadingColumns(rest, startCol) < listIndent) return null;
+    return stripLeadingColumns(rest, listIndent, startCol);
   }
-  return rest;
+  return { rest, startCol };
 }
 
 function keepNewlines(text: string, start: number, end: number): string {
@@ -154,24 +177,27 @@ function maskHtmlComments(normalized: string): string {
 /** Linear CommonMark fence opener check (immune to regex backtracking and U+2028/U+2029). */
 function matchFenceOpen(
   line: string,
+  startCol = 0,
 ): { readonly char: "`" | "~"; readonly length: number } | null {
-  let spaces = 0;
-  while (spaces < line.length && spaces < 4 && line.charCodeAt(spaces) === 32) spaces += 1;
-  if (spaces >= 4 || spaces >= line.length) return null;
-  const ch = line[spaces];
+  if (leadingColumns(line, startCol) >= 4) return null;
+  let i = 0;
+  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+  if (i >= line.length) return null;
+  const ch = line[i];
   if (ch !== "`" && ch !== "~") return null;
-  let end = spaces;
+  let end = i;
   while (end < line.length && line[end] === ch) end += 1;
-  const length = end - spaces;
+  const length = end - i;
   if (length < 3) return null;
   if (ch === "`" && line.indexOf("`", end) >= 0) return null;
   return { char: ch, length };
 }
 
-function isFenceClose(line: string, char: "`" | "~", minLength: number): boolean {
+function isFenceClose(line: string, char: "`" | "~", minLength: number, startCol = 0): boolean {
+  if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
-  while (i < line.length && i < 4 && line.charCodeAt(i) === 32) i += 1;
-  if (i >= 4 || i >= line.length || line[i] !== char) return false;
+  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+  if (i >= line.length || line[i] !== char) return false;
   const start = i;
   while (i < line.length && line[i] === char) i += 1;
   if (i - start < minLength) return false;
@@ -182,8 +208,8 @@ function isFenceClose(line: string, char: "`" | "~", minLength: number): boolean
   return true;
 }
 
-function isAtxHeading(line: string): boolean {
-  if (leadingColumns(line) >= 4) return false;
+function isAtxHeading(line: string, startCol = 0): boolean {
+  if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
   while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
   let hashes = 0;
@@ -194,8 +220,8 @@ function isAtxHeading(line: string): boolean {
   return hashes >= 1 && hashes <= 6 && (i === line.length || isSpaceOrTab(line.charCodeAt(i)));
 }
 
-function isThematicBreak(line: string): boolean {
-  if (leadingColumns(line) >= 4) return false;
+function isThematicBreak(line: string, startCol = 0): boolean {
+  if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
   while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
   const marker = line[i];
@@ -210,8 +236,8 @@ function isThematicBreak(line: string): boolean {
   return count >= 3;
 }
 
-function isListItemStart(line: string): boolean {
-  if (leadingColumns(line) >= 4) return false;
+function isListItemStart(line: string, startCol = 0): boolean {
+  if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
   while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
   const ch = line[i];
@@ -229,15 +255,21 @@ function isListItemStart(line: string): boolean {
   return false;
 }
 
-function isFootnoteBlockBreak(line: string): boolean {
-  if (leadingColumns(line) >= 4) return false;
+function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
+  if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
   while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
   const ch = line[i];
   if (ch === undefined) return false;
   if (ch === ">") return true;
-  if (isAtxHeading(line) || isThematicBreak(line) || isListItemStart(line)) return true;
-  if (matchFenceOpen(line) !== null) return true;
+  if (
+    isAtxHeading(line, startCol) ||
+    isThematicBreak(line, startCol) ||
+    isListItemStart(line, startCol)
+  ) {
+    return true;
+  }
+  if (matchFenceOpen(line, startCol) !== null) return true;
   if (scanFootnoteDefCandidate(line) !== null) return true;
   return false;
 }
@@ -255,7 +287,7 @@ function scanRefDefDestinationOnLine(line: string, start: number): number {
     i += 1;
     while (i < line.length) {
       const ch = line[i]!;
-      if (ch === "\\" && i + 1 < line.length) {
+      if (ch === "\\" && i + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[i + 1]!)) {
         i += 2;
         continue;
       }
@@ -270,7 +302,7 @@ function scanRefDefDestinationOnLine(line: string, start: number): number {
     const code = line.charCodeAt(i);
     if (code <= 32) break;
     const ch = line[i]!;
-    if (ch === "\\" && i + 1 < line.length) {
+    if (ch === "\\" && i + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[i + 1]!)) {
       i += 2;
       continue;
     }
@@ -294,7 +326,7 @@ function scanTitleToLineEnd(line: string, start: number): boolean {
   let i = start + 1;
   while (i < line.length) {
     const ch = line[i]!;
-    if (ch === "\\" && i + 1 < line.length) {
+    if (ch === "\\" && i + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[i + 1]!)) {
       i += 2;
       continue;
     }
@@ -326,8 +358,7 @@ function parseLinkRefHeader(
   let j = spaces + 1;
   while (j < line.length && j - (spaces + 1) <= MAX_REF_LABEL_LENGTH) {
     const ch = line[j]!;
-    if (ch === "\\") {
-      if (j + 1 >= line.length) return null;
+    if (ch === "\\" && j + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[j + 1]!)) {
       j += 2;
       continue;
     }
@@ -394,22 +425,33 @@ function collectDefinedRefLabels(source: string): ReadonlySet<string> {
 
 /**
  * O(N) pre-scan mapping each backtick run's start offset to the end offset of the next run of the
- * same length within the same paragraph. Consumers decide whether a run actually opens a code span
- * (skipping escaped backticks and link destinations).
+ * same length within the same paragraph. Also records secondary opener slots at `start + 1`
+ * (length `ticks - 1`) when a multi-backtick run is preceded by an odd number of backslashes
+ * (e.g. `\\``code\``), without letting that escaped run falsely close an earlier code span.
  */
 function computeNextBacktickClosers(text: string): Map<number, number> {
   const closers = new Map<number, number>();
   if (!text.includes("`")) return closers;
   const lastStartByTicks = new Map<number, number>();
+  const pendingEscapedByTicks = new Map<number, number[]>();
+  let consecutiveBackslashes = 0;
   let i = 0;
   while (i < text.length) {
     const code = text.charCodeAt(i);
     if (code === 10 && isBlankLineAfterNewline(text, i)) {
       lastStartByTicks.clear();
+      pendingEscapedByTicks.clear();
+      consecutiveBackslashes = 0;
+      i += 1;
+      continue;
+    }
+    if (code === 92) {
+      consecutiveBackslashes += 1;
       i += 1;
       continue;
     }
     if (code !== 96) {
+      consecutiveBackslashes = 0;
       i += 1;
       continue;
     }
@@ -420,7 +462,22 @@ function computeNextBacktickClosers(text: string): Map<number, number> {
     if (prevStart !== undefined) {
       closers.set(prevStart, runEnd);
     }
+    const pendingEscaped = pendingEscapedByTicks.get(ticks);
+    if (pendingEscaped !== undefined) {
+      for (const openStart of pendingEscaped) closers.set(openStart, runEnd);
+      pendingEscapedByTicks.delete(ticks);
+    }
     lastStartByTicks.set(ticks, i);
+    if ((consecutiveBackslashes & 1) === 1 && ticks >= 2) {
+      const reduced = ticks - 1;
+      let list = pendingEscapedByTicks.get(reduced);
+      if (list === undefined) {
+        list = [];
+        pendingEscapedByTicks.set(reduced, list);
+      }
+      list.push(i + 1);
+    }
+    consecutiveBackslashes = 0;
     i = runEnd;
   }
   return closers;
@@ -457,7 +514,7 @@ function findLinkDestinationEnd(text: string, openParen: number): number {
     i += 1;
     while (i < text.length) {
       const ch = text[i]!;
-      if (ch === "\\" && i + 1 < text.length) {
+      if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
         i += 2;
         continue;
       }
@@ -474,7 +531,7 @@ function findLinkDestinationEnd(text: string, openParen: number): number {
     while (i < text.length) {
       const ch = text[i]!;
       const code = text.charCodeAt(i);
-      if (ch === "\\" && i + 1 < text.length) {
+      if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
         i += 2;
         continue;
       }
@@ -507,7 +564,7 @@ function findLinkDestinationEnd(text: string, openParen: number): number {
   i += 1;
   while (i < text.length) {
     const ch = text[i]!;
-    if (ch === "\\" && i + 1 < text.length) {
+    if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
       i += 2;
       continue;
     }
@@ -535,7 +592,7 @@ function computeBracketClosers(
   let i = 0;
   while (i < text.length) {
     const ch = text[i]!;
-    if (ch === "\\" && i + 1 < text.length) {
+    if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
       i += 2;
       continue;
     }
@@ -746,10 +803,12 @@ function projectMarkdownLines(
   lines: readonly string[],
   definedRefLabels: ReadonlySet<string>,
   stripFootnoteDefs: boolean,
+  lineStartCols?: readonly number[],
 ): string {
   const outLines: string[] = new Array(lines.length).fill("");
   const proseRuns: Array<Array<{ readonly index: number; readonly text: string }>> = [];
   let currentRun: Array<{ readonly index: number; readonly text: string }> = [];
+  const enclosingListIndents = stripFootnoteDefs ? computeEnclosingListIndents(lines) : undefined;
 
   const flushRun = () => {
     if (currentRun.length === 0) return;
@@ -775,16 +834,19 @@ function projectMarkdownLines(
 
   for (let index = 0; index < lines.length; index++) {
     const raw = lines[index]!;
+    const initialCol = lineStartCols?.[index] ?? 0;
 
     if (fence !== null) {
       const stripped =
-        fence.quoteDepth > 0 ? stripExactContainerPrefix(raw, fence.quoteDepth, 0) : raw;
+        fence.quoteDepth > 0
+          ? stripExactContainerPrefix(raw, fence.quoteDepth, 0)
+          : { rest: raw, startCol: initialCol };
       if (stripped === null) {
         fence = null;
         canStartIndentedCode = true;
       } else {
         outLines[index] = raw;
-        if (isFenceClose(stripped, fence.char, fence.length)) {
+        if (isFenceClose(stripped.rest, fence.char, fence.length, stripped.startCol)) {
           fence = null;
           canStartIndentedCode = true;
         }
@@ -793,34 +855,44 @@ function projectMarkdownLines(
     }
 
     if (activeFootnote !== null) {
-      const body = stripExactContainerPrefix(
+      const stripped = stripExactContainerPrefix(
         raw,
         activeFootnote.quoteDepth,
         activeFootnote.listIndent,
       );
       if (activeFootnote.fence !== null) {
-        if (body === null) {
+        if (stripped === null) {
           activeFootnote = null;
         } else {
-          const dedented = leadingColumns(body) >= 4 ? stripLeadingColumns(body, 4) : body;
-          if (isFenceClose(dedented, activeFootnote.fence.char, activeFootnote.fence.length)) {
+          const dedented =
+            leadingColumns(stripped.rest, stripped.startCol) >= 4
+              ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
+              : stripped;
+          if (
+            isFenceClose(
+              dedented.rest,
+              activeFootnote.fence.char,
+              activeFootnote.fence.length,
+              dedented.startCol,
+            )
+          ) {
             activeFootnote.fence = null;
           }
           continue;
         }
-      } else if (body !== null) {
-        if (isBlankLine(body)) {
+      } else if (stripped !== null) {
+        if (isBlankLine(stripped.rest)) {
           activeFootnote.sawBlank = true;
           continue;
         }
-        if (leadingColumns(body) >= 4) {
+        if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
           activeFootnote.sawBlank = false;
-          const dedented = stripLeadingColumns(body, 4);
-          const innerFence = matchFenceOpen(dedented);
+          const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
+          const innerFence = matchFenceOpen(dedented.rest, dedented.startCol);
           if (innerFence !== null) activeFootnote.fence = innerFence;
           continue;
         }
-        if (!activeFootnote.sawBlank && !isFootnoteBlockBreak(body)) {
+        if (!activeFootnote.sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
           continue;
         }
         activeFootnote = null;
@@ -829,10 +901,10 @@ function projectMarkdownLines(
       }
     }
 
-    const { depth: quoteDepth, rest } = stripBlockquotePrefix(raw);
+    const { depth: quoteDepth, rest, startCol } = stripBlockquotePrefix(raw, initialCol);
 
     if (inIndentedCode) {
-      if (quoteDepth === indentedCodeQuoteDepth && leadingColumns(rest) >= 4) {
+      if (quoteDepth === indentedCodeQuoteDepth && leadingColumns(rest, startCol) >= 4) {
         outLines[index] = raw;
         continue;
       }
@@ -844,7 +916,7 @@ function projectMarkdownLines(
     }
 
     if (stripFootnoteDefs && raw.includes("[^")) {
-      const cand = scanFootnoteDefCandidate(raw);
+      const cand = scanFootnoteDefCandidate(raw, enclosingListIndents?.[index] ?? 0);
       if (cand !== null) {
         flushRun();
         const afterColon = raw.slice(cand.afterColonOffset);
@@ -868,7 +940,7 @@ function projectMarkdownLines(
       continue;
     }
 
-    if (canStartIndentedCode && !inList && leadingColumns(rest) >= 4) {
+    if (canStartIndentedCode && !inList && leadingColumns(rest, startCol) >= 4) {
       flushRun();
       inIndentedCode = true;
       indentedCodeQuoteDepth = quoteDepth;
@@ -876,7 +948,7 @@ function projectMarkdownLines(
       continue;
     }
 
-    const fenceOpen = matchFenceOpen(rest);
+    const fenceOpen = matchFenceOpen(rest, startCol);
     if (fenceOpen !== null) {
       flushRun();
       fence = { ...fenceOpen, quoteDepth };
@@ -897,13 +969,13 @@ function projectMarkdownLines(
       }
     }
 
-    if (isListItemStart(rest)) {
+    if (isListItemStart(rest, startCol)) {
       inList = true;
       canStartIndentedCode = false;
-    } else if (isAtxHeading(rest) || isThematicBreak(rest)) {
+    } else if (isAtxHeading(rest, startCol) || isThematicBreak(rest, startCol)) {
       inList = false;
       canStartIndentedCode = true;
-    } else if (leadingColumns(rest) < 2) {
+    } else if (leadingColumns(rest, startCol) < 2) {
       inList = false;
       canStartIndentedCode = false;
     } else {
@@ -957,49 +1029,71 @@ export function visibleFootnoteSource(markdown: string, defStartLine: number): s
   const lines = masked.split("\n");
   const startLine = lines[defStartLine];
   if (startLine === undefined) return null;
-  const cand = scanFootnoteDefCandidate(startLine);
+  const listIndents = computeEnclosingListIndents(lines);
+  const cand = scanFootnoteDefCandidate(startLine, listIndents[defStartLine] ?? 0);
   if (cand === null) return null;
 
   const afterColon = startLine.slice(cand.afterColonOffset);
-  const firstBodyLine = afterColon.startsWith(" ")
-    ? afterColon.slice(1)
-    : afterColon.startsWith("\t")
-      ? " ".repeat(4 - (cand.afterColonCol % 4) - 1) + afterColon.slice(1)
-      : afterColon;
+  let firstBodyLine: string;
+  let firstStartCol: number;
+  if (afterColon.startsWith(" ")) {
+    firstBodyLine = afterColon.slice(1);
+    firstStartCol = cand.afterColonCol + 1;
+  } else if (afterColon.startsWith("\t")) {
+    const step = 4 - (cand.afterColonCol % 4);
+    firstBodyLine = " ".repeat(step - 1) + afterColon.slice(1);
+    firstStartCol = cand.afterColonCol + 1;
+  } else {
+    firstBodyLine = afterColon;
+    firstStartCol = cand.afterColonCol;
+  }
 
   const extracted: string[] = [firstBodyLine];
+  const startCols: number[] = [firstStartCol];
   let sawBlank = false;
-  let innerFence = matchFenceOpen(firstBodyLine);
+  let innerFence = matchFenceOpen(firstBodyLine, firstStartCol);
 
   for (let index = defStartLine + 1; index < lines.length; index++) {
-    const body = stripExactContainerPrefix(lines[index]!, cand.quoteDepth, cand.listIndent);
-    if (body === null) break;
+    const stripped = stripExactContainerPrefix(lines[index]!, cand.quoteDepth, cand.listIndent);
+    if (stripped === null) break;
     if (innerFence !== null) {
-      const dedented = leadingColumns(body) >= 4 ? stripLeadingColumns(body, 4) : body;
-      extracted.push(dedented);
-      if (isFenceClose(dedented, innerFence.char, innerFence.length)) innerFence = null;
+      const dedented =
+        leadingColumns(stripped.rest, stripped.startCol) >= 4
+          ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
+          : stripped;
+      extracted.push(dedented.rest);
+      startCols.push(dedented.startCol);
+      if (isFenceClose(dedented.rest, innerFence.char, innerFence.length, dedented.startCol)) {
+        innerFence = null;
+      }
       continue;
     }
-    if (isBlankLine(body)) {
+    if (isBlankLine(stripped.rest)) {
       sawBlank = true;
       extracted.push("");
+      startCols.push(stripped.startCol);
       continue;
     }
-    if (leadingColumns(body) >= 4) {
+    if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
       sawBlank = false;
-      const dedented = stripLeadingColumns(body, 4);
-      innerFence = matchFenceOpen(dedented);
-      extracted.push(dedented);
+      const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
+      innerFence = matchFenceOpen(dedented.rest, dedented.startCol);
+      extracted.push(dedented.rest);
+      startCols.push(dedented.startCol);
       continue;
     }
-    if (!sawBlank && !isFootnoteBlockBreak(body)) {
-      extracted.push(body);
+    if (!sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
+      extracted.push(stripped.rest);
+      startCols.push(stripped.startCol);
       continue;
     }
     break;
   }
-  while (extracted.length > 1 && extracted.at(-1) === "") extracted.pop();
+  while (extracted.length > 1 && extracted.at(-1) === "") {
+    extracted.pop();
+    startCols.pop();
+  }
 
   const definedRefLabels = collectDefinedRefLabels(masked);
-  return projectMarkdownLines(extracted, definedRefLabels, false);
+  return projectMarkdownLines(extracted, definedRefLabels, false, startCols);
 }
