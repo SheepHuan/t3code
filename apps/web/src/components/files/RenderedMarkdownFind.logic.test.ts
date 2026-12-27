@@ -277,6 +277,12 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource('> - x\n>\n>   > [a]: u\n> > "**1**"')).toBe(
       '> - x\n>\n\n> > "**1**"',
     );
+    // Leaf block breaks (headings, HRs) close enclosing lists at the same level, while fenced
+    // code blocks inside nested list+blockquote containers preserve still-matching list indents.
+    expect(visibleMarkdownSource('- x\n# h\n  > [a]: u\n> "1"\n1')).toBe("- x\n# h\n\n\n1");
+    expect(
+      visibleMarkdownSource('- - > - ~~~\n    >   ~~~\n    >   > [a]: u\n    > > "**1**"\n1. item'),
+    ).toBe('- - > - \n\n\n    > > "**1**"\n1. item');
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);

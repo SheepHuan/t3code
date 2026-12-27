@@ -737,57 +737,6 @@ function computeLineContainers(
     const curBlock = blocked[blockIdx];
     const isBlocked =
       curBlock !== undefined && curBlock.start <= lineStart && curBlock.end > lineStart;
-    if (isBlocked) {
-      let bqPos = 0;
-      let bqCol = 0;
-      let bqDepth = 0;
-      while (bqPos < line.length) {
-        let wp = bqPos;
-        let wc = bqCol;
-        while (wp < line.length && wc - bqCol < 4) {
-          const c = line.charCodeAt(wp);
-          if (c === 32) {
-            wc += 1;
-            wp += 1;
-          } else if (c === 9) {
-            wc += 4 - (wc % 4);
-            wp += 1;
-          } else {
-            break;
-          }
-        }
-        if (wc - bqCol >= 4 || wp >= line.length || line.charCodeAt(wp) !== 62) break;
-        bqDepth += 1;
-        bqPos = wp + 1;
-        bqCol = wc + 1;
-        if (
-          bqPos < line.length &&
-          (line.charCodeAt(bqPos) === 32 || line.charCodeAt(bqPos) === 9)
-        ) {
-          bqCol += line.charCodeAt(bqPos) === 9 ? 4 - (bqCol % 4) : 1;
-          bqPos += 1;
-        }
-      }
-      const restAfterBq = line.slice(bqPos);
-      if (!isBlankLine(restAfterBq)) {
-        pruneListsDeeperThan(bqDepth);
-        const topStack = activeListsByQuote[bqDepth];
-        if (topStack !== undefined) {
-          const cols = leadingColumns(restAfterBq, bqCol);
-          while (topStack.length > 0 && topStack.at(-1)!.contentCol > cols) topStack.pop();
-        }
-      } else {
-        pruneListsDeeperThan(bqDepth);
-      }
-      pendingEmptyDepths = [];
-      prefixEnds[idx] = 0;
-      paragraphBreaks[idx] = true;
-      blanks[idx] = false;
-      prevPath = [];
-      prevWasBreak = true;
-      continue;
-    }
-
     const lineEnd = lineStart + line.length;
     let pos = 0;
     let col = 0;
@@ -855,6 +804,80 @@ function computeLineContainers(
       pendingSpaces = curPending;
       return true;
     };
+
+    if (isBlocked) {
+      let bBlank = false;
+      const bMatchedLists: number[] = [];
+      while (true) {
+        const wsPeek = advanceWs();
+        if (wsPeek.wsPos >= line.length) {
+          bBlank = true;
+          break;
+        }
+        const stack = activeListsByQuote[quoteDepth];
+        if (stack !== undefined && stack.length > 0) {
+          const availCols = col - levelOriginCol + wsPeek.cols;
+          let popped = false;
+          while (stack.length > 0 && stack.at(-1)!.contentCol > availCols) {
+            stack.pop();
+            popped = true;
+          }
+          if (popped) pruneListsDeeperThan(quoteDepth);
+          const top = stack.at(-1);
+          if (top !== undefined && top.startLine < idx) {
+            const need = top.contentCol - (col - levelOriginCol);
+            if (need > 0 && consumeColumns(need)) {
+              for (const entry of stack) {
+                if (entry.startLine < idx) entry.emptyMarker = false;
+              }
+            }
+          }
+          bMatchedLists[quoteDepth] = stack.length;
+        } else {
+          bMatchedLists[quoteDepth] = 0;
+        }
+
+        const wsAfter = advanceWs();
+        if (wsAfter.wsPos >= line.length) {
+          bBlank = true;
+          break;
+        }
+        if (wsAfter.cols < 4 && line.charCodeAt(wsAfter.wsPos) === 62) {
+          quoteDepth += 1;
+          pos = wsAfter.wsPos + 1;
+          col = wsAfter.wsCol + 1;
+          pendingSpaces = 0;
+          if (pos < line.length && line.charCodeAt(pos) === 32) {
+            pos += 1;
+            col += 1;
+          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += 1;
+            pendingSpaces = step - 1;
+          }
+          levelOriginCol = col;
+          continue;
+        }
+        break;
+      }
+
+      pruneListsDeeperThan(quoteDepth);
+      if (!bBlank) {
+        for (let d = 0; d <= quoteDepth && d < activeListsByQuote.length; d++) {
+          const keep = bMatchedLists[d] ?? 0;
+          const stack = activeListsByQuote[d]!;
+          while (stack.length > keep) stack.pop();
+        }
+      }
+      pendingEmptyDepths = [];
+      prefixEnds[idx] = 0;
+      paragraphBreaks[idx] = true;
+      blanks[idx] = false;
+      prevPath = [];
+      prevWasBreak = true;
+      continue;
+    }
 
     // Match the longest prefix of the open paragraph's container stack (handles empty-<li>
     // ref-def continuations, nested list+blockquote tabs, and distinguishes lazy vs diverged `>`).
@@ -1064,14 +1087,23 @@ function computeLineContainers(
       }
       prevPath = [];
       prevWasBreak = true;
-    } else if (isLeafBreak) {
-      pruneListsDeeperThan(quoteDepth);
-      prevPath = curPath;
-      prevWasBreak = true;
     } else if (breaks) {
+      // Trim open list stacks at every matched quote level to match `curPath` so a block break
+      // (heading, thematic break, independent blockquote) does not leave stale list indents behind.
       pruneListsDeeperThan(quoteDepth);
+      const keepListsByDepth: number[] = [];
+      let d = 0;
+      for (const seg of curPath) {
+        if (seg.kind === "q") d += 1;
+        else keepListsByDepth[d] = (keepListsByDepth[d] ?? 0) + 1;
+      }
+      for (let q = 0; q <= quoteDepth && q < activeListsByQuote.length; q++) {
+        const keep = keepListsByDepth[q] ?? 0;
+        const stack = activeListsByQuote[q]!;
+        while (stack.length > keep) stack.pop();
+      }
       prevPath = curPath;
-      prevWasBreak = false;
+      prevWasBreak = isLeafBreak;
     } else {
       prevWasBreak = false;
     }
