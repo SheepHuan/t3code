@@ -5,9 +5,9 @@ import {
   type MultiEnvBotInboxAggregation,
 } from "@t3tools/client-runtime/bot-inbox";
 import {
-  DEFAULT_BOT_PET_STYLE,
   effectiveBotName,
   normalizeBotEntryPlacement,
+  resolveEffectiveBotPetStyle as resolveBotPetStyleWithOverrides,
   type BotPetStyle,
   type BotRouterOverviewSnapshot,
   type CanonicalBotEntryPlacement,
@@ -73,8 +73,17 @@ const allConnectedBotOverviewsAtom = Atom.make((get) => {
 export function resolveEffectiveBotPetStyle(
   clientOverride: BotPetStyle | null | undefined,
   envPetStyle: BotPetStyle | null | undefined,
+  options?: {
+    readonly environmentId?: EnvironmentId | null | undefined;
+    readonly envOverrides?: Readonly<Record<string, BotPetStyle>> | null | undefined;
+  },
 ): BotPetStyle {
-  return clientOverride ?? envPetStyle ?? DEFAULT_BOT_PET_STYLE;
+  return resolveBotPetStyleWithOverrides({
+    environmentId: options?.environmentId,
+    envOverrides: options?.envOverrides,
+    globalOverride: clientOverride,
+    envDefault: envPetStyle,
+  });
 }
 
 export function useAllEnvironmentsBotData(options?: {
@@ -87,6 +96,9 @@ export function useAllEnvironmentsBotData(options?: {
   const serverConfigs = useServerConfigs();
   const visibleThreads = useQuietThreadShells();
   const clientPetStyleOverride = useClientSettings((settings) => settings.botPetStyleOverride);
+  const clientPetStyleOverridesByEnv = useClientSettings(
+    (settings) => settings.botPetStyleOverridesByEnv,
+  );
   const overviewByEnv = useAtomValue(allConnectedBotOverviewsAtom);
 
   const botTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
@@ -117,6 +129,10 @@ export function useAllEnvironmentsBotData(options?: {
       effectivePetStyle: resolveEffectiveBotPetStyle(
         clientPetStyleOverride,
         candidate.settings.botPetStyle,
+        {
+          environmentId: candidate.environmentId,
+          envOverrides: clientPetStyleOverridesByEnv,
+        },
       ),
     };
   });
@@ -166,6 +182,10 @@ export function useAllEnvironmentsBotData(options?: {
   const effectivePetStyle = resolveEffectiveBotPetStyle(
     clientPetStyleOverride,
     activeTarget?.settings.botPetStyle,
+    {
+      environmentId: activeTarget?.environmentId,
+      envOverrides: clientPetStyleOverridesByEnv,
+    },
   );
 
   const refreshEnvironment = (environmentId: EnvironmentId) => {

@@ -41,6 +41,7 @@ import {
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
+import { startBotPetBridgeSync } from "./state/botPets";
 import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLocalStorage";
 import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
 import {
@@ -337,6 +338,7 @@ export function startAppServices(): AppRouter {
   startHostEnvironmentLookup();
   startEnvironmentThemeRepaint();
   startThemeBackground();
+  startBotPetBridgeSync();
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();

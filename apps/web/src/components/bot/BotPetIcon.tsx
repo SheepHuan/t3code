@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  DEFAULT_BOT_PET_STYLE,
+  parseCustomBotPetId,
+  resolveEffectiveBotPetStyle,
   type BotIconId,
+  type BotPetPackState,
   type BotPetStyle,
   type EnvironmentId,
   type ServerSettings,
@@ -11,6 +13,7 @@ import { Atom } from "effect/reactivity";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { BotIndicatorState } from "../../lib/bot";
 import { cn } from "../../lib/utils";
+import { useCustomBotPetPackUrls } from "../../state/botPets";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import {
@@ -317,6 +320,11 @@ export function BotPetIcon({
   readonly iconClassName?: string;
 }) {
   const clientPetStyleOverride = useClientSettings((settings) => settings.botPetStyleOverride);
+  const clientPetStyleOverridesByEnv = useClientSettings(
+    (settings) => settings.botPetStyleOverridesByEnv,
+  );
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const effectiveEnvId = environmentId ?? primaryEnvironmentId;
   const envSettings = useAtomValue(
     petStyle !== undefined || environmentId == null
       ? EMPTY_SERVER_SETTINGS_ATOM
@@ -328,12 +336,20 @@ export function BotPetIcon({
       : activeEnvBotPetStyleAtom,
   );
   const resolvedState = visualState ?? indicatorToPetVisualState(status);
-  const resolvedStyle: BotPetStyle =
-    petStyle ??
-    clientPetStyleOverride ??
-    envSettings?.botPetStyle ??
-    fallbackEnvPetStyle ??
-    DEFAULT_BOT_PET_STYLE;
+  const resolvedStyle: BotPetStyle = resolveEffectiveBotPetStyle({
+    explicitStyle: petStyle,
+    environmentId: effectiveEnvId,
+    envOverrides: clientPetStyleOverridesByEnv,
+    globalOverride: clientPetStyleOverride,
+    envDefault: envSettings?.botPetStyle ?? fallbackEnvPetStyle,
+  });
+  const customPetId = parseCustomBotPetId(resolvedStyle);
+  const customPackUrls = useCustomBotPetPackUrls(customPetId);
+  const packStateKey: BotPetPackState = resolvedState === "offline" ? "idle" : resolvedState;
+  const customFrameUrl =
+    customPackUrls === null
+      ? null
+      : (customPackUrls.byState[packStateKey] ?? customPackUrls.byState.idle ?? null);
 
   return (
     <span
@@ -341,7 +357,19 @@ export function BotPetIcon({
       data-bot-pet-style={resolvedStyle}
       className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
     >
-      {resolvedStyle === "pixel_cat" ? (
+      {customFrameUrl !== null ? (
+        <img
+          src={customFrameUrl}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className={cn(
+            "size-4 shrink-0 object-contain select-none",
+            resolvedState === "offline" && "opacity-45",
+            iconClassName,
+          )}
+        />
+      ) : resolvedStyle === "pixel_cat" ? (
         <PixelCatGlyph
           visualState={resolvedState}
           hideCornerCue={hideCornerCue}

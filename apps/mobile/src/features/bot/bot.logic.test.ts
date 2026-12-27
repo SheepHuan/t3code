@@ -374,15 +374,25 @@ describe("Bot icon mapping", () => {
     expect(botNativeIosSfSymbol("cat")).toBe("cat");
   });
 
-  it("resolves effective pet style with local device override precedence and cat symbol fallbacks", () => {
+  it("resolves effective pet style with per-env > local device > env default precedence and cat symbol fallbacks", () => {
+    const envA = "env-a" as EnvironmentId;
+    const envB = "env-b" as EnvironmentId;
     expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("dewey");
     expect(resolveEffectiveBotPetStyle(null, "pixel_cat")).toBe("pixel_cat");
     expect(resolveEffectiveBotPetStyle("dewey", "pixel_cat")).toBe("dewey");
     expect(resolveEffectiveBotPetStyle("pixel_cat", "dewey")).toBe("pixel_cat");
+    expect(
+      resolveEffectiveBotPetStyle("dewey", "pixel_cat", { [envA]: "custom:mochi" }, envA),
+    ).toBe("custom:mochi");
+    expect(
+      resolveEffectiveBotPetStyle("dewey", "pixel_cat", { [envA]: "custom:mochi" }, envB),
+    ).toBe("dewey");
     expect(botPetStyleSymbolName("dewey")).toBe("cat");
     expect(botPetStyleSymbolName("pixel_cat")).toBe("cat");
+    expect(botPetStyleSymbolName("custom:mochi")).toBe("cat");
     expect(botPetStyleNativeIosSfSymbol("dewey")).toBe("cat");
     expect(botPetStyleNativeIosSfSymbol("pixel_cat")).toBe("cat");
+    expect(botPetStyleNativeIosSfSymbol("custom:mochi")).toBe("cat");
   });
 });
 

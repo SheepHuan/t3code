@@ -500,10 +500,14 @@ it("activeBotPendingDecisionCount counts only unresolved decision blockers, not 
   ).toBe(1);
 });
 
-it("resolves activeBotPetStyleAtom from environment settings and local device override", () => {
-  setEnvironments([{ environmentId: envA, connectionState: "connected" }]);
+it("resolves activeBotPetStyleAtom from environment settings, global override, and per-environment device override", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
   setConfigs([
     [envA, configFor("Gmac", { botEnabled: true, botName: "Bot", botPetStyle: "pixel_cat" })],
+    [envB, configFor("MacMini", { botEnabled: true, botName: "BotB", botPetStyle: "dewey" })],
   ]);
 
   expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBeNull();
@@ -516,13 +520,29 @@ it("resolves activeBotPetStyleAtom from environment settings and local device ov
   expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBe("dewey");
   expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("dewey");
 
+  // Per-environment override beats global device override for envA, while envB still uses global override.
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({
+      botPetStyleOverride: "dewey",
+      botPetStyleOverridesByEnv: { [envA]: "custom:mochi" },
+    }),
+  );
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("custom:mochi");
+  setPreferredBotEnvironmentId(envB);
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("dewey");
+  setPreferredBotEnvironmentId(envA);
+
   appAtomRegistry.set(
     preferencesAtom,
     AsyncResult.success<Preferences>({ botPetStyleOverride: null }),
   );
   expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("pixel_cat");
 
-  setConfigs([[envA, configFor("Gmac", { botEnabled: false })]]);
+  setConfigs([
+    [envA, configFor("Gmac", { botEnabled: false })],
+    [envB, configFor("MacMini", { botEnabled: false })],
+  ]);
   expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe(DEFAULT_BOT_PET_STYLE);
 });
 

@@ -767,8 +767,19 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     botOnly: true,
     searchTerms: [
-      msg("bot pet style dewey pixel cat icon appearance"),
-      "宠物 样式 风格 团子猫 像素猫 图标",
+      msg("bot pet style dewey pixel cat custom photo upload sync appearance"),
+      "宠物 样式 风格 团子猫 像素猫 自定义 照片 上传 同步",
+    ],
+  },
+  {
+    id: "bot-pet-style-env-override",
+    title: msg("Pet style for this environment on this device"),
+    to: "/settings/bot",
+    targetId: "bot-pet-style-env-override",
+    botOnly: true,
+    searchTerms: [
+      msg("bot pet style per environment device override custom"),
+      "单环境 本端 宠物 覆盖 自定义",
     ],
   },
   {

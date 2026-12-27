@@ -19,7 +19,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import {
   DEFAULT_BOT_ICON,
-  DEFAULT_BOT_PET_STYLE,
+  resolveEffectiveBotPetStyle as resolveEffectiveBotPetStyleFromContracts,
   type BotIconId,
   type BotPetStyle,
   type BotRouterInboxItem,
@@ -130,8 +130,15 @@ export function botNativeIosSfSymbol(icon: BotIconId | null | undefined): string
 export function resolveEffectiveBotPetStyle(
   clientOverride: BotPetStyle | null | undefined,
   envPetStyle: BotPetStyle | null | undefined,
+  envClientOverrides?: Readonly<Record<string, BotPetStyle>> | null | undefined,
+  environmentId?: EnvironmentId | null | undefined,
 ): BotPetStyle {
-  return clientOverride ?? envPetStyle ?? DEFAULT_BOT_PET_STYLE;
+  return resolveEffectiveBotPetStyleFromContracts({
+    environmentId,
+    envOverrides: envClientOverrides,
+    globalOverride: clientOverride,
+    envDefault: envPetStyle,
+  });
 }
 
 /** Symbol fallback when a native surface only accepts SF Symbol / Android drawable names. */

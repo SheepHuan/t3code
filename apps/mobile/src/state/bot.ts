@@ -186,6 +186,8 @@ export const activeBotIconAtom = Atom.make((get): BotIconId => {
   return get(activeBotTargetAtom)?.settings.botIcon ?? DEFAULT_BOT_ICON;
 }).pipe(Atom.withLabel("mobile:active-bot-icon"));
 
+const EMPTY_BOT_PET_STYLE_OVERRIDES_BY_ENV: Readonly<Record<string, BotPetStyle>> = {};
+
 export const botPetStyleOverrideAtom = Atom.make((get): BotPetStyle | null => {
   const preferences = get(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences)
@@ -193,10 +195,25 @@ export const botPetStyleOverrideAtom = Atom.make((get): BotPetStyle | null => {
     : null;
 }).pipe(Atom.withLabel("mobile:bot-pet-style-override"));
 
+export const botPetStyleOverridesByEnvAtom = Atom.make(
+  (get): Readonly<Record<string, BotPetStyle>> => {
+    const preferences = get(mobilePreferencesAtom);
+    return AsyncResult.isSuccess(preferences)
+      ? (preferences.value.botPetStyleOverridesByEnv ?? EMPTY_BOT_PET_STYLE_OVERRIDES_BY_ENV)
+      : EMPTY_BOT_PET_STYLE_OVERRIDES_BY_ENV;
+  },
+).pipe(Atom.withLabel("mobile:bot-pet-style-overrides-by-env"));
+
 export const activeBotPetStyleAtom = Atom.make((get): BotPetStyle => {
   const override = get(botPetStyleOverrideAtom);
-  const envPetStyle = get(activeBotTargetAtom)?.settings.botPetStyle;
-  return resolveEffectiveBotPetStyle(override, envPetStyle);
+  const overridesByEnv = get(botPetStyleOverridesByEnvAtom);
+  const target = get(activeBotTargetAtom);
+  return resolveEffectiveBotPetStyle(
+    override,
+    target?.settings.botPetStyle,
+    overridesByEnv,
+    target?.environmentId,
+  );
 }).pipe(Atom.withLabel("mobile:active-bot-pet-style"));
 
 /** Live Bot overview snapshots across every connected Bot-enabled environment. */
@@ -256,21 +273,30 @@ export function useBotPetStyleOverride(): BotPetStyle | null {
   return useAtomValue(botPetStyleOverrideAtom);
 }
 
+export function useBotPetStyleOverridesByEnv(): Readonly<Record<string, BotPetStyle>> {
+  return useAtomValue(botPetStyleOverridesByEnvAtom);
+}
+
 export function useActiveBotPetStyle(): BotPetStyle {
   return useAtomValue(activeBotPetStyleAtom);
 }
 
-export function useEffectiveBotPetStyle(envPetStyle?: BotPetStyle | null): BotPetStyle {
+export function useEffectiveBotPetStyle(
+  envPetStyle?: BotPetStyle | null,
+  environmentId?: EnvironmentId | null,
+): BotPetStyle {
   const override = useBotPetStyleOverride();
-  return resolveEffectiveBotPetStyle(override, envPetStyle);
+  const overridesByEnv = useBotPetStyleOverridesByEnv();
+  return resolveEffectiveBotPetStyle(override, envPetStyle, overridesByEnv, environmentId);
 }
 
 export function useEnvironmentBotPetStyle(environmentId: EnvironmentId | null): BotPetStyle {
   const override = useBotPetStyleOverride();
+  const overridesByEnv = useBotPetStyleOverridesByEnv();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const envPetStyle =
     environmentId === null ? undefined : configs.get(environmentId)?.settings.botPetStyle;
-  return resolveEffectiveBotPetStyle(override, envPetStyle);
+  return resolveEffectiveBotPetStyle(override, envPetStyle, overridesByEnv, environmentId);
 }
 
 export function useAllConnectedBotOverviews(): ReadonlyMap<

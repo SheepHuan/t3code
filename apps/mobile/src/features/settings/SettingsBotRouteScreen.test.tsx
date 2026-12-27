@@ -1,4 +1,11 @@
-import { EnvironmentId, DEFAULT_SERVER_SETTINGS, type BotPetStyle } from "@t3tools/contracts";
+import {
+  BOT_PET_PACK_STATES,
+  CustomBotPetId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type BotPetPackManifest,
+  type BotPetStyle,
+} from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -11,6 +18,11 @@ const { Children, mocks } = vi.hoisted(() => ({
     availableTargets: [] as SettingsTarget[],
     selectedTargets: [] as SettingsTarget[],
     devicePetStyleOverride: null as BotPetStyle | null,
+    devicePetStyleOverridesByEnv: {} as Readonly<Record<string, BotPetStyle>>,
+    supportsBotPets: false,
+    customPets: [] as ReadonlyArray<BotPetPackManifest>,
+    removeCustomPet: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
+    reconcileCustomPets: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
     savePreferences: vi.fn(async (_patch: Record<string, unknown>) => ({ _tag: "Success" })),
     writeSettings: vi.fn(
       async (
@@ -77,7 +89,10 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: vi.fn() }),
+  StackActions: {
+    push: vi.fn((name: string, params?: unknown) => ({ type: "PUSH", name, params })),
+  },
+  useNavigation: () => ({ navigate: vi.fn(), dispatch: vi.fn() }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -120,7 +135,10 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+  confirm: vi.fn((req: { readonly onConfirm?: () => void }) => req.onConfirm?.()),
+}));
 vi.mock("../../components/ui/ListChoiceRow", () => ({
   ListChoiceRow: ({
     label,
@@ -177,7 +195,26 @@ vi.mock("../../lib/modelOptions", () => ({
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 vi.mock("../../state/bot", () => ({
   botPreferencesSaveCommand: { kind: "saveMobilePreferences" },
+  setPreferredBotEnvironmentId: vi.fn(),
   useBotPetStyleOverride: () => mocks.devicePetStyleOverride,
+  useBotPetStyleOverridesByEnv: () => mocks.devicePetStyleOverridesByEnv,
+}));
+vi.mock("../../state/botPets", () => ({
+  useMergedBotPetCatalog: () => ({
+    activePacks: mocks.customPets,
+    allPacks: mocks.customPets,
+    activeById: new Map(mocks.customPets.map((pack) => [pack.id, pack])),
+    sourceEnvIdByDigest: new Map(),
+  }),
+  useEnvironmentSupportsBotPets: () => mocks.supportsBotPets,
+  useBotPetActions: () => ({
+    upsert: vi.fn(),
+    remove: mocks.removeCustomPet,
+    reconcileConnected: mocks.reconcileCustomPets,
+  }),
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  setComposerDraftText: vi.fn(),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: (environmentId: string | null) =>
@@ -274,6 +311,7 @@ vi.mock("./components/SettingsSwitchRow", () => ({
     </button>
   ),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding ../../state/botPets and ../../state/use-composer-drafts puts this legacy mocked harness two calls over its maxOccurrences cap.
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     availableTargets: mocks.availableTargets,
@@ -282,6 +320,7 @@ vi.mock("./settings-environment-filter", () => ({
     selectAll: mocks.selectAll,
   }),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding ../../state/botPets and ../../state/use-composer-drafts puts this legacy mocked harness two calls over its maxOccurrences cap.
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
 
 import { resolveBotSettingsTarget, SettingsBotRouteScreen } from "./SettingsBotRouteScreen";
@@ -315,6 +354,11 @@ beforeEach(() => {
   mocks.availableTargets = [];
   mocks.selectedTargets = [];
   mocks.devicePetStyleOverride = null;
+  mocks.devicePetStyleOverridesByEnv = {};
+  mocks.supportsBotPets = false;
+  mocks.customPets = [];
+  mocks.removeCustomPet.mockClear();
+  mocks.reconcileCustomPets.mockClear();
   mocks.savePreferences.mockClear();
   mocks.writeSettings.mockClear();
   mocks.toggleEnvironment.mockClear();
@@ -797,5 +841,44 @@ describe("SettingsBotRouteScreen", () => {
 
     await act(async () => resolvers[1]!());
     expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
+  });
+
+  it("persists per-environment device pet style overrides and renders synced custom pets", async () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    mocks.supportsBotPets = true;
+    mocks.customPets = [
+      {
+        id: CustomBotPetId.make("mochi"),
+        name: "Mochi",
+        format: "svg",
+        digest: "a".repeat(64) as never,
+        states: BOT_PET_PACK_STATES,
+        sizeBytes: 1024,
+        updatedAt: "2026-04-01T00:00:00.000Z" as never,
+        deletedAt: null,
+        updatedByEnvironmentId: id("a"),
+      },
+    ];
+    renderScreen("a");
+
+    expect(buttonByLabel("Create from photo")).toBeDefined();
+    expect(iconButton("Mochi")).not.toBeNull();
+    await act(async () => iconButton("Mochi")!.click());
+    expect(writes()).toEqual([
+      [{ environmentId: id("a"), patch: { botPetStyle: "custom:mochi" } }],
+    ]);
+
+    await act(async () => iconButton("This environment: Mochi")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({
+      botPetStyleOverridesByEnv: { a: "custom:mochi" },
+    });
+
+    mocks.devicePetStyleOverridesByEnv = { a: "custom:mochi" };
+    renderScreen("a");
+    await act(async () => iconButton("This environment: Follow device default")!.click());
+    expect(mocks.savePreferences).toHaveBeenLastCalledWith({
+      botPetStyleOverridesByEnv: {},
+    });
   });
 });

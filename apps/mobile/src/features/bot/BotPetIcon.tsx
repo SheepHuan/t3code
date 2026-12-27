@@ -1,5 +1,15 @@
-import { DEFAULT_BOT_PET_STYLE, type BotIconId, type BotPetStyle } from "@t3tools/contracts";
-import Svg, { Circle, Ellipse, G, Path, Rect } from "react-native-svg";
+import {
+  DEFAULT_BOT_PET_STYLE,
+  parseCustomBotPetId,
+  type BotIconId,
+  type BotPetPackState,
+  type BotPetStyle,
+  type CustomBotPetId,
+} from "@t3tools/contracts";
+import { Image, View } from "react-native";
+import Svg, { Circle, Ellipse, G, Path, Rect, SvgXml } from "react-native-svg";
+
+import { useCustomBotPetPack } from "../../state/botPets";
 
 export type BotPetVisualState =
   | "offline"
@@ -221,6 +231,43 @@ function PixelCatSvg({
   );
 }
 
+function CustomBotPetGraphic({
+  petId,
+  size,
+  color,
+  visualState,
+  accent,
+}: {
+  readonly petId: CustomBotPetId;
+  readonly size: number;
+  readonly color: string;
+  readonly visualState: BotPetVisualState;
+  readonly accent: string;
+}) {
+  const pack = useCustomBotPetPack(petId);
+  const packState: BotPetPackState = visualState === "offline" ? "idle" : visualState;
+  const frame = pack?.byState[packState] ?? pack?.byState.idle;
+  if (pack === null || frame === undefined) {
+    return <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />;
+  }
+  const opacity = visualState === "offline" ? 0.45 : 1;
+  if (pack.format === "webp") {
+    return (
+      <Image
+        source={{ uri: frame }}
+        style={{ width: size, height: size, opacity }}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+    );
+  }
+  return (
+    <View style={{ width: size, height: size, opacity }}>
+      <SvgXml xml={frame} width={size} height={size} />
+    </View>
+  );
+}
+
 export function BotPetIcon({
   petStyle,
   visualState = "idle",
@@ -230,7 +277,19 @@ export function BotPetIcon({
 }: BotPetIconProps) {
   const resolvedStyle: BotPetStyle = petStyle ?? DEFAULT_BOT_PET_STYLE;
   const accent = resolveStateAccent(visualState, color, accentColor);
+  const customPetId = parseCustomBotPetId(resolvedStyle);
 
+  if (customPetId !== null) {
+    return (
+      <CustomBotPetGraphic
+        petId={customPetId}
+        size={size}
+        color={color}
+        visualState={visualState}
+        accent={accent}
+      />
+    );
+  }
   if (resolvedStyle === "pixel_cat") {
     return <PixelCatSvg size={size} color={color} visualState={visualState} accent={accent} />;
   }

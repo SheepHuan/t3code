@@ -233,6 +233,7 @@ export function NewTaskDraftScreen(props: {
   );
   const botPetStyle = useEffectiveBotPetStyle(
     selectedEnvironmentServerConfig?.settings.botPetStyle,
+    selectedProject?.environmentId ?? null,
   );
   const environmentConnected = connectionState === "connected";
   const canOperate = useEnvironmentScope(

@@ -33,6 +33,8 @@ import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
+import { BOT_PET_STYLES, BotPetStyle, DEFAULT_BOT_PET_STYLE } from "./botPets.ts";
+export { BOT_PET_STYLES, BotPetStyle, DEFAULT_BOT_PET_STYLE };
 import {
   CustomModelSetting,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -603,8 +605,12 @@ const clientSettingsBaseFields = {
   // Bot details card section ids, top first. Empty means the default order.
   botDetailsOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Optional client-local override for Bot pet style; null follows the active environment's botPetStyle.
-  botPetStyleOverride: Schema.NullOr(Schema.Literals(["dewey", "pixel_cat"])).pipe(
+  botPetStyleOverride: Schema.NullOr(BotPetStyle).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  // Optional per-environment client-local pet style overrides; takes precedence over global override.
+  botPetStyleOverridesByEnv: Schema.Record(EnvironmentId, BotPetStyle).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
   ),
   // Sidebar thread row item ids per line ("top", "title", "bottom", "hidden"). Ids missing from
   // every line use the client's default line, so new items appear and unknown ids survive a downgrade.
@@ -1719,11 +1725,6 @@ const BOT_ICON_IDS = [
 export const BotIconId = Schema.Literals(BOT_ICON_IDS);
 export type BotIconId = typeof BotIconId.Type;
 export const DEFAULT_BOT_ICON: BotIconId = "paw";
-
-export const BOT_PET_STYLES = ["dewey", "pixel_cat"] as const;
-export const BotPetStyle = Schema.Literals(BOT_PET_STYLES);
-export type BotPetStyle = typeof BotPetStyle.Type;
-export const DEFAULT_BOT_PET_STYLE: BotPetStyle = "dewey";
 
 export const BOT_ENTRY_PLACEMENTS = ["topbar_capsule", "composer_pet", "corner_pet"] as const;
 export type CanonicalBotEntryPlacement = (typeof BOT_ENTRY_PLACEMENTS)[number];
@@ -3304,6 +3305,7 @@ export const ClientSettingsPatch = Schema.Struct({
   botDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   botDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   botPetStyleOverride: Schema.optionalKey(Schema.NullOr(BotPetStyle)),
+  botPetStyleOverridesByEnv: Schema.optionalKey(Schema.Record(EnvironmentId, BotPetStyle)),
   sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarProjectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),

@@ -7,16 +7,19 @@ import {
 import {
   BOT_ACTIVITY_WINDOWS,
   BOT_ENTRY_PLACEMENTS,
-  BOT_PET_STYLES,
   DEFAULT_BOT_ACTIVITY_WINDOW,
   DEFAULT_BOT_ENTRY_PLACEMENT,
   DEFAULT_BOT_NAME,
   DEFAULT_BOT_PET_STYLE,
+  customBotPetStyle,
   effectiveBotName,
+  isBotPetStyle,
   normalizeBotEntryPlacement,
+  parseCustomBotPetId,
   type BotActivityWindow,
   type BotPetStyle,
   type CanonicalBotEntryPlacement,
+  type CustomBotPetId,
   type EnvironmentId,
   type ModelSelection,
   type SelectProviderOptionDescriptor,
@@ -28,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
+import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
 
 import {
@@ -40,6 +44,11 @@ import {
   deriveProviderInstanceEntries,
   isProviderInstancePickerReady,
 } from "../../providerInstances";
+import {
+  useBotPetActions,
+  useEnvironmentSupportsBotPets,
+  useMergedBotPetCatalog,
+} from "../../state/botPets";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -61,6 +70,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { BotDetailsItemsRow } from "./BotDetailsItemsRow";
+import { BotPetCreatorDialog } from "./BotPetCreatorDialog";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -78,10 +88,6 @@ const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
   "bot-wechat",
   "bot-details-items",
 ];
-
-function isBotPetStyle(value: string | null | undefined): value is BotPetStyle {
-  return value != null && (BOT_PET_STYLES as readonly string[]).includes(value);
-}
 
 function isCanonicalBotEntryPlacement(
   value: string | null | undefined,
@@ -416,6 +422,7 @@ function BotAgentSettingsSection({
   readonly settings: ServerSettings;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const formId = useId();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "bot settings");
@@ -473,9 +480,77 @@ function BotAgentSettingsSection({
   const botDisplayName = effectiveBotName(settings.botName);
   const instructionsDirty = instructionsDraft !== settings.botCustomInstructions;
   const clientPetStyleOverride = useClientSettings((client) => client.botPetStyleOverride);
+  const clientPetStyleOverridesByEnv = useClientSettings(
+    (client) => client.botPetStyleOverridesByEnv,
+  );
+  const envClientOverride = clientPetStyleOverridesByEnv[environmentId] ?? null;
+  const supportsBotPets = useEnvironmentSupportsBotPets(environmentId);
+  const customPetCatalog = useMergedBotPetCatalog();
+  const { remove: removeCustomPet, reconcileConnected: reconcileCustomPets } = useBotPetActions();
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [deletingPetId, setDeletingPetId] = useState<CustomBotPetId | null>(null);
   const entryPlacement = normalizeBotEntryPlacement(settings.botEntryPlacement);
-  const envPetStyleLabel = settings.botPetStyle === "pixel_cat" ? gt`Pixel cat` : gt`Dewey`;
+
+  const labelForPetStyle = (style: BotPetStyle): string => {
+    if (style === "dewey") return gt`Dewey`;
+    if (style === "pixel_cat") return gt`Pixel cat`;
+    const customId = parseCustomBotPetId(style);
+    if (customId !== null) {
+      return customPetCatalog.activeById.get(customId)?.name ?? customId;
+    }
+    return gt`Dewey`;
+  };
+
+  const envPetStyleLabel = labelForPetStyle(settings.botPetStyle);
   const clientOverrideSelectValue = clientPetStyleOverride ?? "follow";
+  const envOverrideSelectValue = envClientOverride ?? "follow";
+
+  const updateEnvClientOverride = (next: BotPetStyle | null) => {
+    const nextMap = { ...clientPetStyleOverridesByEnv };
+    if (next === null) {
+      delete nextMap[environmentId];
+    } else {
+      nextMap[environmentId] = next;
+    }
+    void updateClientSettings({ botPetStyleOverridesByEnv: nextMap });
+  };
+
+  const handleDeleteCustomPet = async (petId: CustomBotPetId) => {
+    setDeletingPetId(petId);
+    try {
+      const result = await removeCustomPet({ environmentId, input: { id: petId } });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          toastManager.add({
+            type: "error",
+            title: gt`Could not delete custom pet`,
+            description:
+              thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Please try again.`,
+          });
+        }
+        setDeletingPetId(null);
+        return;
+      }
+      const styleRef = customBotPetStyle(petId);
+      if (settings.botPetStyle === styleRef && permitted) {
+        void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE });
+      }
+      if (clientPetStyleOverride === styleRef) {
+        void updateClientSettings({ botPetStyleOverride: null });
+      }
+      if (envClientOverride === styleRef) {
+        updateEnvClientOverride(null);
+      }
+      void reconcileCustomPets({}).catch(() => undefined);
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not delete custom pet`,
+        description: thrownErrorMessage(error, m) ?? gt`Please try again.`,
+      });
+    }
+    setDeletingPetId(null);
+  };
 
   return (
     <SettingsSection
@@ -546,7 +621,7 @@ function BotAgentSettingsSection({
         {...searchableSetting("bot-pet-style")}
         title={gt`Pet style`}
         settingKeys={["botPetStyle"]}
-        description={gt`Choose the default pet style for ${{ name: botDisplayName }} on this environment.`}
+        description={gt`Choose the default pet style for ${{ name: botDisplayName }} on this environment. Custom pets sync automatically across connected machines.`}
         resetAction={
           settings.botPetStyle !== DEFAULT_BOT_PET_STYLE ? (
             <SettingResetButton
@@ -556,27 +631,166 @@ function BotAgentSettingsSection({
           ) : null
         }
         control={
-          <ToggleGroup
-            variant="outline"
-            size="sm"
-            aria-label={gt`Pet style`}
-            value={[settings.botPetStyle]}
-            onValueChange={(next) => {
-              const selected = next[0];
-              if (isBotPetStyle(selected) && selected !== settings.botPetStyle) {
-                void patchSettings({ botPetStyle: selected });
-              }
-            }}
-          >
-            <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
-              <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
-              {gt`Dewey`}
-            </Toggle>
-            <Toggle value="pixel_cat" disabled={isSaving("botPetStyle") || !permitted}>
-              <BotPetIcon petStyle="pixel_cat" iconClassName="size-4.5" />
-              {gt`Pixel cat`}
-            </Toggle>
-          </ToggleGroup>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <ToggleGroup
+              variant="outline"
+              size="sm"
+              aria-label={gt`Pet style`}
+              value={[settings.botPetStyle]}
+              onValueChange={(next) => {
+                const selected = next[0];
+                if (isBotPetStyle(selected) && selected !== settings.botPetStyle) {
+                  void patchSettings({ botPetStyle: selected });
+                }
+              }}
+            >
+              <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
+                <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
+                {gt`Dewey`}
+              </Toggle>
+              <Toggle value="pixel_cat" disabled={isSaving("botPetStyle") || !permitted}>
+                <BotPetIcon petStyle="pixel_cat" iconClassName="size-4.5" />
+                {gt`Pixel cat`}
+              </Toggle>
+              {customPetCatalog.activePacks.map((pack) => {
+                const styleRef = customBotPetStyle(pack.id);
+                return (
+                  <Toggle
+                    key={pack.id}
+                    value={styleRef}
+                    disabled={isSaving("botPetStyle") || !permitted}
+                  >
+                    <BotPetIcon petStyle={styleRef} iconClassName="size-4.5" />
+                    <span className="max-w-24 truncate">{pack.name}</span>
+                  </Toggle>
+                );
+              })}
+            </ToggleGroup>
+            {supportsBotPets && permitted ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => setCreatorOpen(true)}
+              >
+                <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+                {gt`Create from photo`}
+              </Button>
+            ) : null}
+          </div>
+        }
+      />
+
+      {supportsBotPets && customPetCatalog.activePacks.length > 0 ? (
+        <SettingsRow
+          serverScoped
+          title={gt`Custom pets`}
+          description={gt`Synced across linked peers and connected machines.`}
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {customPetCatalog.activePacks.map((pack) => {
+                const styleRef = customBotPetStyle(pack.id);
+                return (
+                  <div
+                    key={pack.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 py-1 ps-2 pe-1 text-xs"
+                  >
+                    <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                    <span className="max-w-28 truncate text-foreground">{pack.name}</span>
+                    {permitted ? (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        disabled={deletingPetId === pack.id}
+                        aria-label={gt`Delete ${{ name: pack.name }}`}
+                        onClick={() => void handleDeleteCustomPet(pack.id)}
+                      >
+                        {deletingPetId === pack.id ? (
+                          <Spinner className="size-3" />
+                        ) : (
+                          <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
+                        )}
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          }
+        />
+      ) : null}
+
+      <SettingsRow
+        devicePreference
+        {...searchableSetting("bot-pet-style-env-override")}
+        title={gt`Pet style for this environment on this device`}
+        description={gt`Show a different pet for this environment on this device without changing other devices.`}
+        resetAction={
+          envClientOverride !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset environment device pet override`}
+              onClick={() => updateEnvClientOverride(null)}
+            />
+          ) : null
+        }
+        control={
+          <div className="w-full sm:w-64">
+            <Select
+              value={envOverrideSelectValue}
+              onValueChange={(value) => {
+                if (value === "follow") {
+                  if (envClientOverride !== null) updateEnvClientOverride(null);
+                  return;
+                }
+                if (isBotPetStyle(value) && value !== envClientOverride) {
+                  updateEnvClientOverride(value);
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label={gt`Pet style for this environment on this device`}
+              >
+                <SelectValue>
+                  {envClientOverride === null ? (
+                    gt`Follow device or environment`
+                  ) : (
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle={envClientOverride} iconClassName="size-4" />
+                      <span className="truncate">{labelForPetStyle(envClientOverride)}</span>
+                    </span>
+                  )}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="follow">{gt`Follow device or environment`}</SelectItem>
+                <SelectItem value="dewey">
+                  <span className="inline-flex items-center gap-2">
+                    <BotPetIcon petStyle="dewey" iconClassName="size-4" />
+                    <span>{gt`Dewey`}</span>
+                  </span>
+                </SelectItem>
+                <SelectItem value="pixel_cat">
+                  <span className="inline-flex items-center gap-2">
+                    <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
+                    <span>{gt`Pixel cat`}</span>
+                  </span>
+                </SelectItem>
+                {customPetCatalog.activePacks.map((pack) => {
+                  const styleRef = customBotPetStyle(pack.id);
+                  return (
+                    <SelectItem key={pack.id} value={styleRef}>
+                      <span className="inline-flex items-center gap-2">
+                        <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                        <span className="truncate">{pack.name}</span>
+                      </span>
+                    </SelectItem>
+                  );
+                })}
+              </SelectPopup>
+            </Select>
+          </div>
         }
       />
 
@@ -584,7 +798,7 @@ function BotAgentSettingsSection({
         devicePreference
         {...searchableSetting("bot-pet-style-override")}
         title={gt`Pet style on this device`}
-        description={gt`Override ${{ name: botDisplayName }}'s pet style on this client independently from the environment default.`}
+        description={gt`Override ${{ name: botDisplayName }}'s pet style across every environment on this client.`}
         resetAction={
           clientPetStyleOverride !== null ? (
             <SettingResetButton
@@ -616,9 +830,7 @@ function BotAgentSettingsSection({
                   ) : (
                     <span className="inline-flex items-center gap-2">
                       <BotPetIcon petStyle={clientPetStyleOverride} iconClassName="size-4" />
-                      <span>
-                        {clientPetStyleOverride === "pixel_cat" ? gt`Pixel cat` : gt`Dewey`}
-                      </span>
+                      <span className="truncate">{labelForPetStyle(clientPetStyleOverride)}</span>
                     </span>
                   )}
                 </SelectValue>
@@ -639,10 +851,32 @@ function BotAgentSettingsSection({
                     <span>{gt`Pixel cat`}</span>
                   </span>
                 </SelectItem>
+                {customPetCatalog.activePacks.map((pack) => {
+                  const styleRef = customBotPetStyle(pack.id);
+                  return (
+                    <SelectItem key={pack.id} value={styleRef}>
+                      <span className="inline-flex items-center gap-2">
+                        <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                        <span className="truncate">{pack.name}</span>
+                      </span>
+                    </SelectItem>
+                  );
+                })}
               </SelectPopup>
             </Select>
           </div>
         }
+      />
+
+      <BotPetCreatorDialog
+        open={creatorOpen}
+        onOpenChange={setCreatorOpen}
+        environmentId={environmentId}
+        onSaved={(style) => {
+          if (permitted) {
+            void patchSettings({ botPetStyle: style });
+          }
+        }}
       />
 
       <SettingsRow

@@ -75,6 +75,13 @@ import {
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SkillDigest, SkillId, SkillSyncPayload, SkillSyncResult } from "./skillsSync.ts";
+import {
+  BotPetDigest,
+  BotPetPackData,
+  BotPetSyncPayload,
+  BotPetSyncResult,
+  CustomBotPetId,
+} from "./botPets.ts";
 import { TagSyncPayload, TagSyncResult } from "./tags.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -1243,6 +1250,34 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
         digest: SkillDigest,
       }),
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpNotFoundError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("botPetsSync", "/peer/bot-pets/sync", {
+      headers: OptionalBearerHeaders,
+      payload: BotPetSyncPayload,
+      success: BotPetSyncResult,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("botPetsPack", "/peer/bot-pets/pack/:petId/:digest", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({
+        petId: CustomBotPetId,
+        digest: BotPetDigest,
+      }),
+      success: BotPetPackData,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,

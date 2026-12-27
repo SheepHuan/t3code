@@ -568,6 +568,10 @@
       "types": "./src/state/tags.ts",
       "default": "./src/state/tags.ts"
     },
+    "./state/botPets": {
+      "types": "./src/state/botPets.ts",
+      "default": "./src/state/botPets.ts"
+    },
     "./state/skills": {
       "types": "./src/state/skills.ts",
       "default": "./src/state/skills.ts"

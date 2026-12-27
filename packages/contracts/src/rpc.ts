@@ -109,6 +109,17 @@ import {
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
 import {
+  BotPetCatalogSnapshot,
+  BotPetClientSyncApplyInput,
+  BotPetDeleteInput,
+  BotPetError,
+  BotPetGetPackInput,
+  BotPetPackData,
+  BotPetPackManifest,
+  BotPetSyncResult,
+  BotPetUpsertInput,
+} from "./botPets.ts";
+import {
   TagClientSyncApplyInput,
   TagCreateInput,
   TagDeleteInput,
@@ -903,6 +914,12 @@ export const WS_METHODS = {
   tagsSetRepositoryTags: "tags.setRepositoryTags",
   tagsReorder: "tags.reorder",
   tagsSyncApply: "tags.syncApply",
+  botPetsSubscribe: "botPets.subscribe",
+  botPetsList: "botPets.list",
+  botPetsGetPack: "botPets.getPack",
+  botPetsUpsert: "botPets.upsert",
+  botPetsDelete: "botPets.delete",
+  botPetsSyncApply: "botPets.syncApply",
   skillsMutate: "skills.mutate",
   skillsInspect: "skills.inspect",
   skillsExport: "skills.export",
@@ -1431,6 +1448,37 @@ const WsTagsSyncApplyRpc = Rpc.make(WS_METHODS.tagsSyncApply, {
   payload: TagClientSyncApplyInput,
   success: TagSyncResult,
   error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsSubscribeRpc = Rpc.make(WS_METHODS.botPetsSubscribe, {
+  payload: Schema.Struct({}),
+  success: BotPetCatalogSnapshot,
+  stream: true,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsListRpc = Rpc.make(WS_METHODS.botPetsList, {
+  payload: Schema.Struct({}),
+  success: BotPetCatalogSnapshot,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsGetPackRpc = Rpc.make(WS_METHODS.botPetsGetPack, {
+  payload: BotPetGetPackInput,
+  success: BotPetPackData,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsUpsertRpc = Rpc.make(WS_METHODS.botPetsUpsert, {
+  payload: BotPetUpsertInput,
+  success: BotPetPackManifest,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsDeleteRpc = Rpc.make(WS_METHODS.botPetsDelete, {
+  payload: BotPetDeleteInput,
+  success: BotPetPackManifest,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
+});
+const WsBotPetsSyncApplyRpc = Rpc.make(WS_METHODS.botPetsSyncApply, {
+  payload: BotPetClientSyncApplyInput,
+  success: BotPetSyncResult,
+  error: Schema.Union([BotPetError, EnvironmentAuthorizationError]),
 });
 const WsSkillsInspectRpc = Rpc.make(WS_METHODS.skillsInspect, {
   payload: SkillInspect,
@@ -4150,4 +4198,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsTagsSetRepositoryTagsRpc,
   WsTagsReorderRpc,
   WsTagsSyncApplyRpc,
+  WsBotPetsSubscribeRpc,
+  WsBotPetsListRpc,
+  WsBotPetsGetPackRpc,
+  WsBotPetsUpsertRpc,
+  WsBotPetsDeleteRpc,
+  WsBotPetsSyncApplyRpc,
 ).middleware(RpcScopeAuthorization);

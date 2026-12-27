@@ -2014,7 +2014,10 @@ function MobileBotMentionReceiptRow(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const serverConfig = useEnvironmentServerConfig(props.environmentId);
-  const botPetStyle = useEffectiveBotPetStyle(serverConfig?.settings.botPetStyle);
+  const botPetStyle = useEffectiveBotPetStyle(
+    serverConfig?.settings.botPetStyle,
+    props.environmentId,
+  );
   const excerpt = props.excerpt.trim();
   const label = gt`Sent to ${{ name: props.botName }} · supervision on (not added to this thread)`;
   const openBot = () => {

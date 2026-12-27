@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -122,17 +123,29 @@ it("preserves notificationsOnlyWhenNeeded in the mobile backup and omits it from
   );
 });
 
-it("transfers botPetStyleOverride in mobile backup and shared client settings", () => {
-  const preferences = { botPetStyleOverride: "pixel_cat" as const };
+it("transfers botPetStyleOverride and per-environment overrides in mobile backup and shared client settings", () => {
+  const envA = EnvironmentId.make("env-a");
+  const envB = EnvironmentId.make("env-b");
+  const preferences = {
+    botPetStyleOverride: "custom:mochi" as const,
+    botPetStyleOverridesByEnv: { [envA]: "pixel_cat" as const, [envB]: "custom:yuzu" as const },
+  };
   expect(decodeMobileTransferPreferences(exportMobileTransferPreferences(preferences))).toEqual(
     preferences,
   );
   expect(mobileClientSettingsForExport(preferences)).toEqual({
-    botPetStyleOverride: "pixel_cat",
+    botPetStyleOverride: "custom:mochi",
+    botPetStyleOverridesByEnv: { [envA]: "pixel_cat", [envB]: "custom:yuzu" },
     favorites: [],
   });
-  expect(mobilePreferencesFromClientSettings({ botPetStyleOverride: "dewey" })).toEqual({
+  expect(
+    mobilePreferencesFromClientSettings({
+      botPetStyleOverride: "dewey",
+      botPetStyleOverridesByEnv: { [envA]: "custom:mochi" },
+    }),
+  ).toEqual({
     botPetStyleOverride: "dewey",
+    botPetStyleOverridesByEnv: { [envA]: "custom:mochi" },
   });
   expect(mobilePreferencesFromClientSettings({ botPetStyleOverride: null })).toEqual({
     botPetStyleOverride: null,

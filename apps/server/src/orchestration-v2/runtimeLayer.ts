@@ -22,6 +22,7 @@ import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as BotPetService from "../botPets/BotPetService.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as TagStore from "../tags/TagStore.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -552,6 +553,7 @@ export const layerProduction = Layer.mergeAll(
     ),
   ),
   Layer.provideMerge(layerTagService),
+  Layer.provideMerge(BotPetService.layer),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),

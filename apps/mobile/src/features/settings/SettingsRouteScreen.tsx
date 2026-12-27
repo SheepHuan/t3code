@@ -14,6 +14,7 @@ import {
   useActiveBotName,
   useActiveBotPetStyle,
   useBotPetStyleOverride,
+  useBotPetStyleOverridesByEnv,
 } from "../../state/bot";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
@@ -284,6 +285,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
   const { availableTargets, selectedTargets, projectGroups, selectedProjectKey } =
     useSettingsEnvironmentFilter();
   const petStyleOverride = useBotPetStyleOverride();
+  const petStyleOverridesByEnv = useBotPetStyleOverridesByEnv();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -339,6 +341,8 @@ function useSettingsIndexSections(): SettingsListSection[] {
                     petStyle={resolveEffectiveBotPetStyle(
                       petStyleOverride,
                       botTarget.serverConfig.settings.botPetStyle,
+                      petStyleOverridesByEnv,
+                      botTarget.environmentId,
                     )}
                     size={20}
                     color={themeVariables["--color-icon"]}
