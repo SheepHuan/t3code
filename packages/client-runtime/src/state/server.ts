@@ -886,7 +886,6 @@ function sameCacheValue(previous: unknown, next: unknown, ignoreCheckStamps = fa
 }
 
 const CHECK_STAMP_SAVE_INTERVAL_MS = 5 * 60_000;
-const SERVER_CONFIG_CACHE_PERSIST_INTERVAL = "1 minute";
 
 export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConfigState.make")(
   function* (
@@ -986,11 +985,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       ),
     );
 
-    yield* runCachePersistence(
-      persistence,
-      persistPending,
-      SERVER_CONFIG_CACHE_PERSIST_INTERVAL,
-    ).pipe(Effect.forkScoped);
+    yield* runCachePersistence(persistence, persistPending).pipe(Effect.forkScoped);
 
     type Update = (
       current: Option.Option<ServerConfigProjection>,
