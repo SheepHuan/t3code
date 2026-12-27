@@ -365,6 +365,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // Register before scoped worker fibers so reverse finalizer order interrupts
     // those fibers first and this flush sees a stable latestLiveSnapshot.
     yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
+    const pendingDeleteCleanups = new Set<() => void>();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        for (const finish of pendingDeleteCleanups) finish();
+        pendingDeleteCleanups.clear();
+      }),
+    );
 
     yield* runCachePersistence(persistence, persist, SHELL_CACHE_PERSIST_INTERVAL).pipe(
       Effect.forkScoped,
@@ -755,10 +762,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         yield* Ref.set(origin, nextOrigin);
       }
       if (deletedThreads.size > 0) {
-        const removals = Array.from(deletedThreads, ([threadId, sequence]) => ({
-          threadId,
-          finish: beginDeletedThreadCache(cache, { environmentId, threadId }, sequence),
-        }));
+        const removals = Array.from(deletedThreads, ([threadId, sequence]) => {
+          const release = beginDeletedThreadCache(cache, { environmentId, threadId }, sequence);
+          const finish = () => {
+            pendingDeleteCleanups.delete(finish);
+            release();
+          };
+          pendingDeleteCleanups.add(finish);
+          return { threadId, finish };
+        });
         yield* Effect.forEach(
           removals,
           ({ threadId, finish }) =>
@@ -775,7 +787,14 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               Effect.ensuring(Effect.sync(finish)),
             ),
           { discard: true },
-        ).pipe(Effect.forkIn(stateScope));
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              for (const { finish } of removals) finish();
+            }),
+          ),
+          Effect.forkIn(stateScope),
+        );
       }
       if (next === initial) return receivedAuthoritativeSnapshot;
       if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {

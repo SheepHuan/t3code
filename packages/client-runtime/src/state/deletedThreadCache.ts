@@ -17,6 +17,12 @@ interface PendingDeletionEntry {
   count: number;
 }
 
+interface ResumeCleanupRecord {
+  readonly byKey: Map<string, Set<WeakRef<ThreadResumeDeleteTarget>>>;
+  readonly key: string;
+  readonly ref: WeakRef<ThreadResumeDeleteTarget>;
+}
+
 const activeObserversByCache = new WeakMap<
   Persistence.EnvironmentCacheStore["Service"],
   Map<string, Set<ThreadDeleteObserver>>
@@ -31,6 +37,15 @@ const pendingDeletionsByCache = new WeakMap<
   Persistence.EnvironmentCacheStore["Service"],
   Map<string, PendingDeletionEntry>
 >();
+
+const resumeTargetRegistry = new FinalizationRegistry<ResumeCleanupRecord>(
+  ({ byKey, key, ref }) => {
+    const targets = byKey.get(key);
+    if (targets === undefined) return;
+    targets.delete(ref);
+    if (targets.size === 0) byKey.delete(key);
+  },
+);
 
 export function registerActiveThreadDeleteObserver(
   cache: Persistence.EnvironmentCacheStore["Service"],
@@ -59,7 +74,7 @@ export function registerResumeThreadDeleteTarget(
   cache: Persistence.EnvironmentCacheStore["Service"],
   ref: ScopedThreadRef,
   target: ThreadResumeDeleteTarget,
-): void {
+): () => void {
   const key = threadKey(ref);
   let byKey = resumeTargetsByCache.get(cache);
   if (byKey === undefined) {
@@ -73,10 +88,27 @@ export function registerResumeThreadDeleteTarget(
   }
   for (const existing of targets) {
     const deref = existing.deref();
-    if (deref === undefined) targets.delete(existing);
-    else if (deref === target) return;
+    if (deref === undefined) {
+      targets.delete(existing);
+    } else if (deref === target) {
+      return () => {
+        resumeTargetRegistry.unregister(existing);
+        targets.delete(existing);
+        if (targets.size === 0) byKey.delete(key);
+      };
+    }
   }
-  targets.add(new WeakRef(target));
+  const weakRef = new WeakRef(target);
+  targets.add(weakRef);
+  resumeTargetRegistry.register(target, { byKey, key, ref: weakRef }, weakRef);
+  let unregistered = false;
+  return () => {
+    if (unregistered) return;
+    unregistered = true;
+    resumeTargetRegistry.unregister(weakRef);
+    targets.delete(weakRef);
+    if (targets.size === 0) byKey.delete(key);
+  };
 }
 
 export function pendingDeletedThreadSequence(
@@ -122,6 +154,7 @@ export function beginDeletedThreadCache(
     for (const refTarget of targets) {
       const target = refTarget.deref();
       if (target === undefined) {
+        resumeTargetRegistry.unregister(refTarget);
         targets.delete(refTarget);
         continue;
       }

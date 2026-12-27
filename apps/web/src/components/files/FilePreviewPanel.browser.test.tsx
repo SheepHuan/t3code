@@ -1324,74 +1324,125 @@ describe("source file highlight quoting", () => {
     useComposerDraftStore.getState().removeReviewComment(threadRef, comments!.at(-1)!.id);
   });
 
-  it("does not quote an earlier line when selecting an HTML entity match in single-piece or multi-piece Markdown", async () => {
+  it("resolves entities and simple footnotes to their true source lines without matching hidden link URLs or cross-piece text", async () => {
     using _settings = setup();
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
     using _style = { [Symbol.dispose]: () => style.remove() };
 
-    const filler = Array.from(
-      { length: 24 },
-      (_, index) => `Filler paragraph ${index} ${"lorem ipsum dolor sit amet ".repeat(16)}`,
-    ).join("\n\n");
-    const cases = [
-      { contents: "A & B\n\n**Anchor**\n\n- Positioned item\n\nA &amp; B", multiPiece: false },
-      { contents: `A & B\n\n- **Anchor**\n\n${filler}\n\nA &amp; B`, multiPiece: true },
-    ] as const;
-
-    for (const { contents, multiPiece } of cases) {
-      await using screen = await render(
-        <div className="flex h-96 flex-col">{markdownPreview(false, { contents })}</div>,
-      );
-      // First select a valid anchor to prove the floating selection toolbar observer is mounted.
-      const anchor = await vi.waitFor(() => {
-        const strong = screen.container.querySelector("strong");
-        expect(strong).not.toBeNull();
-        return strong!;
-      });
-      await userEvent.dblClick(anchor);
-      await vi.waitFor(() => {
-        expect(document.querySelector('[aria-label="Comment on selection"]')).not.toBeNull();
-      });
-
-      if (multiPiece) {
-        const scrollContainer =
-          screen.container.querySelector<HTMLElement>(".scrollbar-gutter-both");
-        expect(scrollContainer).not.toBeNull();
-        scrollContainer!.scrollTop = scrollContainer!.scrollHeight;
-        scrollContainer!.dispatchEvent(new Event("scroll"));
-      }
-      const targetParagraph = await vi.waitFor(() => {
-        const paragraphs = Array.from(screen.container.querySelectorAll("p")).filter(
-          (paragraph) => paragraph.textContent?.trim() === "A & B",
-        );
-        expect(paragraphs.length).toBeGreaterThanOrEqual(1);
-        const last = paragraphs.at(-1)!;
-        const rowIndex = Number(
-          last.closest<HTMLElement>("[data-markdown-find-row]")?.dataset.markdownFindRow ?? "-1",
-        );
-        if (multiPiece) {
-          expect(rowIndex).toBeGreaterThan(0);
-        } else {
-          expect(paragraphs).toHaveLength(2);
+    const selectTextNode = (element: HTMLElement, expectedText: string) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let textNode: Text | null = null;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeValue?.trim() === expectedText) {
+          textNode = node as Text;
+          break;
         }
-        return last;
-      });
-
-      // Selecting the entity-decoded `A &amp; B` paragraph must dismiss the toolbar, never quote line 1.
+      }
+      expect(textNode).not.toBeNull();
+      expect(textNode!.nodeType).toBe(Node.TEXT_NODE);
       const range = document.createRange();
-      range.selectNodeContents(targetParagraph);
+      range.setStart(textNode!, 0);
+      range.setEnd(textNode!, textNode!.data.length);
       const selection = window.getSelection()!;
       selection.removeAllRanges();
       selection.addRange(range);
       document.dispatchEvent(new Event("selectionchange"));
-      targetParagraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      await vi.waitFor(() => {
-        expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
+      element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    };
+
+    const positiveCases = [
+      {
+        contents: "[Read](https://example.com/ABC)\n\nA&#66;C",
+        selector: "p",
+        text: "ABC",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "A &amp; B\n\nA & B",
+        selector: "p",
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^1]\n\n[^1]: hello",
+        selector: "section[data-footnotes] p",
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+    ] as const;
+
+    for (const testCase of positiveCases) {
+      await using screen = await render(
+        <div className="flex h-96 flex-col">
+          {markdownPreview(false, { contents: testCase.contents })}
+        </div>,
+      );
+      const target = await vi.waitFor(() => {
+        const matches = Array.from(
+          screen.container.querySelectorAll<HTMLElement>(testCase.selector),
+        ).filter((el) => el.textContent?.includes(testCase.text));
+        expect(matches.length).toBeGreaterThanOrEqual(1);
+        return matches.at(-1)!;
       });
-      selection.removeAllRanges();
+      selectTextNode(target, testCase.text);
+      const commentButton = await vi.waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>(
+          '[aria-label="Comment on selection"]',
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      await userEvent.click(commentButton);
+      await vi.waitFor(() => {
+        expect(screen.getByRole("textbox", { name: testCase.expectedLineLabel })).toBeDefined();
+      });
+      window.getSelection()?.removeAllRanges();
     }
+
+    // Multi-piece unpositioned prose must still refuse instead of matching an earlier piece.
+    const filler = Array.from(
+      { length: 24 },
+      (_, index) => `Filler paragraph ${index} ${"lorem ipsum dolor sit amet ".repeat(16)}`,
+    ).join("\n\n");
+    const multiPieceContents = `A & B\n\n- **Anchor**\n\n${filler}\n\nA &amp; B`;
+    await using screen = await render(
+      <div className="flex h-96 flex-col">
+        {markdownPreview(false, { contents: multiPieceContents })}
+      </div>,
+    );
+    const anchor = await vi.waitFor(() => {
+      const strong = screen.container.querySelector("strong");
+      expect(strong).not.toBeNull();
+      return strong!;
+    });
+    await userEvent.dblClick(anchor);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).not.toBeNull();
+    });
+
+    const scrollContainer = screen.container.querySelector<HTMLElement>(".scrollbar-gutter-both");
+    expect(scrollContainer).not.toBeNull();
+    scrollContainer!.scrollTop = scrollContainer!.scrollHeight;
+    scrollContainer!.dispatchEvent(new Event("scroll"));
+    const lastParagraph = await vi.waitFor(() => {
+      const paragraphs = Array.from(screen.container.querySelectorAll<HTMLElement>("p")).filter(
+        (paragraph) => paragraph.textContent?.trim() === "A & B",
+      );
+      expect(paragraphs.length).toBeGreaterThanOrEqual(1);
+      const last = paragraphs.at(-1)!;
+      const rowIndex = Number(
+        last.closest<HTMLElement>("[data-markdown-find-row]")?.dataset.markdownFindRow ?? "-1",
+      );
+      expect(rowIndex).toBeGreaterThan(0);
+      return last;
+    });
+    selectTextNode(lastParagraph, "A & B");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
+    });
+    window.getSelection()?.removeAllRanges();
   });
 
   it("quotes a multi-line highlighted selection into the composer and opens comment form from the floating toolbar", async () => {

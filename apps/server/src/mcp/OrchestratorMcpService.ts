@@ -4886,6 +4886,8 @@ const make = Effect.gen(function* () {
               );
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+      const needsShellFilter = statuses !== null || input.snoozed !== undefined;
+      const transactional = Option.isSome(sql);
       // Candidate listing and shell reads share one SQLite snapshot so concurrent status changes
       // cannot leak a mismatched thread into `page` or skew `total`.
       const readList = Effect.gen(function* () {
@@ -4915,37 +4917,51 @@ const make = Effect.gen(function* () {
             ({ knownStatus }) =>
               statuses === null || knownStatus === undefined || statuses.has(knownStatus),
           );
-        // What `cursor` counts. A thread with no shell is in here and not in `page`.
-        // Status and snooze state are derived from the shell where the listing cannot settle them.
-        const undecided = candidates.filter(
-          (thread) =>
-            (statuses !== null && thread.knownStatus === undefined) ||
-            (input.snoozed !== undefined && maySnooze(thread)),
-        );
+        // Without a SQLite snapshot, filter every candidate by its loaded shell before counting so
+        // `total` and `nextCursor` stay consistent across pages.
+        const undecided =
+          !transactional && needsShellFilter
+            ? candidates
+            : candidates.filter(
+                (thread) =>
+                  (statuses !== null && thread.knownStatus === undefined) ||
+                  (input.snoozed !== undefined && maySnooze(thread)),
+              );
         const undecidedIds = new Set(undecided.map(({ id }) => id));
         const shells = new Map(
           (yield* shellsOf(undecided))
             .filter(matchesShellFilters)
             .map((shell) => [shell.id, shell]),
         );
-        const matches = candidates.filter(({ id }) => !undecidedIds.has(id) || shells.has(id));
-        const counted = matches.slice(cursor, cursor + limit);
-        let droppedFromPage = 0;
-        for (const shell of yield* shellsOf(counted.filter(({ id }) => !shells.has(id)))) {
+        let matches = candidates.filter(({ id }) => !undecidedIds.has(id) || shells.has(id));
+        let counted = matches.slice(cursor, cursor + limit);
+        const fetchedPageShells = yield* shellsOf(counted.filter(({ id }) => !shells.has(id)));
+        let mismatched = false;
+        for (const shell of fetchedPageShells) {
           if (matchesShellFilters(shell)) {
             shells.set(shell.id, shell);
           } else {
-            droppedFromPage += 1;
+            mismatched = true;
           }
         }
+        // If a non-transactional test/mock mutated status after `listProjectThreads`, load and
+        // filter the remaining candidates before slicing so `total`, `page`, and `nextCursor` agree.
+        if (mismatched) {
+          const checkedIds = new Set([...undecidedIds, ...counted.map(({ id }) => id)]);
+          const remaining = candidates.filter(({ id }) => !checkedIds.has(id));
+          for (const shell of yield* shellsOf(remaining)) {
+            if (matchesShellFilters(shell)) shells.set(shell.id, shell);
+          }
+          matches = candidates.filter(({ id }) => shells.has(id));
+          counted = matches.slice(cursor, cursor + limit);
+        }
         return {
-          total: matches.length - droppedFromPage,
-          matchCount: matches.length,
+          total: matches.length,
           counted,
           page: counted.flatMap(({ id }) => shells.get(id) ?? []),
         };
       });
-      const { total, matchCount, counted, page } = yield* Option.match(sql, {
+      const { total, counted, page } = yield* Option.match(sql, {
         onNone: () => readList,
         onSome: (client) =>
           client.withTransaction(readList).pipe(
@@ -4970,7 +4986,7 @@ const make = Effect.gen(function* () {
         projectId,
         currentThreadId,
         threads: rows.slice(0, kept),
-        nextCursor: resumeAt < matchCount ? resumeAt : null,
+        nextCursor: resumeAt < total ? resumeAt : null,
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),

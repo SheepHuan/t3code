@@ -6673,28 +6673,37 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
   );
 
   it.effect(
-    "filters out a thread whose status changes to running before shell loading in a non-transactional mock",
+    "keeps total and pagination consistent when a candidate changes status before shell loading in a non-transactional mock",
     () =>
       Effect.gen(function* () {
         const transitioningId = ThreadId.make("thread:a-transitioning");
+        const stableId = ThreadId.make("thread:a-stable");
         const completedShell = shell("thread:a-transitioning", "project:a", false);
+        const stableShell = shell("thread:a-stable", "project:a", false);
         const runningShell: OrchestrationV2ThreadShell = {
           ...completedShell,
           status: "running",
           activityRunStatus: "running",
         };
+        const shellsById = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [transitioningId, runningShell],
+          [stableId, stableShell],
+        ]);
         const mockService = layerOrchestratorMcp({
           wrapThreads: (real) =>
             ThreadManagementService.ThreadManagementService.of({
               ...real,
               listProjectThreads: () =>
                 Effect.succeed([
-                  {
-                    ...completedShell,
-                    knownStatus: "completed" as const,
-                  },
+                  { ...completedShell, knownStatus: "completed" as const },
+                  { ...stableShell, knownStatus: "completed" as const },
                 ]),
-              getShellSnapshot: () => Effect.succeed(makeShellSnapshot([runningShell])),
+              getShellSnapshot: (options) =>
+                Effect.succeed(
+                  makeShellSnapshot(
+                    (options?.threadIds ?? []).flatMap((id) => shellsById.get(id) ?? []),
+                  ),
+                ),
             }),
           wrapProjects: (real) =>
             ProjectService.ProjectService.of({
@@ -6712,14 +6721,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
           return yield* mcp.listThreads(client, {
             projectId: ProjectId.make("project:a"),
             statuses: ["completed"],
+            limit: 1,
           });
         }).pipe(Effect.provide(mockService));
         assert.deepStrictEqual(
           listed.threads.map((thread) => thread.threadId),
-          [],
+          [stableId],
         );
-        assert.isFalse(listed.threads.some((thread) => thread.threadId === transitioningId));
-        assert.equal(listed.total, 0);
+        assert.equal(listed.total, 1);
+        assert.equal(listed.nextCursor, null);
       }),
   );
 

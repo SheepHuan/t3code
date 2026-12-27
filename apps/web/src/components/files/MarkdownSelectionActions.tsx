@@ -13,6 +13,7 @@ import {
 } from "./FileSelectionToolbar";
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
+import { visibleMarkdownSource } from "./markdownSelectionSource";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
 function findMatchInSource(
@@ -81,18 +82,25 @@ function sourceLine(
   const target = text.slice(start).split("\n", 1)[0]!.trim();
   if (!target) return null;
 
-  // Footnote sections render out of source order at the bottom, and their list items carry sourcepos.
+  // Footnote sections render out of source order at the bottom, and simple footnote items do not
+  // carry data-sourcepos; project only footnote definition lines so body lines cannot match.
   const isFootnote = node.parentElement?.closest("section[data-footnotes]") !== null;
-  if (pieces.length === 1 && !isFootnote) {
-    const normalizedFull = maskMarkdownFrontmatter(fullText).replace(/\r\n?/g, "\n");
-    const match = findMatchInSource(normalizedFull, row, node, start, target);
-    return match === null ? null : 1 + countLineBreaks(normalizedFull.slice(0, match));
+  if (isFootnote) {
+    const footnoteSource = visibleMarkdownSource(maskMarkdownFrontmatter(fullText), "footnotes");
+    const match = findMatchInSource(footnoteSource, row, node, start, target);
+    return match === null ? null : 1 + countLineBreaks(footnoteSource.slice(0, match));
+  }
+
+  if (pieces.length === 1) {
+    const bodySource = visibleMarkdownSource(maskMarkdownFrontmatter(fullText), "body");
+    const match = findMatchInSource(bodySource, row, node, start, target);
+    return match === null ? null : 1 + countLineBreaks(bodySource.slice(0, match));
   }
 
   // Multi-piece files only resolve within a piece's own sourcepos range, refusing unpositioned
   // prose rather than risking a cross-piece line mismatch or eager parsing of neighbor pieces.
   if (piece.source.length === 0) return null;
-  const pieceSource = piece.source.replace(/\r\n?/g, "\n");
+  const pieceSource = visibleMarkdownSource(piece.source, "body");
   const match = findMatchInSource(pieceSource, row, node, start, target);
   return match === null
     ? null

@@ -82,6 +82,9 @@ export interface InMemoryStorage {
   beforeLoadThread?:
     | ((environmentId: EnvironmentId, threadId: ThreadId) => Effect.Effect<void>)
     | undefined;
+  beforeRemoveThread?:
+    | ((environmentId: EnvironmentId, threadId: ThreadId) => Effect.Effect<void>)
+    | undefined;
   beforeSaveShell?:
     | ((
         environmentId: EnvironmentId,
@@ -408,11 +411,15 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               counters.threadSaves += 1;
               threadCache.set(threadKey(environmentId, snapshot.projection.thread.id), snapshot);
             }),
-          removeThread: (environmentId, threadId) =>
-            Effect.sync(() => {
+          removeThread: Effect.fn("InMemoryCacheStore.removeThread")(
+            function* (environmentId, threadId) {
+              if (storage.beforeRemoveThread !== undefined) {
+                yield* storage.beforeRemoveThread(environmentId, threadId);
+              }
               counters.threadRemoves += 1;
               threadCache.delete(threadKey(environmentId, threadId));
-            }),
+            },
+          ),
           loadServerConfig: (environmentId) =>
             Effect.sync(() => Option.fromNullishOr(serverConfigCache.get(environmentId))),
           saveServerConfig: (environmentId, config) =>

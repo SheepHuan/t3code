@@ -244,6 +244,7 @@ interface ThreadResumeCache {
   owner: object | undefined;
   /** The sequence its environment deleted the thread at; the reader open then saves nothing older. */
   deletedAt?: number | undefined;
+  unregisterDeleteTarget?: (() => void) | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -346,7 +347,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       resumeCache.snapshot = undefined;
       resumeCache.owner = undefined;
     }
-    registerResumeThreadDeleteTarget(cache, { environmentId, threadId }, resumeCache);
+    resumeCache.unregisterDeleteTarget?.();
+    resumeCache.unregisterDeleteTarget = registerResumeThreadDeleteTarget(
+      cache,
+      { environmentId, threadId },
+      resumeCache,
+    );
   }
   const owner = {};
   if (resumeCache) resumeCache.owner = owner;
@@ -1931,10 +1937,17 @@ export function createEnvironmentThreadStateAtoms<R, E>(
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((get): ThreadResumeCache => {
+      const resume: ThreadResumeCache = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      get.addFinalizer(() => {
+        resume.unregisterDeleteTarget?.();
+        resume.unregisterDeleteTarget = undefined;
+      });
+      return resume;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
