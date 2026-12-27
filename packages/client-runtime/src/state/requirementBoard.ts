@@ -21,6 +21,7 @@ import type {
 import * as Cause from "effect/Cause";
 import * as Array from "effect/Array";
 import * as Data from "effect/Data";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { executeAtomQuery } from "./runtime.ts";
 import {
@@ -134,6 +135,45 @@ function trackerPage(result: IssueListResult, key: TrackerFilters): RequirementB
   };
 }
 
+// Prefetching only warms the idle query cache; views still revalidate on mount after staleTimeMs.
+const REQUIREMENT_PREFETCH_FRESH_MS = 5 * 60_000;
+
+function cachedQueryAtom<A>(atom: Atom.Atom<A>): Atom.Atom<A> {
+  let current: Atom.Atom<unknown> = atom;
+  while (current.initialValueTarget !== undefined) {
+    current = current.initialValueTarget;
+  }
+  return current as Atom.Atom<A>;
+}
+
+function isWarmForPrefetch<A, E>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+): boolean {
+  const node = registry.getNodes().get(cachedQueryAtom(atom));
+  if (node === undefined || node.currentState() !== "valid") return false;
+  const held = node.valueOption() as Option.Option<AsyncResult.AsyncResult<A, E>>;
+  if (Option.isNone(held)) return false;
+  const current = held.value;
+  if (current.waiting) return true;
+  if (current._tag !== "Success") return false;
+  // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+  return Date.now() - current.timestamp < REQUIREMENT_PREFETCH_FRESH_MS;
+}
+
+function prefetchAtom<A, E>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (isWarmForPrefetch(registry, atom)) return Promise.resolve();
+  return executeAtomQuery(registry, atom, {
+    ...(signal ? { signal } : {}),
+    reportFailure: false,
+    reportDefect: false,
+  }).then(() => undefined);
+}
+
 export function prefetchRequirementIssues(
   registry: AtomRegistry.AtomRegistry,
   issues: Parameters<typeof createRequirementBoardAtoms>[0]["issues"],
@@ -147,23 +187,23 @@ export function prefetchRequirementIssues(
       const list = trackers?.(environmentId);
       if (list)
         return [
-          executeAtomQuery(
+          prefetchAtom(
             registry,
             list({
               environmentId,
               input: trackerInput({ source: "all", assignee: "me", projectId: null, query: "" }),
             }),
-            { ...(signal ? { signal } : {}), reportFailure: false, reportDefect: false },
-          ).then(() => undefined),
+            signal,
+          ),
         ];
       return (["meituan", "github"] as const)
         .filter((provider) => provider !== "meituan" || meituanEnabled?.(environmentId) !== false)
         .map((provider) =>
-          executeAtomQuery(
+          prefetchAtom(
             registry,
             issues({ environmentId, input: { provider, assignee: "me", query: "", page: 1 } }),
-            { ...(signal ? { signal } : {}), reportFailure: false, reportDefect: false },
-          ).then(() => undefined),
+            signal,
+          ),
         );
     }),
   ).then(() => undefined);
