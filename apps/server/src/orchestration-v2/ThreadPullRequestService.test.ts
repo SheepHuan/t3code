@@ -1633,4 +1633,192 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }).pipe(Effect.provide(dependencies));
       }),
   );
+
+  it.effect(
+    "skips redundant refresh lookups for delegated-completion and repeated terminal run.updated events",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        const thread = makeThread("delegated-bookkeeping-thread", { branch: "feature/delegated" });
+        const project = defaultProject({ id: thread.projectId });
+        const run1 = RunId.make("run-1");
+        const run2 = RunId.make("run-2");
+        const preStartRun = RunId.make("run-pre-start");
+        const checkpoint1 = CheckpointId.make(`checkpoint:${thread.id}:1`);
+        const preStartCheckpoint = CheckpointId.make(`checkpoint:${thread.id}:0`);
+        const delegatedCohort = {
+          disposition: "open" as const,
+          nextGeneration: 2,
+          delivery: null,
+        };
+        const run1Handled = yield* Deferred.make<void>();
+        const releaseBookkeeping = yield* Deferred.make<void>();
+        const bookkeepingHandled = yield* Deferred.make<void>();
+        const releaseRun2 = yield* Deferred.make<void>();
+        const run2Handled = yield* Deferred.make<void>();
+        const refreshedBranches: Array<string> = [];
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          domainEvents: Stream.make(runCompletedEvent(thread, null, { id: run1 })).pipe(
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Deferred.succeed(run1Handled, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseBookkeeping)),
+                ),
+              ),
+            ),
+            Stream.concat(
+              Stream.make(
+                runCompletedEvent(thread, null, { id: run1, delegatedCompletion: delegatedCohort }),
+                runCompletedEvent(thread, checkpoint1, {
+                  id: run1,
+                  delegatedCompletion: delegatedCohort,
+                }),
+                runCompletedEvent(thread, preStartCheckpoint, {
+                  id: preStartRun,
+                  requestedAt: DateTime.subtract(NOW, { hours: 1 }),
+                  delegatedCompletion: delegatedCohort,
+                }),
+              ),
+            ),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Deferred.succeed(bookkeepingHandled, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseRun2)),
+                ),
+              ),
+            ),
+            Stream.concat(Stream.make(runCompletedEvent(thread, null, { id: run2 }))),
+            Stream.concat(Stream.fromEffectDrain(Deferred.succeed(run2Handled, undefined))),
+            Stream.concat(Stream.never),
+          ),
+          gitManager: {
+            branchPullRequest: (input, options) =>
+              Effect.sync(() => {
+                if (options?.refresh) refreshedBranches.push(input.branch);
+                return null;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.await(run1Handled);
+          yield* service.drain;
+          expect(refreshedBranches).toEqual(["feature/delegated"]);
+
+          yield* Deferred.succeed(releaseBookkeeping, undefined);
+          yield* Deferred.await(bookkeepingHandled);
+          yield* service.drain;
+          expect(refreshedBranches).toEqual(["feature/delegated"]);
+
+          yield* Deferred.succeed(releaseRun2, undefined);
+          yield* Deferred.await(run2Handled);
+          yield* service.drain;
+          expect(refreshedBranches).toEqual(["feature/delegated", "feature/delegated"]);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect(
+    "skips branch lookups for non-checkout thread.metadata-updated events while honoring branch changes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        let currentThread = makeThread("metadata-thread", {
+          branch: "feature/initial",
+          title: "Initial title",
+        });
+        const project = defaultProject({ id: currentThread.projectId });
+        const metadataEvent = (
+          suffix: string,
+          payload: OrchestrationV2AppThread,
+        ): OrchestrationV2DomainEvent => ({
+          type: "thread.metadata-updated",
+          id: EventId.make(`event:${payload.id}:metadata:${suffix}`),
+          threadId: payload.id,
+          providerInstanceId: payload.providerInstanceId,
+          occurredAt: NOW,
+          payload,
+        });
+        const sweeps = yield* Queue.unbounded<void>();
+        const releaseMetadata = yield* Deferred.make<void>();
+        const nonCheckoutHandled = yield* Deferred.make<void>();
+        const releaseBranchChange = yield* Deferred.make<void>();
+        const branchChangeHandled = yield* Deferred.make<void>();
+        const lookedUpBranches: Array<string> = [];
+        const renamedThread = {
+          ...currentThread,
+          title: "Renamed title",
+          lastVisitedAt: NOW,
+        };
+        const switchedBranchThread = {
+          ...renamedThread,
+          branch: "feature/switched",
+        };
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [currentThread],
+          getPullRequestSnapshot: () =>
+            Effect.sync(() => ({
+              snapshotSequence: 1,
+              threads: [currentThread],
+              archivedThreads: [],
+            })).pipe(Effect.tap(() => Queue.offer(sweeps, undefined))),
+          domainEvents: Stream.fromEffectDrain(Deferred.await(releaseMetadata)).pipe(
+            Stream.concat(Stream.make(metadataEvent("rename", renamedThread))),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Deferred.succeed(nonCheckoutHandled, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseBranchChange)),
+                ),
+              ),
+            ),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Effect.sync(() => {
+                  currentThread = switchedBranchThread;
+                }),
+              ),
+            ),
+            Stream.concat(Stream.make(metadataEvent("branch", switchedBranchThread))),
+            Stream.concat(Stream.fromEffectDrain(Deferred.succeed(branchChangeHandled, undefined))),
+            Stream.concat(Stream.never),
+          ),
+          gitManager: {
+            branchPullRequest: (input) =>
+              Effect.sync(() => {
+                lookedUpBranches.push(input.branch);
+                return null;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial"]);
+
+          yield* Deferred.succeed(releaseMetadata, undefined);
+          yield* Deferred.await(nonCheckoutHandled);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial"]);
+
+          yield* Deferred.succeed(releaseBranchChange, undefined);
+          yield* Deferred.await(branchChangeHandled);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial", "feature/switched"]);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
 });
