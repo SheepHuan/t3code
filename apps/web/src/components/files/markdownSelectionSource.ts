@@ -868,7 +868,11 @@ function computeLineContainers(
       for (let d = 0; d < bTrimLimit && d < activeListsByQuote.length; d++) {
         const keep = bMatchedLists[d] ?? 0;
         const stack = activeListsByQuote[d]!;
-        while (stack.length > keep) stack.pop();
+        if (stack.length > keep) {
+          while (stack.length > keep) stack.pop();
+          pruneListsDeeperThan(d);
+          break;
+        }
       }
       pendingEmptyDepths = [];
       prefixEnds[idx] = 0;
@@ -1024,6 +1028,13 @@ function computeLineContainers(
       }
 
       if (ws.cols < 4 && line.charCodeAt(p) === 62) {
+        // Opening a diverged `>` closes any unmatched lists at the current depth and all deeper lists
+        // attached to them before entering the new blockquote level.
+        const curStack = activeListsByQuote[quoteDepth];
+        if (curStack !== undefined && curStack.length > matchedListsAtCurQuote) {
+          while (curStack.length > matchedListsAtCurQuote) curStack.pop();
+          pruneListsDeeperThan(quoteDepth);
+        }
         quoteDepth += 1;
         pos = p + 1;
         col = ws.wsCol + 1;
@@ -1090,7 +1101,11 @@ function computeLineContainers(
       for (let q = 0; q < trimLimit && q < activeListsByQuote.length; q++) {
         const keep = keepListsByDepth[q] ?? 0;
         const stack = activeListsByQuote[q]!;
-        while (stack.length > keep) stack.pop();
+        if (stack.length > keep) {
+          while (stack.length > keep) stack.pop();
+          pruneListsDeeperThan(q);
+          break;
+        }
       }
     }
     if (isBlank) {

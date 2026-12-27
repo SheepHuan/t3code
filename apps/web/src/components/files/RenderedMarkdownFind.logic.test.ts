@@ -291,6 +291,11 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource('> - x\n>\n>\n>   > [a]: u\n> > "**1**"')).toBe(
       '> - x\n>\n>\n\n> > "**1**"',
     );
+    // Closing an outer list via a bare `>` or diverged `>` also clears lists attached inside it.
+    expect(visibleMarkdownSource('- > - x\n>\n>   > [a]: u\n> > "1"\n1')).toBe("- > - x\n>\n\n\n1");
+    expect(visibleMarkdownSource('- > - x\n> -   y\n>     > [a]: u\n>   > "**1**"\n1. item')).toBe(
+      '- > - x\n> -   y\n\n>   > "**1**"\n1. item',
+    );
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);
