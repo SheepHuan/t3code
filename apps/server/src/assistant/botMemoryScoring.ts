@@ -955,6 +955,7 @@ export function formatHandoffBlock(input: {
   readonly items: ReadonlyArray<BotMemoryItem>;
   readonly mode: "router_selected" | "auto";
   readonly maxChars?: number | undefined;
+  readonly handoffId?: string | undefined;
 }): { readonly block: string; readonly includedIds: ReadonlyArray<BotMemoryItem["id"]> } {
   if (input.items.length === 0) {
     return { block: "", includedIds: [] };
@@ -963,8 +964,10 @@ export function formatHandoffBlock(input: {
     input.maxChars ?? BOT_MEMORY_HANDOFF_MAX_CHARS,
     BOT_MEMORY_HANDOFF_MAX_CHARS,
   );
+  const idAttr =
+    input.handoffId !== undefined && input.handoffId.length > 0 ? ` id="${input.handoffId}"` : "";
   const header = [
-    `<bot_memory_handoff mode="${input.mode}" trust="background">`,
+    `<bot_memory_handoff mode="${input.mode}" trust="background"${idAttr}>`,
     "<!-- Background notes from Bot memory. Current task instructions and repository files take precedence. -->",
   ].join("\n");
   const footer = "</bot_memory_handoff>";
@@ -1019,9 +1022,18 @@ export function formatPinnedL0Text(summary: BotMemorySummarySnapshot): string {
   return lines.join("\n");
 }
 
+function encodeMarkdownScopeKey(scopeKey: string): string {
+  return scopeKey.replace(/%/g, "%25").replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
+function decodeMarkdownScopeKey(raw: string): string {
+  return raw.replace(/%29/gi, ")").replace(/%28/gi, "(").replace(/%25/gi, "%");
+}
+
 export function renderMemoriesAsMarkdown(
   items: ReadonlyArray<BotMemoryItem>,
   botName?: string,
+  options?: { readonly explicitPrivateIds?: ReadonlySet<string> | undefined },
 ): string {
   const name = effectiveBotName(botName);
   const active = items.filter((item) => item.status === "active");
@@ -1035,6 +1047,7 @@ export function renderMemoriesAsMarkdown(
     { title: "Repositories", kind: "repo" },
     { title: "Local Environment", kind: "env" },
   ];
+  const explicitPrivateIds = options?.explicitPrivateIds;
 
   const lines: Array<string> = [`# ${name} Memory`, ""];
   for (const section of sections) {
@@ -1043,11 +1056,25 @@ export function renderMemoriesAsMarkdown(
     lines.push(`## ${section.title}`, "");
     for (const item of matched) {
       const pinTag = item.pinned ? "[pinned] " : "";
+      const portableScopeAndKind =
+        item.scopeKind !== "env" &&
+        item.kind !== "episode" &&
+        !(item.scopeKind === "repo" && item.scopeKey.startsWith("folder:"));
+      const localOnlyTag =
+        portableScopeAndKind &&
+        item.propagationPolicy !== "trusted-all" &&
+        explicitPrivateIds?.has(item.id)
+          ? "[local-only] "
+          : "";
       const scopeSuffix =
-        section.kind === "global" || section.kind === "env" ? "" : ` (${item.scopeKey})`;
-      lines.push(`- ${pinTag}[${item.kind}]${scopeSuffix} ${item.summary}`);
+        section.kind === "global" || section.kind === "env"
+          ? ""
+          : ` (${encodeMarkdownScopeKey(item.scopeKey)})`;
+      lines.push(`- ${pinTag}${localOnlyTag}[${item.kind}]${scopeSuffix} ${item.summary}`);
       if (item.detail.trim().length > 0) {
-        lines.push(`  ${item.detail.replace(/\n+/g, " ")}`);
+        for (const detailLine of item.detail.replace(/\r\n/g, "\n").split("\n")) {
+          lines.push(`  > ${detailLine}`);
+        }
       }
     }
     lines.push("");
@@ -1060,49 +1087,233 @@ export interface LegacyMemoryEntry {
   readonly kind: BotMemoryKind;
 }
 
-export function parseLegacyMemoryMarkdown(content: string): ReadonlyArray<LegacyMemoryEntry> {
+export interface ParsedMemoryMarkdownEntry {
+  readonly scopeKind: BotMemoryScopeKind;
+  readonly scopeKey: string;
+  readonly kind: BotMemoryKind;
+  readonly pinned: boolean;
+  readonly localOnly: boolean;
+  readonly summary: string;
+  readonly detail: string;
+}
+
+const VALID_MEMORY_KINDS: ReadonlySet<string> = new Set([
+  "preference",
+  "fact",
+  "lesson",
+  "episode",
+]);
+
+/**
+ * Parses `MEMORY.md` (both `renderMemoriesAsMarkdown` exports and hand-edited Markdown)
+ * into structured scoped entries so `Edit MEMORY.md` (`replace`) stays lossless with SQLite.
+ */
+export function parseMemoryMarkdownDocument(
+  content: string,
+  options?: { readonly strictScopes?: boolean | undefined },
+): {
+  readonly entries: ReadonlyArray<ParsedMemoryMarkdownEntry>;
+  readonly invalidScopeLines: ReadonlyArray<string>;
+  readonly unknownHeadings: ReadonlyArray<string>;
+} {
+  const strictScopes = options?.strictScopes === true;
   const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const results: Array<LegacyMemoryEntry> = [];
-  let currentHeading = "";
+  const results: Array<{
+    scopeKind: BotMemoryScopeKind;
+    scopeKey: string;
+    kind: BotMemoryKind;
+    pinned: boolean;
+    localOnly: boolean;
+    summary: string;
+    detailParts: Array<string>;
+  }> = [];
+  const invalidScopeLines: Array<string> = [];
+  const unknownHeadings: Array<string> = [];
+
+  let sectionScopeKind: BotMemoryScopeKind = "global";
+  let sectionDefaultKind: BotMemoryKind | null = null;
+  let seenSectionHeading = false;
+  let lastEntry: (typeof results)[number] | null = null;
 
   for (const rawLine of lines) {
+    // Explicit exported detail line (`  > ...`) preserves multiline details, including `- ` and `## `.
+    if (lastEntry !== null) {
+      const explicitDetailMatch = /^\s{2,}>\s?(.*)$/.exec(rawLine);
+      if (explicitDetailMatch !== null) {
+        lastEntry.detailParts.push(explicitDetailMatch[1]!);
+        continue;
+      }
+    }
+
     const trimmed = rawLine.trim();
-    if (trimmed.length === 0) continue;
-    const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
-    if (headingMatch !== null) {
-      currentHeading = headingMatch[1]!.trim().toLowerCase();
+    if (trimmed.length === 0) {
+      lastEntry = null;
       continue;
     }
-    if (STARTER_PLACEHOLDER_RE.test(trimmed)) continue;
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (headingMatch !== null) {
+      const hashes = headingMatch[1]!;
+      const heading = headingMatch[2]!.trim().toLowerCase();
+      lastEntry = null;
+      if (heading === "global" || heading === "全局") {
+        sectionScopeKind = "global";
+        sectionDefaultKind = null;
+        seenSectionHeading = true;
+      } else if (heading === "tags" || heading === "tag" || heading === "标签") {
+        sectionScopeKind = "tag";
+        sectionDefaultKind = null;
+        seenSectionHeading = true;
+      } else if (
+        heading === "repositories" ||
+        heading === "projects" ||
+        heading === "repo" ||
+        heading === "项目"
+      ) {
+        sectionScopeKind = "repo";
+        sectionDefaultKind = null;
+        seenSectionHeading = true;
+      } else if (heading === "local environment" || heading === "local" || heading === "本机") {
+        sectionScopeKind = "env";
+        sectionDefaultKind = null;
+        seenSectionHeading = true;
+      } else if (hashes.length === 1 && !seenSectionHeading && results.length === 0) {
+        // Top-level document title (`# ...`) does not alter section scope.
+      } else if (strictScopes) {
+        // Strict replacement rejects any non-canonical heading before legacy substring heuristics
+        // so headings like `## Local Environment Preferences` cannot silently widen to global.
+        unknownHeadings.push(trimmed);
+      } else if (heading.includes("prefer") || heading.includes("偏好")) {
+        sectionScopeKind = "global";
+        sectionDefaultKind = "preference";
+        seenSectionHeading = true;
+      } else if (
+        heading.includes("lesson") ||
+        heading.includes("convention") ||
+        heading.includes("规范") ||
+        heading.includes("教训")
+      ) {
+        sectionScopeKind = "global";
+        sectionDefaultKind = "lesson";
+        seenSectionHeading = true;
+      } else if (
+        heading.includes("initiative") ||
+        heading.includes("active") ||
+        heading.includes("进行")
+      ) {
+        sectionScopeKind = "global";
+        sectionDefaultKind = "episode";
+        seenSectionHeading = true;
+      } else {
+        sectionScopeKind = "global";
+        sectionDefaultKind = null;
+        seenSectionHeading = true;
+      }
+      continue;
+    }
+
+    if (STARTER_PLACEHOLDER_RE.test(trimmed) || /^\(no active memories yet\.?\)$/i.test(trimmed)) {
+      lastEntry = null;
+      continue;
+    }
+
+    // Legacy plain indented continuation line belongs to the preceding bullet's `detail`.
+    if (
+      lastEntry !== null &&
+      /^\s{2,}\S/.test(rawLine) &&
+      !/^\s*(?:[-*+]|\d+\.)\s+/.test(rawLine)
+    ) {
+      lastEntry.detailParts.push(trimmed);
+      continue;
+    }
 
     const bulletMatch = /^(?:[-*+]|\d+\.)\s+(.+)$/.exec(trimmed);
-    const candidate = (bulletMatch !== null ? bulletMatch[1]! : trimmed).trim();
-    if (candidate.length < 3 || STARTER_PLACEHOLDER_RE.test(candidate)) continue;
-
-    let kind: BotMemoryKind = "fact";
-    if (currentHeading.includes("prefer") || currentHeading.includes("偏好")) {
-      kind = "preference";
-    } else if (
-      currentHeading.includes("lesson") ||
-      currentHeading.includes("convention") ||
-      currentHeading.includes("规范") ||
-      currentHeading.includes("教训")
-    ) {
-      kind = "lesson";
-    } else if (
-      currentHeading.includes("initiative") ||
-      currentHeading.includes("active") ||
-      currentHeading.includes("进行")
-    ) {
-      kind = "episode";
+    let body = (bulletMatch !== null ? bulletMatch[1]! : trimmed).trim();
+    if (body.length === 0 || STARTER_PLACEHOLDER_RE.test(body)) {
+      lastEntry = null;
+      continue;
     }
 
-    const summary = normalizeMemorySummary(candidate);
-    if (summary.length >= 3) {
-      results.push({ summary, kind });
+    let pinned = false;
+    let localOnly = false;
+    while (true) {
+      const pinnedMatch = /^\[pinned\]\s+/i.exec(body);
+      if (pinnedMatch !== null) {
+        pinned = true;
+        body = body.slice(pinnedMatch[0].length).trim();
+        continue;
+      }
+      const localMatch = /^\[local-only\]\s+/i.exec(body);
+      if (localMatch !== null) {
+        localOnly = true;
+        body = body.slice(localMatch[0].length).trim();
+        continue;
+      }
+      break;
     }
+
+    let kind: BotMemoryKind = sectionDefaultKind ?? "fact";
+    const kindMatch = /^\[([a-z]+)\]\s+/i.exec(body);
+    if (kindMatch !== null && VALID_MEMORY_KINDS.has(kindMatch[1]!.toLowerCase())) {
+      kind = kindMatch[1]!.toLowerCase() as BotMemoryKind;
+      body = body.slice(kindMatch[0].length).trim();
+    }
+
+    let scopeKind: BotMemoryScopeKind = sectionScopeKind;
+    let scopeKey = scopeKind === "env" ? "local" : "global";
+    if (scopeKind === "repo" || scopeKind === "tag") {
+      const scopeMatch = /^\(([^)]+)\)\s+(.+)$/.exec(body);
+      if (scopeMatch !== null && scopeMatch[1]!.trim().length > 0) {
+        scopeKey = decodeMarkdownScopeKey(scopeMatch[1]!.trim());
+        body = scopeMatch[2]!.trim();
+      } else if (strictScopes) {
+        invalidScopeLines.push(trimmed);
+        lastEntry = null;
+        continue;
+      } else {
+        scopeKind = "global";
+        scopeKey = "global";
+      }
+    }
+
+    const summary = normalizeMemorySummary(body);
+    if (summary.length === 0) {
+      lastEntry = null;
+      continue;
+    }
+    const entry = {
+      scopeKind,
+      scopeKey,
+      kind,
+      pinned,
+      localOnly,
+      summary,
+      detailParts: [] as Array<string>,
+    };
+    results.push(entry);
+    lastEntry = entry;
   }
-  return results;
+
+  return {
+    entries: results.map((entry) => ({
+      scopeKind: entry.scopeKind,
+      scopeKey: entry.scopeKey,
+      kind: entry.kind,
+      pinned: entry.pinned,
+      localOnly: entry.localOnly,
+      summary: entry.summary,
+      detail: normalizeMemoryDetail(entry.detailParts.join("\n")),
+    })),
+    invalidScopeLines,
+    unknownHeadings,
+  };
+}
+
+export function parseLegacyMemoryMarkdown(content: string): ReadonlyArray<LegacyMemoryEntry> {
+  return parseMemoryMarkdownDocument(content).entries.map((entry) => ({
+    summary: entry.summary,
+    kind: entry.kind,
+  }));
 }
 
 export function detectCaptureSignal(userText: string, assistantText: string): boolean {

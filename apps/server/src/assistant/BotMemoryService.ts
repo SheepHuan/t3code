@@ -23,6 +23,8 @@ import {
   type BotMemorySearchInput,
   type BotMemorySearchResult,
   type BotMemorySummarySnapshot,
+  type BotMemorySyncPayload,
+  type BotMemorySyncResult,
   type BotMemoryTrust,
   type EnvironmentId,
   IsoDateTime,
@@ -35,11 +37,14 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -54,7 +59,7 @@ import {
   formatHandoffBlock,
   normalizeMemoryDetail,
   normalizeMemorySummary,
-  parseLegacyMemoryMarkdown,
+  parseMemoryMarkdownDocument,
   renderMemoriesAsMarkdown,
   scoreMemoryItem,
   toCompactMemoryItem,
@@ -74,6 +79,8 @@ import {
 const NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.85;
 const EMBEDDING_BACKFILL_BATCH_SIZE = 32;
 const EMBEDDING_BACKFILL_DEFAULT_LIMIT = 200;
+const EMBEDDING_FORCE_REINDEX_MAX_LIMIT = 2_000;
+const BOT_MEMORY_MARKDOWN_LIMIT = 500;
 
 function formatMemoryPassage(item: Pick<BotMemoryItem, "summary" | "detail">): string {
   return item.detail.trim().length > 0 ? `${item.summary}\n${item.detail}` : item.summary;
@@ -82,6 +89,10 @@ function formatMemoryPassage(item: Pick<BotMemoryItem, "summary" | "detail">): s
 export interface ResolvedProjectMemoryScope {
   readonly repositoryKey: string | null;
   readonly tagIds: ReadonlyArray<TagId>;
+}
+
+export interface BotMemorySyncChangeEvent {
+  readonly sourcePeerEnvironmentId?: EnvironmentId | undefined;
 }
 
 export class BotMemoryService extends Context.Service<
@@ -106,6 +117,36 @@ export class BotMemoryService extends Context.Service<
     ) => Effect.Effect<BotMemoryPackResult, BotMemoryError>;
     readonly getL0Summary: () => Effect.Effect<BotMemorySummarySnapshot, BotMemoryError>;
     readonly exportMarkdown: () => Effect.Effect<string, BotMemoryError>;
+    readonly replaceFromMarkdown: (
+      input:
+        | string
+        | {
+            readonly content: string;
+            readonly validateCurrentMarkdown?:
+              | ((currentMarkdown: string) => Effect.Effect<void, BotMemoryError>)
+              | undefined;
+          },
+    ) => Effect.Effect<string, BotMemoryError>;
+    readonly exportSyncSnapshot: (afterId?: BotMemoryId | null) => Effect.Effect<
+      {
+        readonly records: BotMemorySyncPayload["records"];
+        readonly nextAfterId: BotMemoryId | null;
+      },
+      BotMemoryError
+    >;
+    readonly promotePortableMemoriesForSync: () => Effect.Effect<number, BotMemoryError>;
+    readonly applyRemoteSync: (
+      payload: BotMemorySyncPayload,
+      sourcePeerEnvironmentId?: EnvironmentId,
+      options?: {
+        readonly reconcilePins?: boolean | undefined;
+        readonly isPullSnapshot?: boolean | undefined;
+      },
+    ) => Effect.Effect<BotMemorySyncResult, BotMemoryError>;
+    readonly reconcileSyncPins: () => Effect.Effect<number, BotMemoryError>;
+    readonly withSyncPull: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    readonly notifySyncChange: (sourcePeerEnvironmentId?: EnvironmentId) => Effect.Effect<void>;
+    readonly syncChanges: Stream.Stream<BotMemorySyncChangeEvent>;
     readonly getEmbeddingStatus: () => Effect.Effect<BotMemoryEmbeddingStatus, BotMemoryError>;
     readonly backfillEmbeddings: (input?: {
       readonly limit?: number | undefined;
@@ -167,7 +208,26 @@ const make = Effect.gen(function* () {
   );
   const importMutex = yield* Semaphore.make(1);
   const backfillMutex = yield* Semaphore.make(1);
+  const syncChangesPubSub = yield* PubSub.sliding<BotMemorySyncChangeEvent>(32);
   let legacyImportChecked = false;
+  const INBOUND_SYNC_BATCH_TTL_MS = 30_000;
+  let activeSyncPullCount = 0;
+  let pendingPinReconcile = false;
+  const activeInboundBatchPeers = new Map<EnvironmentId, number>();
+
+  const pruneExpiredInboundBatches = (nowMs: number) => {
+    for (const [peerId, seenAtMs] of activeInboundBatchPeers) {
+      if (nowMs - seenAtMs > INBOUND_SYNC_BATCH_TTL_MS) {
+        activeInboundBatchPeers.delete(peerId);
+      }
+    }
+  };
+
+  const notifySyncChange: BotMemoryService["Service"]["notifySyncChange"] = Effect.fnUntraced(
+    function* (sourcePeerEnvironmentId) {
+      yield* PubSub.publish(syncChangesPubSub, { sourcePeerEnvironmentId }).pipe(Effect.asVoid);
+    },
+  );
 
   const nowParts = Effect.fnUntraced(function* () {
     const now = yield* DateTime.now;
@@ -263,16 +323,33 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => null));
 
         if (content !== null && content.trim().length > 0) {
-          const entries = parseLegacyMemoryMarkdown(content);
+          const parsedDoc = parseMemoryMarkdownDocument(content);
           const selfEnvId = yield* getSelfEnvId();
-          const existing = yield* store.listActiveInScopes({
-            scopes: [{ scopeKind: "global", scopeKey: "global" }],
-            limit: 300,
-          });
-          const seenSummaries = new Set(existing.map((item) => item.summary.toLowerCase()));
-          for (const entry of entries) {
-            if (seenSummaries.has(entry.summary.toLowerCase())) continue;
-            seenSummaries.add(entry.summary.toLowerCase());
+          const tagData = yield* loadTagsMap();
+          const canonicalTagId =
+            tagData === null
+              ? undefined
+              : (tagId: TagId) => resolveCanonicalTagIds([tagId], tagData.tagsById)[0] ?? null;
+          const [existing, explicitPrivateIds] = yield* Effect.all([
+            store.list({ status: "active", limit: 500 }),
+            store.listExplicitPrivateIds(),
+          ]);
+          const seenKeys = new Set(
+            existing.map(
+              (item) =>
+                `${item.scopeKind}\0${item.scopeKey}\0${explicitPrivateIds.has(item.id) ? "local" : "default"}\0${item.summary.toLowerCase()}\0${item.detail.trim().toLowerCase()}`,
+            ),
+          );
+          for (const entry of parsedDoc.entries) {
+            const scope = normalizeScope({
+              scopeKind: entry.scopeKind,
+              scopeKey: entry.scopeKey,
+              selfEnvironmentId: selfEnvId,
+              canonicalTagId,
+            });
+            const dedupeKey = `${scope.scopeKind}\0${scope.scopeKey}\0${entry.localOnly ? "local" : "default"}\0${entry.summary.toLowerCase()}\0${entry.detail.trim().toLowerCase()}`;
+            if (seenKeys.has(dedupeKey)) continue;
+            seenKeys.add(dedupeKey);
             const id = BotMemoryId.make(
               yield* random
                 .uuidV4()
@@ -282,12 +359,12 @@ const make = Effect.gen(function* () {
             );
             yield* store.insert({
               id,
-              scopeKind: "global",
-              scopeKey: "global",
+              scopeKind: scope.scopeKind,
+              scopeKey: scope.scopeKey,
               kind: entry.kind,
               summary: entry.summary,
-              detail: "",
-              pinned: false,
+              detail: entry.detail,
+              pinned: entry.pinned,
               status: "active",
               supersededBy: null,
               trust: "user_explicit",
@@ -296,6 +373,7 @@ const make = Effect.gen(function* () {
               sourceRunId: null,
               sourceEnvironmentId: selfEnvId,
               propagationPolicy: "local-only",
+              propagationExplicit: entry.localOnly,
               hlcPhysicalMs: nowMs,
               hlcLogical: 0,
               hlcEnvironmentId: selfEnvId,
@@ -343,7 +421,7 @@ const make = Effect.gen(function* () {
         kind: input?.kind,
         status: input?.status,
         includeInactive: input?.includeInactive,
-        limit: query.length > 0 ? 300 : (input?.limit ?? 100),
+        limit: query.length > 0 ? 1_000 : (input?.limit ?? 100),
       });
 
       const filteredItems =
@@ -461,25 +539,29 @@ const make = Effect.gen(function* () {
     }
     return yield* backfillMutex.withPermit(
       Effect.gen(function* () {
-        if (input?.force === true) {
-          yield* store.clearAllEmbeddings();
-        }
         const activeConfig = yield* embeddingService.value.getActiveConfig();
         if (activeConfig.mode === "off" || activeConfig.modelId === null) {
           return yield* computeEmbeddingStatus();
         }
         const allowInstall = input?.allowInstall === true;
+        // Prepare backend first so a download/API failure never wipes existing valid embeddings.
         const prepared = yield* embeddingService.value.prepare({ allowInstall });
         const activeModelId = prepared.modelId ?? activeConfig.modelId;
         if (prepared.mode === "off" || activeModelId === null || prepared.state === "error") {
           return yield* computeEmbeddingStatus();
         }
-        const pending = yield* store.listNeedingEmbedding({
-          activeModelId,
-          limit: input?.limit ?? EMBEDDING_BACKFILL_DEFAULT_LIMIT,
-        });
-        for (let offset = 0; offset < pending.length; offset += EMBEDDING_BACKFILL_BATCH_SIZE) {
-          const batch = pending.slice(offset, offset + EMBEDDING_BACKFILL_BATCH_SIZE);
+        const force = input?.force === true;
+        const targets = force
+          ? yield* store.list({
+              status: "active",
+              limit: input?.limit ?? EMBEDDING_FORCE_REINDEX_MAX_LIMIT,
+            })
+          : yield* store.listNeedingEmbedding({
+              activeModelId,
+              limit: input?.limit ?? EMBEDDING_BACKFILL_DEFAULT_LIMIT,
+            });
+        for (let offset = 0; offset < targets.length; offset += EMBEDDING_BACKFILL_BATCH_SIZE) {
+          const batch = targets.slice(offset, offset + EMBEDDING_BACKFILL_BATCH_SIZE);
           const embedded = yield* embeddingService.value.embedPassages(
             batch.map(formatMemoryPassage),
             { allowInstall },
@@ -770,13 +852,28 @@ const make = Effect.gen(function* () {
           const kind: BotMemoryKind = input.kind ?? "fact";
           const trust: BotMemoryTrust = input.trust ?? "user_explicit";
           const pinned = input.pinned ?? false;
+          const allowsSync =
+            defaultPropagationPolicy(scope.scopeKind, scope.scopeKey, kind, true) === "trusted-all";
+          const propagationPolicy: BotMemoryPropagationPolicy =
+            input.propagationPolicy !== undefined
+              ? allowsSync
+                ? input.propagationPolicy
+                : "local-only"
+              : defaultPropagationPolicy(
+                  scope.scopeKind,
+                  scope.scopeKey,
+                  kind,
+                  settings.botMemorySyncEnabled,
+                );
+          const propagationExplicit = input.propagationPolicy !== undefined;
 
-          // Heuristic near-duplicate guard within the same scope to prevent bloat.
+          // Heuristic near-duplicate guard within the same scope & compatible propagation policy.
           const existingInScope = yield* store.listActiveInScopes({
             scopes: [scope],
             limit: 120,
           });
           for (const candidate of existingInScope) {
+            if (candidate.propagationPolicy !== propagationPolicy) continue;
             const sim = tokenJaccardSimilarity(candidate.summary, summary);
             if (
               sim >= NEAR_DUPLICATE_JACCARD_THRESHOLD ||
@@ -793,6 +890,7 @@ const make = Effect.gen(function* () {
                 detail: mergedDetail,
                 pinned: pinned || candidate.pinned,
                 confidence: Math.max(candidate.confidence, input.confidence ?? 0.85),
+                propagationExplicit: propagationExplicit ? true : undefined,
                 hlcPhysicalMs: nowMs,
                 hlcLogical: 0,
                 hlcEnvironmentId: selfEnvId,
@@ -800,6 +898,9 @@ const make = Effect.gen(function* () {
               });
               if (updated !== null) {
                 yield* scheduleSingleEmbed(updated);
+                if (settings.botMemorySyncEnabled && updated.propagationPolicy === "trusted-all") {
+                  yield* notifySyncChange();
+                }
               }
               return { item: updated, affectedCount: 1 };
             }
@@ -814,14 +915,6 @@ const make = Effect.gen(function* () {
             yield* enforcePinBudget(id, nowMs, nowIso, selfEnvId);
           }
 
-          const propagationPolicy =
-            input.propagationPolicy ??
-            defaultPropagationPolicy(
-              scope.scopeKind,
-              scope.scopeKey,
-              kind,
-              settings.botMemorySyncEnabled,
-            );
           const created = yield* store.insert({
             id,
             scopeKind: scope.scopeKind,
@@ -838,12 +931,16 @@ const make = Effect.gen(function* () {
             sourceRunId: input.sourceRunId ?? null,
             sourceEnvironmentId: selfEnvId,
             propagationPolicy,
+            propagationExplicit,
             hlcPhysicalMs: nowMs,
             hlcLogical: 0,
             hlcEnvironmentId: selfEnvId,
             nowIso,
           });
           yield* scheduleSingleEmbed(created);
+          if (settings.botMemorySyncEnabled && propagationPolicy === "trusted-all") {
+            yield* notifySyncChange();
+          }
           return { item: created, affectedCount: 1 };
         }
 
@@ -872,6 +969,70 @@ const make = Effect.gen(function* () {
           if (input.pinned === true && !existing.pinned) {
             yield* enforcePinBudget(existing.id, nowMs, nowIso, selfEnvId);
           }
+          const nextScopeKind = nextScope?.scopeKind ?? existing.scopeKind;
+          const nextScopeKey = nextScope?.scopeKey ?? existing.scopeKey;
+          const nextKind = input.kind ?? existing.kind;
+          const targetAllowsSync =
+            defaultPropagationPolicy(nextScopeKind, nextScopeKey, nextKind, true) === "trusted-all";
+
+          // Never silently widen an explicit restriction; only narrow when moving into a non-portable scope/kind.
+          const nextPropagation: BotMemoryPropagationPolicy =
+            input.propagationPolicy !== undefined
+              ? targetAllowsSync
+                ? input.propagationPolicy
+                : "local-only"
+              : !targetAllowsSync
+                ? "local-only"
+                : existing.propagationPolicy;
+
+          // Withdrawing a shared record into a private scope/policy tombstones the shared ID for peers
+          // and stores the private content under a new local identity.
+          if (existing.propagationPolicy === "trusted-all" && nextPropagation !== "trusted-all") {
+            const newId = BotMemoryId.make(
+              yield* random
+                .uuidV4()
+                .pipe(
+                  Effect.mapError((cause) => new BotMemoryError({ reason: "io_failed", cause })),
+                ),
+            );
+            const moved = yield* store.withdrawSharedAndInsertPrivate({
+              oldId: existing.id,
+              expectedUpdatedAt: input.expectedUpdatedAt,
+              newRow: {
+                id: newId,
+                scopeKind: nextScopeKind,
+                scopeKey: nextScopeKey,
+                kind: nextKind,
+                summary: nextSummary ?? existing.summary,
+                detail: nextDetail ?? existing.detail,
+                pinned: input.pinned ?? existing.pinned,
+                status: input.status ?? existing.status,
+                supersededBy: existing.supersededBy,
+                trust: existing.trust,
+                confidence: input.confidence ?? existing.confidence,
+                sourceThreadId: existing.sourceThreadId,
+                sourceRunId: existing.sourceRunId,
+                sourceEnvironmentId: selfEnvId,
+                propagationPolicy: nextPropagation,
+                propagationExplicit: input.propagationPolicy !== undefined,
+                hlcPhysicalMs: nowMs,
+                hlcLogical: 0,
+                hlcEnvironmentId: selfEnvId,
+                nowIso,
+              },
+              hlcPhysicalMs: nowMs,
+              hlcEnvironmentId: selfEnvId,
+              nowIso,
+            });
+            if (moved !== null) {
+              yield* scheduleSingleEmbed(moved);
+            }
+            if (settings.botMemorySyncEnabled) {
+              yield* notifySyncChange();
+            }
+            return { item: moved, affectedCount: moved === null ? 0 : 1 };
+          }
+
           const updated = yield* store.update(input.id, {
             scopeKind: nextScope?.scopeKind,
             scopeKey: nextScope?.scopeKey,
@@ -881,7 +1042,9 @@ const make = Effect.gen(function* () {
             pinned: input.pinned,
             status: input.status,
             confidence: input.confidence,
-            propagationPolicy: input.propagationPolicy,
+            propagationPolicy: nextPropagation,
+            propagationExplicit: input.propagationPolicy !== undefined ? true : undefined,
+            expectedUpdatedAt: input.expectedUpdatedAt,
             hlcPhysicalMs: nowMs,
             hlcLogical: 0,
             hlcEnvironmentId: selfEnvId,
@@ -890,16 +1053,32 @@ const make = Effect.gen(function* () {
           if (updated !== null && (input.summary !== undefined || input.detail !== undefined)) {
             yield* scheduleSingleEmbed(updated);
           }
+          if (
+            updated !== null &&
+            settings.botMemorySyncEnabled &&
+            (updated.propagationPolicy === "trusted-all" ||
+              existing.propagationPolicy === "trusted-all")
+          ) {
+            yield* notifySyncChange();
+          }
           return { item: updated, affectedCount: updated === null ? 0 : 1 };
         }
 
         case "delete": {
+          const existing = yield* store.getById(input.id);
           const deleted = yield* store.softDelete({
             id: input.id,
             nowIso,
             hlcPhysicalMs: nowMs,
             hlcEnvironmentId: selfEnvId,
           });
+          if (
+            deleted &&
+            settings.botMemorySyncEnabled &&
+            existing?.propagationPolicy === "trusted-all"
+          ) {
+            yield* notifySyncChange();
+          }
           return { item: null, affectedCount: deleted ? 1 : 0 };
         }
 
@@ -908,14 +1087,20 @@ const make = Effect.gen(function* () {
             ids: input.ids,
             outcome: input.outcome,
             nowIso,
+            hlcPhysicalMs: nowMs,
+            hlcEnvironmentId: selfEnvId,
           });
+          if (count > 0 && settings.botMemorySyncEnabled) {
+            yield* notifySyncChange();
+          }
           return { item: null, affectedCount: count };
         }
 
         case "reindex": {
+          const force = input.force === true;
           const embeddingStatus = yield* backfillEmbeddings({
-            limit: EMBEDDING_BACKFILL_DEFAULT_LIMIT,
-            force: input.force === true,
+            limit: force ? EMBEDDING_FORCE_REINDEX_MAX_LIMIT : EMBEDDING_BACKFILL_DEFAULT_LIMIT,
+            force,
             allowInstall: true,
           });
           return {
@@ -971,14 +1156,14 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const { block, includedIds } = formatHandoffBlock({ items, mode, maxChars });
+    const { nowMs, nowIso } = yield* nowParts();
+    const handoffId = yield* random.uuidV4().pipe(Effect.orElseSucceed(() => `handoff-${nowMs}`));
+    const { block, includedIds } = formatHandoffBlock({ items, mode, maxChars, handoffId });
 
     if (includedIds.length > 0 && input.targetThreadId !== undefined) {
-      const { nowMs, nowIso } = yield* nowParts();
-      const logId = yield* random.uuidV4().pipe(Effect.orElseSucceed(() => `handoff-${nowMs}`));
       yield* store
         .recordRecall({
-          logId,
+          logId: handoffId,
           threadId: input.targetThreadId,
           memoryIds: includedIds,
           channel: `handoff:${mode}`,
@@ -1020,9 +1205,221 @@ const make = Effect.gen(function* () {
   )(function* () {
     const settings = yield* requireBotEnabled();
     yield* ensureLegacyImported();
-    const items = yield* store.list({ status: "active", limit: 200 });
-    return renderMemoriesAsMarkdown(items, settings.botName);
+    const [items, explicitPrivateIds] = yield* Effect.all([
+      store.list({ status: "active", limit: BOT_MEMORY_MARKDOWN_LIMIT }),
+      store.listExplicitPrivateIds(),
+    ]);
+    return renderMemoriesAsMarkdown(items, settings.botName, { explicitPrivateIds });
   });
+
+  const replaceFromMarkdown: BotMemoryService["Service"]["replaceFromMarkdown"] = Effect.fn(
+    "BotMemoryService.replaceFromMarkdown",
+  )(function* (rawInput) {
+    const content = typeof rawInput === "string" ? rawInput : rawInput.content;
+    const validateCurrentMarkdown =
+      typeof rawInput === "string" ? undefined : rawInput.validateCurrentMarkdown;
+    const settings = yield* requireBotEnabled();
+    yield* ensureLegacyImported();
+    const selfEnvId = yield* getSelfEnvId();
+    const { nowMs, nowIso } = yield* nowParts();
+    const tagData = yield* loadTagsMap();
+    const canonicalTagId =
+      tagData === null
+        ? undefined
+        : (tagId: TagId) => resolveCanonicalTagIds([tagId], tagData.tagsById)[0] ?? null;
+
+    const parsedDoc = parseMemoryMarkdownDocument(content, { strictScopes: true });
+    if (parsedDoc.invalidScopeLines.length > 0 || parsedDoc.unknownHeadings.length > 0) {
+      return yield* new BotMemoryError({ reason: "invalid" });
+    }
+
+    const entries = yield* Effect.forEach(parsedDoc.entries, (entry) =>
+      Effect.gen(function* () {
+        const scope = normalizeScope({
+          scopeKind: entry.scopeKind,
+          scopeKey: entry.scopeKey,
+          selfEnvironmentId: selfEnvId,
+          canonicalTagId,
+        });
+        const id = BotMemoryId.make(
+          yield* random
+            .uuidV4()
+            .pipe(Effect.mapError((cause) => new BotMemoryError({ reason: "io_failed", cause }))),
+        );
+        return {
+          id,
+          scopeKind: scope.scopeKind,
+          scopeKey: scope.scopeKey,
+          kind: entry.kind,
+          pinned: entry.pinned,
+          localOnly: entry.localOnly,
+          summary: entry.summary,
+          detail: entry.detail,
+          propagationPolicy: entry.localOnly
+            ? ("local-only" as const)
+            : defaultPropagationPolicy(
+                scope.scopeKind,
+                scope.scopeKey,
+                entry.kind,
+                settings.botMemorySyncEnabled,
+              ),
+        };
+      }),
+    );
+
+    const reconciled = yield* store.reconcileFromMarkdown({
+      exportLimit: BOT_MEMORY_MARKDOWN_LIMIT,
+      validateCurrentItems:
+        validateCurrentMarkdown === undefined
+          ? undefined
+          : (currentItems, explicitPrivateIds) =>
+              validateCurrentMarkdown(
+                renderMemoriesAsMarkdown(currentItems, settings.botName, { explicitPrivateIds }),
+              ),
+      entries,
+      selfEnvironmentId: selfEnvId,
+      nowMs,
+      nowIso,
+    });
+
+    if (reconciled.reembedIds.length > 0) {
+      const toEmbed = yield* store.getByIds(reconciled.reembedIds);
+      for (const item of toEmbed) {
+        yield* scheduleSingleEmbed(item);
+      }
+    }
+    if (reconciled.changed && settings.botMemorySyncEnabled) {
+      yield* notifySyncChange();
+    }
+    return renderMemoriesAsMarkdown(reconciled.activeItems, settings.botName, {
+      explicitPrivateIds: reconciled.explicitPrivateIds,
+    });
+  });
+
+  const exportSyncSnapshot: BotMemoryService["Service"]["exportSyncSnapshot"] = Effect.fn(
+    "BotMemoryService.exportSyncSnapshot",
+  )(function* (afterId) {
+    const settings = yield* requireBotEnabled();
+    if (!settings.botMemorySyncEnabled) {
+      return yield* new BotMemoryError({ reason: "disabled" });
+    }
+    yield* ensureLegacyImported();
+    return yield* store.listPortableForSync({ afterId });
+  });
+
+  const promotePortableMemoriesForSync: BotMemoryService["Service"]["promotePortableMemoriesForSync"] =
+    Effect.fn("BotMemoryService.promotePortableMemoriesForSync")(function* () {
+      const settings = yield* requireBotEnabled();
+      if (!settings.botMemorySyncEnabled) return 0;
+      yield* ensureLegacyImported();
+      const selfEnvId = yield* getSelfEnvId();
+      const { nowMs, nowIso } = yield* nowParts();
+      return yield* store.promoteLocalPortableMemories({
+        hlcPhysicalMs: nowMs,
+        hlcEnvironmentId: selfEnvId,
+        nowIso,
+      });
+    });
+
+  const applyRemoteSync: BotMemoryService["Service"]["applyRemoteSync"] = Effect.fn(
+    "BotMemoryService.applyRemoteSync",
+  )(function* (payload, sourcePeerEnvironmentId, options) {
+    const settings = yield* requireBotEnabled();
+    if (!settings.botMemorySyncEnabled) {
+      return yield* new BotMemoryError({ reason: "disabled" });
+    }
+    yield* ensureLegacyImported();
+    const selfEnvId = yield* getSelfEnvId();
+    const { nowMs, nowIso } = yield* nowParts();
+    pruneExpiredInboundBatches(nowMs);
+    const isInboundPush =
+      options?.isPullSnapshot !== true &&
+      (payload.records.length > 0 || payload.moreBatches !== undefined);
+    if (isInboundPush && sourcePeerEnvironmentId !== undefined) {
+      if (payload.moreBatches === true) {
+        activeInboundBatchPeers.set(sourcePeerEnvironmentId, nowMs);
+      } else {
+        activeInboundBatchPeers.delete(sourcePeerEnvironmentId);
+      }
+    }
+    const deferPins =
+      payload.moreBatches === true ||
+      options?.reconcilePins === false ||
+      activeSyncPullCount > 0 ||
+      activeInboundBatchPeers.size > 0;
+    const shouldRunDeferredReconcile = !deferPins && pendingPinReconcile;
+    const { appliedCount, reembedIds, unpinnedPortableCount } = yield* store.applyRemoteSyncRecords(
+      {
+        records: payload.records,
+        selfEnvironmentId: selfEnvId,
+        nowMs,
+        nowIso,
+        reconcilePins: !deferPins,
+        forceReconcilePins: shouldRunDeferredReconcile,
+      },
+    );
+    if (deferPins) {
+      if (appliedCount > 0) pendingPinReconcile = true;
+    } else {
+      pendingPinReconcile = false;
+    }
+    if (reembedIds.length > 0) {
+      const toEmbed = yield* store.getByIds(reembedIds);
+      for (const item of toEmbed) {
+        yield* scheduleSingleEmbed(item);
+      }
+    }
+    if (unpinnedPortableCount > 0) {
+      // Versioned pin-budget unpins must also propagate back to the sender so peers converge.
+      yield* notifySyncChange();
+    } else if (appliedCount > 0) {
+      yield* notifySyncChange(sourcePeerEnvironmentId);
+    }
+    const page = yield* store.listPortableForSync({ afterId: payload.afterId });
+    return {
+      appliedCount,
+      snapshot: { records: page.records },
+      nextAfterId: page.nextAfterId,
+    };
+  });
+
+  const reconcileSyncPins: BotMemoryService["Service"]["reconcileSyncPins"] = Effect.fn(
+    "BotMemoryService.reconcileSyncPins",
+  )(function* () {
+    const settings = yield* requireBotEnabled();
+    const selfEnvId = yield* getSelfEnvId();
+    const { nowMs, nowIso } = yield* nowParts();
+    pruneExpiredInboundBatches(nowMs);
+    if (activeSyncPullCount > 0 || activeInboundBatchPeers.size > 0) {
+      pendingPinReconcile = true;
+      return 0;
+    }
+    pendingPinReconcile = false;
+    const { unpinnedPortableCount } = yield* store.reconcilePinBudget({
+      selfEnvironmentId: selfEnvId,
+      nowMs,
+      nowIso,
+    });
+    if (unpinnedPortableCount > 0 && settings.botMemorySyncEnabled) {
+      yield* notifySyncChange();
+    }
+    return unpinnedPortableCount;
+  });
+
+  const withSyncPull: BotMemoryService["Service"]["withSyncPull"] = (effect) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        activeSyncPullCount += 1;
+      }),
+      () => effect,
+      (_, exit) =>
+        Effect.gen(function* () {
+          activeSyncPullCount = Math.max(0, activeSyncPullCount - 1);
+          if (Exit.isSuccess(exit) && activeSyncPullCount === 0 && pendingPinReconcile) {
+            yield* reconcileSyncPins().pipe(Effect.ignore);
+          }
+        }),
+    );
 
   return BotMemoryService.of({
     ensureLegacyImported,
@@ -1034,6 +1431,14 @@ const make = Effect.gen(function* () {
     packForHandoff,
     getL0Summary,
     exportMarkdown,
+    replaceFromMarkdown,
+    exportSyncSnapshot,
+    promotePortableMemoriesForSync,
+    applyRemoteSync,
+    reconcileSyncPins,
+    withSyncPull,
+    notifySyncChange,
+    syncChanges: Stream.fromPubSub(syncChangesPubSub),
     getEmbeddingStatus,
     backfillEmbeddings,
   });

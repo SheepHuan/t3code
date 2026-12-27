@@ -267,6 +267,9 @@ vi.mock("../../state/entities", () => ({
   useProjects: () => [],
   useServerConfigs: () => new Map(),
 }));
+vi.mock("../../state/tags", () => ({
+  useMergedTagRegistry: () => ({ tags: [], repositoryTags: [] }),
+}));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
     if (atom?.kind === "overview") {
@@ -470,6 +473,7 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../../state/tags mock puts this legacy mocked harness one call over its maxOccurrences cap.
 vi.mock("./BotMissionInspector", () => ({
   BotMissionInspector: ({
     activeTab,

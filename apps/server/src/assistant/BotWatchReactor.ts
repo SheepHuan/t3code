@@ -4587,10 +4587,11 @@ const make = Effect.gen(function* () {
         const targetThreadId = event.threadId;
         const recoveryRunId = event.runId;
         yield* Effect.gen(function* () {
-          const shell = yield* projections
-            .getThreadShell(targetThreadId)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (shell === null) return;
+          const [current, shell] = yield* Effect.all([
+            readServerSettingsSafe(),
+            projections.getThreadShell(targetThreadId).pipe(Effect.orElseSucceed(() => null)),
+          ]);
+          if (shell === null || !isCompletedRunTargetEligible(shell, current)) return;
           const records = yield* projections
             .getThreadRecords(targetThreadId, ["messages"], { recentMessageLimit: 4 })
             .pipe(Effect.orElseSucceed(() => null));
@@ -4623,6 +4624,23 @@ const make = Effect.gen(function* () {
           Effect.forkIn(scope),
           Effect.asVoid,
         );
+      }
+      if (!isBotLaneThreadId(event.threadId) && Option.isSome(memoryEvolution)) {
+        const targetThreadId = event.threadId;
+        const completedRunId = event.runId;
+        yield* Effect.gen(function* () {
+          const [current, shell] = yield* Effect.all([
+            readServerSettingsSafe(),
+            projections.getThreadShell(targetThreadId).pipe(Effect.orElseSucceed(() => null)),
+          ]);
+          if (!isCompletedRunTargetEligible(shell, current)) {
+            return;
+          }
+          yield* memoryEvolution.value.recordHandoffOutcome({
+            targetThreadId,
+            runId: completedRunId,
+          });
+        }).pipe(Effect.forkIn(scope), Effect.asVoid);
       }
     }
 

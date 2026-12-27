@@ -120,6 +120,7 @@ describe("V2 preview upgrade", () => {
           [211, "TagDraftScopeDefault"],
           [212, "BotMemories"],
           [213, "BotMemoryEmbeddings"],
+          [214, "BotMemoryPropagationExplicit"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -211,6 +212,7 @@ describe("V2 preview upgrade", () => {
             { name: "TagDraftScopeDefault" },
             { name: "BotMemories" },
             { name: "BotMemoryEmbeddings" },
+            { name: "BotMemoryPropagationExplicit" },
           ],
         );
         assert.deepStrictEqual(
@@ -318,6 +320,7 @@ describe("V2 preview upgrade", () => {
                 [211, "TagDraftScopeDefault"],
                 [212, "BotMemories"],
                 [213, "BotMemoryEmbeddings"],
+                [214, "BotMemoryPropagationExplicit"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -393,6 +396,7 @@ describe("V2 preview upgrade", () => {
                 [211, "TagDraftScopeDefault"],
                 [212, "BotMemories"],
                 [213, "BotMemoryEmbeddings"],
+                [214, "BotMemoryPropagationExplicit"],
               ],
         );
         assert.deepStrictEqual(
@@ -472,6 +476,7 @@ describe("V2 preview upgrade", () => {
             { name: "TagDraftScopeDefault" },
             { name: "BotMemories" },
             { name: "BotMemoryEmbeddings" },
+            { name: "BotMemoryPropagationExplicit" },
           ],
         );
         assert.deepStrictEqual(
@@ -652,6 +657,7 @@ describe("V2 preview upgrade", () => {
         [211, "TagDraftScopeDefault"],
         [212, "BotMemories"],
         [213, "BotMemoryEmbeddings"],
+        [214, "BotMemoryPropagationExplicit"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -893,6 +899,7 @@ describe("V2 preview upgrade", () => {
         [211, "TagDraftScopeDefault"],
         [212, "BotMemories"],
         [213, "BotMemoryEmbeddings"],
+        [214, "BotMemoryPropagationExplicit"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

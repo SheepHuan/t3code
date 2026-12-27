@@ -647,6 +647,51 @@ const make = Effect.gen(function* () {
               revision: yield* computeMemoryRevision(true, exported),
             } satisfies BotMemorySnapshot;
           }
+          if (Option.isSome(botMemory) && input.mode === "replace") {
+            const nextContent = input.content.replaceAll("\r\n", "\n");
+            if (nextContent.length > BOT_MEMORY_MAX_CHARS) {
+              return yield* new BotMemoryError({ reason: "too_large" });
+            }
+            const expectedRevision = input.expectedRevision;
+            const exported = yield* botMemory.value.replaceFromMarkdown({
+              content: nextContent,
+              validateCurrentMarkdown:
+                expectedRevision === undefined
+                  ? undefined
+                  : (currentExported) =>
+                      Effect.gen(function* () {
+                        const currentRevision = yield* computeMemoryRevision(true, currentExported);
+                        if (currentRevision !== expectedRevision) {
+                          return yield* new BotMemoryError({ reason: "conflict" });
+                        }
+                      }),
+            });
+            // Best-effort mirror to disk MEMORY.md so legacy readers stay consistent with SQLite.
+            yield* resolveMemoryWorkspaceDir(settings).pipe(
+              Effect.flatMap((botWorkspaceDir) =>
+                fileSystem
+                  .makeDirectory(botWorkspaceDir, { recursive: true })
+                  .pipe(
+                    Effect.andThen(
+                      writeMemoryAtomicallyWithCheck(
+                        botWorkspaceDir,
+                        path.join(botWorkspaceDir, "MEMORY.md"),
+                        exported,
+                        undefined,
+                      ),
+                    ),
+                  ),
+              ),
+              Effect.ignore,
+            );
+            const now = yield* DateTime.now;
+            return {
+              exists: true,
+              content: exported,
+              updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+              revision: yield* computeMemoryRevision(true, exported),
+            } satisfies BotMemorySnapshot;
+          }
           const botWorkspaceDir = yield* resolveMemoryWorkspaceDir(settings);
           const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
           yield* fileSystem

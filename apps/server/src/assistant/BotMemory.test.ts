@@ -6,6 +6,7 @@ import {
   BOT_MEMORY_MAX_PINNED,
   BOT_MEMORY_PINNED_BUDGET_CHARS,
   BotMemoryError,
+  BotMemoryId,
   DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -1130,5 +1131,495 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
           assert.isTrue(sparseFallbackTimeout.items.some((item) => item.id === alphaItem.item!.id));
         }).pipe(Effect.provide(testLayer));
       }),
+  );
+
+  it.effect("reconciles replaceFromMarkdown edits losslessly back to SQLite across scopes", () =>
+    Effect.gen(function* () {
+      const memory = yield* BotMemoryService.BotMemoryService;
+
+      const kept = yield* memory.mutate({
+        action: "create",
+        scopeKind: "global",
+        kind: "preference",
+        summary: "Prefer concise bullet summaries",
+        pinned: true,
+      });
+      const removed = yield* memory.mutate({
+        action: "create",
+        scopeKind: "global",
+        kind: "fact",
+        summary: "Temporary note to delete in markdown",
+      });
+      const repoItem = yield* memory.mutate({
+        action: "create",
+        scopeKind: "repo",
+        scopeKey: "git:github.com/org/t3code",
+        kind: "lesson",
+        summary: "Run vp run check:changed before push",
+      });
+
+      const exported = yield* memory.exportMarkdown();
+      assert.include(exported, "Prefer concise bullet summaries");
+      assert.include(exported, "Temporary note to delete in markdown");
+      assert.include(exported, "(git:github.com/org/t3code) Run vp run check:changed");
+
+      const edited = [
+        "# Bot Memory",
+        "",
+        "## Global",
+        "",
+        "- [pinned] [preference] Prefer concise bullet summaries",
+        "  Updated detail line from markdown",
+        "- [fact] Added directly in MEMORY.md editor",
+        "",
+        "## Repositories",
+        "",
+        "- [lesson] (git:github.com/org/t3code) Run vp run check:changed before push",
+      ].join("\n");
+
+      const afterMarkdown = yield* memory.replaceFromMarkdown(edited);
+      assert.include(afterMarkdown, "Updated detail line from markdown");
+      assert.include(afterMarkdown, "Added directly in MEMORY.md editor");
+      assert.notInclude(afterMarkdown, "Temporary note to delete in markdown");
+
+      // Untouched items keep their original IDs while deleted lines become tombstones.
+      const keptAfter = yield* memory.get(kept.item!.id);
+      assert.strictEqual(keptAfter?.detail, "Updated detail line from markdown");
+      assert.strictEqual(keptAfter?.pinned, true);
+      const repoAfter = yield* memory.get(repoItem.item!.id);
+      assert.strictEqual(repoAfter?.status, "active");
+      const removedAfter = yield* memory.get(removed.item!.id);
+      assert.strictEqual(removedAfter?.status, "deleted");
+
+      const activeList = yield* memory.list({ status: "active" });
+      assert.strictEqual(activeList.totalActive, 3);
+      assert.isTrue(
+        activeList.items.some((item) => item.summary === "Added directly in MEMORY.md editor"),
+      );
+
+      // Multiline detail starting with `- ` and `## `, 1-char summary, and `)` in scopeKey round-trip losslessly.
+      const edge = yield* memory.mutate({
+        action: "create",
+        scopeKind: "repo",
+        scopeKey: "folder:/Users/dev/app (v2)",
+        kind: "fact",
+        summary: "茶",
+        detail: "- bullet detail\n## heading detail",
+      });
+      const edgeExported = yield* memory.exportMarkdown();
+      const afterEdgeRoundTrip = yield* memory.replaceFromMarkdown(edgeExported);
+      const edgeAfter = yield* memory.get(edge.item!.id);
+      assert.strictEqual(edgeAfter?.status, "active");
+      assert.strictEqual(edgeAfter?.summary, "茶");
+      assert.strictEqual(edgeAfter?.scopeKey, "folder:/Users/dev/app (v2)");
+      assert.strictEqual(edgeAfter?.detail, "- bullet detail\n## heading detail");
+      assert.include(afterEdgeRoundTrip, "  > - bullet detail");
+      assert.include(afterEdgeRoundTrip, "  > ## heading detail");
+
+      // Missing `(scopeKey)` under `## Repositories` must be rejected rather than silently widened to global.
+      const invalidErr = yield* memory
+        .replaceFromMarkdown("# Bot Memory\n\n## Repositories\n\n- [lesson] missing scope key")
+        .pipe(Effect.flip);
+      assert.strictEqual(invalidErr.reason, "invalid");
+
+      // Non-canonical headings containing legacy substrings (e.g. `## Local Environment Preferences`)
+      // must be rejected in strict mode rather than widening local notes to global.
+      const unknownHeadingErr = yield* memory
+        .replaceFromMarkdown(
+          "# Bot Memory\n\n## Local Environment Preferences\n\n- [preference] Stay on this host",
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(unknownHeadingErr.reason, "invalid");
+    }).pipe(Effect.provide(makeTestLayers())),
+  );
+
+  it.effect(
+    "enforces opt-in bilateral cross-machine sync with HLC LWW, tombstones, and secret redaction",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* BotMemoryService.BotMemoryService;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+
+        // Disabled by default: both export and inbound apply fail with disabled.
+        const exportDisabled = yield* memory.exportSyncSnapshot().pipe(Effect.flip);
+        assert.strictEqual(exportDisabled.reason, "disabled");
+        const applyDisabled = yield* memory.applyRemoteSync({ records: [] }).pipe(Effect.flip);
+        assert.strictEqual(applyDisabled.reason, "disabled");
+
+        // Seed local items before turning sync on.
+        const portable = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "preference",
+          summary: "Always write PR descriptions in Chinese",
+        });
+        const localEnvOnly = yield* memory.mutate({
+          action: "create",
+          scopeKind: "env",
+          kind: "fact",
+          summary: "Local proxy listens on port 7890",
+        });
+        const folderOnly = yield* memory.mutate({
+          action: "create",
+          scopeKind: "repo",
+          scopeKey: "folder:/Users/dev/scratch",
+          kind: "lesson",
+          summary: "Folder-scoped note stays local",
+        });
+        const episodeOnly = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "episode",
+          summary: "Working on branch xyz today",
+        });
+
+        yield* serverSettings.updateSettings({ botMemorySyncEnabled: true });
+        const promoted = yield* memory.promotePortableMemoriesForSync();
+        assert.strictEqual(promoted, 1);
+
+        const snapshot = yield* memory.exportSyncSnapshot();
+        const ids = snapshot.records.map((r) => r.id);
+        assert.include(ids, portable.item!.id);
+        assert.notInclude(ids, localEnvOnly.item!.id);
+        assert.notInclude(ids, folderOnly.item!.id);
+        assert.notInclude(ids, episodeOnly.item!.id);
+
+        const peerEnvId = EnvironmentId.make("env-peer-remote");
+        const nowIso = IsoDateTime.make("2026-12-27T12:00:00.000Z");
+        const newerMs = snapshot.records[0]!.hlcPhysicalMs + 60_000;
+        const remoteNewId = BotMemoryId.make("mem-remote-new-1");
+        const remoteEnvLeakId = BotMemoryId.make("mem-remote-env-leak");
+
+        const applied = yield* memory.applyRemoteSync(
+          {
+            records: [
+              // Newer LWW update for existing portable record + secret redaction check.
+              {
+                ...snapshot.records[0]!,
+                summary: "Updated remote rule with token ghp_123456789012345678901234567890123456",
+                hlcPhysicalMs: newerMs,
+                hlcLogical: 1,
+                hlcEnvironmentId: peerEnvId,
+                updatedAt: nowIso,
+              },
+              // Brand new portable record from peer.
+              {
+                id: remoteNewId,
+                scopeKind: "repo",
+                scopeKey: "git:github.com/org/t3code",
+                kind: "lesson",
+                summary: "Synced repo pitfall from peer Mac",
+                detail: "",
+                pinned: false,
+                status: "active",
+                supersededBy: null,
+                trust: "user_explicit",
+                confidence: 0.9,
+                sourceEnvironmentId: peerEnvId,
+                propagationPolicy: "trusted-all",
+                hlcPhysicalMs: newerMs,
+                hlcLogical: 0,
+                hlcEnvironmentId: peerEnvId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                deletedAt: null,
+              },
+              // Non-portable env record must be ignored even if peer sent it.
+              {
+                id: remoteEnvLeakId,
+                scopeKind: "env",
+                scopeKey: String(peerEnvId),
+                kind: "fact",
+                summary: "Remote local-only secret path",
+                detail: "",
+                pinned: false,
+                status: "active",
+                supersededBy: null,
+                trust: "user_explicit",
+                confidence: 0.9,
+                sourceEnvironmentId: peerEnvId,
+                propagationPolicy: "trusted-all",
+                hlcPhysicalMs: newerMs,
+                hlcLogical: 0,
+                hlcEnvironmentId: peerEnvId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                deletedAt: null,
+              },
+            ],
+          },
+          peerEnvId,
+        );
+        assert.strictEqual(applied.appliedCount, 2);
+
+        const updatedPortable = yield* memory.get(portable.item!.id);
+        assert.include(updatedPortable?.summary ?? "", "[REDACTED_GH_TOKEN]");
+        assert.notInclude(updatedPortable?.summary ?? "", "ghp_1234567890");
+        const syncedRepo = yield* memory.get(remoteNewId);
+        assert.strictEqual(syncedRepo?.summary, "Synced repo pitfall from peer Mac");
+        assert.isNull(yield* memory.get(remoteEnvLeakId));
+
+        // Older HLC record must be ignored (no rollback).
+        const staleApply = yield* memory.applyRemoteSync({
+          records: [
+            {
+              ...snapshot.records[0]!,
+              summary: "Stale older overwrite attempt",
+              hlcPhysicalMs: 0,
+              hlcLogical: 0,
+              hlcEnvironmentId: peerEnvId,
+              updatedAt: nowIso,
+            },
+          ],
+        });
+        assert.strictEqual(staleApply.appliedCount, 0);
+        assert.notInclude((yield* memory.get(portable.item!.id))?.summary ?? "", "Stale older");
+
+        // Tombstone with newer HLC propagates deletion cleanly.
+        const tombstoneApply = yield* memory.applyRemoteSync({
+          records: [
+            {
+              id: remoteNewId,
+              scopeKind: "repo",
+              scopeKey: "git:github.com/org/t3code",
+              kind: "lesson",
+              summary: "Synced repo pitfall from peer Mac",
+              detail: "",
+              pinned: false,
+              status: "deleted",
+              supersededBy: null,
+              trust: "user_explicit",
+              confidence: 0.9,
+              sourceEnvironmentId: peerEnvId,
+              propagationPolicy: "trusted-all",
+              hlcPhysicalMs: newerMs + 5_000,
+              hlcLogical: 0,
+              hlcEnvironmentId: peerEnvId,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: nowIso,
+            },
+          ],
+        });
+        assert.strictEqual(tombstoneApply.appliedCount, 1);
+        assert.strictEqual((yield* memory.get(remoteNewId))?.status, "deleted");
+
+        // Clock-skew protection: deleting a record whose HLC is 5 minutes in the future must still
+        // advance monotonically so the remote peer's older active record cannot resurrect it.
+        const futureMs = newerMs + 300_000;
+        const skewedId = BotMemoryId.make("mem-skewed-future-1");
+        yield* memory.applyRemoteSync({
+          records: [
+            {
+              id: skewedId,
+              scopeKind: "global",
+              scopeKey: "global",
+              kind: "fact",
+              summary: "Created by a clock-skewed peer ahead of local wall clock",
+              detail: "",
+              pinned: false,
+              status: "active",
+              supersededBy: null,
+              trust: "user_explicit",
+              confidence: 0.9,
+              sourceEnvironmentId: peerEnvId,
+              propagationPolicy: "trusted-all",
+              hlcPhysicalMs: futureMs,
+              hlcLogical: 2,
+              hlcEnvironmentId: peerEnvId,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            },
+          ],
+        });
+        yield* memory.mutate({ action: "delete", id: skewedId });
+        const resurrAttempt = yield* memory.applyRemoteSync({
+          records: [
+            {
+              id: skewedId,
+              scopeKind: "global",
+              scopeKey: "global",
+              kind: "fact",
+              summary: "Created by a clock-skewed peer ahead of local wall clock",
+              detail: "",
+              pinned: false,
+              status: "active",
+              supersededBy: null,
+              trust: "user_explicit",
+              confidence: 0.9,
+              sourceEnvironmentId: peerEnvId,
+              propagationPolicy: "trusted-all",
+              hlcPhysicalMs: futureMs,
+              hlcLogical: 2,
+              hlcEnvironmentId: peerEnvId,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            },
+          ],
+        });
+        assert.strictEqual(resurrAttempt.appliedCount, 0);
+        assert.strictEqual((yield* memory.get(skewedId))?.status, "deleted");
+
+        // Moving a shared memory into a private `env` scope emits a redacted shared tombstone
+        // and keeps private content separate without disclosing it over sync.
+        const movedPrivate = yield* memory.mutate({
+          action: "update",
+          id: portable.item!.id,
+          scopeKind: "env",
+          scopeKey: "local",
+        });
+        assert.isNotNull(movedPrivate.item);
+        assert.notStrictEqual(movedPrivate.item!.id, portable.item!.id);
+        assert.strictEqual(movedPrivate.item!.scopeKind, "env");
+        assert.strictEqual(movedPrivate.item!.propagationPolicy, "local-only");
+        const withdrawnRow = yield* memory.get(portable.item!.id);
+        assert.strictEqual(withdrawnRow?.status, "deleted");
+        assert.strictEqual(withdrawnRow?.summary, "[deleted]");
+        assert.strictEqual(withdrawnRow?.detail, "");
+        const afterWithdrawSnapshot = yield* memory.exportSyncSnapshot();
+        const exportedTombstone = afterWithdrawSnapshot.records.find(
+          (rec) => rec.id === portable.item!.id,
+        );
+        assert.isDefined(exportedTombstone);
+        assert.strictEqual(exportedTombstone?.status, "deleted");
+        assert.strictEqual(exportedTombstone?.summary, "[deleted]");
+        assert.strictEqual(exportedTombstone?.detail, "");
+
+        // Explicit local-only global memories must never be auto-promoted when toggling sync on.
+        const explicitPrivate = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary: "Explicitly local-only global note",
+          propagationPolicy: "local-only",
+        });
+        yield* serverSettings.updateSettings({ botMemorySyncEnabled: false });
+        const defaultLocal = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary: "Default local global note while sync off",
+        });
+        yield* serverSettings.updateSettings({ botMemorySyncEnabled: true });
+        const promotedCount = yield* memory.promotePortableMemoriesForSync();
+        assert.isAtLeast(promotedCount, 1);
+        assert.strictEqual(
+          (yield* memory.get(explicitPrivate.item!.id))?.propagationPolicy,
+          "local-only",
+        );
+        assert.strictEqual(
+          (yield* memory.get(defaultLocal.item!.id))?.propagationPolicy,
+          "trusted-all",
+        );
+
+        // Pin budget reconciliation defers across active peer pulls so concurrent merges do not
+        // prematurely unpin rows before later pages arrive, then reconciles once on completion.
+        const remotePinRecords = Array.from({ length: 6 }, (_, index) => ({
+          id: BotMemoryId.make(`mem-remote-pin-${index}`),
+          scopeKind: "global" as const,
+          scopeKey: "global",
+          kind: "preference" as const,
+          summary: `Remote pinned rule #${index}`,
+          detail: "",
+          pinned: true,
+          status: "active" as const,
+          supersededBy: null,
+          trust: "user_explicit" as const,
+          confidence: 0.95,
+          sourceEnvironmentId: peerEnvId,
+          propagationPolicy: "trusted-all" as const,
+          hlcPhysicalMs: futureMs + 10_000 + index * 100,
+          hlcLogical: 0,
+          hlcEnvironmentId: peerEnvId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        }));
+        yield* memory.withSyncPull(
+          Effect.gen(function* () {
+            // Peer begins a multi-batch inbound push (`moreBatches: true`).
+            yield* memory.applyRemoteSync(
+              { records: remotePinRecords.slice(0, 4), moreBatches: true },
+              peerEnvId,
+            );
+            // Pull snapshot and empty discovery from the same peer must NOT clear its active inbound marker.
+            yield* memory.applyRemoteSync({ records: remotePinRecords.slice(4, 6) }, peerEnvId, {
+              reconcilePins: false,
+              isPullSnapshot: true,
+            });
+            yield* memory.applyRemoteSync({ records: [] }, peerEnvId);
+            const midPullPins = yield* memory.list({ limit: 50 });
+            assert.strictEqual(midPullPins.pinnedCount, 6);
+          }),
+        );
+        // Pull exited, but peer's inbound push is still unfinished, so pins stay deferred.
+        assert.strictEqual((yield* memory.list({ limit: 50 })).pinnedCount, 6);
+        // Final inbound push batch completes peer's push and reconciles the pin budget once.
+        yield* memory.applyRemoteSync({ records: [], moreBatches: false }, peerEnvId);
+        const listAfterPins = yield* memory.list({ limit: 50 });
+        assert.isAtMost(listAfterPins.pinnedCount, 5);
+        assert.strictEqual(
+          (yield* memory.get(BotMemoryId.make("mem-remote-pin-0")))?.pinned,
+          false,
+        );
+        assert.strictEqual((yield* memory.get(BotMemoryId.make("mem-remote-pin-5")))?.pinned, true);
+      }).pipe(Effect.provide(makeTestLayers())),
+  );
+
+  it.effect("rewards handoff memories idempotently on green supervised thread completion", () =>
+    Effect.gen(function* () {
+      const memory = yield* BotMemoryService.BotMemoryService;
+      const evolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
+
+      const created = yield* memory.mutate({
+        action: "create",
+        scopeKind: "global",
+        kind: "lesson",
+        summary: "Always run vp run check:changed before pushing",
+      });
+      const threadId = ThreadId.make("thread-handoff-green-1");
+      const packed = yield* memory.packForHandoff({
+        ids: [created.item!.id],
+        mode: "router_selected",
+        targetThreadId: threadId,
+      });
+      assert.strictEqual(packed.itemCount, 1);
+
+      const firstReward = yield* evolution.recordHandoffOutcome({ targetThreadId: threadId });
+      assert.strictEqual(firstReward, 1);
+      const afterFirst = yield* memory.get(created.item!.id);
+      assert.strictEqual(afterFirst?.helpfulCount, 1);
+
+      // Repeated green runs on the same thread must not double-count the same handoff.
+      const secondReward = yield* evolution.recordHandoffOutcome({ targetThreadId: threadId });
+      assert.strictEqual(secondReward, 0);
+      const afterSecond = yield* memory.get(created.item!.id);
+      assert.strictEqual(afterSecond?.helpfulCount, 1);
+
+      // Optimistic concurrency: stale expectedUpdatedAt must fail with conflict without clobbering.
+      const staleUpdatedAt = created.item!.updatedAt;
+      yield* TestClock.adjust("2 seconds");
+      const freshUpdate = yield* memory.mutate({
+        action: "update",
+        id: created.item!.id,
+        summary: "Updated check:changed rule",
+      });
+      assert.strictEqual(freshUpdate.item?.summary, "Updated check:changed rule");
+      const conflictErr = yield* memory
+        .mutate({
+          action: "update",
+          id: created.item!.id,
+          summary: "Stale clobber attempt",
+          expectedUpdatedAt: staleUpdatedAt,
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(conflictErr.reason, "conflict");
+      assert.strictEqual(
+        (yield* memory.get(created.item!.id))?.summary,
+        "Updated check:changed rule",
+      );
+    }).pipe(Effect.provide(makeTestLayers())),
   );
 });

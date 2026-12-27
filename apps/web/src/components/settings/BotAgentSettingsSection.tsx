@@ -20,6 +20,7 @@ import {
   DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
   effectiveBotName,
   isSecretReference,
+  resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
   type BotEntryPlacement,
   type BotIconId,
@@ -127,9 +128,25 @@ function BotMemoryEmbeddingRow({
   readonly onPatch: (patch: NonNullable<ServerSettingsPatch["botMemoryEmbedding"]>) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const formId = useId();
   const secretSources = useSecretSources(environmentId);
+  const memoryListQuery = useEnvironmentQuery(
+    embedding.mode !== "off" && typeof serverEnvironment.botMemoryList === "function"
+      ? serverEnvironment.botMemoryList({ environmentId, input: { limit: 1 } })
+      : null,
+  );
+  const canMutateMemory = useAtomValue(
+    (serverEnvironment.botMemoryMutate ?? serverEnvironment.botMemoryUpdate).permissionAtom(
+      environmentId,
+    ),
+  );
+  const mutateMemory = useAtomCommand(
+    serverEnvironment.botMemoryMutate ?? serverEnvironment.botMemoryUpdate,
+    { reportFailure: false },
+  );
+  const [reindexing, setReindexing] = useState(false);
 
   const [localModelDraft, setLocalModelDraft] = useState(embedding.localModelId);
   const [syncedLocalModel, setSyncedLocalModel] = useState(embedding.localModelId);
@@ -220,6 +237,110 @@ function BotMemoryEmbeddingRow({
     onPatch(patch);
   };
 
+  const embeddingStatus = memoryListQuery.data?.embeddingStatus;
+  const hasMutateCommand = serverEnvironment.botMemoryMutate !== undefined;
+  const configDirty =
+    (embedding.mode === "local_onnx" && localDirty) ||
+    (embedding.mode === "openai_compatible" && apiDirty);
+  const expectedModelId = resolveBotMemoryEmbeddingModelId(embedding);
+  const statusMatchesConfig =
+    embeddingStatus !== undefined &&
+    embeddingStatus.mode === embedding.mode &&
+    expectedModelId !== null &&
+    embeddingStatus.modelId === expectedModelId;
+  const indexDisabled =
+    reindexing ||
+    saving ||
+    configDirty ||
+    !hasMutateCommand ||
+    !canMutateMemory ||
+    !statusMatchesConfig ||
+    embeddingStatus.state === "downloading" ||
+    embeddingStatus.state === "indexing";
+
+  const handleTriggerIndex = async () => {
+    if (indexDisabled) return;
+    setReindexing(true);
+    const result = await mutateMemory({
+      environmentId,
+      input: { action: "reindex", force: false } as never,
+    });
+    setReindexing(false);
+    if (result._tag === "Success") {
+      memoryListQuery.refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not reindex memory`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const indexStatusBar =
+    embeddingStatus !== undefined && embeddingStatus.mode !== "off" ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="tabular-nums">
+            {gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+          </span>
+          {embeddingStatus.state === "downloading" ? (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1">
+                <Spinner size="xs" />
+                {gt`Downloading…`}
+              </span>
+            </>
+          ) : embeddingStatus.state === "indexing" ? (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1">
+                <Spinner size="xs" />
+                {gt`Indexing…`}
+              </span>
+            </>
+          ) : embeddingStatus.state === "ready" ? (
+            <>
+              <span>·</span>
+              <span>{gt`Ready`}</span>
+            </>
+          ) : embeddingStatus.state === "idle" ? (
+            <>
+              <span>·</span>
+              <span>{gt`Idle`}</span>
+            </>
+          ) : embeddingStatus.state === "error" ? (
+            <>
+              <span>·</span>
+              <span className="min-w-0 break-words text-destructive-foreground">
+                {embeddingStatus.lastError
+                  ? gt`Error: ${{ error: embeddingStatus.lastError }}`
+                  : gt`Error`}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={indexDisabled}
+          onClick={() => void handleTriggerIndex()}
+        >
+          {reindexing ? <Spinner size="xs" /> : null}
+          {embedding.mode === "local_onnx" &&
+          embeddingStatus.indexedCount === 0 &&
+          embeddingStatus.state === "idle"
+            ? gt`Download & index`
+            : gt`Reindex`}
+        </Button>
+      </div>
+    ) : null;
+
   return (
     <SettingsRow
       serverScoped
@@ -302,6 +423,7 @@ function BotMemoryEmbeddingRow({
               </Button>
             </div>
           ) : null}
+          {indexStatusBar}
         </div>
       ) : embedding.mode === "openai_compatible" ? (
         <div className="mt-2 grid gap-2.5 rounded-lg border border-border/60 bg-muted/20 p-3">
@@ -390,6 +512,7 @@ function BotMemoryEmbeddingRow({
               </Button>
             </div>
           ) : null}
+          {indexStatusBar}
         </div>
       ) : null}
     </SettingsRow>

@@ -6,27 +6,32 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  BOT_MEMORY_DETAIL_MAX_CHARS,
   BOT_MEMORY_KINDS,
   BOT_MEMORY_MAX_CHARS,
   BOT_MEMORY_SUMMARY_MAX_CHARS,
   type BotMemoryItem,
   type BotMemoryKind,
   type BotMemoryListResult,
+  type BotMemoryMutateResult,
   type BotMemoryScopeKind,
+  type BotMemorySuggestedSkill,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
 import {
+  LayersIcon,
   PauseIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
   PlayIcon,
   PlusIcon,
-  LayersIcon,
+  SearchIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useDeferredValue, useState, type FormEvent } from "react";
 
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -46,6 +51,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -81,6 +87,22 @@ function isBotMemoryKind(value: string | null): value is BotMemoryKind {
   return value !== null && (BOT_MEMORY_KINDS as readonly string[]).includes(value);
 }
 
+function itemScopeValue(item: Pick<BotMemoryItem, "scopeKind" | "scopeKey">): string {
+  if (item.scopeKind === "global") return "global:global";
+  if (item.scopeKind === "env") return "env:local";
+  return `${item.scopeKind}:${item.scopeKey}`;
+}
+
+function parseScopeValue(value: string): {
+  readonly scopeKind: BotMemoryScopeKind;
+  readonly scopeKey: string;
+} {
+  const separator = value.indexOf(":");
+  const scopeKind = (separator > 0 ? value.slice(0, separator) : "global") as BotMemoryScopeKind;
+  const scopeKey = separator > 0 ? value.slice(separator + 1) : "global";
+  return { scopeKind, scopeKey };
+}
+
 export function BotMemoryPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   return <BotMemoryPanelContent key={environmentId} environmentId={environmentId} />;
 }
@@ -88,11 +110,19 @@ export function BotMemoryPanel({ environmentId }: { readonly environmentId: Envi
 function BotMemoryPanelContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const m = useMessages();
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearch = useDeferredValue(searchQuery.trim());
   const structuredQuery = useEnvironmentQuery(
     typeof serverEnvironment.botMemoryList === "function"
       ? serverEnvironment.botMemoryList({
           environmentId,
-          input: { includeInactive: true, limit: 100 },
+          input: {
+            includeInactive: true,
+            limit: 100,
+            ...(scopeFilter !== "all" ? { scopeKind: scopeFilter } : {}),
+            ...(deferredSearch.length > 0 ? { query: deferredSearch } : {}),
+          },
         })
       : null,
   );
@@ -117,7 +147,6 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
   const allProjects = useProjects();
   const tagRegistry = useMergedTagRegistry();
 
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
   const [adding, setAdding] = useState(false);
   const [quickEntry, setQuickEntry] = useState("");
   const [quickScopeValue, setQuickScopeValue] = useState("global:global");
@@ -131,12 +160,44 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
   const [dreaming, setDreaming] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [expanded, setExpanded] = useState(false);
-
-  const structuredData = isStructuredMemoryList(structuredQuery.data) ? structuredQuery.data : null;
+  const [suggestedSkills, setSuggestedSkills] = useState<ReadonlyArray<BotMemorySuggestedSkill>>(
+    [],
+  );
+  const [editingOriginal, setEditingOriginal] = useState<BotMemoryItem | null>(null);
+  const [editSummary, setEditSummary] = useState("");
+  const [editDetail, setEditDetail] = useState("");
+  const [editScopeValue, setEditScopeValue] = useState("global:global");
+  const [editKind, setEditKind] = useState<BotMemoryKind>("fact");
+  // Retain the last valid structured snapshot across uncached search/filter queries so the search
+  // input and scope tabs stay mounted, while tracking queryKey so stale rows never mask pending or failed queries.
+  const currentQueryKey = `${scopeFilter}\0${deferredSearch}`;
+  const [lastStructuredEntry, setLastStructuredEntry] = useState<{
+    readonly queryKey: string;
+    readonly data: BotMemoryListResult;
+  } | null>(null);
+  const liveStructuredData = isStructuredMemoryList(structuredQuery.data)
+    ? structuredQuery.data
+    : null;
+  if (
+    liveStructuredData !== null &&
+    (lastStructuredEntry === null ||
+      lastStructuredEntry.queryKey !== currentQueryKey ||
+      lastStructuredEntry.data !== liveStructuredData)
+  ) {
+    setLastStructuredEntry({ queryKey: currentQueryKey, data: liveStructuredData });
+  }
+  const structuredData = liveStructuredData ?? lastStructuredEntry?.data ?? null;
   const hasStructured = structuredData !== null && serverEnvironment.botMemoryMutate !== undefined;
+  const structuredQueryError = structuredQuery.error ?? null;
+  const queryResultData =
+    liveStructuredData ??
+    (lastStructuredEntry?.queryKey === currentQueryKey ? lastStructuredEntry.data : null);
+  const structuredQueryPending =
+    hasStructured && queryResultData === null && structuredQueryError === null;
   const embeddingStatus = structuredData?.embeddingStatus;
   const showEmbeddingStatus =
     hasStructured && embeddingStatus !== undefined && embeddingStatus.mode !== "off";
+  const editingItemId = editingOriginal?.id ?? null;
 
   const envProjects = Array.isArray(allProjects)
     ? allProjects.filter((project) => project.environmentId === environmentId && !project.isScratch)
@@ -168,7 +229,7 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
       ? (memoryQuery.error ?? structuredQuery.error)
       : null;
 
-  const structuredItems = structuredData?.items ?? [];
+  const structuredItems = queryResultData?.items ?? [];
   const filteredStructured =
     scopeFilter === "all"
       ? structuredItems
@@ -177,6 +238,8 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     ? filteredStructured
     : filteredStructured.slice(0, INITIAL_VISIBLE_MEMORIES);
   const hiddenStructuredCount = filteredStructured.length - visibleStructured.length;
+  const isEditingVisibleInList =
+    editingItemId !== null && visibleStructured.some((item) => item.id === editingItemId);
 
   const content = snapshot?.content ?? "";
   const legacyEntries = parseBotMemoryEntries(content);
@@ -217,14 +280,111 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     }
   };
 
-  const selectedScopeLabel = () => {
-    if (quickScopeValue === "global:global") return gt({ context: "bot memory scope" })`Global`;
-    if (quickScopeValue === "env:local") return gt({ context: "bot memory scope" })`Local`;
-    const projectMatch = projectScopeOptions.find((o) => o.value === quickScopeValue);
+  const resolveScopeOptionLabel = (scopeValue: string) => {
+    if (scopeValue === "global:global") return gt({ context: "bot memory scope" })`Global`;
+    if (scopeValue === "env:local") return gt({ context: "bot memory scope" })`Local`;
+    const projectMatch = projectScopeOptions.find((o) => o.value === scopeValue);
     if (projectMatch !== undefined) return projectMatch.label;
-    const tagMatch = tagScopeOptions.find((o) => o.value === quickScopeValue);
+    const tagMatch = tagScopeOptions.find((o) => o.value === scopeValue);
     if (tagMatch !== undefined) return tagMatch.label;
+    const { scopeKind, scopeKey } = parseScopeValue(scopeValue);
+    if (scopeKind === "repo") return projectLabelByRepoKey.get(scopeKey) ?? scopeKey;
+    if (scopeKind === "tag") return tagLabelById.get(scopeKey) ?? scopeKey;
     return gt({ context: "bot memory scope" })`Global`;
+  };
+
+  const startInlineEdit = (item: BotMemoryItem) => {
+    if (saving) return;
+    setEditingOriginal(item);
+    setEditSummary(item.summary);
+    setEditDetail(item.detail);
+    setEditScopeValue(itemScopeValue(item));
+    setEditKind(item.kind);
+  };
+
+  const cancelInlineEdit = () => {
+    setEditingOriginal(null);
+    setEditSummary("");
+    setEditDetail("");
+  };
+
+  const handleSaveInlineEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    const summary = editSummary.trim();
+    if (!canMutate || saving || editingOriginal === null || summary.length === 0) return;
+    const targetId = editingOriginal.id;
+    const trimmedDetail = editDetail.trim();
+    const originalScopeValue = itemScopeValue(editingOriginal);
+    const patch: Record<string, unknown> = {
+      action: "update",
+      id: targetId,
+      expectedUpdatedAt: editingOriginal.updatedAt,
+    };
+    let hasChanges = false;
+    if (summary !== editingOriginal.summary) {
+      patch.summary = summary.slice(0, BOT_MEMORY_SUMMARY_MAX_CHARS);
+      hasChanges = true;
+    }
+    if (trimmedDetail !== editingOriginal.detail) {
+      patch.detail = trimmedDetail.slice(0, BOT_MEMORY_DETAIL_MAX_CHARS);
+      hasChanges = true;
+    }
+    if (editScopeValue !== originalScopeValue) {
+      const { scopeKind, scopeKey } = parseScopeValue(editScopeValue);
+      patch.scopeKind = scopeKind;
+      patch.scopeKey = scopeKey;
+      hasChanges = true;
+    }
+    if (editKind !== editingOriginal.kind) {
+      patch.kind = editKind;
+      hasChanges = true;
+    }
+    if (!hasChanges) {
+      cancelInlineEdit();
+      return;
+    }
+    setSaving(true);
+    const result = await mutateMemory({
+      environmentId,
+      input: patch as never,
+    });
+    setSaving(false);
+    if (result._tag === "Success") {
+      setEditingOriginal((current) => (current?.id === targetId ? null : current));
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      if (isMemoryConflictError(failure)) {
+        structuredQuery.refresh();
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not update memory`,
+            description: gt`Memory changed elsewhere. Review the latest content and try again.`,
+          }),
+        );
+        return;
+      }
+      if (
+        typeof failure === "object" &&
+        failure !== null &&
+        "_tag" in failure &&
+        failure._tag === "BotMemoryError" &&
+        "reason" in failure &&
+        failure.reason === "not_found"
+      ) {
+        setEditingOriginal((current) => (current?.id === targetId ? null : current));
+        structuredQuery.refresh();
+      }
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not update memory`,
+          description: thrownErrorMessage(failure, m) ?? gt`Try again.`,
+        }),
+      );
+    }
   };
 
   const openEditor = () => {
@@ -257,11 +417,7 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     if (!canUpdate || saving || entry.length === 0) return;
     setSaving(true);
     if (hasStructured && canMutate) {
-      const separator = quickScopeValue.indexOf(":");
-      const scopeKind = (
-        separator > 0 ? quickScopeValue.slice(0, separator) : "global"
-      ) as BotMemoryScopeKind;
-      const scopeKey = separator > 0 ? quickScopeValue.slice(separator + 1) : "global";
+      const { scopeKind, scopeKey } = parseScopeValue(quickScopeValue);
       const result = await mutateMemory({
         environmentId,
         input: {
@@ -372,10 +528,22 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     });
     setDreaming(false);
     if (result._tag === "Success") {
+      const dream = (result.value as BotMemoryMutateResult | undefined)?.dream;
+      if (dream !== undefined) {
+        setSuggestedSkills(dream.suggestedSkills);
+      }
+      const totalChanges =
+        (dream?.mergedCount ?? 0) + (dream?.promotedCount ?? 0) + (dream?.archivedCount ?? 0);
       toastManager.add(
         stackedThreadToast({
           type: "info",
           title: gt`Memory consolidated`,
+          description:
+            dream === undefined
+              ? undefined
+              : totalChanges > 0
+                ? gt`Merged ${{ merged: dream.mergedCount }}, promoted ${{ promoted: dream.promotedCount }}, archived ${{ archived: dream.archivedCount }}.`
+                : gt`Memories are already clean.`,
         }),
       );
       return;
@@ -392,7 +560,7 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
   };
 
   const handleReindex = async () => {
-    if (!canMutate || reindexing) return;
+    if (!canMutate || reindexing || serverEnvironment.botMemoryMutate === undefined) return;
     setReindexing(true);
     const result = await mutateMemory({
       environmentId,
@@ -455,7 +623,11 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     readonly label: string;
     readonly count: number;
   }> = [
-    { id: "all", label: gt({ context: "bot memory filter" })`All`, count: structuredItems.length },
+    {
+      id: "all",
+      label: gt({ context: "bot memory filter" })`All`,
+      count: structuredData?.totalActive ?? structuredItems.length,
+    },
     {
       id: "global",
       label: gt({ context: "bot memory scope" })`Global`,
@@ -566,7 +738,9 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                     }}
                   >
                     <SelectTrigger size="sm" aria-label={gt`Memory scope`}>
-                      <SelectValue>{selectedScopeLabel()}</SelectValue>
+                      <SelectValue data-privacy="project">
+                        {resolveScopeOptionLabel(quickScopeValue)}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       <SelectItem value="global:global">
@@ -576,12 +750,12 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                         {gt({ context: "bot memory scope" })`Local`}
                       </SelectItem>
                       {projectScopeOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
+                        <SelectItem key={option.value} value={option.value} data-privacy="project">
                           {option.label}
                         </SelectItem>
                       ))}
                       {tagScopeOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
+                        <SelectItem key={option.value} value={option.value} data-privacy="project">
                           {option.label}
                         </SelectItem>
                       ))}
@@ -632,7 +806,44 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
             </form>
           ) : null}
 
-          {hasStructured && structuredItems.length > 0 ? (
+          {hasStructured &&
+          ((structuredData?.totalActive ?? 0) > 0 ||
+            structuredItems.length > 0 ||
+            searchQuery.length > 0) ? (
+            <InputGroup>
+              <InputGroupAddon align="inline-start">
+                <SearchIcon
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden
+                  strokeWidth={1.5}
+                />
+              </InputGroupAddon>
+              <InputGroupInput
+                size="sm"
+                data-privacy="message"
+                value={searchQuery}
+                maxLength={200}
+                placeholder={gt`Search memories…`}
+                aria-label={gt`Search memories`}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+              {searchQuery.length > 0 ? (
+                <InputGroupAddon align="inline-end">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Clear search`}
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <XIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                  </Button>
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+          ) : null}
+
+          {hasStructured &&
+          ((structuredData?.totalActive ?? 0) > 0 || structuredItems.length > 0) ? (
             <div
               className="flex flex-wrap items-center gap-1"
               role="tablist"
@@ -660,6 +871,42 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                   </button>
                 );
               })}
+            </div>
+          ) : null}
+
+          {suggestedSkills.length > 0 ? (
+            <div className="flex flex-col gap-1.5 border-y border-border/60 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-2xs font-medium text-foreground">
+                  {gt`Suggested skills (${{ count: suggestedSkills.length }})`}
+                </span>
+                <Button size="micro" variant="ghost-muted" onClick={() => setSuggestedSkills([])}>
+                  {gt`Dismiss`}
+                </Button>
+              </div>
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                {(() => {
+                  const seen = new Map<string, number>();
+                  return suggestedSkills.map((skill) => {
+                    const baseKey = `${skill.title}\0${skill.sourceMemoryIds.join(",")}\0${skill.summary}`;
+                    const count = (seen.get(baseKey) ?? 0) + 1;
+                    seen.set(baseKey, count);
+                    return (
+                      <li key={`${baseKey}#${count}`} className="flex flex-col gap-0.5">
+                        <span
+                          data-privacy="message"
+                          className="text-xs font-medium text-foreground"
+                        >
+                          {skill.title}
+                        </span>
+                        <span data-privacy="message" className="text-2xs text-muted-foreground">
+                          {skill.summary}
+                        </span>
+                      </li>
+                    );
+                  });
+                })()}
+              </ul>
             </div>
           ) : null}
 
@@ -745,102 +992,293 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
               </Button>
             </div>
           ) : hasStructured ? (
-            visibleStructured.length > 0 ? (
-              <div className="flex flex-col gap-1.5">
-                <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
-                  {visibleStructured.map((item) => (
-                    <li
-                      key={item.id}
-                      className="group flex items-start justify-between gap-2 rounded-lg px-1.5 py-1 hover:bg-foreground/4"
+            (() => {
+              const originalScopeVal =
+                editingOriginal !== null ? itemScopeValue(editingOriginal) : null;
+              const needsFallbackScope =
+                originalScopeVal !== null &&
+                originalScopeVal !== "global:global" &&
+                originalScopeVal !== "env:local" &&
+                !projectScopeOptions.some((o) => o.value === originalScopeVal) &&
+                !tagScopeOptions.some((o) => o.value === originalScopeVal);
+              const inlineEditForm =
+                editingOriginal !== null ? (
+                  <form
+                    onSubmit={(event) => void handleSaveInlineEdit(event)}
+                    className="flex flex-col gap-2"
+                  >
+                    <Input
+                      size="sm"
+                      data-privacy="message"
+                      value={editSummary}
+                      disabled={saving}
+                      maxLength={BOT_MEMORY_SUMMARY_MAX_CHARS}
+                      aria-label={gt`Edit memory summary`}
+                      onChange={(event) => setEditSummary(event.target.value)}
+                    />
+                    <Textarea
+                      rows={2}
+                      data-privacy="message"
+                      value={editDetail}
+                      disabled={saving}
+                      maxLength={BOT_MEMORY_DETAIL_MAX_CHARS}
+                      placeholder={gt`Optional details or search keywords…`}
+                      aria-label={gt`Edit memory detail`}
+                      onChange={(event) => setEditDetail(event.target.value)}
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <Select
+                        value={editScopeValue}
+                        disabled={saving}
+                        onValueChange={(value) => {
+                          if (value !== null) setEditScopeValue(value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`Memory scope`}>
+                          <SelectValue data-privacy="project">
+                            {resolveScopeOptionLabel(editScopeValue)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="global:global">
+                            {gt({ context: "bot memory scope" })`Global`}
+                          </SelectItem>
+                          <SelectItem value="env:local">
+                            {gt({ context: "bot memory scope" })`Local`}
+                          </SelectItem>
+                          {needsFallbackScope && originalScopeVal !== null ? (
+                            <SelectItem value={originalScopeVal} data-privacy="project">
+                              {resolveScopeOptionLabel(originalScopeVal)}
+                            </SelectItem>
+                          ) : null}
+                          {projectScopeOptions.map((option) => (
+                            <SelectItem
+                              key={option.value}
+                              value={option.value}
+                              data-privacy="project"
+                            >
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                          {tagScopeOptions.map((option) => (
+                            <SelectItem
+                              key={option.value}
+                              value={option.value}
+                              data-privacy="project"
+                            >
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <Select
+                        value={editKind}
+                        disabled={saving}
+                        onValueChange={(value) => {
+                          if (isBotMemoryKind(value)) setEditKind(value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`Memory kind`}>
+                          <SelectValue>{formatKindLabel(editKind)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {BOT_MEMORY_KINDS.map((kind) => (
+                            <SelectItem key={kind} value={kind}>
+                              {formatKindLabel(kind)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={saving}
+                        onClick={cancelInlineEdit}
+                      >
+                        {gt`Cancel`}
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="xs"
+                        variant="default"
+                        disabled={saving || editSummary.trim().length === 0}
+                      >
+                        {saving ? <Spinner size="xs" /> : null}
+                        {gt`Save`}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null;
+              const showDetachedEditor =
+                inlineEditForm !== null &&
+                (!isEditingVisibleInList ||
+                  structuredQueryError !== null ||
+                  structuredQueryPending);
+
+              return (
+                <div className="flex flex-col gap-1.5">
+                  {showDetachedEditor ? (
+                    <div className="rounded-lg border border-border/60 p-2">{inlineEditForm}</div>
+                  ) : null}
+                  {structuredQueryError !== null ? (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span
-                          data-privacy="message"
-                          className={
-                            item.status === "paused"
-                              ? "min-w-0 break-words text-muted-foreground line-through"
-                              : "min-w-0 break-words"
-                          }
-                        >
-                          {item.summary}
-                        </span>
-                        <span className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-                          <span data-privacy="project">{formatScopeBadge(item)}</span>
-                          <span>·</span>
-                          <span>{formatKindLabel(item.kind)}</span>
-                          {item.pinned ? (
-                            <>
-                              <span>·</span>
-                              <span>{gt`Pinned`}</span>
-                            </>
-                          ) : null}
-                          {item.status === "paused" ? (
-                            <>
-                              <span>·</span>
-                              <span>{gt`Paused`}</span>
-                            </>
-                          ) : null}
-                        </span>
-                      </div>
-                      {canMutate ? (
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                          <ThreadDetailsControl
-                            size="icon-xs"
-                            variant="ghost"
-                            part="icon"
-                            aria-label={item.pinned ? gt`Unpin memory` : gt`Pin memory`}
-                            onClick={() => void handleTogglePin(item)}
+                      <span className="min-w-0 break-words text-destructive-foreground">
+                        {structuredQueryError.trim() === ""
+                          ? gt`Could not load memory.`
+                          : structuredQueryError}
+                      </span>
+                      <Button size="xs" variant="outline" onClick={() => structuredQuery.refresh()}>
+                        {gt`Retry`}
+                      </Button>
+                    </div>
+                  ) : structuredQueryPending ? (
+                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Spinner size="xs" />
+                      {gt`Loading memory…`}
+                    </p>
+                  ) : visibleStructured.length > 0 ? (
+                    <>
+                      <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
+                        {visibleStructured.map((item) =>
+                          editingItemId === item.id && inlineEditForm !== null ? (
+                            <li key={item.id} className="rounded-lg border border-border/60 p-2">
+                              {inlineEditForm}
+                            </li>
+                          ) : (
+                            <li
+                              key={item.id}
+                              className="group flex items-start justify-between gap-2 rounded-lg px-1.5 py-1 hover:bg-foreground/4"
+                            >
+                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span
+                                  data-privacy="message"
+                                  className={
+                                    item.status === "paused"
+                                      ? "min-w-0 break-words text-muted-foreground line-through"
+                                      : "min-w-0 break-words"
+                                  }
+                                >
+                                  {item.summary}
+                                </span>
+                                {item.detail.trim().length > 0 ? (
+                                  <span
+                                    data-privacy="message"
+                                    className="line-clamp-1 min-w-0 break-words text-2xs text-muted-foreground"
+                                  >
+                                    {item.detail}
+                                  </span>
+                                ) : null}
+                                <span className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+                                  <span data-privacy="project">{formatScopeBadge(item)}</span>
+                                  <span>·</span>
+                                  <span>{formatKindLabel(item.kind)}</span>
+                                  {item.pinned ? (
+                                    <>
+                                      <span>·</span>
+                                      <span>{gt`Pinned`}</span>
+                                    </>
+                                  ) : null}
+                                  {item.status === "paused" ? (
+                                    <>
+                                      <span>·</span>
+                                      <span>{gt`Paused`}</span>
+                                    </>
+                                  ) : null}
+                                </span>
+                              </div>
+                              {canMutate ? (
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                                  <ThreadDetailsControl
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    part="icon"
+                                    disabled={saving || editingItemId !== null}
+                                    aria-label={gt`Edit memory`}
+                                    onClick={() => startInlineEdit(item)}
+                                  >
+                                    <PencilIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                  </ThreadDetailsControl>
+                                  <ThreadDetailsControl
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    part="icon"
+                                    aria-label={item.pinned ? gt`Unpin memory` : gt`Pin memory`}
+                                    onClick={() => void handleTogglePin(item)}
+                                  >
+                                    {item.pinned ? (
+                                      <PinOffIcon
+                                        className="size-3"
+                                        aria-hidden
+                                        strokeWidth={1.5}
+                                      />
+                                    ) : (
+                                      <PinIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                    )}
+                                  </ThreadDetailsControl>
+                                  <ThreadDetailsControl
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    part="icon"
+                                    aria-label={
+                                      item.status === "paused"
+                                        ? gt`Resume memory`
+                                        : gt`Pause memory`
+                                    }
+                                    onClick={() => void handleTogglePause(item)}
+                                  >
+                                    {item.status === "paused" ? (
+                                      <PlayIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                    ) : (
+                                      <PauseIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                    )}
+                                  </ThreadDetailsControl>
+                                  <ThreadDetailsControl
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    part="icon"
+                                    aria-label={gt`Delete memory`}
+                                    onClick={() => void handleDeleteItem(item)}
+                                  >
+                                    <Trash2Icon className="size-3" aria-hidden strokeWidth={1.5} />
+                                  </ThreadDetailsControl>
+                                </div>
+                              ) : null}
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                      {hiddenStructuredCount > 0 || expanded ? (
+                        <div className="flex justify-start">
+                          <Button
+                            size="micro"
+                            variant="ghost-muted"
+                            onClick={() => setExpanded((value) => !value)}
                           >
-                            {item.pinned ? (
-                              <PinOffIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                            ) : (
-                              <PinIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                            )}
-                          </ThreadDetailsControl>
-                          <ThreadDetailsControl
-                            size="icon-xs"
-                            variant="ghost"
-                            part="icon"
-                            aria-label={
-                              item.status === "paused" ? gt`Resume memory` : gt`Pause memory`
-                            }
-                            onClick={() => void handleTogglePause(item)}
-                          >
-                            {item.status === "paused" ? (
-                              <PlayIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                            ) : (
-                              <PauseIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                            )}
-                          </ThreadDetailsControl>
-                          <ThreadDetailsControl
-                            size="icon-xs"
-                            variant="ghost"
-                            part="icon"
-                            aria-label={gt`Delete memory`}
-                            onClick={() => void handleDeleteItem(item)}
-                          >
-                            <Trash2Icon className="size-3" aria-hidden strokeWidth={1.5} />
-                          </ThreadDetailsControl>
+                            {expanded
+                              ? gt`Show less`
+                              : gt`Show ${{ count: hiddenStructuredCount }} more`}
+                          </Button>
                         </div>
                       ) : null}
-                    </li>
-                  ))}
-                </ul>
-                {hiddenStructuredCount > 0 || expanded ? (
-                  <div className="flex justify-start">
-                    <Button
-                      size="micro"
-                      variant="ghost-muted"
-                      onClick={() => setExpanded((value) => !value)}
-                    >
-                      {expanded ? gt`Show less` : gt`Show ${{ count: hiddenStructuredCount }} more`}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
-            )
+                    </>
+                  ) : searchQuery.trim().length > 0 ? (
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>{gt`No matching memories.`}</span>
+                      <Button size="micro" variant="ghost-muted" onClick={() => setSearchQuery("")}>
+                        {gt`Clear search`}
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
+                  )}
+                </div>
+              );
+            })()
           ) : legacyEntries.length > 0 ? (
             <div className="flex flex-col gap-1">
               <ol className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">

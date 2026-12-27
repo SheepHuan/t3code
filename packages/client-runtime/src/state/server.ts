@@ -2147,6 +2147,10 @@ export function createServerEnvironmentAtoms<R, E>(
           : input,
       );
     },
+    onSuccess: ({ environmentId, input }, registry) =>
+      input.patch.botMemoryEmbedding !== undefined || input.patch.botEnabled !== undefined
+        ? bumpBotMemoryRefresh(registry, environmentId)
+        : Effect.void,
   });
   const workItemsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:work-items:live",

@@ -152,6 +152,10 @@ export class BotMemoryEvolutionService extends Context.Service<
     readonly flushBeforeBotCompaction: (
       threadId: ThreadId,
     ) => Effect.Effect<CaptureConversationResult>;
+    readonly recordHandoffOutcome: (input: {
+      readonly targetThreadId: ThreadId;
+      readonly runId?: RunId | undefined;
+    }) => Effect.Effect<number>;
     readonly runDream: (input?: {
       readonly force?: boolean | undefined;
     }) => Effect.Effect<BotMemoryDreamResult, BotMemoryError>;
@@ -345,6 +349,7 @@ const make = Effect.gen(function* () {
             readonly scopeKey: string;
             readonly kind: BotMemoryKind;
             readonly detail: string;
+            readonly propagationPolicy: BotMemoryStore.BotMemoryInsertRow["propagationPolicy"];
           }
       >;
       readonly defaultTrust: BotMemoryTrust;
@@ -404,6 +409,10 @@ const make = Effect.gen(function* () {
               confidence: Math.min(0.98, Math.max(0.5, op.confidence ?? 0.9)),
               sourceThreadId: input.sourceThreadId,
               sourceRunId: input.sourceRunId ?? null,
+              // Preserve non-shared restrictions when superseding a private memory.
+              ...(target.propagationPolicy !== "trusted-all"
+                ? { propagationPolicy: target.propagationPolicy }
+                : {}),
             })
             .pipe(Effect.orElseSucceed(() => null));
           if (created?.item != null && created.item.id !== target.id) {
@@ -447,6 +456,8 @@ const make = Effect.gen(function* () {
               ids: [target.id],
               outcome: "contradicted",
               nowIso,
+              hlcPhysicalMs: nowMs,
+              hlcEnvironmentId: selfEnvId,
             })
             .pipe(Effect.orElseSucceed(() => 0));
           contradictedCount += count;
@@ -454,6 +465,9 @@ const make = Effect.gen(function* () {
       }
 
       yield* store.updateMeta({ lastCaptureAt: nowIso }).pipe(Effect.ignore);
+      if (supersededCount > 0 || contradictedCount > 0) {
+        yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+      }
       return {
         ran: true,
         addedCount,
@@ -478,11 +492,15 @@ const make = Effect.gen(function* () {
             yield* memoryService.ensureLegacyImported().pipe(Effect.ignore);
 
             const isCorrection = detectCorrectionSignal(input.userText);
-            const { nowIso } = yield* nowParts();
+            const { nowMs, nowIso } = yield* nowParts();
+            const selfEnvId = yield* environment.getDescriptor.pipe(
+              Effect.map((d) => d.environmentId),
+              Effect.orElseSucceed(() => null),
+            );
 
             // Lightweight Outcome Feedback: penalize recently recalled memories when user explicitly corrects.
             let heuristicContradicted = 0;
-            if (isCorrection) {
+            if (isCorrection && selfEnvId !== null) {
               const recentIds = yield* store
                 .getRecentRecalledMemoryIds(input.threadId, 2)
                 .pipe(Effect.orElseSucceed(() => []));
@@ -492,8 +510,13 @@ const make = Effect.gen(function* () {
                     ids: recentIds,
                     outcome: "contradicted",
                     nowIso,
+                    hlcPhysicalMs: nowMs,
+                    hlcEnvironmentId: selfEnvId,
                   })
                   .pipe(Effect.orElseSucceed(() => 0));
+                if (heuristicContradicted > 0) {
+                  yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+                }
               }
             }
 
@@ -595,20 +618,7 @@ const make = Effect.gen(function* () {
             }
             yield* memoryService.ensureLegacyImported().pipe(Effect.ignore);
 
-            const { nowIso } = yield* nowParts();
-            // Reward any memories that were handed off to this thread before it succeeded.
-            const handedOffIds = yield* store
-              .getRecentRecalledMemoryIds(input.targetThreadId, 2)
-              .pipe(Effect.orElseSucceed(() => []));
-            if (handedOffIds.length > 0) {
-              yield* store
-                .applyFeedback({
-                  ids: handedOffIds,
-                  outcome: "helpful",
-                  nowIso,
-                })
-                .pipe(Effect.ignore);
-            }
+            // Handoff reward feedback is centralized in `recordHandoffOutcome` behind supervision checks.
 
             const projectScope = yield* memoryService.resolveProjectScope(input.projectId);
             const existingList = yield* memoryService
@@ -701,6 +711,89 @@ const make = Effect.gen(function* () {
       });
     });
 
+  const recordHandoffOutcome: BotMemoryEvolutionService["Service"]["recordHandoffOutcome"] =
+    Effect.fn("BotMemoryEvolutionService.recordHandoffOutcome")(function* (input) {
+      return yield* Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        if (settings === null || !settings.botEnabled || !settings.botAutoMemoryCapture) {
+          return 0;
+        }
+        const { nowMs, nowIso } = yield* nowParts();
+        const selfEnvId = yield* environment.getDescriptor.pipe(
+          Effect.map((d) => d.environmentId),
+          Effect.orElseSucceed(() => null),
+        );
+        if (selfEnvId === null) {
+          return 0;
+        }
+        let totalRewarded = yield* store
+          .rewardThreadHandoffs({
+            threadId: input.targetThreadId,
+            nowIso,
+            hlcPhysicalMs: nowMs,
+            hlcEnvironmentId: selfEnvId,
+          })
+          .pipe(Effect.orElseSucceed(() => 0));
+
+        // Also catch complete `<bot_memory_handoff>` blocks pasted by Router for the completed run
+        // without `targetThreadId` in `pack`, sharing the block's `id` with `bot_memory_recall_log`.
+        if (Option.isSome(projections)) {
+          const records = yield* projections.value
+            .getThreadRecords(input.targetThreadId, ["messages"], { recentMessageLimit: 20 })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (records !== null && records.messages.length > 0) {
+            for (const msg of records.messages) {
+              if (msg.role !== "user") continue;
+              if (input.runId !== undefined && msg.runId !== input.runId) continue;
+              if (!msg.text.includes("<bot_memory_handoff")) continue;
+              let blockIndex = 0;
+              for (const blockMatch of msg.text.matchAll(
+                /<bot_memory_handoff\b([^>]*)>([\s\S]*?)<\/bot_memory_handoff>/g,
+              )) {
+                const attrs = blockMatch[1] ?? "";
+                const body = blockMatch[2] ?? "";
+                const idAttrMatch = /\bid="([A-Za-z0-9_-]{1,80})"/.exec(attrs);
+                const claimId =
+                  idAttrMatch?.[1] ??
+                  `handoff-manual:${String(input.targetThreadId)}:${String(msg.id)}:${blockIndex}`;
+                blockIndex += 1;
+                const manualIds = new Set<BotMemoryId>();
+                for (const match of body.matchAll(/\[mem:([A-Za-z0-9_-]{1,64})\]/g)) {
+                  const rawId = match[1]?.trim();
+                  if (rawId) manualIds.add(BotMemoryId.make(rawId));
+                }
+                if (manualIds.size === 0) continue;
+                totalRewarded += yield* store
+                  .rewardManualMessageHandoffs({
+                    claimId,
+                    threadId: input.targetThreadId,
+                    memoryIds: [...manualIds],
+                    nowIso,
+                    hlcPhysicalMs: nowMs,
+                    hlcEnvironmentId: selfEnvId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => 0));
+              }
+            }
+          }
+        }
+
+        if (totalRewarded > 0) {
+          yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+        }
+        return totalRewarded;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot memory handoff outcome feedback failed", {
+                threadId: input.targetThreadId,
+                cause,
+              }).pipe(Effect.as(0)),
+        ),
+      );
+    });
+
   const runDream: BotMemoryEvolutionService["Service"]["runDream"] = Effect.fn(
     "BotMemoryEvolutionService.runDream",
   )(function* (input) {
@@ -768,7 +861,8 @@ const make = Effect.gen(function* () {
         const remaining = activeItems.filter((item) => !archivedIds.has(item.id));
         const groupedByScope = new Map<string, Array<(typeof remaining)[number]>>();
         for (const item of remaining) {
-          const key = `${item.scopeKind}\0${item.scopeKey}`;
+          // Never cross-deduplicate incompatible propagation policies.
+          const key = `${item.scopeKind}\0${item.scopeKey}\0${item.propagationPolicy}`;
           const list = groupedByScope.get(key) ?? [];
           list.push(item);
           groupedByScope.set(key, list);
@@ -823,11 +917,18 @@ const make = Effect.gen(function* () {
                 .map((id) => byId.get(id))
                 .filter((item): item is NonNullable<typeof item> => item !== undefined);
               if (validSources.length < 2) continue;
-              // Never cross-merge different scopes.
+              // Never cross-merge different scopes; inherit the most restrictive propagation policy.
               const firstScope = `${validSources[0]!.scopeKind}\0${validSources[0]!.scopeKey}`;
               if (!validSources.every((s) => `${s.scopeKind}\0${s.scopeKey}` === firstScope)) {
                 continue;
               }
+              const restrictedPolicy = validSources.some(
+                (s) => s.propagationPolicy === "local-only",
+              )
+                ? ("local-only" as const)
+                : validSources.some((s) => s.propagationPolicy === "selected-environments")
+                  ? ("selected-environments" as const)
+                  : undefined;
               const summary = normalizeMemorySummary(merge.summary);
               if (summary.length < 4) continue;
               const created = yield* memoryService
@@ -840,6 +941,9 @@ const make = Effect.gen(function* () {
                   detail: normalizeMemoryDetail(merge.detail ?? ""),
                   trust: "bot_observed",
                   confidence: 0.9,
+                  ...(restrictedPolicy !== undefined
+                    ? { propagationPolicy: restrictedPolicy }
+                    : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => null));
               if (created?.item != null) {
@@ -906,6 +1010,9 @@ const make = Effect.gen(function* () {
         }
 
         yield* store.updateMeta({ lastDreamAt: nowIso });
+        if (mergedCount + promotedCount + archivedCount > 0) {
+          yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+        }
         return {
           ran: true,
           mergedCount,
@@ -922,6 +1029,7 @@ const make = Effect.gen(function* () {
     captureFromConversation,
     captureFromLaneRecovery,
     flushBeforeBotCompaction,
+    recordHandoffOutcome,
     runDream,
   });
 });

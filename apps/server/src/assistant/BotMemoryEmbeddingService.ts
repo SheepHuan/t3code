@@ -9,6 +9,7 @@ import {
   DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
   DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
   isSecretReference,
+  resolveBotMemoryEmbeddingModelId,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
@@ -144,14 +145,15 @@ export class BotMemoryEmbeddingService extends Context.Service<
 >()("t3/assistant/BotMemoryEmbeddingService") {}
 
 function resolveEmbeddingConfig(settings: BotMemoryEmbeddingSettings): BotMemoryEmbeddingConfig {
-  if (settings.mode === "off") {
+  const modelId = resolveBotMemoryEmbeddingModelId(settings);
+  if (settings.mode === "off" || modelId === null) {
     return { mode: "off", modelId: null, rawModel: null, apiBaseUrl: null };
   }
   if (settings.mode === "local_onnx") {
     const rawModel = settings.localModelId.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
     return {
       mode: "local_onnx",
-      modelId: `local_onnx:${rawModel}`,
+      modelId,
       rawModel,
       apiBaseUrl: null,
     };
@@ -162,7 +164,7 @@ function resolveEmbeddingConfig(settings: BotMemoryEmbeddingSettings): BotMemory
   const rawModel = settings.apiModel.trim() || DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL;
   return {
     mode: "openai_compatible",
-    modelId: `openai_compatible:${normalizedBaseUrl}|${rawModel}`,
+    modelId,
     rawModel,
     apiBaseUrl: normalizedBaseUrl,
   };

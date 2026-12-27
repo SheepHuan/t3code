@@ -17,6 +17,7 @@ import {
   DEFAULT_BOT_NAME,
   effectiveBotName,
   isSecretReference,
+  resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
   type BotIconId,
   type BotMemoryEmbeddingMode,
@@ -106,11 +107,36 @@ const BOT_EMBEDDING_MODE_LABELS: Readonly<Record<BotMemoryEmbeddingMode, string 
 };
 
 function BotEmbeddingConfigFields(props: {
+  readonly environmentId: EnvironmentId;
   readonly embedding: ServerSettings["botMemoryEmbedding"];
   readonly disabled: boolean;
+  readonly saving: boolean;
   readonly onSave: (patch: NonNullable<ServerSettingsPatch["botMemoryEmbedding"]>) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const memoryListQuery = useEnvironmentQuery(
+    props.embedding.mode !== "off" && typeof serverEnvironment.botMemoryList === "function"
+      ? serverEnvironment.botMemoryList({
+          environmentId: props.environmentId,
+          input: { limit: 1 },
+        })
+      : null,
+  );
+  const canMutateMemory = useAtomValue(
+    (
+      serverEnvironment.botMemoryMutate ??
+      serverEnvironment.botMemoryUpdate ??
+      serverEnvironment.mutateWechat
+    ).permissionAtom(props.environmentId),
+  );
+  const mutateMemory = useAtomCommand(
+    serverEnvironment.botMemoryMutate ??
+      serverEnvironment.botMemoryUpdate ??
+      serverEnvironment.mutateWechat,
+    { reportFailure: false },
+  );
+  const [reindexing, setReindexing] = useState(false);
   const [localModelDraft, setLocalModelDraft] = useState(props.embedding.localModelId);
   const [syncedLocalModel, setSyncedLocalModel] = useState(props.embedding.localModelId);
   if (syncedLocalModel !== props.embedding.localModelId) {
@@ -136,6 +162,87 @@ function BotEmbeddingConfigFields(props: {
   const hasSavedKey =
     (typeof props.embedding.apiKey === "string" && props.embedding.apiKey.length > 0) ||
     isSecretReference(props.embedding.apiKey);
+
+  const embeddingStatus = memoryListQuery.data?.embeddingStatus;
+  const hasMutateCommand = serverEnvironment.botMemoryMutate !== undefined;
+  const normalizedLocalModel = localModelDraft.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
+  const localConfigDirty =
+    props.embedding.mode === "local_onnx" && normalizedLocalModel !== props.embedding.localModelId;
+  const apiConfigDirty =
+    props.embedding.mode === "openai_compatible" &&
+    (baseUrlDraft.trim() !== props.embedding.apiBaseUrl ||
+      apiModelDraft.trim() !== props.embedding.apiModel ||
+      apiKeyDraft !== null);
+  const configDirty = localConfigDirty || apiConfigDirty;
+  const expectedModelId = resolveBotMemoryEmbeddingModelId(props.embedding);
+  const statusMatchesConfig =
+    embeddingStatus !== undefined &&
+    embeddingStatus.mode === props.embedding.mode &&
+    expectedModelId !== null &&
+    embeddingStatus.modelId === expectedModelId;
+  const indexDisabled =
+    reindexing ||
+    props.disabled ||
+    props.saving ||
+    configDirty ||
+    !hasMutateCommand ||
+    !canMutateMemory ||
+    !statusMatchesConfig ||
+    embeddingStatus.state === "downloading" ||
+    embeddingStatus.state === "indexing";
+
+  const triggerReindex = async () => {
+    if (indexDisabled) return;
+    setReindexing(true);
+    const result = await mutateMemory({
+      environmentId: props.environmentId,
+      input: { action: "reindex", force: false } as never,
+    });
+    setReindexing(false);
+    if (result._tag === "Success") {
+      memoryListQuery.refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not reindex memory`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+      );
+    }
+  };
+
+  const indexStatusRow =
+    embeddingStatus !== undefined && embeddingStatus.mode !== "off" ? (
+      <View className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-2">
+        <Text className="flex-1 text-xs text-foreground-muted">
+          {embeddingStatus.state === "downloading"
+            ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Downloading…`
+            : embeddingStatus.state === "indexing"
+              ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Indexing…`
+              : embeddingStatus.state === "ready"
+                ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Ready`
+                : embeddingStatus.state === "error"
+                  ? embeddingStatus.lastError
+                    ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Error: ${{ error: embeddingStatus.lastError }}`
+                    : gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Error`
+                  : gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+        </Text>
+        <Button
+          label={
+            props.embedding.mode === "local_onnx" &&
+            embeddingStatus.indexedCount === 0 &&
+            embeddingStatus.state === "idle"
+              ? gt`Download & index`
+              : gt`Reindex`
+          }
+          size="inline"
+          tone="text"
+          loading={reindexing}
+          disabled={indexDisabled}
+          onPress={() => void triggerReindex()}
+        />
+      </View>
+    ) : null;
 
   if (props.embedding.mode === "local_onnx") {
     const normalized = localModelDraft.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
@@ -178,6 +285,7 @@ function BotEmbeddingConfigFields(props: {
             />
           </View>
         ) : null}
+        {indexStatusRow}
       </View>
     );
   }
@@ -289,6 +397,7 @@ function BotEmbeddingConfigFields(props: {
             />
           </View>
         ) : null}
+        {indexStatusRow}
       </View>
     );
   }
@@ -644,6 +753,9 @@ export function SettingsBotRouteScreen({
   }
   const inFlightEnvironments = useRef<Set<EnvironmentId>>(new Set());
   const queuedPatches = useRef<Map<EnvironmentId, ServerSettingsPatch>>(new Map());
+  const [pendingEmbeddingEnvs, setPendingEmbeddingEnvs] = useState<ReadonlySet<EnvironmentId>>(
+    () => new Set(),
+  );
   const writeSettings = useSettingsWriter();
   // Switch toggles paint immediately instead of flickering back while the write is in flight.
   // `writeToTarget` already serializes and merges concurrent writes per environment.
@@ -652,6 +764,24 @@ export function SettingsBotRouteScreen({
     readonly patch: ServerSettingsPatch;
   } | null>(null);
 
+  const markEmbeddingWritePending = (environmentId: EnvironmentId) => {
+    setPendingEmbeddingEnvs((current) => {
+      if (current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.add(environmentId);
+      return next;
+    });
+  };
+
+  const clearEmbeddingWritePending = (environmentId: EnvironmentId) => {
+    setPendingEmbeddingEnvs((current) => {
+      if (!current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.delete(environmentId);
+      return next;
+    });
+  };
+
   /** Returns true when this patch was actually started or queued for a write. */
   const writeToTarget = (target: SettingsTarget | null, patch: ServerSettingsPatch): boolean => {
     if (target === null) return false;
@@ -659,6 +789,9 @@ export function SettingsBotRouteScreen({
     if (inFlightEnvironments.current.has(environmentId)) {
       const queued = queuedPatches.current.get(environmentId);
       queuedPatches.current.set(environmentId, { ...queued, ...patch });
+      if (patch.botMemoryEmbedding !== undefined) {
+        markEmbeddingWritePending(environmentId);
+      }
       return true;
     }
     if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return false;
@@ -666,6 +799,9 @@ export function SettingsBotRouteScreen({
     const writes = planMobileScopedSettingsPatch(scoped, false, patch);
     if (writes.length === 0) return false;
     inFlightEnvironments.current.add(environmentId);
+    if (patch.botMemoryEmbedding !== undefined) {
+      markEmbeddingWritePending(environmentId);
+    }
     void writeSettings(scoped, writes).finally(() => {
       inFlightEnvironments.current.delete(environmentId);
       const queued = queuedPatches.current.get(environmentId);
@@ -673,6 +809,7 @@ export function SettingsBotRouteScreen({
       if (queued !== undefined && writeToTarget(target, queued)) return;
       // The queue drained (or the queued patch could no longer be written). Roll the override
       // back whether the write succeeded, failed, or was dropped by the server.
+      clearEmbeddingWritePending(environmentId);
       setOptimisticPatch((current) =>
         current !== null && current.environmentId === environmentId ? null : current,
       );
@@ -1109,11 +1246,13 @@ export function SettingsBotRouteScreen({
                       />
                       <BotEmbeddingConfigFields
                         key={scopedTarget.environment.environmentId}
+                        environmentId={scopedTarget.environment.environmentId}
                         embedding={
                           scopedTarget.settings.botMemoryEmbedding ??
                           DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS
                         }
                         disabled={disabledFor("botMemoryEmbedding")}
+                        saving={pendingEmbeddingEnvs.has(scopedTarget.environment.environmentId)}
                         onSave={(botMemoryEmbedding) =>
                           writeToTarget(scopedTarget.environment, { botMemoryEmbedding })
                         }

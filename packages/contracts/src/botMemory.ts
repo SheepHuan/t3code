@@ -35,6 +35,27 @@ export const DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL = "Xenova/multilingual-e5-
 export const DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL = "https://api.openai.com/v1";
 export const DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL = "text-embedding-3-small";
 
+/**
+ * Resolves the canonical persisted `embedding_model` identifier shared across server, Web, and Mobile.
+ */
+export function resolveBotMemoryEmbeddingModelId(settings: {
+  readonly mode: BotMemoryEmbeddingMode;
+  readonly localModelId: string;
+  readonly apiBaseUrl: string;
+  readonly apiModel: string;
+}): string | null {
+  if (settings.mode === "off") return null;
+  if (settings.mode === "local_onnx") {
+    const rawModel = settings.localModelId.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
+    return `local_onnx:${rawModel}`;
+  }
+  const normalizedBaseUrl = (
+    settings.apiBaseUrl.trim() || DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL
+  ).replace(/\/+$/, "");
+  const rawModel = settings.apiModel.trim() || DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL;
+  return `openai_compatible:${normalizedBaseUrl}|${rawModel}`;
+}
+
 export const BotMemoryEmbeddingState = Schema.Literals([
   "disabled",
   "idle",
@@ -274,6 +295,7 @@ export const BotMemoryMutateInput = Schema.Union([
     status: Schema.optional(BotMemoryStatus),
     confidence: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
     propagationPolicy: Schema.optional(BotMemoryPropagationPolicy),
+    expectedUpdatedAt: Schema.optional(IsoDateTime),
   }),
   Schema.Struct({
     action: Schema.Literal("delete"),
@@ -302,3 +324,67 @@ export const BotMemoryMutateResult = Schema.Struct({
   affectedCount: NonNegativeInt,
 });
 export type BotMemoryMutateResult = typeof BotMemoryMutateResult.Type;
+
+export const BOT_MEMORY_SYNC_MAX_RECORDS = 500;
+
+export const BotMemorySyncRecord = Schema.Struct({
+  id: BotMemoryId,
+  scopeKind: BotMemoryScopeKind,
+  scopeKey: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  kind: BotMemoryKind,
+  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(BOT_MEMORY_SUMMARY_MAX_CHARS)),
+  detail: Schema.String.check(Schema.isMaxLength(BOT_MEMORY_DETAIL_MAX_CHARS)),
+  pinned: Schema.Boolean,
+  status: BotMemoryStatus,
+  supersededBy: Schema.NullOr(BotMemoryId),
+  trust: BotMemoryTrust,
+  confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  sourceEnvironmentId: EnvironmentId,
+  propagationPolicy: BotMemoryPropagationPolicy,
+  hlcPhysicalMs: NonNegativeInt,
+  hlcLogical: NonNegativeInt,
+  hlcEnvironmentId: EnvironmentId,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  deletedAt: Schema.NullOr(IsoDateTime),
+});
+export type BotMemorySyncRecord = typeof BotMemorySyncRecord.Type;
+
+export const BotMemorySyncPayload = Schema.Struct({
+  records: Schema.Array(BotMemorySyncRecord).check(Schema.isMaxLength(BOT_MEMORY_SYNC_MAX_RECORDS)),
+  afterId: Schema.optionalKey(Schema.NullOr(BotMemoryId)),
+  moreBatches: Schema.optionalKey(Schema.Boolean),
+});
+export type BotMemorySyncPayload = typeof BotMemorySyncPayload.Type;
+
+export const BotMemorySyncResult = Schema.Struct({
+  appliedCount: NonNegativeInt,
+  snapshot: BotMemorySyncPayload,
+  nextAfterId: Schema.optionalKey(Schema.NullOr(BotMemoryId)),
+});
+export type BotMemorySyncResult = typeof BotMemorySyncResult.Type;
+
+export function isBotMemoryRecordPortable(
+  record: Pick<BotMemorySyncRecord, "scopeKind" | "scopeKey" | "kind" | "propagationPolicy">,
+): boolean {
+  if (record.propagationPolicy !== "trusted-all") return false;
+  if (record.scopeKind === "env" || record.kind === "episode") return false;
+  if (record.scopeKind === "repo" && record.scopeKey.startsWith("folder:")) return false;
+  return true;
+}
+
+export function compareBotMemoryHlc(
+  left: Pick<BotMemorySyncRecord, "hlcPhysicalMs" | "hlcLogical" | "hlcEnvironmentId">,
+  right: Pick<BotMemorySyncRecord, "hlcPhysicalMs" | "hlcLogical" | "hlcEnvironmentId">,
+): number {
+  if (left.hlcPhysicalMs !== right.hlcPhysicalMs) {
+    return left.hlcPhysicalMs > right.hlcPhysicalMs ? 1 : -1;
+  }
+  if (left.hlcLogical !== right.hlcLogical) {
+    return left.hlcLogical > right.hlcLogical ? 1 : -1;
+  }
+  if (left.hlcEnvironmentId !== right.hlcEnvironmentId) {
+    return left.hlcEnvironmentId > right.hlcEnvironmentId ? 1 : -1;
+  }
+  return 0;
+}

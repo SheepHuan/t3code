@@ -803,14 +803,137 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .pipe(Effect.mapError(unavailable));
           return { deleted: res.affectedCount > 0, id };
         }
+        const resolveWriteOrUpdateScope = Effect.fnUntraced(function* (requireOnExplicit: boolean) {
+          let scopeKind = input.scopeKind;
+          const explicitScopeKey = input.scopeKey?.trim() || undefined;
+          const explicitRepoKey = input.repositoryKey?.trim() || undefined;
+          const explicitTagId =
+            input.tagId !== undefined
+              ? String(input.tagId)
+              : input.tagIds !== undefined && input.tagIds.length > 0
+                ? String(input.tagIds[0]!)
+                : undefined;
+          const hasRepoSelector = input.projectId !== undefined || explicitRepoKey !== undefined;
+
+          if (hasRepoSelector && explicitTagId !== undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Cannot combine project/repository scope selectors with tagId/tagIds.",
+            });
+          }
+          if (hasRepoSelector && scopeKind !== undefined && scopeKind !== "repo") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `scopeKind='${scopeKind}' conflicts with projectId/repositoryKey.`,
+            });
+          }
+          if (explicitTagId !== undefined && scopeKind !== undefined && scopeKind !== "tag") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `scopeKind='${scopeKind}' conflicts with tagId/tagIds.`,
+            });
+          }
+
+          // Always resolve and validate an explicit projectId before any early return.
+          let resolvedProjectRepoKey: string | undefined;
+          if (input.projectId !== undefined) {
+            const resolved = yield* memory.resolveProjectScope(input.projectId);
+            if (resolved.repositoryKey === null) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Could not resolve repositoryKey for the given projectId.",
+              });
+            }
+            resolvedProjectRepoKey = resolved.repositoryKey;
+            if (explicitRepoKey !== undefined && explicitRepoKey !== resolvedProjectRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "repositoryKey does not match the given projectId.",
+              });
+            }
+            if (explicitScopeKey !== undefined && explicitScopeKey !== resolvedProjectRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey does not match the given projectId.",
+              });
+            }
+          }
+
+          if (explicitScopeKey !== undefined) {
+            if (explicitRepoKey !== undefined && explicitScopeKey !== explicitRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey conflicts with repositoryKey.",
+              });
+            }
+            if (explicitTagId !== undefined && explicitScopeKey !== explicitTagId) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey conflicts with tagId/tagIds.",
+              });
+            }
+            if (scopeKind === undefined) {
+              if (hasRepoSelector) {
+                scopeKind = "repo";
+              } else if (explicitTagId !== undefined) {
+                scopeKind = "tag";
+              }
+            }
+            return { scopeKind, scopeKey: explicitScopeKey };
+          }
+
+          if (scopeKind === "repo" || (scopeKind === undefined && hasRepoSelector)) {
+            const repoKey = resolvedProjectRepoKey ?? explicitRepoKey;
+            if (repoKey !== undefined) {
+              return { scopeKind: "repo" as const, scopeKey: repoKey };
+            }
+            if (requireOnExplicit || scopeKind === "repo") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKind='repo' requires scopeKey, repositoryKey, or projectId.",
+              });
+            }
+          }
+
+          if (scopeKind === "tag" || (scopeKind === undefined && explicitTagId !== undefined)) {
+            if (explicitTagId !== undefined) {
+              return { scopeKind: "tag" as const, scopeKey: explicitTagId };
+            }
+            if (requireOnExplicit || scopeKind === "tag") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKind='tag' requires scopeKey, tagId, or tagIds.",
+              });
+            }
+          }
+
+          if (scopeKind === "env") {
+            return { scopeKind: "env" as const, scopeKey: "local" };
+          }
+          if (scopeKind === "global") {
+            return { scopeKind: "global" as const, scopeKey: "global" };
+          }
+          return { scopeKind, scopeKey: explicitScopeKey };
+        });
+
         if (input.action === "update") {
           const id = yield* required(input.id, "id");
+          const hasScopeUpdate =
+            input.scopeKind !== undefined ||
+            input.scopeKey !== undefined ||
+            input.projectId !== undefined ||
+            input.repositoryKey !== undefined ||
+            input.tagId !== undefined ||
+            (input.tagIds !== undefined && input.tagIds.length > 0);
+          const resolvedScope = hasScopeUpdate
+            ? yield* resolveWriteOrUpdateScope(false)
+            : { scopeKind: undefined, scopeKey: undefined };
           const res = yield* memory
             .mutate({
               action: "update",
               id,
-              scopeKind: input.scopeKind,
-              scopeKey: input.scopeKey,
+              scopeKind: resolvedScope.scopeKind,
+              scopeKey: resolvedScope.scopeKey,
               kind: input.kind,
               summary: input.summary,
               detail: input.detail,
@@ -821,31 +944,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           return { item: res.item };
         }
         const summary = yield* required(input.summary, "summary");
-        let scopeKind = input.scopeKind;
-        let scopeKey = input.scopeKey;
-        if (scopeKind === undefined && scopeKey === undefined) {
-          if (input.projectId !== undefined) {
-            const resolved = yield* memory.resolveProjectScope(input.projectId);
-            if (resolved.repositoryKey !== null) {
-              scopeKind = "repo";
-              scopeKey = resolved.repositoryKey;
-            }
-          } else if (input.repositoryKey !== undefined) {
-            scopeKind = "repo";
-            scopeKey = input.repositoryKey;
-          } else if (input.tagId !== undefined) {
-            scopeKind = "tag";
-            scopeKey = String(input.tagId);
-          } else if (input.tagIds !== undefined && input.tagIds.length > 0) {
-            scopeKind = "tag";
-            scopeKey = String(input.tagIds[0]!);
-          }
-        }
+        const resolvedScope = yield* resolveWriteOrUpdateScope(true);
         const res = yield* memory
           .mutate({
             action: "create",
-            scopeKind,
-            scopeKey,
+            scopeKind: resolvedScope.scopeKind,
+            scopeKey: resolvedScope.scopeKey,
             kind: input.kind,
             summary,
             detail: input.detail,
