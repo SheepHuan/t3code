@@ -1913,23 +1913,318 @@ export function escapeAsterisksOutsideMath(text: string): string {
   return escaped + escapeAsterisks(text.slice(from));
 }
 
+function uniquePrivateMarker(text: string): string {
+  if (!text.includes("\uE000")) return "\uE000";
+  let maxRun = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0xe000) {
+      let run = 1;
+      while (i + run < text.length && text.charCodeAt(i + run) === 0xe000) run += 1;
+      if (run > maxRun) maxRun = run;
+      i += run;
+    } else {
+      i += 1;
+    }
+  }
+  return "\uE000".repeat(maxRun + 1);
+}
+
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
 export function markdownHtmlComments(markdown: string): Array<{ start: number; end: number }> {
   const openers = [...markdown.matchAll(/<!--(?!-?>)/g)].map((match) => match.index);
   if (openers.length === 0) return [];
+  const mark = uniquePrivateMarker(markdown);
   // A mark after each opener keeps a comment a comment; Words writes only real ones unescaped.
   let marked = "";
   let from = 0;
   for (const [index, at] of openers.entries()) {
-    marked += `${markdown.slice(from, at + 4)}\uE000${index}\uE001`;
+    marked += `${markdown.slice(from, at + 4)}${mark}${index}${mark}`;
     from = at + 4;
   }
   const html = decoder.decode(renderToHtml(marked + markdown.slice(from), { windowsPaths: true }));
-  return [...html.matchAll(/<!--\uE000(\d+)\uE001/g)].map((match) => {
-    const start = openers[Number(match[1])]!;
+  const prefix = `<!--${mark}`;
+  const ranges: Array<{ start: number; end: number }> = [];
+  let lastEnd = 0;
+  let searchFrom = 0;
+  while (searchFrom < html.length) {
+    const hit = html.indexOf(prefix, searchFrom);
+    if (hit < 0) break;
+    const numStart = hit + prefix.length;
+    const numEnd = html.indexOf(mark, numStart);
+    if (numEnd < 0) break;
+    searchFrom = numEnd + mark.length;
+    const openerIndex = Number(html.slice(numStart, numEnd));
+    const start = openers[openerIndex];
+    if (start === undefined || start < lastEnd) continue;
     const close = markdown.indexOf("-->", start + 4);
-    return { start, end: close < 0 ? markdown.length : close + 3 };
+    const end = close < 0 ? markdown.length : close + 3;
+    ranges.push({ start, end });
+    lastEnd = end;
+    if (close < 0) break;
+  }
+  return ranges;
+}
+
+export interface FootnoteDefCandidate {
+  readonly label: string;
+  readonly afterColonOffset: number;
+  readonly afterColonCol: number;
+  readonly quoteDepth: number;
+  readonly listIndent: number;
+  readonly continuationPrefix: string;
+}
+
+function leadingWhitespaceColumns(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+): { readonly next: number; readonly columns: number; readonly endCol: number } {
+  let i = start;
+  let columns = pendingSpaces;
+  let col = startCol + pendingSpaces;
+  while (i < line.length) {
+    const code = line.charCodeAt(i);
+    if (code === 32) {
+      columns += 1;
+      col += 1;
+      i += 1;
+    } else if (code === 9) {
+      const step = 4 - (col % 4);
+      columns += step;
+      col += step;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return { next: i, columns, endCol: col };
+}
+
+/**
+ * Linear (non-regex) scanner recognizing a candidate `[^label]:` definition line at top level
+ * or nested inside blockquotes/lists with CommonMark 4-column tab stops.
+ */
+export function scanFootnoteDefCandidate(line: string): FootnoteDefCandidate | null {
+  let pos = 0;
+  let col = 0;
+  let pendingSpaces = 0;
+  let quoteDepth = 0;
+  let listIndent = 0;
+  let continuationPrefix = "";
+
+  while (pos < line.length) {
+    const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+    if (ws.columns >= 4 || ws.next >= line.length) return null;
+    const p = ws.next;
+    const ch = line[p]!;
+
+    if (ch === ">") {
+      quoteDepth += 1;
+      continuationPrefix += "> ";
+      pos = p + 1;
+      col = ws.endCol + 1;
+      pendingSpaces = 0;
+      if (line[pos] === " ") {
+        pos += 1;
+        col += 1;
+      } else if (line[pos] === "\t") {
+        const step = 4 - (col % 4);
+        pos += 1;
+        col += 1;
+        pendingSpaces = step - 1;
+      }
+      continue;
+    }
+
+    if (ch === "-" || ch === "*" || ch === "+") {
+      const afterMarker = leadingWhitespaceColumns(line, p + 1, ws.endCol + 1, 0);
+      if (afterMarker.columns >= 1 && afterMarker.columns <= 4 && afterMarker.next < line.length) {
+        const width = ws.columns + 1 + afterMarker.columns;
+        listIndent += width;
+        continuationPrefix += " ".repeat(width);
+        pos = afterMarker.next;
+        col = afterMarker.endCol;
+        pendingSpaces = 0;
+        continue;
+      }
+      break;
+    }
+
+    if (ch >= "0" && ch <= "9") {
+      let d = p;
+      while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+      if (d < line.length && (line[d] === "." || line[d] === ")")) {
+        const markerLen = d - p + 1;
+        const afterMarker = leadingWhitespaceColumns(line, d + 1, ws.endCol + markerLen, 0);
+        if (
+          afterMarker.columns >= 1 &&
+          afterMarker.columns <= 4 &&
+          afterMarker.next < line.length
+        ) {
+          const width = ws.columns + markerLen + afterMarker.columns;
+          listIndent += width;
+          continuationPrefix += " ".repeat(width);
+          pos = afterMarker.next;
+          col = afterMarker.endCol;
+          pendingSpaces = 0;
+          continue;
+        }
+      }
+      break;
+    }
+
+    break;
+  }
+
+  const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+  if (ws.columns >= 4) return null;
+  const p = ws.next;
+  if (line[p] !== "[" || line[p + 1] !== "^") return null;
+  let j = p + 2;
+  while (j < line.length) {
+    const ch = line[j]!;
+    if (ch === "\\") {
+      if (j + 1 >= line.length) return null;
+      j += 2;
+      continue;
+    }
+    if (ch === "]" || ch === "[" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      break;
+    }
+    j += 1;
+  }
+  if (j === p + 2 || line[j] !== "]" || line[j + 1] !== ":") return null;
+  return {
+    label: line.slice(p + 2, j),
+    afterColonOffset: j + 2,
+    afterColonCol: ws.endCol + (j + 2 - p),
+    quoteDepth,
+    listIndent,
+    continuationPrefix,
+  };
+}
+
+function stripOneSeparatorColumn(rest: string, startCol: number): string {
+  if (rest.startsWith(" ")) return rest.slice(1);
+  if (rest.startsWith("\t")) {
+    const step = 4 - (startCol % 4);
+    return " ".repeat(step - 1) + rest.slice(1);
+  }
+  return rest;
+}
+
+function startsBlockInFootnote(trimmedRest: string): boolean {
+  if (trimmedRest.length === 0) return false;
+  const first = trimmedRest[0]!;
+  if (first === "`" || first === "~") {
+    let run = 1;
+    while (run < trimmedRest.length && trimmedRest[run] === first) run += 1;
+    if (run >= 3) return true;
+  }
+  if (first === ">" || first === "#") return true;
+  if (trimmedRest.startsWith("<!--")) return true;
+  if (
+    (first === "-" || first === "*" || first === "+") &&
+    (trimmedRest[1] === " " || trimmedRest[1] === "\t")
+  ) {
+    return true;
+  }
+  if (first >= "0" && first <= "9") {
+    let d = 0;
+    while (d < trimmedRest.length && d < 9 && trimmedRest[d]! >= "0" && trimmedRest[d]! <= "9")
+      d += 1;
+    if (
+      (trimmedRest[d] === "." || trimmedRest[d] === ")") &&
+      (trimmedRest[d + 1] === " " || trimmedRest[d + 1] === "\t")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns, in rendered `<section data-footnotes> > ol > li` order, the 0-based source line index
+ * of the winning footnote definition Words actually renders for each item (including footnotes
+ * inside blockquotes/lists, skipping commented/code definitions, and following nested citations).
+ */
+export function markdownRenderedFootnoteLines(markdown: string): ReadonlyArray<number | null> {
+  if (!markdown.includes("[^")) return [];
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
+  let foundAny = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.includes("[^")) continue;
+    const cand = scanFootnoteDefCandidate(line);
+    if (cand !== null) {
+      candidates[i] = cand;
+      foundAny = true;
+    }
+  }
+  if (!foundAny) return [];
+
+  const mark = uniquePrivateMarker(normalized);
+  const probeLines = lines.slice();
+  for (let i = 0; i < lines.length; i++) {
+    const cand = candidates[i];
+    if (!cand) continue;
+    const line = lines[i]!;
+    const token = `${mark}${i}${mark}`;
+    const head = line.slice(0, cand.afterColonOffset);
+    const rest = line.slice(cand.afterColonOffset);
+    const trimmedRest = rest.trimStart();
+    if (trimmedRest.length === 0) {
+      // An ATX heading ends on this line with no blank line, preserving HTML blocks and next-line code.
+      probeLines[i] = `${head} # ${token}`;
+      continue;
+    }
+    const afterSep = stripOneSeparatorColumn(rest, cand.afterColonCol);
+    const afterSepCols = leadingWhitespaceColumns(afterSep, 0, cand.afterColonCol + 1, 0).columns;
+    if (afterSepCols >= 4 || startsBlockInFootnote(trimmedRest)) {
+      probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${afterSep}`;
+    } else {
+      probeLines[i] = `${head} ${token} ${trimmedRest}`;
+    }
+  }
+
+  const tree = parse(probeLines.join("\n"), {
+    windowsPaths: true,
+    autolinkBoundaries: true,
+    cjk: true,
+    singleTilde: true,
+    leadingWhitespace: false,
   });
+  const section = tree.children.find(
+    (child): child is Element =>
+      isElement(child, "section") && child.properties.dataFootnotes !== undefined,
+  );
+  if (!section) return [];
+  const list = section.children.find((child): child is Element => isElement(child, "ol"));
+  if (!list) return [];
+
+  const resolved: Array<number | null> = [];
+  for (const child of list.children) {
+    if (!isElement(child, "li")) continue;
+    const text = textOf(child);
+    const start = text.indexOf(mark);
+    if (start < 0) {
+      resolved.push(null);
+      continue;
+    }
+    const numStart = start + mark.length;
+    const end = text.indexOf(mark, numStart);
+    if (end < 0) {
+      resolved.push(null);
+      continue;
+    }
+    const parsed = Number(text.slice(numStart, end));
+    resolved.push(Number.isInteger(parsed) && parsed >= 0 && parsed < lines.length ? parsed : null);
+  }
+  return resolved;
 }
 
 const footnoteRefAnchor = (node: Element) => {

@@ -1403,7 +1403,7 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L1",
       },
       {
-        contents: "arr[0][1]",
+        contents: "arr[0][1]\n\n[1]:",
         selector: "p",
         matchIndex: 0,
         text: "arr[0][1]",
@@ -1415,6 +1415,48 @@ describe("source file highlight quoting", () => {
         matchIndex: 0,
         text: "A &amp; B",
         expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "  \tA &amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "\\` and `A &amp; B`",
+        selector: "code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "Intro[^a]\n\n<!--\n[^a]: hello\n-->\n\n[^a]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L7",
+      },
+      {
+        contents: "Intro[^a]\n\n> [^a]: hello\n\n[^a]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "foo",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "other",
+        expectedLineLabel: "Comment on lines L5",
       },
     ] as const;
 

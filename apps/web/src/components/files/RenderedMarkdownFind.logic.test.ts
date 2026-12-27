@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { visibleMarkdownSource } from "./markdownSelectionSource";
+import { markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
+import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
 import {
   EMPTY_FIND_SEARCH,
   type FindSearch,
@@ -68,7 +69,7 @@ describe("rendered Markdown find", () => {
 });
 
 describe("visibleMarkdownSource", () => {
-  it("stays linear on repeated unclosed delimiters and preserves line alignment", () => {
+  it("stays linear on repeated unclosed delimiters and U+2028/U+2029 line separators", () => {
     const adversarial = [
       "](".repeat(32_000),
       "](a ".repeat(32_000),
@@ -76,28 +77,59 @@ describe("visibleMarkdownSource", () => {
       "![".repeat(32_000),
       "<a ".repeat(32_000),
       '<a "'.repeat(32_000),
-      "<!--".repeat(32_000),
       "`".repeat(32_000),
       "][".repeat(32_000),
+      "`".repeat(32_000) + "\u2028x",
+      "`".repeat(32_000) + "\u2029x",
+      "-".repeat(32_000) + "\u2028x",
     ];
     for (const sample of adversarial) {
-      const projected = visibleMarkdownSource(sample, "body");
+      const projected = visibleMarkdownSource(sample);
       expect(projected).toBe(sample);
       expect(projected.split("\n")).toHaveLength(1);
     }
-    expect(visibleMarkdownSource("``a ` b`` and `A &amp; B`", "body")).toBe(
-      "``a ` b`` and `A &amp; B`",
+    // Unclosed HTML comment masks to EOF linearly, and footnote definitions strip linearly.
+    expect(visibleMarkdownSource("<!--".repeat(32_000))).toBe("");
+    expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2028x")).toBe("");
+    expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2029x")).toBe("");
+    expect(markdownRenderedFootnoteLines("[^a]:" + " ".repeat(32_000) + "\u2028x")).toEqual([]);
+  });
+
+  it("preserves escaped backticks, link-contained backticks, invalid ref defs, and mixed-tab code", () => {
+    expect(visibleMarkdownSource("``a ` b`` and `A &amp; B`")).toBe("``a ` b`` and `A &amp; B`");
+    expect(visibleMarkdownSource("\\` and `A &amp; B`")).toBe("` and `A &amp; B`");
+    expect(visibleMarkdownSource("[x](https://a.com/`b) and `A &amp; B`")).toBe(
+      "[x] and `A &amp; B`",
     );
-    expect(visibleMarkdownSource("arr[0][1]", "body")).toBe("arr[0][1]");
-    expect(visibleMarkdownSource("    A &amp; B", "body")).toBe("    A &amp; B");
-    expect(
-      visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C", "body"),
-    ).toBe("[Read]\n\n\n\nABC");
-    expect(
-      visibleMarkdownSource("Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello", "footnotes", "1"),
-    ).toBe("\n\n\n\nhello");
-    expect(
-      visibleMarkdownSource("Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello", "footnotes", "2"),
-    ).toBe("\n\nhello\n\n");
+    expect(visibleMarkdownSource("arr[0][1]")).toBe("arr[0][1]");
+    expect(visibleMarkdownSource("arr[0][1]\n\n[1]:")).toBe("arr[0][1]\n\n[1]:");
+    expect(visibleMarkdownSource("    A &amp; B")).toBe("    A &amp; B");
+    expect(visibleMarkdownSource("  \tA &amp; B")).toBe("  \tA &amp; B");
+    expect(visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C")).toBe(
+      "[Read]\n\n\n\nABC",
+    );
+  });
+
+  it("resolves rendered footnote definitions across comments, blockquotes, lists, and nested citations", () => {
+    const outOfOrder = "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello";
+    expect(markdownRenderedFootnoteLines(outOfOrder)).toEqual([4, 2]);
+    expect(visibleFootnoteSource(outOfOrder, 4)).toBe("hello");
+    expect(visibleFootnoteSource(outOfOrder, 2)).toBe("hello");
+
+    const commented = "Intro[^a]\n\n<!--\n[^a]: hello\n-->\n\n[^a]: hello";
+    expect(markdownRenderedFootnoteLines(commented)).toEqual([6]);
+    expect(visibleFootnoteSource(commented, 6)).toBe("hello");
+
+    const quoted = "Intro[^a]\n\n> [^a]: hello\n\n[^a]: hello";
+    expect(markdownRenderedFootnoteLines(quoted)).toEqual([2]);
+    expect(visibleFootnoteSource(quoted, 2)).toBe("hello");
+
+    const nested = "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other";
+    expect(markdownRenderedFootnoteLines(nested)).toEqual([2, 4]);
+    expect(visibleFootnoteSource(nested, 2)).toBe("foo[^b]");
+    expect(visibleFootnoteSource(nested, 4)).toBe("other");
+
+    const cyclic = "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: bar[^a]";
+    expect(markdownRenderedFootnoteLines(cyclic)).toEqual([2, 4]);
   });
 });

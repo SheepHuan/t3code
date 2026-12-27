@@ -11,10 +11,10 @@ import {
   type FileLineSelectionRange,
   resolveVisibleSelectionPlacement,
 } from "./FileSelectionToolbar";
-import { markdownFootnoteCitations, markdownFootnoteLabels } from "~/markdown/wordsHast";
+import { markdownRenderedFootnoteLines } from "~/markdown/wordsHast";
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
-import { visibleMarkdownSource } from "./markdownSelectionSource";
+import { visibleFootnoteSource, visibleMarkdownSource } from "./markdownSelectionSource";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
 function findMatchInSource(
@@ -85,8 +85,8 @@ function sourceLine(
   const target = text.slice(start).split("\n", 1)[0]!.trim();
   if (!target) return null;
 
-  // Footnote sections render in citation order rather than definition order, and simple items
-  // carry no data-sourcepos. Map the rendered <li> to its cited label and scope TreeWalker to it.
+  // Footnote sections render in citation order (including nested citations) and simple items
+  // carry no data-sourcepos. Resolve each rendered <li> to its exact winning definition line via Words.
   const footnoteSection = node.parentElement?.closest<HTMLElement>("section[data-footnotes]");
   if (footnoteSection) {
     const footnoteItems = Array.from(
@@ -95,13 +95,12 @@ function sourceLine(
     const itemIndex = footnoteItems.findIndex((item) => item.contains(node));
     if (itemIndex < 0) return null;
     const maskedFull = maskMarkdownFrontmatter(fullText);
-    const labels = markdownFootnoteLabels(maskedFull);
-    const uniqueCitations = Array.from(
-      new Set(markdownFootnoteCitations(maskedFull, labels).map((label) => label.toLowerCase())),
-    );
-    const targetLabel = uniqueCitations[itemIndex];
-    if (targetLabel === undefined) return null;
-    const footnoteSource = visibleMarkdownSource(maskedFull, "footnotes", targetLabel);
+    const footnoteLines = markdownRenderedFootnoteLines(maskedFull);
+    if (footnoteLines.length !== footnoteItems.length) return null;
+    const defStartLine = footnoteLines[itemIndex];
+    if (defStartLine === undefined || defStartLine === null) return null;
+    const footnoteSource = visibleFootnoteSource(maskedFull, defStartLine);
+    if (footnoteSource === null) return null;
     const match = findMatchInSource(
       footnoteSource,
       footnoteItems[itemIndex]!,
@@ -110,11 +109,14 @@ function sourceLine(
       target,
       false,
     );
-    return match === null ? null : 1 + countLineBreaks(footnoteSource.slice(0, match));
+    return match === null
+      ? null
+      : 1 + defStartLine + countLineBreaks(footnoteSource.slice(0, match));
   }
 
+  const maskedFull = maskMarkdownFrontmatter(fullText);
   if (pieces.length === 1) {
-    const bodySource = visibleMarkdownSource(maskMarkdownFrontmatter(fullText), "body");
+    const bodySource = visibleMarkdownSource(maskedFull);
     const match = findMatchInSource(bodySource, row, node, start, target, true);
     return match === null ? null : 1 + countLineBreaks(bodySource.slice(0, match));
   }
@@ -122,7 +124,7 @@ function sourceLine(
   // Multi-piece files only resolve within a piece's own sourcepos range, refusing unpositioned
   // prose rather than risking a cross-piece line mismatch or eager parsing of neighbor pieces.
   if (piece.source.length === 0) return null;
-  const pieceSource = visibleMarkdownSource(piece.source, "body");
+  const pieceSource = visibleMarkdownSource(piece.source, maskedFull);
   const match = findMatchInSource(pieceSource, row, node, start, target, true);
   return match === null
     ? null
