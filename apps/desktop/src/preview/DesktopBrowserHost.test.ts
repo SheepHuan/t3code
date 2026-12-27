@@ -1416,6 +1416,7 @@ describe("DesktopBrowserHost", () => {
             Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, {
               configure,
               syncBeforeNavigate,
+              noteActivity: () => Effect.void,
               invalidateCookies: () => Effect.void,
               syncNow: () =>
                 Effect.succeed({
@@ -1495,6 +1496,7 @@ describe("DesktopBrowserHost", () => {
         Effect.provideService(ZenCookieAutoSync.ZenCookieAutoSync, {
           configure: () => Effect.void,
           syncBeforeNavigate,
+          noteActivity: () => Effect.void,
           invalidateCookies: () => Effect.void,
           syncNow: () =>
             Effect.succeed({

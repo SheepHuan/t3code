@@ -752,7 +752,7 @@ export const make = Effect.gen(function* () {
             {
               label: m(msg("Reload")),
               click: () => {
-                if (!contents.isDestroyed()) contents.reload();
+                void runPromise(previewManager.reloadWebContents(contents));
               },
             },
             { type: "separator" },

@@ -183,6 +183,7 @@ describe("preview IPC methods", () => {
               Effect.sync(() => {
                 syncedScopes.push(scope);
               }),
+            noteActivity: () => Effect.void,
             invalidateCookies: () => Effect.void,
             getStatus: Effect.succeed({
               enabled: true,

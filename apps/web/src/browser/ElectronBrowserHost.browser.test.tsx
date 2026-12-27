@@ -58,7 +58,9 @@ import {
 } from "~/hooks/useSettings";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { useBrowserSurfaceStore } from "./browserSurfaceStore";
 import { ElectronBrowserHost } from "./ElectronBrowserHost";
+import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -160,5 +162,68 @@ describe("ElectronBrowserHost", () => {
     const after = webviews();
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
+  });
+
+  it("waits for createTab before mounting the webview with its initial URL", async () => {
+    using _state = setup();
+    let resolveCreateTab!: () => void;
+    mocks.createTab.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCreateTab = resolve;
+        }),
+    );
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [snapshot("tab_wait", "2026-01-01T00:00:01.000Z")],
+      serverEpoch: "server-wait",
+      revision: 1,
+    });
+    await using screen = await renderHost();
+
+    const host = screen.container.querySelector("[data-electron-browser-host]")!;
+    expect(mocks.createTab).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll("webview")).toHaveLength(0);
+
+    await act(async () => {
+      resolveCreateTab();
+      await Promise.resolve();
+    });
+    const mounted = host.querySelectorAll("webview");
+    expect(mounted).toHaveLength(1);
+    expect(mounted[0]?.getAttribute("src")).toBe("https://example.com/tab_wait");
+
+    // Publishing content presentation still fires once the wrapper mounts after a delayed createTab.
+    const runtimeTabId = previewRuntimeTabId(threadRef, "server-wait", "tab_wait");
+    await vi.waitFor(() => {
+      expect(useBrowserSurfaceStore.getState().byTabId[runtimeTabId]?.content).not.toBeNull();
+    });
+  });
+
+  it("mounts the webview without an unhandled rejection if createTab fails", async () => {
+    using _state = setup();
+    const unhandled: Array<unknown> = [];
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      event.preventDefault();
+      unhandled.push(event.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    try {
+      mocks.createTab.mockRejectedValue(new Error("createTab IPC failed"));
+      reconcilePreviewServerSessions(threadRef, {
+        sessions: [snapshot("tab_reject", "2026-01-01T00:00:01.000Z")],
+        serverEpoch: "server-reject",
+        revision: 1,
+      });
+      await using screen = await renderHost();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const host = screen.container.querySelector("[data-electron-browser-host]")!;
+      expect(host.querySelectorAll("webview")).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    }
   });
 });

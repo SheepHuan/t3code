@@ -1,7 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import type { ManagedPolicyDocument, ZenCookieAutoSyncMapping } from "@t3tools/contracts";
+import {
+  INCOGNITO_BROWSER_PROFILE_ID,
+  type ManagedPolicyDocument,
+  type ZenCookieAutoSyncMapping,
+} from "@t3tools/contracts";
 import type { Cookie, CookiesSetDetails, Session } from "electron";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -35,8 +39,10 @@ const deny = (): ManagedPolicyDocument => ({
 const writeDatabase = (
   file: string,
   cookies: ReadonlyArray<{
+    host?: string;
     name: string;
     value: string;
+    path?: string;
     originAttributes?: string;
     expiry?: number;
   }>,
@@ -54,10 +60,10 @@ const writeDatabase = (
     );
     for (const cookie of cookies) {
       insert.run(
-        "example.test",
+        cookie.host ?? "example.test",
         cookie.name,
         cookie.value,
-        "/",
+        cookie.path ?? "/",
         cookie.expiry ?? 1_800_000_000,
         1,
         0,
@@ -70,7 +76,7 @@ const writeDatabase = (
 
 const insertCookies = (
   file: string,
-  cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>,
+  cookies: ReadonlyArray<{ readonly host?: string; readonly name: string; readonly value: string }>,
 ) =>
   Effect.sync(() => {
     const database = new NodeSqlite.DatabaseSync(file);
@@ -78,7 +84,17 @@ const insertCookies = (
       "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     for (const cookie of cookies) {
-      insert.run("example.test", cookie.name, cookie.value, "/", 1_800_000_000, 1, 0, 1, "");
+      insert.run(
+        cookie.host ?? "example.test",
+        cookie.name,
+        cookie.value,
+        "/",
+        1_800_000_000,
+        1,
+        0,
+        1,
+        "",
+      );
     }
     database.close();
   });
@@ -106,11 +122,12 @@ const cookieSession = (options?: {
         const path = details.path ?? "/";
         const name = details.name ?? "";
         const key = storeKey(domain, hostOnly, path, name);
-        if (
-          options?.nowMs !== undefined &&
+        const expired =
           details.expirationDate !== undefined &&
-          details.expirationDate * 1000 <= options.nowMs()
-        ) {
+          (options?.nowMs !== undefined
+            ? details.expirationDate * 1000 <= options.nowMs()
+            : details.expirationDate <= 1);
+        if (expired) {
           stored.delete(key);
         } else {
           stored.set(key, {
@@ -1257,5 +1274,297 @@ describe("ZenCookieAutoSync", () => {
             ),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "catches up background writes missed while idle as soon as noteActivity reports preview activity",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const fake = cookieSession();
+        let now = 0;
+        const pendingBackgroundSyncs: Array<() => void> = [];
+        const nextBackgroundSync = () =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                pendingBackgroundSyncs.push(resolve);
+              }),
+          );
+        yield* withService(
+          {
+            home: fixture.home,
+            session: fake.session,
+            policy: allow(),
+            debounceMs: 20,
+            nowMs: () => now,
+            onBackgroundSyncComplete: () => {
+              pendingBackgroundSyncs.shift()?.();
+            },
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(fake.written, 2);
+
+              now = 6 * 60_000;
+              const skippedIdleWatch = nextBackgroundSync();
+              yield* insertCookies(fixture.database, [{ name: "fresh_session", value: "v9" }]);
+              yield* skippedIdleWatch;
+              assert.lengthOf(fake.written, 2);
+
+              const resumedWatch = nextBackgroundSync();
+              yield* service.noteActivity("env1");
+              yield* resumedWatch;
+              assert.deepEqual(
+                fake.written.slice(2).map((cookie) => [cookie.name, cookie.value]),
+                [["fresh_session", "v9"]],
+              );
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "reconciles diverged sibling cookies on hosts updated in Zen without clobbering independent logins on other hosts",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-sibling-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const database = `${profile}/cookies.sqlite`;
+        const now = 1_750_000_000_000;
+        yield* writeDatabase(database, [
+          { host: "github.com", name: "user_session", value: "s1" },
+          { host: "github.com", name: "_device_id", value: "dev1" },
+          { host: ".github.com", name: "logged_in", value: "yes" },
+          { host: ".github.com", name: "dotcom_user", value: "alice" },
+          { host: "other.test", name: "session", value: "zen-old" },
+        ]);
+
+        const fake = cookieSession({ nowMs: () => now });
+        yield* withService(
+          { home, session: fake.session, policy: allow(), nowMs: () => now },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(fake.written, 5);
+
+              // Electron loses GitHub's dotcom_user and logged_in while holding an independent login on other.test.
+              fake.overwriteCookie("logged_in", "no");
+              fake.deleteCookie("dotcom_user");
+              fake.overwriteCookie("_device_id", "stale-electron-dev");
+              fake.overwriteCookie("session", "electron-fresh");
+
+              // Zen rotates only user_session on github.com; sibling .github.com/github.com rows stay unchanged in Zen.
+              yield* Effect.sync(() => {
+                const db = new NodeSqlite.DatabaseSync(database);
+                db.prepare("update moz_cookies set value = ? where host = ? and name = ?").run(
+                  "s2",
+                  "github.com",
+                  "user_session",
+                );
+                db.close();
+              });
+
+              yield* service.syncBeforeNavigate("env1");
+              const syncedPairs = fake.written
+                .slice(5)
+                .map((cookie) => [cookie.name, cookie.value] as const)
+                .toSorted((a, b) => (a[0] ?? "").localeCompare(b[0] ?? ""));
+              assert.deepEqual(syncedPairs, [
+                ["_device_id", "dev1"],
+                ["dotcom_user", "alice"],
+                ["logged_in", "yes"],
+                ["user_session", "s2"],
+              ]);
+              const otherCookie = [...fake.stored.values()].find(
+                (cookie) => cookie.domain === "other.test" && cookie.name === "session",
+              );
+              assert.equal(otherCookie?.value, "electron-fresh");
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "expires cookies deleted in Zen by exact key without clobbering sibling domains, paths, or independent logins",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-delete-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const database = `${profile}/cookies.sqlite`;
+        const now = 1_750_000_000_000;
+        yield* writeDatabase(database, [
+          { host: ".github.com", name: "dotcom_user", value: "alice" },
+          { host: "github.com", name: "user_session", value: "s1" },
+          { host: ".github.com", name: "logged_in", value: "yes" },
+          { host: "app.example.test", name: "sid", value: "host-sid", path: "/admin" },
+          { host: "other.test", name: "token", value: "zen-token" },
+          { host: "other.test", name: "session", value: "zen-session" },
+        ]);
+
+        const fake = cookieSession({ nowMs: () => now });
+        yield* withService(
+          { home, session: fake.session, policy: allow(), nowMs: () => now },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+
+              // Independent Electron cookies sharing domain/path collisions and rotated other.test login.
+              yield* Effect.promise(() =>
+                fake.session.cookies.set({
+                  url: "https://example.test/",
+                  domain: ".example.test",
+                  name: "sid",
+                  value: "domain-sid",
+                  path: "/",
+                  secure: true,
+                  httpOnly: true,
+                  sameSite: "lax",
+                  expirationDate: 1_800_000_000,
+                }),
+              );
+              fake.overwriteCookie("token", "electron-token");
+              fake.overwriteCookie("session", "electron-session");
+
+              // Zen signs out of github.com, removes app.example.test/admin sid, and drops other.test token.
+              yield* Effect.sync(() => {
+                const db = new NodeSqlite.DatabaseSync(database);
+                db.prepare(
+                  "delete from moz_cookies where name in ('dotcom_user', 'user_session', 'sid', 'token')",
+                ).run();
+                db.prepare("update moz_cookies set value = 'no' where name = 'logged_in'").run();
+                db.close();
+              });
+
+              yield* service.syncBeforeNavigate("env1");
+              const livePairs = [...fake.stored.values()]
+                .map((cookie) => [cookie.domain, cookie.path, cookie.name, cookie.value] as const)
+                .toSorted((a, b) => a.join(":").localeCompare(b.join(":")));
+              assert.deepEqual(livePairs, [
+                [".example.test", "/", "sid", "domain-sid"],
+                [".github.com", "/", "logged_in", "no"],
+                ["other.test", "/", "session", "electron-session"],
+                ["other.test", "/", "token", "electron-token"],
+              ]);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "ignores expired-row purges in Zen without calling getSession or clobbering independent logins",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-expired-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const database = `${profile}/cookies.sqlite`;
+        let now = 1_750_000_000_000;
+        yield* writeDatabase(database, [
+          { host: "other.test", name: "short_lived", value: "ephemeral", expiry: 1_750_000_010 },
+          { host: "other.test", name: "session", value: "zen-old", expiry: 1_800_000_000 },
+        ]);
+
+        let sessionCalls = 0;
+        const fake = cookieSession({ nowMs: () => now });
+        yield* withService(
+          {
+            home,
+            session: fake.session,
+            policy: allow(),
+            nowMs: () => now,
+            onGetSession: () => {
+              sessionCalls += 1;
+            },
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.equal(sessionCalls, 1);
+
+              // Electron independently rotates other.test's session, then short_lived expires and Zen purges it.
+              fake.overwriteCookie("session", "electron-fresh");
+              now = 1_750_000_020_000;
+              yield* Effect.sync(() => {
+                const db = new NodeSqlite.DatabaseSync(database);
+                db.prepare("delete from moz_cookies where name = 'short_lived'").run();
+                db.close();
+              });
+
+              yield* service.syncBeforeNavigate("env1");
+              assert.equal(sessionCalls, 1);
+              const sessionCookie = [...fake.stored.values()].find(
+                (cookie) => cookie.domain === "other.test" && cookie.name === "session",
+              );
+              assert.equal(sessionCookie?.value, "electron-fresh");
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects incognito target mappings at configure time", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      let sessionCalls = 0;
+      const fake = cookieSession();
+      yield* withService(
+        {
+          home: fixture.home,
+          session: fake.session,
+          policy: allow(),
+          onGetSession: () => {
+            sessionCalls += 1;
+          },
+        },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({
+              environmentId: "env1",
+              enabled: true,
+              mappings: [{ ...mapping, targetProfileId: INCOGNITO_BROWSER_PROFILE_ID }],
+            });
+            assert.equal(sessionCalls, 0);
+            assert.lengthOf(fake.written, 0);
+            assert.isFalse((yield* service.getStatus).enabled);
+          }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
