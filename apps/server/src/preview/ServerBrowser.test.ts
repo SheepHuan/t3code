@@ -455,6 +455,9 @@ let desktopConnectionGate: PromiseWithResolvers<void> | null = null;
 let desktopConnectionStarted: PromiseWithResolvers<void> | null = null;
 /** Replaces the answer to the desktop page's size reads. */
 let desktopSizeAnswer: (() => Promise<Record<string, unknown>>) | null = null;
+let desktopFastPageOpHandler: NonNullable<
+  DesktopChannel.DesktopBrowserChannel["Service"]["fastPageOp"]
+> | null = null;
 const desktopDetaches = new NodeEvents.EventEmitter();
 let desktopDetachReady = Promise.withResolvers<void>();
 let desktopReleased = Promise.withResolvers<void>();
@@ -563,6 +566,11 @@ const dependencies = Layer.mergeAll(
       ),
     ),
     isAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
+    supportsFastPath: () => desktopFastPageOpHandler !== null,
+    fastPageOp: (key, input, timeoutMs) =>
+      desktopFastPageOpHandler
+        ? desktopFastPageOpHandler(key, input, timeoutMs)
+        : Effect.succeed({ ok: false, error: "Desktop fast-path unavailable." }),
     isShown: (key) => shownDesktopTabs.has(key.tabId),
     hasHumanInput: (key) => desktopHumanTabs.has(key.tabId),
     clearHumanInput: (key) => void desktopHumanTabs.delete(key.tabId),
@@ -727,6 +735,7 @@ beforeEach(() => {
   contextRequests.length = 0;
   contextGate = null;
   heldStill = null;
+  desktopFastPageOpHandler = null;
   contextFailure = null;
   pageSetupFailure = null;
   initialNavigation = null;
@@ -5080,4 +5089,99 @@ it.effect("another agent session cannot hand off a tab it does not own", () =>
       });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect("preview_run page.eval interrupts with dialogPending on desktop fast-path tabs", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      desktopRendersNext = true;
+      const { broker, tabId } = yield* ready;
+      const page = desktopConnections.at(-1)!.context.pages()[0]!;
+      const evalStarted = Promise.withResolvers<void>();
+      const pendingEval = Promise.withResolvers<DesktopChannel.DesktopFastPageOpResult>();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() =>
+          pendingEval.resolve({ ok: false, error: "Desktop browser channel closed." }),
+        ),
+      );
+      desktopFastPageOpHandler = (_key, input) => {
+        if (input.op === "evaluate") {
+          evalStarted.resolve();
+          return Effect.promise(() => pendingEval.promise);
+        }
+        return Effect.succeed({ ok: false, error: "Desktop fast-path unavailable." });
+      };
+      const running = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "run",
+          input: {
+            script: `try { await page.eval('window.answer = confirm("continue?")'); return "ok"; } catch (e) { return e.message; }`,
+            timeoutMs: 5_000,
+          },
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => evalStarted.promise);
+      page.emit("dialog", {
+        type: () => "confirm",
+        message: () => "continue?",
+        defaultValue: () => "",
+        accept: vi.fn(async () => {}),
+        dismiss: vi.fn(async () => {}),
+      });
+      const result = yield* Fiber.join(running);
+      expect(result).toMatchObject({
+        value: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "actBatch scroll does not double-scroll on desktop fast-path timeout and falls back when unavailable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        desktopRendersNext = true;
+        const { broker, tabId } = yield* ready;
+        const page = desktopConnections.at(-1)!.context.pages()[0]!;
+        const evaluateSpy = page.evaluate;
+        evaluateSpy.mockClear();
+
+        const scrollCalls = () =>
+          (evaluateSpy.mock.calls as ReadonlyArray<ReadonlyArray<unknown>>).filter(
+            (args) => typeof args[0] === "string" && args[0].startsWith("scrollBy("),
+          );
+
+        // When desktop fast-path returns a timeout errorTag, do not fall back and double-scroll.
+        desktopFastPageOpHandler = () =>
+          Effect.succeed({
+            ok: false,
+            errorTag: "PreviewAutomationTimeoutError",
+            error: "Desktop fast operation timed out after 100ms.",
+          });
+        const timedOut = yield* broker
+          .invoke<void>({
+            scope,
+            tabId,
+            operation: "actBatch",
+            input: { steps: [{ action: "scroll", deltaY: 400 }] },
+          })
+          .pipe(Effect.flip);
+        expect(timedOut).toMatchObject({ _tag: "PreviewAutomationTimeoutError" });
+        expect(scrollCalls()).toEqual([]);
+
+        // When fast-path is unavailable (no errorTag), cleanly fall back to Playwright scroll.
+        desktopFastPageOpHandler = () =>
+          Effect.succeed({ ok: false, error: "Desktop fast-path unavailable." });
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "actBatch",
+          input: { steps: [{ action: "scroll", deltaY: 250 }] },
+        });
+        expect(scrollCalls()).toEqual([["scrollBy(0, 250)"]]);
+      }),
+    ).pipe(Effect.provide(layer)),
 );

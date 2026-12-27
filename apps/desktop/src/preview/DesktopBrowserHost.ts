@@ -257,6 +257,10 @@ interface AttachedTab {
   readonly onNavigationStarted: (
     event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => void;
+  /** True while Chromium holds a JS dialog open on this tab. */
+  dialogOpen: boolean;
+  /** Waiters notified as soon as a JS dialog opens on this tab. */
+  readonly dialogWaiters: Set<() => void>;
   /** Cached per-frame isolated world executionContextId for direct pipe snapshot bundles. */
   readonly isolatedWorlds: Map<string, number>;
   /** Stops waiting for the first page; set until the tab is announced. */
@@ -593,6 +597,8 @@ export const make = Effect.gen(function* () {
 
   const dropRelay = (tab: AttachedTab) => {
     tab.relay = null;
+    tab.dialogOpen = false;
+    tab.dialogWaiters.clear();
     tab.downloadCompletions.clear();
     tab.screencasts.clear();
     tab.agentUsed = false;
@@ -703,6 +709,7 @@ export const make = Effect.gen(function* () {
           const accept = params["accept"] === true;
           if (accept) blocked.state = "approved";
           else tab.leave = null;
+          tab.dialogOpen = false;
           tab.relay?.event("Page.javascriptDialogClosed", { result: accept, userInput: "" }, "");
           if (accept) {
             void sendPageCommand(webContents, debuggee, blocked.method, blocked.params).catch(
@@ -936,6 +943,8 @@ export const make = Effect.gen(function* () {
     const announced = tab.stopWaiting === null;
     tab.stopWaiting?.();
     tab.relay = null;
+    tab.dialogOpen = false;
+    tab.dialogWaiters.clear();
     tab.downloadCompletions.clear();
     tab.debuggee.debugger.off("message", tab.onMessage);
     tab.debuggee.webContents.off("before-mouse-event", tab.onLocalInput);
@@ -1011,9 +1020,13 @@ export const make = Effect.gen(function* () {
           // Any other dialog replaces the guard's at the server.
           if ((params as { type?: unknown } | undefined)?.type !== "beforeunload") tab.leave = null;
           else if (tab.leave?.state === "approved") return;
+          tab.dialogOpen = true;
+          for (const wake of tab.dialogWaiters) wake();
+          tab.dialogWaiters.clear();
         }
         if (method === "Page.javascriptDialogClosed") {
           if (tab.leave?.state === "blocked") return;
+          tab.dialogOpen = false;
           if (tab.leave?.state === "approved") {
             tab.leave = null;
             return;
@@ -1039,14 +1052,18 @@ export const make = Effect.gen(function* () {
         if (tab.leave === null) return;
         if (tab.leave.state === "blocked") {
           if (event.isSameDocument) return;
+          tab.dialogOpen = false;
           tab.relay?.event("Page.javascriptDialogClosed", { result: true, userInput: "" }, "");
         }
         tab.leave = null;
       },
+      dialogOpen: false,
+      dialogWaiters: new Set(),
       // A screenshot pending when the page loads a new document, a reload included, can
       // stay unanswered. A crashed page lands here once it reloads, well after its renderer died.
       onNewDocument: () => {
         // Before the next screenshot starts, so its own holds survive.
+        tab.dialogOpen = false;
         tab.capturing.clear();
         tab.isolatedWorlds.clear();
         dropFocusHolds(tab);
@@ -1457,12 +1474,28 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const DIALOG_PENDING_MESSAGE =
+    "A browser dialog is pending. Read preview_status and use preview_dialog first.";
+
   const handleFastPageOp = Effect.fn("DesktopBrowserHost.fastPageOp")(function* (
     tab: AttachedTab,
     command: Extract<DesktopBrowserCommand, { readonly type: "fastPageOp" }>,
   ) {
     const debuggee = tab.debuggee.debugger;
-    let timedOut = false;
+    const dialogPendingResult = {
+      type: "fastPageOpResult",
+      requestId: command.requestId,
+      ok: false,
+      errorTag: "PreviewAutomationControlInterruptedError",
+      error: DIALOG_PENDING_MESSAGE,
+      detail: "dialogPending",
+    } as const;
+    if (command.op === "evaluate" && tab.dialogOpen) {
+      yield* Effect.annotateCurrentSpan({ fastPath: true, ok: false, op: command.op });
+      emit(dialogPendingResult);
+      return;
+    }
+    let abandoned = false;
     const run = async (): Promise<
       Extract<DesktopBrowserEventType, { type: "fastPageOpResult" }>
     > => {
@@ -1530,7 +1563,7 @@ export const make = Effect.gen(function* () {
           };
         };
         if (
-          !timedOut &&
+          !abandoned &&
           !reply.exceptionDetails &&
           reply.result.objectId &&
           reply.result.type === "object"
@@ -1563,7 +1596,7 @@ export const make = Effect.gen(function* () {
         failure.scriptId !== undefined &&
         failure.stackTrace === undefined;
       const finalReply =
-        !timedOut && unparsed && expression.includes("await")
+        !abandoned && unparsed && expression.includes("await")
           ? await evalOnce({ ...params, replMode: true })
           : classic;
       if (finalReply.exceptionDetails) {
@@ -1611,14 +1644,31 @@ export const make = Effect.gen(function* () {
         } as const),
       ),
     );
+    const dialogInterrupted = Effect.callback<
+      Extract<DesktopBrowserEventType, { type: "fastPageOpResult" }>
+    >((resume) => {
+      if (tab.dialogOpen) {
+        abandoned = true;
+        resume(Effect.succeed(dialogPendingResult));
+        return;
+      }
+      const onDialog = () => {
+        abandoned = true;
+        resume(Effect.succeed(dialogPendingResult));
+      };
+      tab.dialogWaiters.add(onDialog);
+      return Effect.sync(() => {
+        tab.dialogWaiters.delete(onDialog);
+      });
+    });
     const result =
       evaluateTimeoutMs === undefined
         ? yield* baseEffect
-        : yield* baseEffect.pipe(
+        : yield* Effect.raceFirst(baseEffect, dialogInterrupted).pipe(
             Effect.timeoutOption(Duration.millis(evaluateTimeoutMs)),
             Effect.map((maybe) =>
               Option.getOrElse(maybe, () => {
-                timedOut = true;
+                abandoned = true;
                 // Terminate expired page scripts so a hung loop cannot lock the guest renderer.
                 void debuggee.sendCommand("Runtime.terminateExecution").catch(() => {});
                 return {

@@ -3581,21 +3581,33 @@ const make = Effect.gen(function* () {
     evalInput: PreviewAutomationEvaluateInput,
     timeoutMs: number,
   ) => {
+    const dialogPendingError = () =>
+      new BrowserControlInterrupted({
+        message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+        reason: "dialogPending",
+      });
+    if (tab.dialog !== null && tab.dialog.type !== "auth") throw dialogPendingError();
     const key = { threadId: tab.threadId, tabId: tab.tabId };
     if (tab.desktop && desktopChannel.supportsFastPath?.(key) && desktopChannel.fastPageOp) {
-      const reply = await runPromise(
-        desktopChannel.fastPageOp(
-          key,
-          {
-            op: "evaluate",
-            expression: evalInput.expression,
-            ...(evalInput.awaitPromise === undefined
-              ? {}
-              : { awaitPromise: evalInput.awaitPromise }),
+      const reply = await ServerBrowserPage.orDialog(
+        tab.page,
+        runPromise(
+          desktopChannel.fastPageOp(
+            key,
+            {
+              op: "evaluate",
+              expression: evalInput.expression,
+              ...(evalInput.awaitPromise === undefined
+                ? {}
+                : { awaitPromise: evalInput.awaitPromise }),
+              timeoutMs,
+            },
             timeoutMs,
-          },
-          timeoutMs,
+          ),
         ),
+        () => {
+          throw dialogPendingError();
+        },
       );
       if (reply.ok) return reply.value;
       if (reply.errorTag) {
@@ -3631,6 +3643,13 @@ const make = Effect.gen(function* () {
           ),
         );
         if (reply.ok) return;
+        if (reply.errorTag) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: reply.errorTag,
+            message: reply.error ?? "Scroll failed.",
+            ...(reply.detail === undefined ? {} : { detail: reply.detail }),
+          });
+        }
       }
       await ServerBrowserPage.scroll(tab.page, input);
     });

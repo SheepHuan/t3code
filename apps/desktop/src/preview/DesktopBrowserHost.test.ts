@@ -1935,4 +1935,123 @@ describe("DesktopBrowserHost", () => {
       expect(terminated).toBe(true);
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "interrupts fastPageOp evaluate on JavaScript dialog without terminating execution and releases late object handles",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* DesktopBrowserHost.make;
+        const debuggee = makeDebuggee();
+        const key = { threadId: "t1", tabId: "tab1" };
+        let terminated = false;
+        let calledFunctionOn = false;
+        const releasedObjects: Array<string> = [];
+        const objectReleased = Promise.withResolvers<void>();
+        let resolveDialogEval: ((value: unknown) => void) | undefined;
+        let evalCalls = 0;
+        const rawSend = debuggee.tab.debugger.sendCommand;
+        debuggee.tab.debugger.sendCommand = vi.fn(
+          async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+            if (method === "Runtime.evaluate") {
+              evalCalls += 1;
+              if (evalCalls === 1) {
+                return await new Promise((resolve) => {
+                  resolveDialogEval = resolve;
+                });
+              }
+              return { result: { type: "number", value: 99 } };
+            }
+            if (method === "Runtime.terminateExecution") {
+              terminated = true;
+              return {};
+            }
+            if (method === "Runtime.callFunctionOn") {
+              calledFunctionOn = true;
+              return { result: { type: "object", value: {} } };
+            }
+            if (method === "Runtime.releaseObject") {
+              if (typeof params?.objectId === "string") {
+                releasedObjects.push(params.objectId);
+                objectReleased.resolve();
+              }
+              return {};
+            }
+            return rawSend(method, params, sessionId);
+          },
+        );
+        host.attach(key, { ...debuggee.tab, fastPath: true });
+        const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+        yield* host.events.pipe(
+          Stream.runForEach((line) =>
+            Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+        expect(yield* Queue.take(events)).toEqual({ type: "attached", ...key, fastPath: true });
+
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "fastPageOp",
+            requestId: "req-dialog",
+            ...key,
+            op: "evaluate",
+            expression: 'window.answer = confirm("continue?")',
+            timeoutMs: 40,
+          }),
+        );
+        yield* Effect.yieldNow;
+        debuggee.tab.debugger.emit(
+          "message",
+          {},
+          "Page.javascriptDialogOpening",
+          { type: "confirm", message: "continue?" },
+          "",
+        );
+
+        const interrupted = yield* Queue.take(events);
+        expect(interrupted).toMatchObject({
+          type: "fastPageOpResult",
+          requestId: "req-dialog",
+          ok: false,
+          errorTag: "PreviewAutomationControlInterruptedError",
+          detail: "dialogPending",
+        });
+
+        // Advance past evaluateTimeoutMs to verify timeout termination was cancelled.
+        yield* TestClock.adjust("100 millis");
+        expect(terminated).toBe(false);
+
+        // Late settlement after the user answers the dialog skips callFunctionOn and releases objectId.
+        debuggee.tab.debugger.emit(
+          "message",
+          {},
+          "Page.javascriptDialogClosed",
+          { result: true, userInput: "" },
+          "",
+        );
+        resolveDialogEval?.({ result: { type: "object", objectId: "late-obj-1" } });
+        yield* Effect.promise(() => objectReleased.promise);
+        expect(calledFunctionOn).toBe(false);
+        expect(releasedObjects).toContain("late-obj-1");
+
+        // Subsequent evaluation after dialog closure succeeds normally.
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "fastPageOp",
+            requestId: "req-after-dialog",
+            ...key,
+            op: "evaluate",
+            expression: "99",
+            timeoutMs: 1000,
+          }),
+        );
+        expect(yield* Queue.take(events)).toEqual({
+          type: "fastPageOpResult",
+          requestId: "req-after-dialog",
+          ok: true,
+          value: 99,
+        });
+      }).pipe(Effect.scoped),
+  );
 });
