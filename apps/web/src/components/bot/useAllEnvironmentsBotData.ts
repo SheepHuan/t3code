@@ -86,6 +86,21 @@ export function resolveEffectiveBotPetStyle(
   });
 }
 
+export function useActiveBotEntryPlacement(
+  preferredEnvironmentId?: EnvironmentId | null | undefined,
+): CanonicalBotEntryPlacement | null {
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const serverConfigs = useServerConfigs();
+  const resolved = resolveBotTarget({
+    connectedEnvironmentIds,
+    serverConfigs,
+    preferredEnvironmentId: preferredEnvironmentId ?? primaryEnvironmentId,
+  });
+  if (resolved === null) return null;
+  return normalizeBotEntryPlacement(resolved.settings.botEntryPlacement);
+}
+
 export function useAllEnvironmentsBotData(options?: {
   readonly preferredEnvironmentId?: EnvironmentId | null | undefined;
   readonly celebrating?: boolean | undefined;

@@ -63,7 +63,6 @@ import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
-import { useServerConfigs } from "../../state/entities";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -1126,7 +1125,6 @@ function BotMentionReceiptRow(props: {
   readonly visibility: string | undefined;
 }) {
   const gt = useGT();
-  const botIcon = useServerConfigs().get(props.environmentId)?.settings.botIcon;
   const excerpt = props.excerpt.trim();
   return (
     <WorkLogRow
@@ -1136,7 +1134,6 @@ function BotMentionReceiptRow(props: {
       icon={
         <BotPetIcon
           environmentId={props.environmentId}
-          icon={botIcon}
           iconClassName="size-3.5 text-muted-foreground"
         />
       }

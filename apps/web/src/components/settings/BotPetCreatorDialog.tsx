@@ -99,6 +99,7 @@ export function BotPetCreatorDialog({
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stateFileInputRef = useRef<HTMLInputElement | null>(null);
+  const encodeGenerationRef = useRef(0);
   const { upsert, fetchPack, reconcileConnected } = useBotPetActions();
   const mergedCatalog = useMergedBotPetCatalog();
 
@@ -125,6 +126,7 @@ export function BotPetCreatorDialog({
   };
 
   const resetForm = () => {
+    encodeGenerationRef.current += 1;
     setSourceFile(null);
     setMode("sticker");
     setName("");
@@ -139,10 +141,20 @@ export function BotPetCreatorDialog({
     setErrorMessage(null);
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates in-flight browser photo encoding when the dialog unmounts
+  useEffect(
+    () => () => {
+      encodeGenerationRef.current += 1;
+    },
+    [],
+  );
+
   const editingPetKey = open && editingPet !== null ? `${editingPet.id}:${editingPet.digest}` : "";
   const editingPetSourceEnvId =
     editingPet !== null
-      ? (mergedCatalog.sourceEnvIdByDigest.get(editingPet.digest) ?? environmentId)
+      ? (mergedCatalog.sourceEnvIdByPetId.get(editingPet.id) ??
+        mergedCatalog.sourceEnvIdByDigest.get(editingPet.digest) ??
+        environmentId)
       : environmentId;
 
   if (editingPetKey !== syncedEditSessionKey) {
@@ -194,18 +206,24 @@ export function BotPetCreatorDialog({
   };
 
   const regenerate = async (file: File, nextMode: WebPetCreationMode) => {
+    const generation = encodeGenerationRef.current + 1;
+    encodeGenerationRef.current = generation;
     setProcessing(true);
     setErrorMessage(null);
     try {
       const pack = await generateBotPetPackInBrowser(file, nextMode);
+      if (encodeGenerationRef.current !== generation) return;
       setGenerated(pack);
     } catch (error) {
+      if (encodeGenerationRef.current !== generation) return;
       setGenerated(null);
       setErrorMessage(
         error instanceof Error ? error.message : gt`Could not generate pet frames from this photo.`,
       );
     }
-    setProcessing(false);
+    if (encodeGenerationRef.current === generation) {
+      setProcessing(false);
+    }
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -228,30 +246,38 @@ export function BotPetCreatorDialog({
     const targetState = pendingReplaceState;
     setPendingReplaceState(null);
     if (!file || targetState === null || generated === null) return;
+    const generation = encodeGenerationRef.current + 1;
+    encodeGenerationRef.current = generation;
+    const currentGenerated = generated;
     setProcessing(true);
     setErrorMessage(null);
     try {
-      const replacementMode: WebPetCreationMode = generated.format === "webp" ? "sticker" : "pixel";
+      const replacementMode: WebPetCreationMode =
+        currentGenerated.format === "webp" ? "sticker" : "pixel";
       const freshPack = await generateBotPetPackInBrowser(file, replacementMode);
-      if (freshPack.format !== generated.format) {
+      if (encodeGenerationRef.current !== generation) return;
+      if (freshPack.format !== currentGenerated.format) {
         setErrorMessage(
-          gt`Could not encode this state as ${{ format: generated.format.toUpperCase() }}. Replace the full photo instead.`,
+          gt`Could not encode this state as ${{ format: currentGenerated.format.toUpperCase() }}. Replace the full photo instead.`,
         );
         setProcessing(false);
         return;
       }
       const frameBase64 = freshPack.frames[targetState] ?? freshPack.frames.idle;
       const nextFrames: BotPetPackFrames = {
-        ...generated.frames,
+        ...currentGenerated.frames,
         [targetState]: frameBase64,
       };
-      setGenerated(buildGeneratedPackFromSaved(generated.format, nextFrames));
+      setGenerated(buildGeneratedPackFromSaved(currentGenerated.format, nextFrames));
     } catch (error) {
+      if (encodeGenerationRef.current !== generation) return;
       setErrorMessage(
         error instanceof Error ? error.message : gt`Could not generate pet frames from this photo.`,
       );
     }
-    setProcessing(false);
+    if (encodeGenerationRef.current === generation) {
+      setProcessing(false);
+    }
   };
 
   const handleModeChange = (nextValues: readonly string[]) => {

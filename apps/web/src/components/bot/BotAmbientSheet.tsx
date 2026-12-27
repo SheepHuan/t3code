@@ -1,23 +1,6 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { useAtomValue } from "@effect/atom-react";
-import {
-  formatBotInboxSummary,
-  parseBotMemoryEntries,
-  resolveBotSupervisionLaneState,
-} from "@t3tools/client-runtime/bot-inbox";
+import { formatBotInboxSummary } from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import {
-  DEFAULT_BOT_ICON,
-  type EnvironmentId,
-  type ServerSettingsPatch,
-  type ThreadId,
-} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT, useMessages } from "gt-react";
 import {
@@ -32,7 +15,6 @@ import {
   MessageCircleIcon,
   PictureInPicture2Icon,
   SettingsIcon,
-  ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -45,8 +27,9 @@ import {
 } from "react";
 
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
-import { isBotThread, selectBotSupervisedThreads } from "../../lib/bot";
+import { isBotThread } from "../../lib/bot";
 import { queueBotHandoff } from "../../lib/botHandoff";
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { useNativeTitlebarHeight } from "../../lib/windowControlsOverlay";
 import { isSensitiveBranchName } from "../../privacy/privacyMode";
@@ -57,9 +40,6 @@ import {
   useQuietThreadShells,
   useServerConfigs,
 } from "../../state/entities";
-import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -69,8 +49,17 @@ import { usePortalContainer } from "../ui/portal-container";
 import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
-import { Switch } from "../ui/switch";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  BOT_ACTIVE_ROW_DOT_CLASS,
+  BotAutonomyBoundaryRows,
+  BotMemoryPreviewList,
+  collectExistingBotLaneKeys,
+  deriveBotSupervisedThreadRows,
+  formatBotSupervisedThreadStatusLabel,
+  indexDecisionStreamEntries,
+  resolveBotInboxItemMetadata,
+  useBotBrainMachineState,
+} from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotPetIcon } from "./BotPetIcon";
 import {
@@ -96,7 +85,7 @@ function launchBotCompanionPopout(): void {
 }
 
 function isInteractiveKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
+  if (!isElementOfAnyWindow(target)) return false;
   return (
     target.closest(
       'input, textarea, select, [contenteditable="true"], [role="menu"], [role="listbox"]',
@@ -104,45 +93,12 @@ function isInteractiveKeyboardTarget(target: EventTarget | null): boolean {
   );
 }
 
-interface AggregatedActiveThreadRow {
-  readonly key: string;
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly threadId: ThreadId;
-  readonly title: string;
-  readonly projectTitle: string | null;
-  readonly branch: string | null;
-  readonly status: "attention" | "running" | "failed" | "idle";
-  readonly updatedAt: string;
-  readonly laneThreadId: ThreadId | null;
-  readonly laneExists: boolean;
-}
-
-const ACTIVE_ROW_STATUS_RANK: Readonly<Record<AggregatedActiveThreadRow["status"], number>> = {
-  attention: 0,
-  failed: 1,
-  running: 2,
-  idle: 3,
-};
-
-const ACTIVE_ROW_DOT_CLASS: Readonly<Record<AggregatedActiveThreadRow["status"], string>> = {
-  attention: "bg-warning",
-  failed: "bg-destructive",
-  running: "bg-info",
-  idle: "bg-muted-foreground/45",
-};
-
 /**
- * Global floating Bot sheet mounted above all coding routes. Stays dormant with zero extra
- * subscriptions while closed so opening never changes routes or drops active drafts.
+ * Global floating Bot sheet mounted above all coding routes. Keeps `DialogPrimitive.Root`
+ * mounted so Base UI restores `finalFocus` cleanly to the composer and runs exit transitions,
+ * while portal content (and all Bot subscriptions) only mounts while open.
  */
 export function BotAmbientSheet() {
-  const ambient = useBotAmbientState();
-  if (!ambient.open) return null;
-  return <BotAmbientSheetOpen />;
-}
-
-function BotAmbientSheetOpen() {
   const gt = useGT();
   const portalContainer = usePortalContainer();
   const nativeTitlebarHeight = useNativeTitlebarHeight();
@@ -202,6 +158,7 @@ export function BotAmbientPanelContent({
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
+  const ownerWindow = useOwnerWindow();
 
   const ambient = useBotAmbientState();
   const { shownTarget } = useShownThreadRouteTarget();
@@ -241,17 +198,17 @@ export function BotAmbientPanelContent({
   const inputRef = externalInputRef ?? localInputRef;
   const [draft, setDraft] = useState("");
   const [contextDetached, setContextDetached] = useState(false);
-  const [focusedKey, setFocusedKey] = useState<string | null>(ambient.focusedItemKey);
-  const [syncedAmbientFocusKey, setSyncedAmbientFocusKey] = useState<string | null>(
-    ambient.focusedItemKey,
-  );
-  if (ambient.focusedItemKey !== syncedAmbientFocusKey) {
-    setSyncedAmbientFocusKey(ambient.focusedItemKey);
-    if (ambient.focusedItemKey !== null) {
-      setFocusedKey(ambient.focusedItemKey);
-    }
-  }
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [updatesOpen, setUpdatesOpen] = useState(false);
+
+  const isCompanion = mode === "companion";
+  const prepareForNavigation = () => {
+    if (isCompanion) {
+      void window.desktopBridge?.revealWindow();
+    } else {
+      onClose();
+    }
+  };
 
   const botData = useAllEnvironmentsBotData({
     preferredEnvironmentId: ambient.filterEnvironmentId ?? liveContext?.environmentId ?? undefined,
@@ -295,13 +252,7 @@ export function BotAmbientPanelContent({
     environmentIds,
     activeItems: botData.aggregated.needsYou,
     onRefreshEnvironment: botData.refreshEnvironment,
-    onNavigateStart: () => {
-      if (mode === "companion") {
-        void window.desktopBridge?.revealWindow();
-      } else {
-        onClose();
-      }
-    },
+    onNavigateStart: prepareForNavigation,
     onActionSettled: () => {
       if (filteredNeedsYou.length <= 1) {
         setCelebrating(true);
@@ -337,21 +288,11 @@ export function BotAmbientPanelContent({
     filteredReceipts,
     actions.receiptsByKey,
   );
-  const indexedDecisionEntries: Array<{
-    readonly entry: (typeof decisionEntries)[number];
-    readonly displayIndex: number;
-  }> = [];
-  let pendingCounter = 0;
-  for (const entry of decisionEntries) {
-    if (entry.kind === "pending") {
-      indexedDecisionEntries.push({ entry, displayIndex: pendingCounter });
-      pendingCounter += 1;
-    } else {
-      indexedDecisionEntries.push({ entry, displayIndex: -1 });
-    }
-  }
-  const visiblePendingEntries = decisionEntries.filter((entry) => entry.kind === "pending");
-  const pendingCount = pendingCounter;
+  const {
+    indexedEntries: indexedDecisionEntries,
+    pendingEntries: visiblePendingEntries,
+    pendingCount,
+  } = indexDecisionStreamEntries(decisionEntries);
 
   const effectiveFocusedKey =
     focusedKey !== null && visiblePendingEntries.some((entry) => entry.key === focusedKey)
@@ -361,7 +302,7 @@ export function BotAmbientPanelContent({
   // Safe j/k and arrow-key highlight navigation across pending decisions; never binds Enter or
   // single keys to approve, decline, or mutate an item.
   const pendingKeysSignature = visiblePendingEntries.map((entry) => entry.key).join("\n");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches keyboard list navigation while the decisions tab is visible
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches keyboard list navigation on the owner window while the decisions tab is visible
   useEffect(() => {
     if (ambient.activeTab !== "decisions") return;
     const keys = pendingKeysSignature === "" ? [] : pendingKeysSignature.split("\n");
@@ -397,73 +338,21 @@ export function BotAmbientPanelContent({
         actions.guardOnItemSwitch();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [actions, ambient.activeTab, effectiveFocusedKey, pendingKeysSignature]);
+    ownerWindow.addEventListener("keydown", handleKeyDown);
+    return () => ownerWindow.removeEventListener("keydown", handleKeyDown);
+  }, [actions, ambient.activeTab, effectiveFocusedKey, ownerWindow, pendingKeysSignature]);
 
-  const existingLaneKeys = new Set<string>();
-  for (const target of botData.targets) {
-    for (const lane of target.overview?.lanes ?? []) {
-      if (lane.laneExists) {
-        existingLaneKeys.add(`${target.environmentId}:${String(lane.laneThreadId)}`);
-      }
-    }
-  }
-
-  // Aggregate supervised active threads across all filtered connected machines.
-  const activeThreadRows: AggregatedActiveThreadRow[] = [];
-  for (const target of filteredTargets) {
-    const { supervised } = selectBotSupervisedThreads({
-      environmentId: target.environmentId,
-      settings: target.settings,
-      threads: visibleThreads,
-      delegatedUnderParent,
-    });
-    const lanesByTargetId = new Map(
-      (target.overview?.lanes ?? []).map((lane) => [String(lane.targetThreadId), lane]),
-    );
-    for (const thread of supervised) {
-      const lane = lanesByTargetId.get(String(thread.id)) ?? null;
-      const project = projects.find(
-        (candidate) =>
-          candidate.environmentId === target.environmentId &&
-          candidate.id === thread.projectId &&
-          !candidate.isScratch,
-      );
-      const laneState = lane !== null ? resolveBotSupervisionLaneState(lane) : null;
-      const status: AggregatedActiveThreadRow["status"] =
-        thread.hasPendingApprovals || thread.hasPendingUserInput || laneState === "attention"
-          ? "attention"
-          : thread.source.status === "failed" || laneState === "failed"
-            ? "failed"
-            : isThreadWorking(thread) || laneState === "running"
-              ? "running"
-              : "idle";
-      activeThreadRows.push({
-        key: `${target.environmentId}:${thread.id}`,
-        environmentId: target.environmentId,
-        environmentLabel: target.label,
-        threadId: thread.id,
-        title: thread.title,
-        projectTitle: project?.title ?? null,
-        branch: thread.branch?.trim() || null,
-        status,
-        updatedAt: thread.updatedAt,
-        laneThreadId: lane?.laneThreadId ?? null,
-        laneExists: lane?.laneExists === true,
-      });
-    }
-  }
-  activeThreadRows.sort(
-    (left, right) =>
-      ACTIVE_ROW_STATUS_RANK[left.status] - ACTIVE_ROW_STATUS_RANK[right.status] ||
-      Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
-  );
+  const existingLaneKeys = collectExistingBotLaneKeys(botData.targets);
+  const activeThreadRows = deriveBotSupervisedThreadRows({
+    targets: filteredTargets,
+    visibleThreads,
+    projects,
+    delegatedUnderParent,
+  });
 
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
   const showEnvironmentMeta = botData.targets.length > 1;
   const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
-  const primaryBotIcon = dispatchTarget?.settings.botIcon ?? DEFAULT_BOT_ICON;
 
   const submitCommand = () => {
     const trimmed = draft.trim();
@@ -479,7 +368,7 @@ export function BotAmbientPanelContent({
       contextParts.length > 0 ? `[Context: ${contextParts.join(" · ")}]\n${trimmed}` : trimmed;
     queueBotHandoff(dispatchTarget.environmentId, handoffPrompt);
     setDraft("");
-    closeBotAmbientSheet();
+    prepareForNavigation();
     void navigate({
       to: "/bot",
       search: { env: dispatchTarget.environmentId, view: "router" },
@@ -520,43 +409,12 @@ export function BotAmbientPanelContent({
   };
 
   const openBrief = () => {
-    if (mode === "companion") {
-      void window.desktopBridge?.revealWindow();
-    } else {
-      onClose();
-    }
+    prepareForNavigation();
     const envId = validFilterEnvId ?? dispatchTarget?.environmentId;
     void navigate({
       to: "/bot",
       search: envId !== undefined ? { env: envId } : {},
     });
-  };
-
-  const resolveItemMetadata = (
-    environmentId: EnvironmentId,
-    targetThreadId: ThreadId | null,
-    deliveryProjectId: string | undefined,
-  ) => {
-    const shell =
-      targetThreadId !== null
-        ? (visibleThreads.find(
-            (thread) => thread.environmentId === environmentId && thread.id === targetThreadId,
-          ) ?? null)
-        : null;
-    const projectId = shell?.projectId ?? deliveryProjectId ?? null;
-    const project =
-      projectId !== null
-        ? (projects.find(
-            (candidate) =>
-              candidate.environmentId === environmentId &&
-              candidate.id === projectId &&
-              !candidate.isScratch,
-          ) ?? null)
-        : null;
-    return {
-      projectTitle: project?.title ?? null,
-      branch: shell?.branch?.trim() || null,
-    };
   };
 
   const microBriefSummary =
@@ -604,16 +462,47 @@ export function BotAmbientPanelContent({
     { id: "brain", label: gt`Brain & routines` },
   ];
 
-  const isCompanion = mode === "companion";
-
   return (
     <div
       data-bot-companion-panel={isCompanion ? "" : undefined}
       className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", isCompanion && "h-full")}
     >
+      {isCompanion ? (
+        <div
+          data-bot-companion-titlebar
+          className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border/65 px-3 [[data-popout-window-buttons]_&]:pl-(--desktop-window-controls-inset) wco:pr-(--workspace-native-controls-inset) [-webkit-app-region:drag]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <BotPetIcon
+              petStyle={dispatchTarget?.effectivePetStyle}
+              environmentId={dispatchTarget?.environmentId}
+              visualState={botData.targets.length === 0 ? "offline" : botData.visualState}
+              iconClassName="size-4"
+            />
+            <span className="truncate text-xs font-semibold text-foreground">{primaryBotName}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+            {botData.targets.length > 0 ? (
+              <Button size="xs" variant="ghost" onClick={openBrief}>
+                {gt`Open brief`}
+                <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              onClick={onClose}
+              aria-label={gt`Close companion window`}
+            >
+              <XIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {botData.targets.length === 0 ? (
         <div className="flex flex-col items-center gap-4 px-6 py-10 text-center">
-          <BotPetIcon icon={DEFAULT_BOT_ICON} visualState="offline" iconClassName="size-8" />
+          <BotPetIcon visualState="offline" iconClassName="size-8" />
           <div className="flex max-w-sm flex-col gap-1">
             <p className="text-sm font-semibold text-foreground">{gt`Bot is turned off`}</p>
             <p className="text-xs leading-relaxed text-muted-foreground">
@@ -625,8 +514,7 @@ export function BotAmbientPanelContent({
               size="sm"
               variant="default"
               onClick={() => {
-                if (isCompanion) void window.desktopBridge?.revealWindow();
-                else onClose();
+                prepareForNavigation();
                 void navigate({ to: "/settings/labs", hash: "bot-beta" });
               }}
             >
@@ -639,19 +527,15 @@ export function BotAmbientPanelContent({
         </div>
       ) : (
         <>
-          <div
-            className={cn(
-              "flex items-center gap-2.5 border-b border-border/65 px-4 py-3",
-              isCompanion && "pt-8 [-webkit-app-region:drag]",
-            )}
-          >
-            <BotPetIcon
-              icon={primaryBotIcon}
-              petStyle={dispatchTarget?.effectivePetStyle}
-              environmentId={dispatchTarget?.environmentId}
-              visualState={botData.visualState}
-              iconClassName="size-4"
-            />
+          <div className="flex items-center gap-2.5 border-b border-border/65 px-4 py-3">
+            {!isCompanion ? (
+              <BotPetIcon
+                petStyle={dispatchTarget?.effectivePetStyle}
+                environmentId={dispatchTarget?.environmentId}
+                visualState={botData.visualState}
+                iconClassName="size-4"
+              />
+            ) : null}
             <input
               ref={inputRef}
               type="text"
@@ -665,13 +549,12 @@ export function BotAmbientPanelContent({
                   : gt`Hand off a task or question to ${{ name: primaryBotName }}…`
               }
               aria-label={gt`Command for ${{ name: primaryBotName }}`}
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none [-webkit-app-region:no-drag] placeholder:text-placeholder"
+              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
             />
             {draft.trim().length > 0 && dispatchTarget !== null ? (
               <Button
                 size="xs"
                 variant="default"
-                className="[-webkit-app-region:no-drag]"
                 onClick={submitCommand}
                 aria-label={gt`Send to ${{ name: primaryBotName }}`}
               >
@@ -694,28 +577,22 @@ export function BotAmbientPanelContent({
                 <PictureInPicture2Icon aria-hidden strokeWidth={1.5} className="size-3.5" />
               </SharedTooltipTrigger>
             ) : null}
-            <Button
-              size="xs"
-              variant="ghost"
-              className="[-webkit-app-region:no-drag]"
-              onClick={openBrief}
-            >
-              {gt`Open brief`}
-              <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              className="[-webkit-app-region:no-drag]"
-              onClick={onClose}
-              aria-label={isCompanion ? gt`Close companion window` : gt`Close floating panel`}
-            >
-              {isCompanion ? (
-                <XIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
-              ) : (
-                <Kbd variant="subtle">Esc</Kbd>
-              )}
-            </Button>
+            {!isCompanion ? (
+              <>
+                <Button size="xs" variant="ghost" onClick={openBrief}>
+                  {gt`Open brief`}
+                  <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  onClick={onClose}
+                  aria-label={gt`Close floating panel`}
+                >
+                  <Kbd variant="subtle">Esc</Kbd>
+                </Button>
+              </>
+            ) : null}
           </div>
 
           {liveContext !== null || botData.targets.length > 0 ? (
@@ -914,7 +791,6 @@ export function BotAmbientPanelContent({
                 ) : decisionEntries.length === 0 ? (
                   <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
                     <BotPetIcon
-                      icon={primaryBotIcon}
                       petStyle={dispatchTarget?.effectivePetStyle}
                       environmentId={dispatchTarget?.environmentId}
                       visualState={celebrating ? "celebrate" : botData.visualState}
@@ -951,11 +827,13 @@ export function BotAmbientPanelContent({
                           />
                         );
                       }
-                      const meta = resolveItemMetadata(
-                        entry.scopedItem.environmentId,
-                        entry.scopedItem.item.targetThreadId,
-                        entry.scopedItem.item.delivery?.projectId,
-                      );
+                      const meta = resolveBotInboxItemMetadata({
+                        environmentId: entry.scopedItem.environmentId,
+                        targetThreadId: entry.scopedItem.item.targetThreadId,
+                        deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
+                        visibleThreads,
+                        projects,
+                      });
                       return (
                         <BotDecisionItem
                           key={entry.key}
@@ -970,7 +848,7 @@ export function BotAmbientPanelContent({
                           focused={entry.key === effectiveFocusedKey}
                           inlineReceipt={entry.receipt}
                           onFocus={() => setFocusedKey(entry.key)}
-                          onBeforeNavigate={closeBotAmbientSheet}
+                          onBeforeNavigate={prepareForNavigation}
                         />
                       );
                     })}
@@ -1085,14 +963,7 @@ export function BotAmbientPanelContent({
                 ) : (
                   <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
                     {activeThreadRows.map((row) => {
-                      const statusLabel =
-                        row.status === "attention"
-                          ? gt`Needs input`
-                          : row.status === "failed"
-                            ? gt`Failed`
-                            : row.status === "running"
-                              ? gt`Running`
-                              : gt`Supervised`;
+                      const statusLabel = formatBotSupervisedThreadStatusLabel(row.status, gt);
                       const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
                       return (
                         <li
@@ -1102,7 +973,7 @@ export function BotAmbientPanelContent({
                           <button
                             type="button"
                             onClick={() => {
-                              closeBotAmbientSheet();
+                              prepareForNavigation();
                               void navigate({
                                 to: "/$environmentId/$threadId",
                                 params: buildThreadRouteParams(
@@ -1117,7 +988,7 @@ export function BotAmbientPanelContent({
                                 aria-hidden
                                 className={cn(
                                   "size-1.5 shrink-0 rounded-full",
-                                  ACTIVE_ROW_DOT_CLASS[row.status],
+                                  BOT_ACTIVE_ROW_DOT_CLASS[row.status],
                                 )}
                               />
                               <span
@@ -1187,10 +1058,7 @@ export function BotAmbientPanelContent({
                 targets={filteredTargets}
                 primaryTarget={dispatchTarget ?? filteredTargets[0]!}
                 showEnvironmentLabel={showEnvironmentMeta}
-                onClose={() => {
-                  if (isCompanion) void window.desktopBridge?.revealWindow();
-                  else onClose();
-                }}
+                onBeforeNavigate={prepareForNavigation}
               />
             ) : null}
           </ScrollArea>
@@ -1204,12 +1072,12 @@ function AmbientBrainTab({
   targets,
   primaryTarget,
   showEnvironmentLabel,
-  onClose,
+  onBeforeNavigate,
 }: {
   readonly targets: readonly BotEnvironmentOverviewEntry[];
   readonly primaryTarget: BotEnvironmentOverviewEntry;
   readonly showEnvironmentLabel: boolean;
-  readonly onClose: () => void;
+  readonly onBeforeNavigate: () => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -1220,7 +1088,7 @@ function AmbientBrainTab({
       label: gt`Scheduled tasks`,
       icon: CalendarClockIcon,
       onClick: () => {
-        onClose();
+        onBeforeNavigate();
         void navigate({ to: "/settings/scheduled-tasks" });
       },
     },
@@ -1229,7 +1097,7 @@ function AmbientBrainTab({
       label: gt`WeChat & channels`,
       icon: MessageCircleIcon,
       onClick: () => {
-        onClose();
+        onBeforeNavigate();
         void navigate({ to: "/settings/access" });
       },
     },
@@ -1238,7 +1106,7 @@ function AmbientBrainTab({
       label: gt`Watchdog diagnostics`,
       icon: ActivityIcon,
       onClick: () => {
-        onClose();
+        onBeforeNavigate();
         void navigate({
           to: "/bot",
           search: { env: primaryTarget.environmentId, view: "watchdog" },
@@ -1250,7 +1118,7 @@ function AmbientBrainTab({
       label: gt`Bot settings`,
       icon: SettingsIcon,
       onClick: () => {
-        onClose();
+        onBeforeNavigate();
         void navigate({ to: "/settings/bot" });
       },
     },
@@ -1266,7 +1134,7 @@ function AmbientBrainTab({
           <AmbientBrainMachineBlock
             target={target}
             showEnvironmentLabel={showEnvironmentLabel || targets.length > 1}
-            onClose={onClose}
+            onBeforeNavigate={onBeforeNavigate}
           />
         </div>
       ))}
@@ -1301,59 +1169,15 @@ function AmbientBrainTab({
 function AmbientBrainMachineBlock({
   target,
   showEnvironmentLabel,
-  onClose,
+  onBeforeNavigate,
 }: {
   readonly target: BotEnvironmentOverviewEntry;
   readonly showEnvironmentLabel: boolean;
-  readonly onClose: () => void;
+  readonly onBeforeNavigate: () => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const navigate = useNavigate();
-
-  const canUpdateSettings = useAtomValue(
-    serverEnvironment.updateSettings.permissionAtom(target.environmentId),
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
-  const memoryQuery = useEnvironmentQuery(
-    serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
-  );
-  const scheduledTasksQuery = useEnvironmentQuery(
-    serverEnvironment.scheduledTasksLive({ environmentId: target.environmentId, input: {} }),
-  );
-  const [savingField, setSavingField] = useState<string | null>(null);
-
-  const memoryEntries = parseBotMemoryEntries(memoryQuery.data?.content ?? "");
-  const entryCounts = new Map<string, number>();
-  const previewEntries = memoryEntries.slice(0, MAX_MEMORY_PREVIEW_ITEMS).map((text, offset) => {
-    const seen = (entryCounts.get(text) ?? 0) + 1;
-    entryCounts.set(text, seen);
-    return { key: `${text}#${seen}`, number: offset + 1, text };
-  });
-  const enabledTasksCount = (scheduledTasksQuery.data?.tasks ?? []).filter(
-    (task) => task.enabled,
-  ).length;
-
-  const patchSetting = async (field: string, patch: ServerSettingsPatch) => {
-    if (!canUpdateSettings || savingField !== null) return;
-    setSavingField(field);
-    const result = await updateSettings({
-      environmentId: target.environmentId,
-      input: { patch },
-    });
-    setSavingField(null);
-    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update Bot settings`,
-          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-        }),
-      );
-    }
-  };
+  const brain = useBotBrainMachineState(target, MAX_MEMORY_PREVIEW_ITEMS);
 
   return (
     <div className="flex flex-col gap-4">
@@ -1372,12 +1196,12 @@ function AmbientBrainMachineBlock({
           {showEnvironmentLabel ? (
             <span data-privacy="project" className="text-2xs text-muted-foreground">
               {target.label}
-              {enabledTasksCount > 0
+              {brain.enabledTasksCount > 0
                 ? ` · ${gt`${plural(
-                    { count: enabledTasksCount },
+                    { count: brain.enabledTasksCount },
                     {
-                      one: part`${{ count: enabledTasksCount }} task`,
-                      other: part`${{ count: enabledTasksCount }} tasks`,
+                      one: part`${{ count: brain.enabledTasksCount }} task`,
+                      other: part`${{ count: brain.enabledTasksCount }} tasks`,
                     },
                   )}`}`
                 : ""}
@@ -1386,63 +1210,13 @@ function AmbientBrainMachineBlock({
         </div>
 
         <div className="flex flex-col divide-y divide-border/50">
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-xs font-medium text-foreground">
-                {target.settings.botGlobalSupervision
-                  ? gt`Supervise all active threads`
-                  : gt`Only threads I @-mention`}
-              </span>
-              <span className="text-2xs text-muted-foreground">
-                {gt`Controls which threads ${{ name: target.botName }} watches automatically.`}
-              </span>
-            </div>
-            <Switch
-              size="sm"
-              checked={target.settings.botGlobalSupervision}
-              disabled={!canUpdateSettings || savingField !== null}
-              aria-label={gt`Global supervision`}
-              onCheckedChange={(checked) =>
-                void patchSetting("botGlobalSupervision", {
-                  botGlobalSupervision: Boolean(checked),
-                })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-xs font-medium text-foreground">
-                {target.settings.botAutoRemediate ? gt`Auto-remediate on` : gt`Ask before fixing`}
-              </span>
-              <span className="text-2xs text-muted-foreground">
-                {gt`Allow background recovery on stalled runs before escalating.`}
-              </span>
-            </div>
-            <Switch
-              size="sm"
-              checked={target.settings.botAutoRemediate}
-              disabled={!canUpdateSettings || savingField !== null}
-              aria-label={gt`Auto-remediate`}
-              onCheckedChange={(checked) =>
-                void patchSetting("botAutoRemediate", { botAutoRemediate: Boolean(checked) })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <ShieldCheckIcon
-                aria-hidden
-                strokeWidth={1.5}
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="text-xs font-medium text-foreground">{gt`Command approvals`}</span>
-            </div>
-            <span className="shrink-0 text-2xs text-muted-foreground">
-              {gt`Always requires your approval`}
-            </span>
-          </div>
+          <BotAutonomyBoundaryRows
+            target={target}
+            canUpdateSettings={brain.canUpdateSettings}
+            saving={brain.saving}
+            onPatch={brain.patchSetting}
+            density="compact"
+          />
         </div>
       </section>
 
@@ -1460,7 +1234,7 @@ function AmbientBrainMachineBlock({
             size="xs"
             variant="ghost"
             onClick={() => {
-              onClose();
+              onBeforeNavigate();
               void navigate({ to: "/bot", search: { env: target.environmentId } });
             }}
           >
@@ -1468,27 +1242,11 @@ function AmbientBrainMachineBlock({
             <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
           </Button>
         </div>
-        {memoryQuery.isPending && memoryQuery.data === null ? (
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Spinner size="xs" />
-            {gt`Loading memory…`}
-          </p>
-        ) : previewEntries.length > 0 ? (
-          <ol className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
-            {previewEntries.map((entry) => (
-              <li key={entry.key} className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-1.5">
-                <span className="font-mono text-2xs tabular-nums text-muted-foreground/75">
-                  {String(entry.number).padStart(2, "0")}
-                </span>
-                <span data-privacy="message" className="min-w-0 break-words">
-                  {entry.text}
-                </span>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
-        )}
+        <BotMemoryPreviewList
+          loading={brain.memoryLoading}
+          entries={brain.previewEntries}
+          density="compact"
+        />
       </section>
     </div>
   );

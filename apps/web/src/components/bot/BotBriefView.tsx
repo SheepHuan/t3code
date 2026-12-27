@@ -1,24 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  formatBotInboxSummary,
-  parseBotMemoryEntries,
-  resolveBotSupervisionLaneState,
-} from "@t3tools/client-runtime/bot-inbox";
+import { formatBotInboxSummary } from "@t3tools/client-runtime/bot-inbox";
 import { partitionBotLedgerItems } from "@t3tools/client-runtime/bot-ledger";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import {
-  DEFAULT_BOT_ICON,
-  type EnvironmentId,
-  type ServerSettingsPatch,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  type WorkItemSummary,
+import type {
+  EnvironmentId,
+  ThreadId,
+  ThreadPullRequestLink,
+  WorkItemSummary,
 } from "@t3tools/contracts";
 import { wechatStatusMessages } from "@t3tools/shared/wechat";
 import { useNavigate } from "@tanstack/react-router";
@@ -39,14 +27,12 @@ import {
   MessageCircleIcon,
   MessageSquareIcon,
   SettingsIcon,
-  ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { selectBotSupervisedThreads } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import { cn } from "../../lib/utils";
 import { isSensitiveBranchName } from "../../privacy/privacyMode";
@@ -54,7 +40,6 @@ import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../.
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
@@ -64,8 +49,17 @@ import { Dialog, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
-import { Switch } from "../ui/switch";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  BOT_ACTIVE_ROW_DOT_CLASS,
+  BotAutonomyBoundaryRows,
+  BotMemoryPreviewList,
+  collectExistingBotLaneKeys,
+  deriveBotSupervisedThreadRows,
+  formatBotSupervisedThreadStatusLabel,
+  indexDecisionStreamEntries,
+  resolveBotInboxItemMetadata,
+  useBotBrainMachineState,
+} from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
@@ -99,35 +93,6 @@ const workItemsByEnvironmentIdsAtom = Atom.family((idsKey: string) => {
     return map;
   }).pipe(Atom.withLabel(`web-bot:brief-work-items:${idsKey}`));
 });
-
-interface BriefActiveThreadRow {
-  readonly key: string;
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly threadId: ThreadId;
-  readonly title: string;
-  readonly projectTitle: string | null;
-  readonly branch: string | null;
-  readonly status: "attention" | "failed" | "running" | "idle";
-  readonly updatedAt: string;
-  readonly pullRequests: readonly ThreadPullRequestLink[];
-  readonly laneThreadId: ThreadId | null;
-  readonly laneExists: boolean;
-}
-
-const BRIEF_ROW_STATUS_RANK: Readonly<Record<BriefActiveThreadRow["status"], number>> = {
-  attention: 0,
-  failed: 1,
-  running: 2,
-  idle: 3,
-};
-
-const BRIEF_ROW_DOT_CLASS: Readonly<Record<BriefActiveThreadRow["status"], string>> = {
-  attention: "bg-warning",
-  failed: "bg-destructive",
-  running: "bg-info",
-  idle: "bg-muted-foreground/45",
-};
 
 function formatPullRequestPill(
   pr: ThreadPullRequestLink,
@@ -271,81 +236,17 @@ export function BotBriefView({
     filteredReceipts,
     actions.receiptsByKey,
   );
-  const indexedDecisionEntries: Array<{
-    readonly entry: (typeof decisionEntries)[number];
-    readonly displayIndex: number;
-  }> = [];
-  let pendingCounter = 0;
-  for (const entry of decisionEntries) {
-    if (entry.kind === "pending") {
-      indexedDecisionEntries.push({ entry, displayIndex: pendingCounter });
-      pendingCounter += 1;
-    } else {
-      indexedDecisionEntries.push({ entry, displayIndex: -1 });
-    }
-  }
-  const pendingCount = pendingCounter;
+  const { indexedEntries: indexedDecisionEntries, pendingCount } =
+    indexDecisionStreamEntries(decisionEntries);
   const settledSessionCount = filteredReceipts.filter((receipt) => receipt.suppressPending).length;
 
-  const existingLaneKeys = new Set<string>();
-  for (const target of botData.targets) {
-    for (const lane of target.overview?.lanes ?? []) {
-      if (lane.laneExists) {
-        existingLaneKeys.add(`${target.environmentId}:${String(lane.laneThreadId)}`);
-      }
-    }
-  }
-
-  // Aggregate supervised threads across all filtered environments.
-  const activeThreadRows: BriefActiveThreadRow[] = [];
-  for (const target of filteredTargets) {
-    const { supervised } = selectBotSupervisedThreads({
-      environmentId: target.environmentId,
-      settings: target.settings,
-      threads: visibleThreads,
-      delegatedUnderParent,
-    });
-    const lanesByTargetId = new Map(
-      (target.overview?.lanes ?? []).map((lane) => [String(lane.targetThreadId), lane]),
-    );
-    for (const thread of supervised) {
-      const lane = lanesByTargetId.get(String(thread.id)) ?? null;
-      const project = projects.find(
-        (candidate) =>
-          candidate.environmentId === target.environmentId &&
-          candidate.id === thread.projectId &&
-          !candidate.isScratch,
-      );
-      const laneState = lane !== null ? resolveBotSupervisionLaneState(lane) : null;
-      const status: BriefActiveThreadRow["status"] =
-        thread.hasPendingApprovals || thread.hasPendingUserInput || laneState === "attention"
-          ? "attention"
-          : thread.source.status === "failed" || laneState === "failed"
-            ? "failed"
-            : isThreadWorking(thread) || laneState === "running"
-              ? "running"
-              : "idle";
-      activeThreadRows.push({
-        key: `${target.environmentId}:${thread.id}`,
-        environmentId: target.environmentId,
-        environmentLabel: target.label,
-        threadId: thread.id,
-        title: thread.title,
-        projectTitle: project?.title ?? null,
-        branch: thread.branch?.trim() || null,
-        status,
-        updatedAt: thread.updatedAt,
-        pullRequests: thread.pullRequests,
-        laneThreadId: lane?.laneThreadId ?? null,
-        laneExists: lane?.laneExists === true,
-      });
-    }
-  }
-  activeThreadRows.sort(
-    (left, right) =>
-      BRIEF_ROW_STATUS_RANK[left.status] - BRIEF_ROW_STATUS_RANK[right.status] ||
-      Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
-  );
+  const existingLaneKeys = collectExistingBotLaneKeys(botData.targets);
+  const activeThreadRows = deriveBotSupervisedThreadRows({
+    targets: filteredTargets,
+    visibleThreads,
+    projects,
+    delegatedUnderParent,
+  });
 
   // Aggregate active PR deliveries and quick-handoff todos across filtered environments.
   const deliveries: Array<{
@@ -389,7 +290,6 @@ export function BotBriefView({
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
   const showEnvironmentMeta = botData.targets.length > 1;
   const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
-  const primaryBotIcon = dispatchTarget?.settings.botIcon ?? DEFAULT_BOT_ICON;
   const dateLabel = formatEditorialDate(nowMs, locale);
 
   const mastheadLead =
@@ -447,33 +347,6 @@ export function BotBriefView({
             },
           )}`
         : (dispatchTarget?.label ?? "");
-
-  const resolveItemMetadata = (
-    environmentId: EnvironmentId,
-    targetThreadId: ThreadId | null,
-    deliveryProjectId: string | undefined,
-  ) => {
-    const shell =
-      targetThreadId !== null
-        ? (visibleThreads.find(
-            (thread) => thread.environmentId === environmentId && thread.id === targetThreadId,
-          ) ?? null)
-        : null;
-    const projectId = shell?.projectId ?? deliveryProjectId ?? null;
-    const project =
-      projectId !== null
-        ? (projects.find(
-            (candidate) =>
-              candidate.environmentId === environmentId &&
-              candidate.id === projectId &&
-              !candidate.isScratch,
-          ) ?? null)
-        : null;
-    return {
-      projectTitle: project?.title ?? null,
-      branch: shell?.branch?.trim() || null,
-    };
-  };
 
   const submitHandoff = () => {
     const trimmed = handoffDraft.trim();
@@ -743,7 +616,6 @@ export function BotBriefView({
             </div>
             <div className="shrink-0 pt-1">
               <BotPetIcon
-                icon={primaryBotIcon}
                 petStyle={dispatchTarget?.effectivePetStyle}
                 environmentId={dispatchTarget?.environmentId}
                 visualState={botData.visualState}
@@ -815,11 +687,13 @@ export function BotBriefView({
                       />
                     );
                   }
-                  const meta = resolveItemMetadata(
-                    entry.scopedItem.environmentId,
-                    entry.scopedItem.item.targetThreadId,
-                    entry.scopedItem.item.delivery?.projectId,
-                  );
+                  const meta = resolveBotInboxItemMetadata({
+                    environmentId: entry.scopedItem.environmentId,
+                    targetThreadId: entry.scopedItem.item.targetThreadId,
+                    deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
+                    visibleThreads,
+                    projects,
+                  });
                   return (
                     <BotDecisionItem
                       key={entry.key}
@@ -968,14 +842,7 @@ export function BotBriefView({
                     </h3>
                     <ul className="m-0 flex list-none flex-col divide-y divide-border/45 p-0">
                       {activeThreadRows.map((row) => {
-                        const statusLabel =
-                          row.status === "attention"
-                            ? gt`Needs input`
-                            : row.status === "failed"
-                              ? gt`Failed`
-                              : row.status === "running"
-                                ? gt`Running`
-                                : gt`Supervised`;
+                        const statusLabel = formatBotSupervisedThreadStatusLabel(row.status, gt);
                         const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
                         return (
                           <li key={row.key} className="flex items-center gap-3 py-3">
@@ -996,7 +863,7 @@ export function BotBriefView({
                                   aria-hidden
                                   className={cn(
                                     "size-1.5 shrink-0 rounded-full",
-                                    BRIEF_ROW_DOT_CLASS[row.status],
+                                    BOT_ACTIVE_ROW_DOT_CLASS[row.status],
                                   )}
                                 />
                                 <span
@@ -1340,25 +1207,12 @@ function BriefBrainMachinePanel({
   readonly onOpenWatchdog: () => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const t = useUiTranslation();
   const navigate = useNavigate();
 
-  const canUpdateSettings = useAtomValue(
-    serverEnvironment.updateSettings.permissionAtom(target.environmentId),
-  );
+  const brain = useBotBrainMachineState(target, MAX_MEMORY_PREVIEW);
   const canReadWechat = useAtomValue(
     serverEnvironment.mutateWechat.permissionAtom(target.environmentId),
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
-
-  const memoryQuery = useEnvironmentQuery(
-    serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
-  );
-  const scheduledTasksQuery = useEnvironmentQuery(
-    serverEnvironment.scheduledTasksLive({ environmentId: target.environmentId, input: {} }),
   );
   const wechatQuery = useEnvironmentQuery(
     canReadWechat
@@ -1366,43 +1220,12 @@ function BriefBrainMachinePanel({
       : null,
   );
 
-  const [savingField, setSavingField] = useState<string | null>(null);
-
-  const memoryEntries = parseBotMemoryEntries(memoryQuery.data?.content ?? "");
-  const entryCounts = new Map<string, number>();
-  const previewEntries = memoryEntries.slice(0, MAX_MEMORY_PREVIEW).map((text, offset) => {
-    const seen = (entryCounts.get(text) ?? 0) + 1;
-    entryCounts.set(text, seen);
-    return { key: `${text}#${seen}`, number: offset + 1, text };
-  });
-  const enabledTasksCount = (scheduledTasksQuery.data?.tasks ?? []).filter(
-    (task) => task.enabled,
-  ).length;
   const wechatState = wechatQuery.data;
   const wechatLabel = wechatState
     ? t(wechatStatusMessages[wechatState.status])
     : canReadWechat && wechatQuery.isPending
       ? gt`Checking…`
       : gt`Manage`;
-
-  const patchSetting = async (field: string, patch: ServerSettingsPatch) => {
-    if (!canUpdateSettings || savingField !== null) return;
-    setSavingField(field);
-    const result = await updateSettings({
-      environmentId: target.environmentId,
-      input: { patch },
-    });
-    setSavingField(null);
-    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update Bot settings`,
-          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-        }),
-      );
-    }
-  };
 
   return (
     <div
@@ -1428,63 +1251,13 @@ function BriefBrainMachinePanel({
       ) : null}
 
       <div className="flex flex-col divide-y divide-border/50">
-        <div className="flex items-center justify-between gap-4 py-3">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-sm font-medium text-foreground">
-              {target.settings.botGlobalSupervision
-                ? gt`Supervise all active threads`
-                : gt`Only threads I @-mention`}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {gt`Sentinel scope for ${{ name: target.botName }} on this machine.`}
-            </span>
-          </div>
-          <Switch
-            size="sm"
-            checked={target.settings.botGlobalSupervision}
-            disabled={!canUpdateSettings || savingField !== null}
-            aria-label={gt`Supervise all active threads`}
-            onCheckedChange={(checked) =>
-              void patchSetting("botGlobalSupervision", {
-                botGlobalSupervision: Boolean(checked),
-              })
-            }
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-4 py-3">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-sm font-medium text-foreground">
-              {target.settings.botAutoRemediate ? gt`Auto-remediate on` : gt`Ask before fixing`}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {gt`Automatically recover stalled runs within safe retry limits.`}
-            </span>
-          </div>
-          <Switch
-            size="sm"
-            checked={target.settings.botAutoRemediate}
-            disabled={!canUpdateSettings || savingField !== null}
-            aria-label={gt`Auto-remediate`}
-            onCheckedChange={(checked) =>
-              void patchSetting("botAutoRemediate", { botAutoRemediate: Boolean(checked) })
-            }
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-4 py-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <ShieldCheckIcon
-              aria-hidden
-              strokeWidth={1.5}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <span className="text-sm font-medium text-foreground">{gt`Command execution`}</span>
-          </div>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {gt`Always requires your approval`}
-          </span>
-        </div>
+        <BotAutonomyBoundaryRows
+          target={target}
+          canUpdateSettings={brain.canUpdateSettings}
+          saving={brain.saving}
+          onPatch={brain.patchSetting}
+          density="editorial"
+        />
 
         <div className="flex flex-col gap-2.5 py-3">
           <div className="flex items-center justify-between gap-3">
@@ -1501,27 +1274,11 @@ function BriefBrainMachinePanel({
               <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
             </Button>
           </div>
-          {memoryQuery.isPending && memoryQuery.data === null ? (
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Spinner size="xs" />
-              {gt`Loading memory…`}
-            </p>
-          ) : previewEntries.length > 0 ? (
-            <ol className="m-0 flex list-none flex-col gap-1.5 ps-6 p-0 text-xs leading-relaxed text-muted-foreground">
-              {previewEntries.map((entry) => (
-                <li key={entry.key} className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-1">
-                  <span className="font-mono text-2xs tabular-nums text-muted-foreground/70">
-                    {String(entry.number).padStart(2, "0")}
-                  </span>
-                  <span data-privacy="message" className="min-w-0 break-words text-foreground/85">
-                    {entry.text}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="ps-6 text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
-          )}
+          <BotMemoryPreviewList
+            loading={brain.memoryLoading}
+            entries={brain.previewEntries}
+            density="editorial"
+          />
         </div>
 
         <button
@@ -1539,12 +1296,12 @@ function BriefBrainMachinePanel({
           </span>
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="tabular-nums">
-              {enabledTasksCount > 0
+              {brain.enabledTasksCount > 0
                 ? gt`${plural(
-                    { count: enabledTasksCount },
+                    { count: brain.enabledTasksCount },
                     {
-                      one: part`${{ count: enabledTasksCount }} active`,
-                      other: part`${{ count: enabledTasksCount }} active`,
+                      one: part`${{ count: brain.enabledTasksCount }} active`,
+                      other: part`${{ count: brain.enabledTasksCount }} active`,
                     },
                   )}`
                 : gt`None active`}

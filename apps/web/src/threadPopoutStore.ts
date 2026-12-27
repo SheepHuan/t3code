@@ -141,7 +141,7 @@ function windowControlsOverlayOf(view: Window | null): WindowControlsOverlay | u
  * Copies this page's styles and root attributes into `child`, and keeps them current. The `wco`
  * class is the child's own: each window reports whether its native buttons cover its page.
  */
-function mirrorDocumentStyles(child: Document): () => void {
+export function mirrorDocumentStyles(child: Document): () => void {
   const copies = new Map<Node, Node>();
   const overlay = windowControlsOverlayOf(child.defaultView);
   const syncHead = () => {
@@ -199,7 +199,7 @@ function mirrorDocumentStyles(child: Document): () => void {
  * then the desktop app sends its state once at creation. The root's attributes are this page's,
  * which `mirrorDocumentStyles` copies over.
  */
-function trackWindowButtons(child: Document, name: string): () => void {
+export function trackWindowButtons(child: Document, name: string): () => void {
   if (!isMacPlatform(navigator.platform)) return () => {};
   child.body.toggleAttribute("data-popout-window-buttons", true);
   const onChange = window.desktopBridge?.onWindowFullscreenStateChange;
@@ -215,7 +215,7 @@ function trackWindowButtons(child: Document, name: string): () => void {
  * into a node of their own, make nodes with the document they draw in. The pop-out's document
  * makes them with this page's document instead, and adopts them when they are inserted.
  */
-function makeNodesWithThisDocument(child: Document): void {
+export function makeNodesWithThisDocument(child: Document): void {
   Object.defineProperties(child, {
     createElement: { value: document.createElement.bind(document) },
     createElementNS: { value: document.createElementNS.bind(document) },

@@ -43,8 +43,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
-const MAX_SETTLED_RECEIPTS = 24;
+const DEFAULT_MAX_SETTLED_RECEIPTS = 24;
 const MULTI_ENV_ACTION_GUARD_MS = 300;
+
+const EMPTY_PERMISSIONS_MAP_ATOM = Atom.make<
+  ReadonlyMap<EnvironmentId, MultiEnvBotInboxPermissions>
+>(new Map()).pipe(Atom.withLabel("web-bot:empty-multi-env-permissions"));
 
 export interface MultiEnvBotInboxPermissions extends BotInboxPrimaryPermissions {
   readonly canDismiss: boolean;
@@ -217,6 +221,13 @@ export interface UseMultiEnvBotInboxActionsOptions {
   readonly onRefreshEnvironment: (environmentId: EnvironmentId) => void;
   readonly onNavigateStart?: (() => void) | undefined;
   readonly onActionSettled?: ((receipt: MultiEnvBotSettledReceipt) => void) | undefined;
+  readonly maxSettledReceipts?: number | undefined;
+  readonly enableActionGuard?: boolean | undefined;
+  readonly navigateOnClarify?: boolean | undefined;
+  readonly resetReceiptsKey?: string | undefined;
+  readonly permissionsByEnvironment?:
+    | ReadonlyMap<EnvironmentId, MultiEnvBotInboxPermissions>
+    | undefined;
 }
 
 /**
@@ -230,14 +241,21 @@ export function useMultiEnvBotInboxActions({
   onRefreshEnvironment,
   onNavigateStart,
   onActionSettled,
+  maxSettledReceipts = DEFAULT_MAX_SETTLED_RECEIPTS,
+  enableActionGuard = true,
+  navigateOnClarify = true,
+  resetReceiptsKey,
+  permissionsByEnvironment: fixedPermissionsByEnvironment,
 }: UseMultiEnvBotInboxActionsOptions) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
 
   const sortedUniqueIds = [...new Set(environmentIds)].toSorted();
-  const permissionsByEnvironment = useAtomValue(
-    permissionsByEnvironmentIdsAtom(environmentIdsKey(sortedUniqueIds)),
+  const livePermissionsByEnvironment = useAtomValue(
+    fixedPermissionsByEnvironment !== undefined
+      ? EMPTY_PERMISSIONS_MAP_ATOM
+      : permissionsByEnvironmentIdsAtom(environmentIdsKey(sortedUniqueIds)),
   );
 
   const runAction = useAtomCommand(serverEnvironment.botWatchdogAction, { reportFailure: false });
@@ -271,13 +289,20 @@ export function useMultiEnvBotInboxActions({
 
   const inFlightByKey = useRef<Set<string>>(new Set());
   const inFlightGroupKeys = useRef<Set<string>>(new Set());
+  const clearingAllRef = useRef(false);
 
   const [busyByKey, setBusyByKey] = useState<Readonly<Record<string, BotInboxActionKind>>>({});
   const [pausingKey, setPausingKey] = useState<string | null>(null);
   const [busyGroupKeys, setBusyGroupKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [settledReceipts, setSettledReceipts] = useState<ReadonlyArray<MultiEnvBotSettledReceipt>>(
-    [],
-  );
+  const [clearingAllUpdates, setClearingAllUpdates] = useState(false);
+  const [receiptState, setReceiptState] = useState<{
+    readonly resetKey: string | undefined;
+    readonly receipts: ReadonlyArray<MultiEnvBotSettledReceipt>;
+  }>(() => ({ resetKey: resetReceiptsKey, receipts: [] }));
+  if (receiptState.resetKey !== resetReceiptsKey) {
+    setReceiptState({ resetKey: resetReceiptsKey, receipts: [] });
+  }
+  const settledReceipts = receiptState.resetKey === resetReceiptsKey ? receiptState.receipts : [];
   const activeKeysSignature = activeItems.map((entry) => entry.key).join("\n");
   const [guardTracker, setGuardTracker] = useState<{
     readonly signature: string;
@@ -287,7 +312,7 @@ export function useMultiEnvBotInboxActions({
 
   // Trigger a 300ms guard when an item disappears externally (e.g. resolved on another device)
   // so a click aimed at the previous card cannot accidentally approve the shifted next card.
-  if (guardTracker.signature !== activeKeysSignature) {
+  if (enableActionGuard && guardTracker.signature !== activeKeysSignature) {
     const previousKeys = guardTracker.signature === "" ? [] : guardTracker.signature.split("\n");
     const nextKeys = new Set(activeKeysSignature === "" ? [] : activeKeysSignature.split("\n"));
     const disappeared = previousKeys.some((previousKey) => !nextKeys.has(previousKey));
@@ -298,20 +323,22 @@ export function useMultiEnvBotInboxActions({
   }
 
   const activateActionGuard = () => {
+    if (!enableActionGuard) return;
     setGuardTracker((current) => ({ ...current, token: current.token + 1 }));
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expires the 300ms post-switch anti-double-click guard timer
   useEffect(() => {
-    if (guardTracker.token === 0) return;
+    if (!enableActionGuard || guardTracker.token === 0) return;
     const activeToken = guardTracker.token;
     const timer = window.setTimeout(() => {
       setClearedGuardToken(activeToken);
     }, MULTI_ENV_ACTION_GUARD_MS);
     return () => window.clearTimeout(timer);
-  }, [guardTracker.token]);
+  }, [enableActionGuard, guardTracker.token]);
 
-  const actionGuardActive = guardTracker.token > 0 && clearedGuardToken !== guardTracker.token;
+  const actionGuardActive =
+    enableActionGuard && guardTracker.token > 0 && clearedGuardToken !== guardTracker.token;
 
   const receiptsByKey: Record<string, MultiEnvBotSettledReceipt> = {};
   for (const receipt of settledReceipts) {
@@ -319,7 +346,9 @@ export function useMultiEnvBotInboxActions({
   }
 
   const permissionsFor = (environmentId: EnvironmentId): MultiEnvBotInboxPermissions =>
-    permissionsByEnvironment.get(environmentId) ?? NO_PERMISSIONS;
+    fixedPermissionsByEnvironment?.get(environmentId) ??
+    livePermissionsByEnvironment?.get?.(environmentId) ??
+    NO_PERMISSIONS;
 
   const begin = (key: string, kind: BotInboxActionKind): boolean => {
     if (inFlightByKey.current.has(key)) return false;
@@ -360,9 +389,13 @@ export function useMultiEnvBotInboxActions({
       suppressPending,
       itemCreatedAt: scopedItem.item.createdAt,
     };
-    setSettledReceipts((current) => {
-      const filtered = current.filter((entry) => entry.key !== receipt.key);
-      return [receipt, ...filtered].slice(0, MAX_SETTLED_RECEIPTS);
+    setReceiptState((current) => {
+      const base = current.resetKey === resetReceiptsKey ? current.receipts : [];
+      const filtered = base.filter((entry) => entry.key !== receipt.key);
+      return {
+        resetKey: resetReceiptsKey,
+        receipts: [receipt, ...filtered].slice(0, maxSettledReceipts),
+      };
     });
     if (suppressPending) {
       activateActionGuard();
@@ -681,9 +714,13 @@ export function useMultiEnvBotInboxActions({
           suppressPending: false,
           itemCreatedAt: dismissedItem.createdAt,
         };
-        setSettledReceipts((current) => {
-          const filtered = current.filter((entry) => entry.key !== receipt.key);
-          return [receipt, ...filtered].slice(0, MAX_SETTLED_RECEIPTS);
+        setReceiptState((current) => {
+          const base = current.resetKey === resetReceiptsKey ? current.receipts : [];
+          const filtered = base.filter((entry) => entry.key !== receipt.key);
+          return {
+            resetKey: resetReceiptsKey,
+            receipts: [receipt, ...filtered].slice(0, maxSettledReceipts),
+          };
         });
       }
       if ((result.value.failedIds?.length ?? 0) > 0) {
@@ -704,6 +741,91 @@ export function useMultiEnvBotInboxActions({
           type: "error",
           title: gt`Could not dismiss`,
           description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const dismissAllUpdates = async (scopedGroups: readonly ScopedBotRouterUpdateGroup[]) => {
+    const groupsByEnv = new Map<EnvironmentId, ScopedBotRouterUpdateGroup[]>();
+    for (const group of scopedGroups) {
+      if (!permissionsFor(group.environmentId).canDismiss || group.group.itemIds.length === 0) {
+        continue;
+      }
+      const existing = groupsByEnv.get(group.environmentId);
+      if (existing !== undefined) existing.push(group);
+      else groupsByEnv.set(group.environmentId, [group]);
+    }
+    if (groupsByEnv.size === 0 || clearingAllRef.current) return;
+    clearingAllRef.current = true;
+    setClearingAllUpdates(true);
+    let partialFailure = false;
+    let firstErrorMessage: string | null = null;
+    const newReceipts: MultiEnvBotSettledReceipt[] = [];
+    for (const [envId, envGroups] of groupsByEnv) {
+      const allIds = envGroups.flatMap((entry) => entry.group.itemIds);
+      const result = await dismissItems({
+        environmentId: envId,
+        input: { itemIds: allIds },
+      });
+      if (result._tag === "Success") {
+        const dismissedSet = new Set(result.value.dismissedIds);
+        for (const scopedGroup of envGroups) {
+          const dismissedItem = scopedGroup.group.items.find((entry) => dismissedSet.has(entry.id));
+          if (dismissedItem !== undefined) {
+            newReceipts.push({
+              id: randomUUID(),
+              key: scopedInboxKey(scopedGroup.environmentId, dismissedItem.id),
+              environmentId: scopedGroup.environmentId,
+              environmentLabel: scopedGroup.environmentLabel,
+              itemId: dismissedItem.id,
+              actionKind: "dismiss",
+              actionLabel: formatBotInboxSettledActionLabel("dismiss", m),
+              subject: formatBotInboxSubject(dismissedItem),
+              targetTitle: dismissedItem.targetTitle,
+              targetThreadId: dismissedItem.targetThreadId,
+              settledAt: Date.now(),
+              afterKey: null,
+              suppressPending: false,
+              itemCreatedAt: dismissedItem.createdAt,
+            });
+          }
+        }
+        if ((result.value.failedIds?.length ?? 0) > 0) partialFailure = true;
+        onRefreshEnvironment(envId);
+      } else if (!isAtomCommandInterrupted(result) && firstErrorMessage === null) {
+        firstErrorMessage =
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`;
+      }
+    }
+    clearingAllRef.current = false;
+    setClearingAllUpdates(false);
+    if (newReceipts.length > 0) {
+      setReceiptState((current) => {
+        let next = current.resetKey === resetReceiptsKey ? [...current.receipts] : [];
+        for (const receipt of newReceipts) {
+          next = [receipt, ...next.filter((entry) => entry.key !== receipt.key)];
+        }
+        return {
+          resetKey: resetReceiptsKey,
+          receipts: next.slice(0, maxSettledReceipts),
+        };
+      });
+    }
+    if (partialFailure) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not dismiss all items`,
+          description: gt`Some items could not be dismissed. Try again.`,
+        }),
+      );
+    } else if (firstErrorMessage !== null) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not dismiss`,
+          description: firstErrorMessage,
         }),
       );
     }
@@ -1010,11 +1132,13 @@ export function useMultiEnvBotInboxActions({
         const prompt = result.value.clarificationPrompt;
         if (prompt !== null && prompt.trim() !== "") {
           queueBotHandoff(scopedItem.environmentId, prompt);
-          onNavigateStart?.();
-          void navigate({
-            to: "/bot",
-            search: { env: scopedItem.environmentId, view: "router" },
-          });
+          if (navigateOnClarify) {
+            onNavigateStart?.();
+            void navigate({
+              to: "/bot",
+              search: { env: scopedItem.environmentId, view: "router" },
+            });
+          }
           toastManager.add(
             stackedThreadToast({
               type: "info",
@@ -1130,6 +1254,7 @@ export function useMultiEnvBotInboxActions({
     busyByKey,
     pausingKey,
     busyGroupKeys,
+    clearingAllUpdates,
     receiptsByKey,
     settledReceipts,
     actionGuardActive,
@@ -1143,6 +1268,7 @@ export function useMultiEnvBotInboxActions({
     pauseSupervision,
     dismiss,
     dismissGroup,
+    dismissAllUpdates,
     confirmScope,
     refreshDeliveryStatus,
     confirmCreate,

@@ -7,14 +7,12 @@ interface BotAmbientState {
   readonly open: boolean;
   readonly activeTab: BotAmbientTab;
   readonly filterEnvironmentId: EnvironmentId | null;
-  readonly focusedItemKey: string | null;
 }
 
 let state: BotAmbientState = {
   open: false,
   activeTab: "decisions",
   filterEnvironmentId: null,
-  focusedItemKey: null,
 };
 
 const listeners = new Set<() => void>();
@@ -37,7 +35,6 @@ function getSnapshot(): BotAmbientState {
 function openBotAmbientSheet(options?: {
   readonly tab?: BotAmbientTab | undefined;
   readonly filterEnvironmentId?: EnvironmentId | null | undefined;
-  readonly focusedItemKey?: string | null | undefined;
 }): void {
   state = {
     ...state,
@@ -46,7 +43,6 @@ function openBotAmbientSheet(options?: {
     ...(options?.filterEnvironmentId !== undefined
       ? { filterEnvironmentId: options.filterEnvironmentId }
       : {}),
-    ...(options?.focusedItemKey !== undefined ? { focusedItemKey: options.focusedItemKey } : {}),
   };
   emit();
 }

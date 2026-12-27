@@ -103,7 +103,10 @@ const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 // Wide enough for the right panel to sit beside the chat instead of opening as a sheet.
 const THREAD_POPOUT_SIZE = { width: 1080, height: 800 } as const;
 const BOT_COMPANION_POPOUT_NAME = "t3-bot-companion";
-const BOT_GLOBAL_SHORTCUT_ACCELERATOR = "CommandOrControl+Alt+.";
+// Non-macOS binds Ctrl+Alt+Shift+. to `bot.brief.open`, so use Ctrl+Alt+Shift+B there.
+export function botGlobalShortcutAccelerator(platform: NodeJS.Platform): string {
+  return platform === "darwin" ? "Command+Shift+Alt+." : "Control+Shift+Alt+B";
+}
 const BOT_COMPANION_POPOUT_SIZE = {
   width: 420,
   height: 680,
@@ -435,6 +438,7 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => pendingMainReveals.get(window) ?? electronWindow.reveal(window)),
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
+  let ensureBotGlobalShortcut: Effect.Effect<void> = Effect.void;
   let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
   // A thread pop-out is an empty window the main renderer draws into, so it shares that page's
   // process and state. One IPC call from the app's top frame buys one window with that name.
@@ -1276,6 +1280,7 @@ export const make = Effect.gen(function* () {
     const window = yield* createWindow();
     if (Option.isSome(window)) {
       mainClosedDuringStartup = false;
+      yield* ensureBotGlobalShortcut;
       yield* logWindowInfo("main window created");
     }
     return window;
@@ -1430,8 +1435,9 @@ export const make = Effect.gen(function* () {
     });
   }
 
+  const botShortcutAccelerator = botGlobalShortcutAccelerator(environment.platform);
   let botGlobalShortcutRegistered = false;
-  const ensureBotGlobalShortcut = Effect.sync(() => {
+  ensureBotGlobalShortcut = Effect.sync(() => {
     if (botGlobalShortcutRegistered) return;
     let globalShortcut: typeof Electron.globalShortcut | undefined;
     try {
@@ -1441,7 +1447,7 @@ export const make = Effect.gen(function* () {
     }
     if (typeof globalShortcut?.register !== "function") return;
     try {
-      const ok = globalShortcut.register(BOT_GLOBAL_SHORTCUT_ACCELERATOR, () => {
+      const ok = globalShortcut.register(botShortcutAccelerator, () => {
         runFork(
           Effect.gen(function* () {
             const companion = threadPopouts.get(BOT_COMPANION_POPOUT_NAME);
@@ -1468,21 +1474,15 @@ export const make = Effect.gen(function* () {
       botGlobalShortcutRegistered = false;
       try {
         if (typeof Electron.globalShortcut?.unregister === "function") {
-          Electron.globalShortcut.unregister(BOT_GLOBAL_SHORTCUT_ACCELERATOR);
+          Electron.globalShortcut.unregister(botShortcutAccelerator);
         }
       } catch {}
     }),
   );
 
   return DesktopWindow.of({
-    createMain: createMain.pipe(
-      Effect.tap(() => ensureBotGlobalShortcut),
-      Effect.flatMap(requireWindow),
-    ),
-    ensureMain: ensureMain.pipe(
-      Effect.tap(() => ensureBotGlobalShortcut),
-      Effect.flatMap(requireWindow),
-    ),
+    createMain: createMain.pipe(Effect.flatMap(requireWindow)),
+    ensureMain: ensureMain.pipe(Effect.flatMap(requireWindow)),
     revealOrCreateMain,
     activate: Effect.gen(function* () {
       if (yield* Ref.get(desktopState.quitting)) return;

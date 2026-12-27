@@ -59,7 +59,9 @@ import {
 } from "../../providerInstances";
 import {
   useBotPetActions,
+  useBotPetDeletePermissions,
   useCustomBotPetSyncCounts,
+  useEnvironmentCustomBotPetIds,
   useEnvironmentSupportsBotPets,
   useMergedBotPetCatalog,
 } from "../../state/botPets";
@@ -919,6 +921,8 @@ function BotAgentSettingsSection({
   );
   const envClientOverride = clientPetStyleOverridesByEnv[environmentId] ?? null;
   const supportsBotPets = useEnvironmentSupportsBotPets(environmentId);
+  const activeEnvPetIds = useEnvironmentCustomBotPetIds(environmentId);
+  const botPetDeletePermissions = useBotPetDeletePermissions();
   const customPetCatalog = useMergedBotPetCatalog();
   const customPetSyncCounts = useCustomBotPetSyncCounts();
   const { remove: removeCustomPet, reconcileConnected: reconcileCustomPets } = useBotPetActions();
@@ -926,6 +930,13 @@ function BotAgentSettingsSection({
   const [editingPet, setEditingPet] = useState<BotPetPackManifest | null>(null);
   const [deletingPetId, setDeletingPetId] = useState<CustomBotPetId | null>(null);
   const entryPlacement = normalizeBotEntryPlacement(settings.botEntryPlacement);
+
+  const resolveDeleteTargetEnvId = (pack: BotPetPackManifest): EnvironmentId =>
+    activeEnvPetIds.has(pack.id)
+      ? environmentId
+      : (customPetCatalog.sourceEnvIdByPetId.get(pack.id) ??
+        customPetCatalog.sourceEnvIdByDigest.get(pack.digest) ??
+        environmentId);
 
   const labelForPetStyle = (style: BotPetStyle): string => {
     if (style === "dewey") return gt`Dewey`;
@@ -951,40 +962,44 @@ function BotAgentSettingsSection({
     void updateClientSettings({ botPetStyleOverridesByEnv: nextMap });
   };
 
-  const handleDeleteCustomPet = async (petId: CustomBotPetId) => {
-    setDeletingPetId(petId);
-    try {
-      const result = await removeCustomPet({ environmentId, input: { id: petId } });
-      if (result._tag === "Failure") {
-        if (!isAtomCommandInterrupted(result)) {
-          toastManager.add({
-            type: "error",
-            title: gt`Could not delete custom pet`,
-            description:
-              thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Please try again.`,
-          });
-        }
-        setDeletingPetId(null);
-        return;
+  const handleDeleteCustomPet = async (pack: BotPetPackManifest) => {
+    const targetEnvId = resolveDeleteTargetEnvId(pack);
+    if (botPetDeletePermissions.get(targetEnvId) !== true) return;
+    setDeletingPetId(pack.id);
+    const result = await removeCustomPet({ environmentId: targetEnvId, input: { id: pack.id } });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not delete custom pet`,
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Please try again.`,
+        });
       }
-      const styleRef = customBotPetStyle(petId);
-      if (settings.botPetStyle === styleRef && permitted) {
-        void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE });
+      setDeletingPetId(null);
+      return;
+    }
+    const styleRef = customBotPetStyle(pack.id);
+    if (settings.botPetStyle === styleRef && permitted) {
+      void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE });
+    }
+    const nextOverridesByEnv: Record<string, BotPetStyle> = {};
+    let overridesChanged = false;
+    for (const [envKey, style] of Object.entries(clientPetStyleOverridesByEnv)) {
+      if (style === styleRef) {
+        overridesChanged = true;
+      } else {
+        nextOverridesByEnv[envKey] = style;
       }
-      if (clientPetStyleOverride === styleRef) {
-        void updateClientSettings({ botPetStyleOverride: null });
-      }
-      if (envClientOverride === styleRef) {
-        updateEnvClientOverride(null);
-      }
-      void reconcileCustomPets({}).catch(() => undefined);
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete custom pet`,
-        description: thrownErrorMessage(error, m) ?? gt`Please try again.`,
+    }
+    const clearGlobalOverride = clientPetStyleOverride === styleRef;
+    if (overridesChanged || clearGlobalOverride) {
+      void updateClientSettings({
+        ...(clearGlobalOverride ? { botPetStyleOverride: null } : {}),
+        ...(overridesChanged ? { botPetStyleOverridesByEnv: nextOverridesByEnv } : {}),
       });
     }
+    void reconcileCustomPets({}).catch(() => undefined);
     setDeletingPetId(null);
   };
 
@@ -1130,6 +1145,8 @@ function BotAgentSettingsSection({
               {customPetCatalog.activePacks.map((pack) => {
                 const styleRef = customBotPetStyle(pack.id);
                 const syncStatus = customPetSyncCounts.get(pack.id);
+                const canDeletePack =
+                  botPetDeletePermissions.get(resolveDeleteTargetEnvId(pack)) === true;
                 return (
                   <div
                     key={pack.id}
@@ -1148,34 +1165,34 @@ function BotAgentSettingsSection({
                       </SharedTooltipTrigger>
                     ) : null}
                     {permitted ? (
-                      <>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={gt`Edit ${{ name: pack.name }}`}
-                          onClick={() => {
-                            setEditingPet(pack);
-                            setCreatorOpen(true);
-                          }}
-                        >
-                          <PencilIcon aria-hidden strokeWidth={1.5} className="size-3" />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          disabled={deletingPetId === pack.id}
-                          aria-label={gt`Delete ${{ name: pack.name }}`}
-                          onClick={() => void handleDeleteCustomPet(pack.id)}
-                        >
-                          {deletingPetId === pack.id ? (
-                            <Spinner className="size-3" />
-                          ) : (
-                            <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
-                          )}
-                        </Button>
-                      </>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={gt`Edit ${{ name: pack.name }}`}
+                        onClick={() => {
+                          setEditingPet(pack);
+                          setCreatorOpen(true);
+                        }}
+                      >
+                        <PencilIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                      </Button>
+                    ) : null}
+                    {canDeletePack ? (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        disabled={deletingPetId === pack.id}
+                        aria-label={gt`Delete ${{ name: pack.name }}`}
+                        onClick={() => void handleDeleteCustomPet(pack)}
+                      >
+                        {deletingPetId === pack.id ? (
+                          <Spinner className="size-3" />
+                        ) : (
+                          <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
+                        )}
+                      </Button>
                     ) : null}
                   </div>
                 );

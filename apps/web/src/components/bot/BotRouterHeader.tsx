@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { part, plural, useGT } from "gt-react";
+import { useGT } from "gt-react";
 import {
   ActivityIcon,
   BookOpenIcon,
@@ -15,169 +15,9 @@ import type { RefObject } from "react";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { BotPetIcon } from "./BotPetIcon";
 import type { BotPetVisualState } from "./botPetState";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
-
-function StatusPill({
-  pendingCount,
-  runningCount,
-  supervisedCount,
-  failedCount = 0,
-  attentionCount = 0,
-  hasDanger,
-  onOpenMissionPanel,
-}: {
-  readonly pendingCount: number;
-  readonly runningCount: number;
-  readonly supervisedCount: number;
-  readonly failedCount?: number;
-  readonly attentionCount?: number;
-  readonly hasDanger: boolean;
-  readonly onOpenMissionPanel: (tab: "queue" | "fleet") => void;
-}) {
-  const gt = useGT();
-  const danger = hasDanger || failedCount > 0;
-  const hasQueueDecisions = pendingCount > 0;
-  const effectiveAttentionCount = Math.max(pendingCount, attentionCount);
-  const needsAttention = effectiveAttentionCount > 0;
-  const dotClass = danger
-    ? "bg-destructive"
-    : needsAttention
-      ? "bg-warning"
-      : runningCount > 0
-        ? "bg-info"
-        : supervisedCount > 0
-          ? "bg-success"
-          : "hidden max-sm:inline-block @max-[520px]/chat-header:inline-block bg-muted-foreground/40";
-  const label = needsAttention
-    ? gt`${{ running: runningCount }} active · ${{ pending: effectiveAttentionCount }} needs your call`
-    : danger
-      ? failedCount > 0
-        ? runningCount > 0
-          ? gt`${{ running: runningCount }} active · ${{ failed: failedCount }} failed`
-          : gt`${plural(
-              { count: failedCount },
-              {
-                one: part`${{ count: failedCount }} task failed`,
-                other: part`${{ count: failedCount }} tasks failed`,
-              },
-            )}`
-        : runningCount > 0
-          ? gt`${{ running: runningCount }} active · Error`
-          : gt`Supervision error`
-      : runningCount > 0
-        ? gt`${{ active: runningCount }} active`
-        : supervisedCount > 0
-          ? gt`${{ total: supervisedCount }} supervised · All clear`
-          : gt`Standing by`;
-  const tooltip =
-    danger && needsAttention
-      ? failedCount > 0
-        ? gt`${{ pending: effectiveAttentionCount }} waiting for your call · ${{ failed: failedCount }} failed · Click to inspect`
-        : gt`${{ pending: effectiveAttentionCount }} waiting for your call · Supervision error · Click to inspect`
-      : danger
-        ? failedCount > 0
-          ? gt`${plural(
-              { count: failedCount },
-              {
-                one: part`${{ count: failedCount }} supervised task failed`,
-                other: part`${{ count: failedCount }} supervised tasks failed`,
-              },
-            )} · Click to inspect`
-          : gt`Supervision error detected · Click to inspect`
-        : needsAttention
-          ? gt`${plural(
-              { count: effectiveAttentionCount },
-              {
-                one: part`${{ count: effectiveAttentionCount }} item needs your call`,
-                other: part`${{ count: effectiveAttentionCount }} items need your call`,
-              },
-            )} · Click to inspect`
-          : runningCount > 0
-            ? gt`${plural(
-                { count: runningCount },
-                {
-                  one: part`${{ count: runningCount }} supervised task running`,
-                  other: part`${{ count: runningCount }} supervised tasks running`,
-                },
-              )} · Click to inspect`
-            : supervisedCount > 0
-              ? gt`Supervising ${plural(
-                  { count: supervisedCount },
-                  {
-                    one: part`${{ count: supervisedCount }} task`,
-                    other: part`${{ count: supervisedCount }} tasks`,
-                  },
-                )} · All clear`
-              : gt`No supervised tasks yet · Click to open mission panel`;
-  const narrowCount = needsAttention
-    ? effectiveAttentionCount
-    : danger
-      ? failedCount
-      : runningCount;
-  return (
-    <SharedTooltipTrigger
-      side="bottom"
-      label={tooltip}
-      render={
-        <Button
-          type="button"
-          size="xs-pill"
-          variant="secondary"
-          data-bot-details-trigger
-          className="shrink-0 [-webkit-app-region:no-drag]"
-          aria-label={label}
-          onClick={() => onOpenMissionPanel(hasQueueDecisions ? "queue" : "fleet")}
-        />
-      }
-    >
-      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
-      <span className="max-sm:hidden @max-[520px]/chat-header:hidden">{label}</span>
-      {narrowCount > 0 ? (
-        <span className="hidden tabular-nums max-sm:inline @max-[520px]/chat-header:inline">
-          {narrowCount}
-        </span>
-      ) : null}
-    </SharedTooltipTrigger>
-  );
-}
-
-export function BotRouterHeaderAddon({
-  pendingCount,
-  runningCount,
-  supervisedCount,
-  failedCount = 0,
-  attentionCount = 0,
-  hasDanger = false,
-  environmentSelector,
-  onOpenMissionPanel,
-}: {
-  readonly pendingCount: number;
-  readonly runningCount: number;
-  readonly supervisedCount: number;
-  readonly failedCount?: number;
-  readonly attentionCount?: number;
-  readonly hasDanger?: boolean;
-  readonly environmentSelector: React.ReactNode;
-  readonly onOpenMissionPanel: (tab: "queue" | "fleet") => void;
-}) {
-  return (
-    <span className="flex min-w-0 items-center gap-2">
-      {environmentSelector}
-      <StatusPill
-        pendingCount={pendingCount}
-        runningCount={runningCount}
-        supervisedCount={supervisedCount}
-        failedCount={failedCount}
-        attentionCount={attentionCount}
-        hasDanger={hasDanger}
-        onOpenMissionPanel={onOpenMissionPanel}
-      />
-    </span>
-  );
-}
 
 export function BotRouterHeaderTrailing({
   missionPanelOpen = true,
@@ -288,7 +128,6 @@ export function BotRouterOverflowMenu({
 export function BotRouterFallbackHeader({
   environmentId,
   botName,
-  botIcon,
   visualState,
   addon,
   trailing,
@@ -296,7 +135,6 @@ export function BotRouterFallbackHeader({
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly botName: string;
-  readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly visualState?: BotPetVisualState | undefined;
   readonly addon: React.ReactNode;
   readonly trailing: React.ReactNode;
@@ -310,12 +148,7 @@ export function BotRouterFallbackHeader({
     >
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-          <BotPetIcon
-            environmentId={environmentId}
-            icon={botIcon}
-            visualState={visualState}
-            usePreferredAppearance
-          />
+          <BotPetIcon environmentId={environmentId} visualState={visualState} />
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
           {addon}
         </div>

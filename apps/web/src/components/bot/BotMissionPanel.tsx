@@ -29,7 +29,6 @@ import {
 import {
   botLaneTargetThreadId,
   CommandId,
-  type BotIconId,
   type BotRouterInboxItem,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
@@ -77,7 +76,6 @@ export type BotMissionPanelTab = "queue" | "fleet";
 
 export interface BotMissionPanelRuntime {
   readonly botName: string;
-  readonly botIcon?: BotIconId | null | undefined;
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly overviewLoading: boolean;
   readonly overviewError: string | null;

@@ -18,7 +18,6 @@ import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
-  DEFAULT_BOT_ICON,
   effectiveBotName,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
@@ -129,7 +128,7 @@ export function BotPage() {
         <Empty className="flex-1">
           <EmptyHeader className="max-w-md">
             <div className="mb-2 flex justify-center text-muted-foreground">
-              <BotPetIcon icon={DEFAULT_BOT_ICON} iconClassName="size-8" />
+              <BotPetIcon iconClassName="size-8" />
             </div>
             <EmptyTitle>{gt`Bot is turned off`}</EmptyTitle>
             <EmptyDescription>
@@ -203,7 +202,6 @@ export function BotPage() {
       environmentLabel={resolvedEnvironmentLabel}
       configuredThreadId={resolvedTarget.settings.botThreadId}
       botName={effectiveBotName(resolvedTarget.settings.botName)}
-      botIcon={resolvedTarget.settings.botIcon}
       switcherTargets={switcherTargets}
       onSelectEnvironment={(nextEnvironmentId) => {
         void navigate({
@@ -227,7 +225,6 @@ function BotEnvironmentSession({
   environmentLabel,
   configuredThreadId,
   botName,
-  botIcon,
   switcherTargets,
   onSelectEnvironment,
 }: {
@@ -235,7 +232,6 @@ function BotEnvironmentSession({
   readonly environmentLabel: string;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
-  readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly switcherTargets: ReadonlyArray<BotPageEnvironmentTarget>;
   readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
 }) {
@@ -495,7 +491,6 @@ function BotEnvironmentSession({
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           botName={botName}
-          botIcon={botIcon ?? DEFAULT_BOT_ICON}
           environmentSelector={environmentSelector}
           inbox={inbox}
           selectedItemId={search.item ?? null}
@@ -515,7 +510,6 @@ function BotEnvironmentSession({
         environmentId={environmentId}
         configuredThreadId={configuredThreadId}
         botName={botName}
-        botIcon={botIcon}
         environmentSelector={environmentSelector}
         overview={reconciledOverview}
         overviewLoading={overviewQuery.isPending}
@@ -586,7 +580,6 @@ function BotRouterView({
   environmentId,
   configuredThreadId,
   botName,
-  botIcon,
   environmentSelector,
   overview,
   overviewLoading,
@@ -604,7 +597,6 @@ function BotRouterView({
   readonly environmentId: EnvironmentId;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
-  readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly environmentSelector: React.ReactNode;
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly overviewLoading: boolean;
@@ -765,7 +757,6 @@ function BotRouterView({
   );
   const missionPanelRuntime: BotMissionPanelRuntime = {
     botName,
-    botIcon,
     overview,
     overviewLoading,
     overviewError,
@@ -822,7 +813,6 @@ function BotRouterView({
               headerRef={fallbackHeaderRef}
               environmentId={environmentId}
               botName={botName}
-              botIcon={botIcon}
               visualState={petVisualState}
               addon={routerHeaderAddon}
               trailing={fallbackTrailing}
@@ -857,7 +847,6 @@ function BotRouterView({
               headerRef={fallbackHeaderRef}
               environmentId={environmentId}
               botName={botName}
-              botIcon={botIcon}
               visualState={petVisualState}
               addon={routerHeaderAddon}
               trailing={fallbackTrailing}

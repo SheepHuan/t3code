@@ -3,6 +3,7 @@ import { useLocation } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import type { MouseEvent, PointerEvent } from "react";
 
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import {
   BotPetCountBadge,
@@ -13,28 +14,57 @@ import {
 } from "./BotAmbientAnchors";
 import { toggleBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
 import { BotPetIcon } from "./BotPetIcon";
-import { useAllEnvironmentsBotData } from "./useAllEnvironmentsBotData";
+import { useActiveBotEntryPlacement, useAllEnvironmentsBotData } from "./useAllEnvironmentsBotData";
 
 export function BotComposerBadge(props: {
   /** Whether the stash badge already claims the right shoulder beside the composer. */
   readonly hasLeadingShoulder: boolean;
   /** The active thread's environment; prefers that environment when picking the primary Bot. */
-  readonly environmentId?: EnvironmentId | null;
+  readonly environmentId?: EnvironmentId | null | undefined;
   /** Hides the perched pet when top banners, pending questions, or completion menus claim the dock. */
-  readonly hidden?: boolean;
+  readonly hidden?: boolean | undefined;
+}) {
+  const ownerWindow = useOwnerWindow();
+  const pathname = useLocation({ select: (location) => location.pathname });
+
+  if (props.hidden || ownerWindow !== window || pathname === "/bot") {
+    return null;
+  }
+
+  return (
+    <BotComposerBadgePlacementGate
+      hasLeadingShoulder={props.hasLeadingShoulder}
+      environmentId={props.environmentId}
+    />
+  );
+}
+
+function BotComposerBadgePlacementGate(props: {
+  readonly hasLeadingShoulder: boolean;
+  readonly environmentId?: EnvironmentId | null | undefined;
+}) {
+  const placement = useActiveBotEntryPlacement(props.environmentId);
+  if (placement !== "composer_pet") {
+    return null;
+  }
+  return (
+    <BotComposerBadgeActive
+      hasLeadingShoulder={props.hasLeadingShoulder}
+      environmentId={props.environmentId}
+    />
+  );
+}
+
+function BotComposerBadgeActive(props: {
+  readonly hasLeadingShoulder: boolean;
+  readonly environmentId?: EnvironmentId | null | undefined;
 }) {
   const gt = useGT();
-  const pathname = useLocation({ select: (location) => location.pathname });
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: props.environmentId });
   const { hopping, triggerHop } = useBotPetHop();
 
-  if (
-    props.hidden ||
-    pathname === "/bot" ||
-    data.activeTarget === null ||
-    data.placement !== "composer_pet"
-  ) {
+  if (data.activeTarget === null || data.placement !== "composer_pet") {
     return null;
   }
 
