@@ -90,6 +90,7 @@ import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { resolveLinkedWorktreeFastPath } from "./vcs/linkedWorktreeFastPath.ts";
 import { worktreeStartShaConfigKey } from "./vcs/worktreeBranchConfig.ts";
 import { type Gitlink, makeWorktreeFileInspection } from "./vcs/worktreeFileInspection.ts";
 import {
@@ -1488,6 +1489,32 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const hasGitPathOverrideEnv = (env: NodeJS.ProcessEnv): boolean =>
+    Boolean(env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_INDEX_FILE);
+
+  // Shared by enclosing StorageCleanup worktree inspection spans without per-call child spans.
+  const resolveLinkedWorktreeFast = Effect.fnUntraced(function* (worktreePath: string) {
+    const env = yield* HostProcess.Environment;
+    if (hasGitPathOverrideEnv(env)) return null;
+    const realWorktree = yield* fs.realPath(worktreePath).pipe(Effect.orElseSucceed(() => null));
+    if (realWorktree === null) return null;
+    return yield* resolveLinkedWorktreeFastPath(realWorktree).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+  });
+
+  // Shared by enclosing worktree lock checks; falls back to git rev-parse on non-standard layouts.
+  const resolveWorktreeGitDir = Effect.fnUntraced(function* (worktreePath: string) {
+    const linked = yield* resolveLinkedWorktreeFast(worktreePath);
+    if (linked !== null) return linked.gitDir;
+    return (yield* git.execute({
+      operation: "StorageCleanup.worktreeLock",
+      cwd: worktreePath,
+      args: ["rev-parse", "--absolute-git-dir"],
+    })).stdout.trim();
+  });
+
   // Avoid statusDetailsLocal, which also diffs and counts for every worktree.
   // Task-folder checkouts pass undefined to accept any branch: no thread branch follows them,
   // and removal keeps branches. "detached" is a detached HEAD on no branch, which only a merged
@@ -2169,11 +2196,7 @@ const make = Effect.gen(function* () {
     const worktreeLockReason = Effect.fn("StorageCleanup.worktreeLockReason")(function* (
       worktreePath: string,
     ) {
-      const gitDirectory = (yield* git.execute({
-        operation: "StorageCleanup.worktreeLock",
-        cwd: worktreePath,
-        args: ["rev-parse", "--absolute-git-dir"],
-      })).stdout.trim();
+      const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
       if (yield* fs.exists(path.join(gitDirectory, "locked"))) return "worktree is locked";
       return null;
     });
@@ -5901,11 +5924,7 @@ const make = Effect.gen(function* () {
                       ))?.type !== "File"
                     )
                       return "worktree metadata is missing; files were retained";
-                    const gitDirectory = (yield* git.execute({
-                      operation: "StorageCleanup.worktreeLock",
-                      cwd: worktreePath,
-                      args: ["rev-parse", "--absolute-git-dir"],
-                    })).stdout.trim();
+                    const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
                     if (yield* fs.exists(path.join(gitDirectory, "locked")))
                       return "worktree is locked";
                     if (yield* branchChanged(worktreePath, branch.name))
@@ -5974,19 +5993,23 @@ const make = Effect.gen(function* () {
                 );
                 if (
                   latest?.sha !== branch.sha ||
-                  (worktreeExists && latest.worktreePath !== worktreePath)
+                  (worktreePath === null
+                    ? latest.worktreePath !== null
+                    : worktreeExists && latest.worktreePath !== worktreePath)
                 )
                   return "branch or checkout changed since check";
                 // A branch created for a worktree that never got a commit of its own is not merged
                 // work; a live thread keeps it so the branch can back a recreated checkout. Only
                 // worktrees created after this marker existed qualify; legacy ones wait for the
                 // branch to be recreated or the thread to archive.
-                const startSha = yield* git.readConfigValue(
-                  cwd,
-                  worktreeStartShaConfigKey(branch.name),
-                );
-                if (startSha !== null && startSha === branch.sha && activeRelated.length > 0)
-                  return "branch has no commits of its own";
+                if (activeRelated.length > 0) {
+                  const startSha = yield* git.readConfigValue(
+                    cwd,
+                    worktreeStartShaConfigKey(branch.name),
+                  );
+                  if (startSha !== null && startSha === branch.sha)
+                    return "branch has no commits of its own";
+                }
                 // Right before deletion, re-read references so a workspace created during this
                 // inspection still keeps its branch. This also refreshes the cache for later branches.
                 const freshReferences = yield* loadWorkspaceReferences(true);
@@ -6032,12 +6055,12 @@ const make = Effect.gen(function* () {
                       .pruneWorktrees({ cwd, path: branch.worktreePath, branch: branch.name })
                       .pipe(Effect.ignoreCause({ log: true }));
                   }
+                  const latest = (yield* readBranches(cwd, branch.name)).find(
+                    (candidate) => candidate.name === branch.name,
+                  );
+                  if (latest?.sha !== branch.sha || latest.worktreePath !== null)
+                    return keep("branch or checkout changed since check");
                 }
-                const latest = (yield* readBranches(cwd, branch.name)).find(
-                  (candidate) => candidate.name === branch.name,
-                );
-                if (latest?.sha !== branch.sha || latest.worktreePath !== null)
-                  return keep("branch or checkout changed since check");
                 if (!enabled(yield* settingsService.getSettings, project.id))
                   return keep("automatic cleanup is disabled");
                 yield* git.deleteLocalBranch({

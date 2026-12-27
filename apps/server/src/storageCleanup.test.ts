@@ -3734,6 +3734,80 @@ describe("merged local branch cleanup", () => {
       );
     },
   );
+
+  it.live(
+    "skips startSha config and duplicate branch reads when removing an unattached merged branch and uses the linked-worktree fast path for lock checks",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const readConfigKeys: Array<string> = [];
+          const singleBranchReads: Array<ReadonlyArray<string>> = [];
+          const worktreeLockSpawns: Array<string> = [];
+          const fixture = yield* cleanupFixture().pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, {
+              ...git,
+              readConfigValue: (cwd, key) => {
+                readConfigKeys.push(key);
+                return git.readConfigValue(cwd, key);
+              },
+              execute: (input) => {
+                if (
+                  input.operation === "StorageCleanup.readLocalBranches" &&
+                  input.args.at(-1)?.startsWith("refs/heads/") &&
+                  input.args.at(-1) !== "refs/heads/"
+                ) {
+                  singleBranchReads.push(input.args);
+                }
+                if (input.operation === "StorageCleanup.worktreeLock") {
+                  worktreeLockSpawns.push(input.cwd);
+                }
+                return git.execute(input);
+              },
+            }),
+          );
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+
+          // 1. Unattached merged branch with no active threads: skips startSha config and duplicate readLocalBranches.
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          const unattachedReport = yield* fixture.service.runNow;
+          expect(unattachedReport.counts.failed).toBe(0);
+          expect(unattachedReport.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              path: "feature",
+              outcome: "removed",
+            }),
+          );
+          expect(readConfigKeys.filter((key) => key.startsWith("branch.feature."))).toEqual([]);
+          expect(singleBranchReads).toHaveLength(1);
+
+          // 2. Locked linked worktree: detects lock via fast path without spawning git rev-parse --absolute-git-dir.
+          const lockedWorktree = `${fixture.config.worktreesDir}/locked-merged-wt`;
+          yield* fixture.command(fixture.repo, [
+            "worktree",
+            "add",
+            "-b",
+            "locked-merged",
+            lockedWorktree,
+          ]);
+          yield* fixture.command(fixture.repo, ["worktree", "lock", lockedWorktree]);
+          const lockedReport = yield* fixture.service.runNow;
+          expect(lockedReport.counts.failed).toBe(0);
+          expect(lockedReport.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              path: "locked-merged",
+              outcome: "kept",
+              reason: "Worktree is locked",
+            }),
+          );
+          expect(worktreeLockSpawns).toEqual([]);
+        }),
+      ),
+  );
 });
 
 it.live("removes a worktree whose ignored folder holds a gitfile pointing nowhere", () =>
