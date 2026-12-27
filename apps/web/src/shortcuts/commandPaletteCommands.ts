@@ -8,6 +8,8 @@ import {
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
+import { closeBotAmbientSheet, toggleBotAmbientSheet } from "../components/bot/botAmbientStore";
+import { getMainAppHref } from "../components/sidebar/mainAppLocation";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
@@ -113,6 +115,35 @@ export function installCommandPaletteCommands(
         if (event.repeat) return;
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
         void router.navigate({ to: "/usage" });
+      },
+      "bot.panel.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        toggleBotAmbientSheet();
+      },
+      "bot.brief.open": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        closeBotAmbientSheet();
+        const location = router.state.location;
+        const search = location.search as { readonly view?: unknown } | undefined;
+        const onBriefPage = location.pathname === "/bot" && search?.view === undefined;
+        if (onBriefPage) {
+          const returnHref = getMainAppHref();
+          if (returnHref !== null && returnHref !== location.href) {
+            void router.navigate({ href: returnHref });
+            return;
+          }
+          if (router.history.canGoBack()) {
+            router.history.back();
+            return;
+          }
+          void router.navigate({ to: "/" });
+          return;
+        }
+        void router.navigate({ to: "/bot", search: {} });
       },
       "requirements.open": (event) => {
         consume(event);

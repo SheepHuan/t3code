@@ -13,9 +13,8 @@ import {
 import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { setPreferredBotEnvironmentId } from "../../state/bot";
+import { setPreferredBotEnvironmentId, useEffectiveBotPetStyle } from "../../state/bot";
 import { useEnvironmentServerConfig } from "../../state/entities";
-import { DEFAULT_BOT_ICON } from "@t3tools/contracts";
 import {
   CommandOutputNotice,
   ThreadCommandOutput,
@@ -2143,7 +2142,10 @@ function MobileBotMentionReceiptRow(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const serverConfig = useEnvironmentServerConfig(props.environmentId);
-  const botIcon = serverConfig?.settings.botIcon ?? DEFAULT_BOT_ICON;
+  const botPetStyle = useEffectiveBotPetStyle(
+    serverConfig?.settings.botPetStyle,
+    props.environmentId,
+  );
   const excerpt = props.excerpt.trim();
   const label = gt`Sent to ${{ name: props.botName }} · supervision on (not added to this thread)`;
   const openBot = () => {
@@ -2165,7 +2167,7 @@ function MobileBotMentionReceiptRow(props: {
       >
         <WorkLogIconSlot>
           <BotPetIcon
-            icon={botIcon}
+            petStyle={botPetStyle}
             size={14}
             color={typeof props.iconColor === "string" ? props.iconColor : undefined}
           />

@@ -2,22 +2,23 @@ import {
   NAVIGATION_ENTRY_LABELS,
   OPTIONAL_NAVIGATION_ENTRIES,
 } from "@t3tools/client-runtime/navigation-entries";
-import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ChartNoAxesColumnIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { resolveBotTarget } from "../../lib/bot";
-import { useServerConfigs } from "../../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
-import { BOT_ICON_COMPONENTS } from "../bot/BotPetIcon";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
+type WebSidebarNavigationEntry = Exclude<(typeof OPTIONAL_NAVIGATION_ENTRIES)[number], "bot">;
+
+const WEB_SIDEBAR_NAVIGATION_ENTRIES: readonly WebSidebarNavigationEntry[] =
+  OPTIONAL_NAVIGATION_ENTRIES.filter(
+    (entry): entry is WebSidebarNavigationEntry => entry !== "bot",
+  );
+
 const NAVIGATION_ENTRY_ICONS = {
-  bot: BOT_ICON_COMPONENTS[DEFAULT_BOT_ICON],
   pullRequests: PullRequestGlyph.pullRequest,
   issues: ClipboardListIcon,
   usage: ChartNoAxesColumnIcon,
@@ -28,18 +29,10 @@ export function SidebarNavigationSettings() {
   const m = useMessages();
   const setting = useSearchableSetting();
   const [hidden, setHidden] = useHiddenNavigationEntries();
-  const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const serverConfigs = useServerConfigs();
-  const botTarget = resolveBotTarget({
-    connectedEnvironmentIds,
-    serverConfigs,
-    preferredEnvironmentId: primaryEnvironmentId,
-  });
-  const availableEntries = OPTIONAL_NAVIGATION_ENTRIES.filter(
-    (entry) => entry !== "bot" || botTarget !== null,
-  );
-  const visibleCount = availableEntries.filter((entry) => !hidden.includes(entry)).length;
+  const hiddenAvailableCount = WEB_SIDEBAR_NAVIGATION_ENTRIES.filter((entry) =>
+    hidden.includes(entry),
+  ).length;
+  const visibleCount = WEB_SIDEBAR_NAVIGATION_ENTRIES.length - hiddenAvailableCount;
   return (
     <SettingsRow
       {...setting("navigation-entries")}
@@ -51,7 +44,7 @@ export function SidebarNavigationSettings() {
         </T>
       }
       resetAction={
-        hidden.length > 0 ? (
+        hiddenAvailableCount > 0 ? (
           <SettingResetButton
             ariaLabel={gt`Show all navigation entries`}
             onClick={() => setHidden([])}
@@ -66,27 +59,22 @@ export function SidebarNavigationSettings() {
                 variant="outline"
                 size="sm"
                 className="w-full justify-between sm:w-44"
-                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: availableEntries.length }} on`}
+                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: WEB_SIDEBAR_NAVIGATION_ENTRIES.length }} on`}
               />
             }
           >
             <T>
-              <Var>{visibleCount}</Var> of <Var>{availableEntries.length}</Var> on
+              <Var>{visibleCount}</Var> of <Var>{WEB_SIDEBAR_NAVIGATION_ENTRIES.length}</Var> on
             </T>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">
-            {availableEntries.map((entry) => {
-              const Icon =
-                entry === "bot" && botTarget !== null
-                  ? BOT_ICON_COMPONENTS[botTarget.settings.botIcon]
-                  : NAVIGATION_ENTRY_ICONS[entry];
+            {WEB_SIDEBAR_NAVIGATION_ENTRIES.map((entry) => {
+              const Icon = NAVIGATION_ENTRY_ICONS[entry];
               const label =
                 entry === "issues"
                   ? gt`Requirements & deliveries`
-                  : entry === "bot" && botTarget !== null
-                    ? effectiveBotName(botTarget.settings.botName)
-                    : m(NAVIGATION_ENTRY_LABELS[entry]);
+                  : m(NAVIGATION_ENTRY_LABELS[entry]);
               return (
                 <MenuCheckboxItem
                   key={entry}

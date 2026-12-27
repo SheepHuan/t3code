@@ -2387,3 +2387,117 @@ it.effect("clears a failing source's backoff and probes at once when its config 
     ]),
   );
 });
+
+it.effect(
+  "caps OpenAI costs background polling to 15 minutes while manual refreshes and month rollovers fetch immediately",
+  () => {
+    let openAiReads = 0;
+    let otherReads = 0;
+    const client = HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        if (url.pathname === "/v1/organization/costs") {
+          openAiReads += 1;
+          const startSec = Number(url.searchParams.get("start_time"));
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              data: [
+                {
+                  start_time: startSec,
+                  end_time: startSec + 24 * 60 * 60,
+                  results: [{ amount: { value: 5, currency: "usd" } }],
+                },
+              ],
+              has_more: false,
+            }),
+          );
+        }
+        otherReads += 1;
+        return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts: [] }));
+      }),
+    );
+    const openAiId = UsageLimitSourceId.make("openai-costs");
+    const otherId = UsageLimitSourceId.make("other-quota");
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.UTC(2026, 11, 31, 23, 35, 0));
+      const sources = yield* UsageLimitSources.make;
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.length > 0),
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+      yield* Queue.take(emissions);
+      expect(openAiReads).toBe(1);
+      expect(otherReads).toBe(1);
+
+      // 23:40 and 23:45 stay inside the 15-minute floor for OpenAI costs while the other source polls.
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(1);
+      expect(otherReads).toBe(2);
+
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(1);
+      expect(otherReads).toBe(3);
+
+      // 23:50 hits the 15-minute mark, so OpenAI costs refreshes in the background.
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(2);
+      expect(otherReads).toBe(4);
+
+      // 23:55 skips again, but manual refresh entry points bypass the background floor.
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(2);
+      expect(otherReads).toBe(5);
+
+      yield* sources.refresh;
+      expect(openAiReads).toBe(3);
+      expect(otherReads).toBe(6);
+
+      yield* sources.refreshSource(openAiId);
+      expect(openAiReads).toBe(4);
+
+      // 00:00 on 2027-01-01 is only 5 minutes later, yet UTC month rollover refreshes immediately.
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(5);
+      expect(otherReads).toBe(7);
+
+      // 00:05 is back inside the new month's 15-minute floor.
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(openAiReads).toBe(5);
+      expect(otherReads).toBe(8);
+    }).pipe(
+      Effect.provide([
+        passthroughSecrets,
+        ServerSettings.layerTest({
+          backgroundActivity: {
+            schemaVersion: 1,
+            profile: "balanced",
+            baseProfile: "balanced",
+            overrides: {},
+          },
+          usageLimitSources: {
+            [openAiId]: {
+              kind: "http",
+              format: "openaiCosts",
+              label: "Codex API",
+              url: "https://api.openai.com/v1/organization/costs",
+              managementKey: "sk-admin-test",
+              monthlyBudgetUsd: 100,
+              enabled: true,
+            },
+            [otherId]: {
+              kind: "http",
+              url: "https://other.test/v1",
+              managementKey: "test-token",
+              enabled: true,
+            },
+          },
+        }),
+        layerBackgroundPolicyAlwaysRun,
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);

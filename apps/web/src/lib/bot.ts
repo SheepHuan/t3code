@@ -154,12 +154,6 @@ export function selectBotSupervisedThreads(input: {
   return { supervised, paused };
 }
 
-export function resolveBotIndicatorState(status: BotStatusSummary): BotIndicatorState {
-  if (status.botNeedsInput || status.pendingSupervisedCount > 0) return "attention";
-  if (status.botWorking || status.workingSupervisedCount > 0) return "working";
-  return "idle";
-}
-
 const BOT_LANE_DOT_CLASS: Readonly<Record<BotSupervisionLaneState, string>> = {
   failed: "bg-destructive",
   attention: "bg-warning",

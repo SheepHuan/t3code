@@ -15,6 +15,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ManagedWorktrees from "./workspace/ManagedWorktrees.ts";
 import * as WorkspaceCheckout from "./workspace/WorkspaceCheckout.ts";
 import * as WorkspaceAccess from "./workspace/WorkspaceAccess.ts";
+import * as BotPetService from "./botPets/BotPetService.ts";
 import * as TagService from "./tags/TagService.ts";
 import {
   AgentToolsListError,
@@ -1422,6 +1423,16 @@ const TAGS_WS_RPC_TAGS = [
 ] as const;
 export const TagsWsRpcGroup = pickServerWsRpcGroup(TAGS_WS_RPC_TAGS);
 
+const BOT_PETS_WS_RPC_TAGS = [
+  WS_METHODS.botPetsSubscribe,
+  WS_METHODS.botPetsList,
+  WS_METHODS.botPetsGetPack,
+  WS_METHODS.botPetsUpsert,
+  WS_METHODS.botPetsDelete,
+  WS_METHODS.botPetsSyncApply,
+] as const;
+const BotPetsWsRpcGroup = pickServerWsRpcGroup(BOT_PETS_WS_RPC_TAGS);
+
 const SKILLS_WS_RPC_TAGS = [
   WS_METHODS.skillsSubscribe,
   WS_METHODS.skillsSyncSubscribe,
@@ -1457,6 +1468,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ASSETS_CREATE_URL_WS_RPC_TAGS,
   ...SSH_ENVIRONMENTS_WS_RPC_TAGS,
   ...TAGS_WS_RPC_TAGS,
+  ...BOT_PETS_WS_RPC_TAGS,
   ...SKILLS_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
@@ -1470,6 +1482,7 @@ type ExtractedWsRpcTag =
   | (typeof ASSETS_CREATE_URL_WS_RPC_TAGS)[number]
   | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number]
   | (typeof TAGS_WS_RPC_TAGS)[number]
+  | (typeof BOT_PETS_WS_RPC_TAGS)[number]
   | (typeof SKILLS_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
@@ -3651,6 +3664,21 @@ export const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
   }),
 );
 
+const layerBotPetsWsRpc = BotPetsWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const botPetService = yield* BotPetService.BotPetService;
+    return {
+      [WS_METHODS.botPetsSubscribe]: () => botPetService.changes,
+      [WS_METHODS.botPetsList]: () => botPetService.snapshot,
+      [WS_METHODS.botPetsGetPack]: (input) => botPetService.getPack(input),
+      [WS_METHODS.botPetsUpsert]: (input) => botPetService.upsert(input),
+      [WS_METHODS.botPetsDelete]: (input) => botPetService.delete(input),
+      [WS_METHODS.botPetsSyncApply]: (input) =>
+        botPetService.applyRemoteSync(input.payload, input.sourceEnvironmentId),
+    };
+  }),
+);
+
 export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const skillManager = yield* SkillManager.SkillManager;
@@ -3785,6 +3813,7 @@ const layerWsRpc = (
     layerAssetsCreateUrlWsRpc(currentSession),
     layerSshEnvironmentsWsRpc(currentSession),
     layerTagsWsRpc,
+    layerBotPetsWsRpc,
     layerSkillsWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
@@ -5782,6 +5811,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const tagService = yield* TagService.TagService;
+    const botPetService = yield* BotPetService.BotPetService;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
     const skillMarketplaceService = yield* SkillMarketplaceService.SkillMarketplaceService;
@@ -5815,6 +5845,7 @@ export const layer = Layer.unwrap(
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
       Layer.succeed(TagService.TagService, tagService),
+      Layer.succeed(BotPetService.BotPetService, botPetService),
       Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),
       Layer.succeed(SkillBlobTransfer.SkillBlobTransfer, skillBlobTransfer),
       Layer.succeed(SkillMarketplaceService.SkillMarketplaceService, skillMarketplaceService),

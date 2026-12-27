@@ -63,7 +63,6 @@ import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
-import { useServerConfigs } from "../../state/entities";
 import { useThreadTitle } from "../../state/threadTitles";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -1126,14 +1125,18 @@ function BotMentionReceiptRow(props: {
   readonly visibility: string | undefined;
 }) {
   const gt = useGT();
-  const botIcon = useServerConfigs().get(props.environmentId)?.settings.botIcon;
   const excerpt = props.excerpt.trim();
   return (
     <WorkLogRow
       data-v2-item-type="system_notice"
       data-v2-item-visibility={props.visibility}
       wrapLabel
-      icon={<BotPetIcon icon={botIcon} iconClassName="size-3.5 text-muted-foreground" />}
+      icon={
+        <BotPetIcon
+          environmentId={props.environmentId}
+          iconClassName="size-3.5 text-muted-foreground"
+        />
+      }
       label={
         <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">

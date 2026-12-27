@@ -439,6 +439,13 @@ export const make = Effect.gen(function* () {
             role: "zoom",
             label: m(msg({ context: "Window menu item, resizes the window" })`Zoom`),
           },
+          { type: "separator" },
+          {
+            label: m(msg("Toggle Bot Panel")),
+            click: () => {
+              runMenuEffect("toggle-bot-panel", dispatchMenuAction("toggle-bot-panel"));
+            },
+          },
           ...(environment.platform === "darwin"
             ? [
                 { type: "separator" as const },

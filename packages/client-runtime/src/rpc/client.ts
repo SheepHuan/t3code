@@ -81,6 +81,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.skillsSubscribe
   | typeof WS_METHODS.skillsSyncSubscribe
   | typeof WS_METHODS.tagsSubscribe
+  | typeof WS_METHODS.botPetsSubscribe
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell

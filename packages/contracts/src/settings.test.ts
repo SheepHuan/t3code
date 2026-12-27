@@ -14,6 +14,7 @@ import {
 import {
   BOT_ACTIVITY_WINDOWS,
   BOT_ENTRY_PLACEMENTS,
+  BOT_PET_STYLES,
   botActivityWindowDurationMs,
   ClientServerSettingsPatch,
   ClientSettingsPatch,
@@ -21,10 +22,12 @@ import {
   ClaudeSettings,
   DEFAULT_BOT_ACTIVITY_WINDOW,
   DEFAULT_BOT_ENTRY_PLACEMENT,
+  DEFAULT_BOT_PET_STYLE,
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   idleCompactionPatch,
   isBotActivityWithinWindow,
+  normalizeBotEntryPlacement,
   readsIdleCompactionModes,
   requiredScopesForProjectMutation,
   requiredScopesForServerSettingsPatch,
@@ -990,13 +993,23 @@ describe("native subagent defaults and profile routing", () => {
     const defaults = decodeServerSettings({});
     expect(defaults.botEnabled).toBe(true);
     expect(defaults.botIcon).toBe("paw");
+    expect(defaults.botPetStyle).toBe(DEFAULT_BOT_PET_STYLE);
     expect(defaults.botEntryPlacement).toBe(DEFAULT_BOT_ENTRY_PLACEMENT);
     expect(defaults.botActivityWindow).toBe(DEFAULT_BOT_ACTIVITY_WINDOW);
     expect(defaults.botWechatEnabled).toBe(false);
     expect(defaults.botGlobalSupervision).toBe(false);
     expect(defaults.botWatchdogSemanticInspection).toBe(true);
     expect(defaults.botAutoTriageNewIssues).toBe(true);
-    expect(BOT_ENTRY_PLACEMENTS).toEqual(["sidebar_footer", "composer_top"]);
+    expect(BOT_PET_STYLES).toEqual(["dewey", "pixel_cat"]);
+    expect(BOT_ENTRY_PLACEMENTS).toEqual(["topbar_capsule", "composer_pet", "corner_pet"]);
+    expect(normalizeBotEntryPlacement("composer_top")).toBe("composer_pet");
+    expect(normalizeBotEntryPlacement("sidebar_footer")).toBe("composer_pet");
+    expect(normalizeBotEntryPlacement("topbar_capsule")).toBe("topbar_capsule");
+    expect(normalizeBotEntryPlacement("corner_pet")).toBe("corner_pet");
+    expect(decodeServerSettings({ botEntryPlacement: "composer_top" }).botEntryPlacement).toBe(
+      "composer_top",
+    );
+    expect(decodeClientSettings({}).botPetStyleOverride).toBeNull();
     expect(BOT_ACTIVITY_WINDOWS).toEqual(["1h", "6h", "24h", "7d", "all"]);
     expect(botActivityWindowDurationMs("24h")).toBe(86_400_000);
     expect(botActivityWindowDurationMs("all")).toBeNull();

@@ -144,9 +144,22 @@ function threadMatchesPullRequestSnapshot(
   );
 }
 
+function threadCheckoutSignature(
+  thread: Pick<OrchestrationV2ThreadShell, "projectId" | "branch" | "worktreePath" | "archivedAt">,
+): string {
+  return JSON.stringify([
+    thread.projectId,
+    thread.branch,
+    thread.worktreePath,
+    thread.archivedAt === null,
+  ]);
+}
+
 const BACKFILL_ATTEMPTS = 5;
 const BACKFILL_THREADS = 64;
 const REPOSITORY_LOOKUP_CONCURRENCY = 4;
+const HANDLED_TERMINAL_RUN_LIMIT = 2_048;
+const KNOWN_THREAD_CHECKOUT_LIMIT = 4_096;
 
 interface RefreshRequest {
   readonly threadId: ThreadId | null;
@@ -176,6 +189,17 @@ export const make = Effect.gen(function* () {
     string,
     ReadonlyMap<ThreadId, ThreadLinkedPullRequest | null>
   >();
+  // Tracks checkout-relevant fields per thread so non-checkout metadata updates (title, visit
+  // watermark, idle-compaction no-ops) do not re-trigger PR discovery.
+  const knownThreadCheckouts = new Map<ThreadId, string>();
+  const rememberThreadCheckout = (threadId: ThreadId, signature: string) => {
+    knownThreadCheckouts.delete(threadId);
+    if (knownThreadCheckouts.size >= KNOWN_THREAD_CHECKOUT_LIMIT) {
+      const oldest = knownThreadCheckouts.keys().next().value;
+      if (oldest !== undefined) knownThreadCheckouts.delete(oldest);
+    }
+    knownThreadCheckouts.set(threadId, signature);
+  };
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -282,6 +306,11 @@ export const make = Effect.gen(function* () {
     request: RefreshRequest,
   ) {
     const { threads: snapshotThreads, snapshotSequence } = yield* readThreadSnapshot(request);
+    for (const thread of snapshotThreads) {
+      if (!knownThreadCheckouts.has(thread.id)) {
+        rememberThreadCheckout(thread.id, threadCheckoutSignature(thread));
+      }
+    }
     const requested =
       request.threadId === null
         ? undefined
@@ -682,6 +711,14 @@ export const make = Effect.gen(function* () {
     Effect.andThen(notifyLinkedThreads(event), refreshForEvent(event, listeningSince));
 
   const pendingFinalizationWaits = yield* FiberMap.make<ThreadId, void, never>();
+  const handledTerminalRuns = new Set<RunId>();
+  const rememberHandledTerminalRun = (runId: RunId) => {
+    if (handledTerminalRuns.size >= HANDLED_TERMINAL_RUN_LIMIT) {
+      const oldest = handledTerminalRuns.values().next().value;
+      if (oldest !== undefined) handledTerminalRuns.delete(oldest);
+    }
+    handledTerminalRuns.add(runId);
+  };
 
   const enqueueAfterFinalization = (threadId: ThreadId, runId: RunId) =>
     // RunCheckoutReconciler writes branch changes inside checkpoint.capture finalization; wait so
@@ -695,8 +732,44 @@ export const make = Effect.gen(function* () {
   const refreshForEvent = (event: OrchestrationV2DomainEvent, listeningSince: DateTime.Utc) => {
     switch (event.type) {
       case "thread.created":
+        if (event.payload != null) {
+          if (event.payload.deletedAt !== null) {
+            knownThreadCheckouts.delete(event.threadId);
+            return Effect.void;
+          }
+          rememberThreadCheckout(event.threadId, threadCheckoutSignature(event.payload));
+          if (event.payload.archivedAt !== null) return Effect.void;
+        }
+        return enqueueThread(event.threadId, false);
       case "thread.unarchived":
+        if (event.payload != null) {
+          rememberThreadCheckout(event.threadId, threadCheckoutSignature(event.payload));
+        } else {
+          knownThreadCheckouts.delete(event.threadId);
+        }
+        return enqueueThread(event.threadId, false);
+      case "thread.archived":
+        if (event.payload != null) {
+          rememberThreadCheckout(event.threadId, threadCheckoutSignature(event.payload));
+        } else {
+          knownThreadCheckouts.delete(event.threadId);
+        }
+        return Effect.void;
+      case "thread.deleted":
+        knownThreadCheckouts.delete(event.threadId);
+        return Effect.void;
       case "thread.metadata-updated":
+        if (event.payload != null) {
+          if (event.payload.deletedAt !== null) {
+            knownThreadCheckouts.delete(event.threadId);
+            return Effect.void;
+          }
+          const nextCheckout = threadCheckoutSignature(event.payload);
+          const previousCheckout = knownThreadCheckouts.get(event.threadId);
+          rememberThreadCheckout(event.threadId, nextCheckout);
+          if (event.payload.archivedAt !== null) return Effect.void;
+          if (previousCheckout === nextCheckout) return Effect.void;
+        }
         return enqueueThread(event.threadId, false);
       case "thread.unsettled":
         return enqueueThread(event.threadId, true);
@@ -717,17 +790,21 @@ export const make = Effect.gen(function* () {
           event.payload.status === "cancelled" ||
           event.payload.status === "interrupted"
         ) {
-          // Capture repeats a settled run's update to add its checkpoint. A run from before this
-          // server listened may settle, or be seen settled, only there. Delegated task updates
-          // carry `delegatedCompletion`; capture omits it.
+          if (handledTerminalRuns.has(event.payload.id)) {
+            return Effect.void;
+          }
+          // Capture repeats a settled run to add its checkpoint, and delegated-completion
+          // bookkeeping re-emits already-checkpointed runs; only pre-start runs first settled by
+          // capture (which omits `delegatedCompletion`) still need a lookup here.
           if (
             event.payload.checkpointId != null &&
-            event.payload.delegatedCompletion === undefined &&
-            event.payload.requestedAt != null &&
-            DateTime.isGreaterThanOrEqualTo(event.payload.requestedAt, listeningSince)
+            (event.payload.delegatedCompletion !== undefined ||
+              (event.payload.requestedAt != null &&
+                DateTime.isGreaterThanOrEqualTo(event.payload.requestedAt, listeningSince)))
           ) {
             return Effect.void;
           }
+          rememberHandledTerminalRun(event.payload.id);
           return enqueueAfterFinalization(event.threadId, event.payload.id);
         }
         break;

@@ -782,15 +782,37 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("bot name nickname display mention"), "名字 昵称 哈基米 宠物"],
   },
   {
-    id: "bot-icon",
-    title: msg("Pet icon"),
+    id: "bot-pet-style",
+    title: msg("Pet style"),
     to: "/settings/bot",
-    targetId: "bot",
+    targetId: "bot-pet-style",
     scope: "environment",
     botOnly: true,
     searchTerms: [
-      msg("bot icon pet cat paw dog rabbit bird squirrel turtle fish robot"),
-      "图标 宠物 猫 猫爪 爪子 狗 兔 鸟 松鼠 龟 鱼 机器人",
+      msg("bot pet style dewey pixel cat custom photo upload sync appearance"),
+      "宠物 样式 风格 团子猫 像素猫 自定义 照片 上传 同步",
+    ],
+  },
+  {
+    id: "bot-pet-style-env-override",
+    title: msg("Pet style for this environment on this device"),
+    to: "/settings/bot",
+    targetId: "bot-pet-style-env-override",
+    botOnly: true,
+    searchTerms: [
+      msg("bot pet style per environment device override custom"),
+      "单环境 本端 宠物 覆盖 自定义",
+    ],
+  },
+  {
+    id: "bot-pet-style-override",
+    title: msg("Pet style on this device"),
+    to: "/settings/bot",
+    targetId: "bot-pet-style-override",
+    botOnly: true,
+    searchTerms: [
+      msg("bot pet style device client local override dewey pixel cat follow environment"),
+      "本端 独立 样式 覆盖 设备 团子猫 像素猫",
     ],
   },
   {
@@ -801,8 +823,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     botOnly: true,
     searchTerms: [
-      msg("bot entry position placement sidebar footer composer top above chat"),
-      "入口位置 侧边栏下方 对话框上方 底部",
+      msg("bot entry position placement composer pet topbar capsule corner pet above chat"),
+      "入口位置 展示位置 顶栏胶囊 输入框宠物 右下角宠物",
     ],
   },
   {

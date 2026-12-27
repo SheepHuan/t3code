@@ -1,4 +1,11 @@
-import { EnvironmentId, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import {
+  BOT_PET_PACK_STATES,
+  CustomBotPetId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type BotPetPackManifest,
+  type BotPetStyle,
+} from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,6 +17,32 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: {
     availableTargets: [] as SettingsTarget[],
     selectedTargets: [] as SettingsTarget[],
+    devicePetStyleOverride: null as BotPetStyle | null,
+    devicePetStyleOverridesByEnv: {} as Readonly<Record<string, BotPetStyle>>,
+    supportsBotPets: false,
+    writableEnvironmentIds: null as ReadonlySet<EnvironmentId> | null,
+    activeEnvPetIds: new Set<CustomBotPetId>(),
+    customPets: [] as ReadonlyArray<BotPetPackManifest>,
+    sourceEnvIdByPetId: new Map<CustomBotPetId, EnvironmentId>(),
+    customPetSyncCounts: new Map<
+      CustomBotPetId,
+      { readonly syncedCount: number; readonly totalCapableCount: number }
+    >(),
+    ensureBot: vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: { threadId: "thread:ensured-bot" },
+    })),
+    upsertCustomPet: vi.fn(async (input: { readonly input: { readonly id: CustomBotPetId } }) => ({
+      _tag: "Success" as const,
+      value: { id: input.input.id },
+    })),
+    fetchCustomPetPack: vi.fn(async () => null as unknown),
+    removeCustomPet: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
+    reconcileCustomPets: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
+    dispatch: vi.fn(),
+    existingComposerDraftText: "",
+    appendComposerDraftText: vi.fn(),
+    savePreferences: vi.fn(async (_patch: Record<string, unknown>) => ({ _tag: "Success" })),
     writeSettings: vi.fn(
       async (
         _targets: unknown,
@@ -39,6 +72,10 @@ const target = (environmentId: string, label: string, settings: object) =>
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Image: ({ source }: { source?: { readonly uri?: string } }) => (
+    <img src={source?.uri ?? ""} alt="" />
+  ),
   Pressable: ({
     children,
     onPress,
@@ -75,7 +112,10 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: vi.fn() }),
+  StackActions: {
+    push: vi.fn((name: string, params?: unknown) => ({ type: "PUSH", name, params })),
+  },
+  useNavigation: () => ({ navigate: vi.fn(), dispatch: mocks.dispatch }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -108,28 +148,40 @@ vi.mock("../../components/ui/Button", () => ({
     label,
     onPress,
     disabled,
+    accessibilityLabel,
   }: {
     label: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
+    accessibilityLabel?: string;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+  confirm: vi.fn((req: { readonly onConfirm?: () => void }) => req.onConfirm?.()),
+}));
 vi.mock("../../components/ui/ListChoiceRow", () => ({
   ListChoiceRow: ({
     label,
     selected,
+    disabled,
     onPress,
   }: {
     label: ReactNode;
     selected?: boolean;
+    disabled?: boolean;
     onPress?: () => void;
   }) => (
-    <button data-row="choice" data-selected={String(selected)} onClick={onPress}>
+    <button
+      data-row="choice"
+      data-selected={String(selected)}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {label}
     </button>
   ),
@@ -160,7 +212,6 @@ vi.mock("../../components/ui/Sheet", () => ({
     <div data-sheet-title={title}>{children}</div>
   ),
 }));
-vi.mock("../../lib/cn", () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(" ") }));
 vi.mock("../../lib/modelOptions", () => ({
   buildModelOptions: () => [
     {
@@ -174,6 +225,34 @@ vi.mock("../../lib/modelOptions", () => ({
   ],
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
+vi.mock("../../state/bot", () => ({
+  botPreferencesSaveCommand: { kind: "saveMobilePreferences" },
+  setPreferredBotEnvironmentId: vi.fn(),
+  useBotPetStyleOverride: () => mocks.devicePetStyleOverride,
+  useBotPetStyleOverridesByEnv: () => mocks.devicePetStyleOverridesByEnv,
+}));
+vi.mock("../../state/botPets", () => ({
+  useMergedBotPetCatalog: () => ({
+    activePacks: mocks.customPets,
+    allPacks: mocks.customPets,
+    activeById: new Map(mocks.customPets.map((pack) => [pack.id, pack])),
+    sourceEnvIdByPetId: mocks.sourceEnvIdByPetId,
+    sourceEnvIdByDigest: new Map(),
+  }),
+  useCustomBotPetSyncCounts: () => mocks.customPetSyncCounts,
+  useEnvironmentBotPetIds: () => mocks.activeEnvPetIds,
+  useFetchCustomBotPetPack: () => mocks.fetchCustomPetPack,
+  useEnvironmentSupportsBotPets: () => mocks.supportsBotPets,
+  useBotPetActions: () => ({
+    upsert: mocks.upsertCustomPet,
+    remove: mocks.removeCustomPet,
+    reconcileConnected: mocks.reconcileCustomPets,
+  }),
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  appendComposerDraftText: (...args: unknown[]) => mocks.appendComposerDraftText(...args),
+  getComposerDraftSnapshot: () => ({ text: mocks.existingComposerDraftText, attachments: [] }),
+}));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: (environmentId: string | null) =>
     environmentId === null ? null : { settings: {} },
@@ -181,16 +260,23 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
-    mutateWechat: { permissionAtom: () => "mock" },
-    ensureBot: { permissionAtom: () => "mock" },
+    mutateWechat: { kind: "mutateWechat", permissionAtom: () => "mock" },
+    ensureBot: { kind: "ensureBot", permissionAtom: () => "mock" },
   },
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: (targets: readonly SettingsTarget[]) =>
-    new Set(targets.map((entry) => entry.environmentId)),
-  readEnvironmentScope: () => true,
+    mocks.writableEnvironmentIds ?? new Set(targets.map((entry) => entry.environmentId)),
+  readEnvironmentScope: (environmentId: EnvironmentId) =>
+    mocks.writableEnvironmentIds === null || mocks.writableEnvironmentIds.has(environmentId),
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (resource: { readonly kind?: string }) => {
+    if (resource?.kind === "saveMobilePreferences") return mocks.savePreferences;
+    if (resource?.kind === "ensureBot") return mocks.ensureBot;
+    return vi.fn();
+  },
+}));
 vi.mock("../bot/BotPetIcon", () => ({ BotPetIcon: () => null }));
 vi.mock("./appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -266,6 +352,7 @@ vi.mock("./components/SettingsSwitchRow", () => ({
     </button>
   ),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding ../../state/botPets and ../../state/use-composer-drafts puts this legacy mocked harness two calls over its maxOccurrences cap.
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     availableTargets: mocks.availableTargets,
@@ -274,6 +361,7 @@ vi.mock("./settings-environment-filter", () => ({
     selectAll: mocks.selectAll,
   }),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding ../../state/botPets and ../../state/use-composer-drafts puts this legacy mocked harness two calls over its maxOccurrences cap.
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
 
 import { resolveBotSettingsTarget, SettingsBotRouteScreen } from "./SettingsBotRouteScreen";
@@ -306,6 +394,24 @@ beforeEach(() => {
   root = createRoot(container);
   mocks.availableTargets = [];
   mocks.selectedTargets = [];
+  mocks.devicePetStyleOverride = null;
+  mocks.devicePetStyleOverridesByEnv = {};
+  mocks.supportsBotPets = true;
+  mocks.writableEnvironmentIds = null;
+  mocks.activeEnvPetIds = new Set();
+  mocks.customPets = [];
+  mocks.sourceEnvIdByPetId = new Map();
+  mocks.customPetSyncCounts = new Map();
+  mocks.ensureBot.mockClear();
+  mocks.upsertCustomPet.mockClear();
+  mocks.fetchCustomPetPack.mockReset();
+  mocks.fetchCustomPetPack.mockResolvedValue(null);
+  mocks.removeCustomPet.mockClear();
+  mocks.reconcileCustomPets.mockClear();
+  mocks.dispatch.mockClear();
+  mocks.existingComposerDraftText = "";
+  mocks.appendComposerDraftText.mockClear();
+  mocks.savePreferences.mockClear();
   mocks.writeSettings.mockClear();
   mocks.toggleEnvironment.mockClear();
   mocks.selectAll.mockClear();
@@ -451,6 +557,9 @@ describe("SettingsBotRouteScreen", () => {
         selected: row.dataset.selected,
       })),
     ).toEqual([
+      { label: "Above composer", selected: "true" },
+      { label: "Top bar capsule", selected: "false" },
+      { label: "Corner pet", selected: "false" },
       { label: "Supervise all active threads", selected: "true" },
       { label: "Only threads I @-mention", selected: "false" },
     ]);
@@ -553,18 +662,88 @@ describe("SettingsBotRouteScreen", () => {
     expect(menuButtons()).toEqual([]);
   });
 
+  it("replaces the legacy 9-icon grid with Dewey and Pixel cat pet styles", () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    renderScreen("a");
+
+    expect(iconButton("Dewey")).not.toBeNull();
+    expect(iconButton("Pixel cat")).not.toBeNull();
+    for (const legacyLabel of ["Dog", "Fish", "Rabbit", "Turtle", "Robot", "Cat paw"]) {
+      expect(iconButton(legacyLabel)).toBeNull();
+    }
+  });
+
   it("writes each change only to the environment on screen", async () => {
     mocks.availableTargets = [machineA, machineB];
     mocks.selectedTargets = [machineA, machineB];
     renderScreen("a");
 
-    await act(async () => iconButton("Dog")!.click());
-    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botIcon: "dog" } }]]);
+    await act(async () => iconButton("Pixel cat")!.click());
+    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botPetStyle: "pixel_cat" } }]]);
 
     await act(async () => buttonByLabel("Machine B")!.click());
-    await act(async () => iconButton("Fish")!.click());
+    await act(async () => iconButton("Dewey")!.click());
     expect(writes()).toHaveLength(2);
-    expect(writes()[1]).toEqual([{ environmentId: id("b"), patch: { botIcon: "fish" } }]);
+    expect(writes()[1]).toEqual([{ environmentId: id("b"), patch: { botPetStyle: "dewey" } }]);
+  });
+
+  it("persists local device pet style override without writing server settings", async () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    renderScreen("a");
+
+    await act(async () => iconButton("This device: Pixel cat")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({ botPetStyleOverride: "pixel_cat" });
+    expect(writes()).toEqual([]);
+
+    mocks.devicePetStyleOverride = "pixel_cat";
+    renderScreen("a");
+    await act(async () => iconButton("Follow environment")!.click());
+    expect(mocks.savePreferences).toHaveBeenLastCalledWith({ botPetStyleOverride: null });
+    expect(writes()).toEqual([]);
+  });
+
+  it("syncs all three entry placements and normalizes legacy placement values", async () => {
+    const legacyTarget = target("legacy", "Legacy Machine", {
+      botEnabled: true,
+      botName: "Legacy",
+      botEntryPlacement: "composer_top",
+    });
+    mocks.availableTargets = [legacyTarget];
+    mocks.selectedTargets = [legacyTarget];
+    renderScreen("legacy");
+
+    const choiceRows = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('[data-row="choice"]')].slice(0, 3);
+    expect(
+      choiceRows().map((row) => ({
+        label: row.textContent?.trim(),
+        selected: row.dataset.selected,
+      })),
+    ).toEqual([
+      { label: "Above composer", selected: "true" },
+      { label: "Top bar capsule", selected: "false" },
+      { label: "Corner pet", selected: "false" },
+    ]);
+
+    await act(async () => buttonByLabel("Top bar capsule")!.click());
+    expect(writes()).toEqual([
+      [{ environmentId: id("legacy"), patch: { botEntryPlacement: "topbar_capsule" } }],
+    ]);
+
+    await act(async () => buttonByLabel("Corner pet")!.click());
+    expect(writes()[1]).toEqual([
+      { environmentId: id("legacy"), patch: { botEntryPlacement: "corner_pet" } },
+    ]);
+
+    // Older servers lacking capabilities.botPets disable server pet style & entry placement writes while keeping device overrides usable.
+    mocks.supportsBotPets = false;
+    renderScreen("legacy");
+    expect(iconButton("Pixel cat")?.disabled).toBe(true);
+    expect(buttonByLabel("Top bar capsule")?.disabled).toBe(true);
+    await act(async () => iconButton("This device: Pixel cat")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({ botPetStyleOverride: "pixel_cat" });
   });
 
   it("queues a second change on the same environment without crossing machines", async () => {
@@ -583,7 +762,7 @@ describe("SettingsBotRouteScreen", () => {
     expect(input).not.toBeNull();
     await typeInto(input!, "Renamed");
 
-    await act(async () => iconButton("Dog")!.click());
+    await act(async () => iconButton("Pixel cat")!.click());
     expect(writes()).toHaveLength(1);
 
     // Leaving while Machine A still writes saves the unfinished name edit onto Machine A. It has
@@ -592,7 +771,7 @@ describe("SettingsBotRouteScreen", () => {
     expect(writes()).toHaveLength(1);
 
     // Machine B stays usable while Machine A's write is pending.
-    await act(async () => iconButton("Fish")!.click());
+    await act(async () => iconButton("Dewey")!.click());
     expect(writes()).toHaveLength(2);
     expect(writes()[1]!.map((write) => write.environmentId)).toEqual([id("b")]);
 
@@ -722,5 +901,188 @@ describe("SettingsBotRouteScreen", () => {
 
     await act(async () => resolvers[1]!());
     expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
+  });
+
+  it("persists per-environment device pet style overrides and renders synced custom pets", async () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    mocks.supportsBotPets = true;
+    mocks.customPets = [
+      {
+        id: CustomBotPetId.make("mochi"),
+        name: "Mochi",
+        format: "svg",
+        digest: "a".repeat(64) as never,
+        states: BOT_PET_PACK_STATES,
+        sizeBytes: 1024,
+        updatedAt: "2026-04-01T00:00:00.000Z" as never,
+        deletedAt: null,
+        updatedByEnvironmentId: id("a"),
+      },
+    ];
+    renderScreen("a");
+
+    expect(buttonByLabel("Create from photo")).toBeDefined();
+    expect(iconButton("Mochi")).not.toBeNull();
+    await act(async () => iconButton("Mochi")!.click());
+    expect(writes()).toEqual([
+      [{ environmentId: id("a"), patch: { botPetStyle: "custom:mochi" } }],
+    ]);
+
+    await act(async () => iconButton("This environment: Mochi")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({
+      botPetStyleOverridesByEnv: { a: "custom:mochi" },
+    });
+
+    mocks.devicePetStyleOverridesByEnv = { a: "custom:mochi" };
+    renderScreen("a");
+    await act(async () => iconButton("This environment: Follow device default")!.click());
+    expect(mocks.savePreferences).toHaveBeenLastCalledWith({
+      botPetStyleOverridesByEnv: {},
+    });
+  });
+
+  it("displays custom pet sync status and opens creator/editor sheets for photo creation, rename, and Bot Skill stylizing", async () => {
+    const mochiId = CustomBotPetId.make("mochi");
+    const mochiManifest: BotPetPackManifest = {
+      id: mochiId,
+      name: "Mochi",
+      format: "svg",
+      digest: "a".repeat(64) as never,
+      states: BOT_PET_PACK_STATES,
+      sizeBytes: 1024,
+      updatedAt: "2026-04-01T00:00:00.000Z" as never,
+      deletedAt: null,
+      updatedByEnvironmentId: id("a"),
+    };
+    mocks.availableTargets = [
+      target("a", "Machine A", {
+        botEnabled: true,
+        botName: "Alpha",
+        botThreadId: "thread:bot-a",
+      }),
+      machineB,
+    ];
+    mocks.selectedTargets = mocks.availableTargets;
+    mocks.supportsBotPets = true;
+    mocks.customPets = [mochiManifest];
+    mocks.customPetSyncCounts = new Map([[mochiId, { syncedCount: 1, totalCapableCount: 2 }]]);
+    mocks.fetchCustomPetPack.mockResolvedValue({
+      manifest: mochiManifest,
+      frames: { idle: "PHN2Zz48L3N2Zz4=" },
+    });
+
+    renderScreen("a");
+
+    expect(container.textContent).toContain("Synced 1/2");
+    expect(iconButton("Edit Mochi")).not.toBeNull();
+    expect(iconButton("Delete Mochi")).not.toBeNull();
+
+    // Create mode opens sheet and supports Stylize with Bot Skill handoff while preserving existing unsent draft text.
+    mocks.existingComposerDraftText = "Keep my unsent task";
+    act(() => buttonByLabel("Create from photo")!.click());
+    expect(sheetTitles()).toContain("Create custom pet");
+    act(() => buttonByLabel("Stylize with Bot Skill")!.click());
+    expect(mocks.appendComposerDraftText).toHaveBeenCalledWith(
+      "a:thread:bot-a",
+      expect.stringMatching(/^\n\n\/t3-bot-pet-creator/),
+    );
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      name: "Bot",
+      params: { environmentId: id("a") },
+    });
+
+    // Edit mode fetches existing frames, shows all 5 visual states, and saves rename via upsert + reconcile.
+    await act(async () => iconButton("Edit Mochi")!.click());
+    expect(sheetTitles()).toContain("Edit custom pet");
+    expect(mocks.fetchCustomPetPack).toHaveBeenCalledWith({
+      environmentId: id("a"),
+      id: mochiId,
+      digest: "a".repeat(64),
+    });
+    for (const label of ["Idle", "Working", "Attention", "Stuck", "Celebrate"]) {
+      expect(container.textContent).toContain(label);
+    }
+    const petNameInput = container.querySelector<HTMLInputElement>('input[aria-label="Pet name"]');
+    expect(petNameInput?.value).toBe("Mochi");
+    await typeInto(petNameInput!, "Mochi Deluxe");
+    await act(async () => buttonByLabel("Save changes")!.click());
+
+    expect(mocks.upsertCustomPet).toHaveBeenCalledWith({
+      environmentId: id("a"),
+      input: {
+        id: mochiId,
+        name: "Mochi Deluxe",
+        format: "svg",
+        frames: { idle: "PHN2Zz48L3N2Zz4=" },
+        expectedUpdatedAt: "2026-04-01T00:00:00.000Z",
+        expectedDigest: "a".repeat(64),
+      },
+    });
+    expect(mocks.reconcileCustomPets).toHaveBeenCalledWith({});
+  });
+
+  it("hides Create from photo without settings:write, routes unsynced deletion to owning sibling, strips all stale overrides, and ensures Bot for Bot Skill stylizing", async () => {
+    const mochiId = CustomBotPetId.make("mochi");
+    const mochiManifest: BotPetPackManifest = {
+      id: mochiId,
+      name: "Mochi",
+      format: "svg",
+      digest: "b".repeat(64) as never,
+      states: BOT_PET_PACK_STATES,
+      sizeBytes: 1024,
+      updatedAt: "2026-04-01T00:00:00.000Z" as never,
+      deletedAt: null,
+      updatedByEnvironmentId: id("b"),
+    };
+    mocks.availableTargets = [
+      target("a", "Machine A", { botEnabled: true, botName: "Alpha", botThreadId: null }),
+      machineB,
+    ];
+    mocks.selectedTargets = mocks.availableTargets;
+    mocks.supportsBotPets = true;
+    mocks.customPets = [mochiManifest];
+    mocks.sourceEnvIdByPetId = new Map([[mochiId, id("b")]]);
+    // Machine A lacks write permission -> Create from photo must be hidden.
+    mocks.writableEnvironmentIds = new Set([id("b")]);
+    renderScreen("a");
+    expect(buttonByLabel("Create from photo")).toBeUndefined();
+
+    // Grant write on both machines; Machine A does not own mochi yet (activeEnvPetIds is empty).
+    mocks.writableEnvironmentIds = new Set([id("a"), id("b")]);
+    mocks.devicePetStyleOverride = "custom:mochi";
+    mocks.devicePetStyleOverridesByEnv = {
+      a: "custom:mochi",
+      b: "custom:mochi",
+      c: "pixel_cat",
+    };
+    renderScreen("a");
+    expect(buttonByLabel("Create from photo")).toBeDefined();
+
+    await act(async () => iconButton("Delete Mochi")!.click());
+    expect(mocks.removeCustomPet).toHaveBeenCalledWith({
+      environmentId: id("b"),
+      input: { id: mochiId },
+    });
+    expect(mocks.savePreferences).toHaveBeenCalledTimes(1);
+    expect(mocks.savePreferences).toHaveBeenCalledWith({
+      botPetStyleOverride: null,
+      botPetStyleOverridesByEnv: { c: "pixel_cat" },
+    });
+
+    // Stylize with Bot Skill when botThreadId is null calls ensureBot before appending draft and pushing Bot.
+    act(() => buttonByLabel("Create from photo")!.click());
+    await act(async () => buttonByLabel("Stylize with Bot Skill")!.click());
+    expect(mocks.ensureBot).toHaveBeenCalledWith({ environmentId: id("a"), input: {} });
+    expect(mocks.appendComposerDraftText).toHaveBeenCalledWith(
+      "a:thread:ensured-bot",
+      expect.stringContaining("/t3-bot-pet-creator"),
+    );
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      name: "Bot",
+      params: { environmentId: id("a") },
+    });
   });
 });

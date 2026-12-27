@@ -9,7 +9,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { BotIconId, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react";
@@ -35,7 +35,6 @@ import { BotPetIcon } from "./BotPetIcon";
 export function BotSettingsPanel({
   environmentId,
   botName,
-  botIcon,
   forceExpanded = false,
   onExpandedChange,
   showMemory = true,
@@ -45,7 +44,6 @@ export function BotSettingsPanel({
 }: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
-  readonly botIcon?: BotIconId | null | undefined;
   readonly forceExpanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly showMemory?: boolean | undefined;
@@ -58,7 +56,6 @@ export function BotSettingsPanel({
   const serverConfigs = useServerConfigs();
   const settings = serverConfigs.get(environmentId)?.settings;
   const globalSupervision = settings?.botGlobalSupervision ?? false;
-  const resolvedIcon = settings?.botIcon ?? botIcon;
   const canUpdateSettings = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
@@ -176,7 +173,7 @@ export function BotSettingsPanel({
           onClick={toggleExpanded}
           className="min-w-0 flex-1"
         >
-          <BotPetIcon icon={resolvedIcon} />
+          <BotPetIcon environmentId={environmentId} />
           <span
             data-privacy="title"
             className={cn(

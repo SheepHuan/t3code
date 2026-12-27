@@ -35,13 +35,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
-import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
+import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, part, plural } from "gt-react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { BOT_ICON_COMPONENTS } from "../bot/BotPetIcon";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -131,7 +131,21 @@ function scrollResultIntoView(row: HTMLElement | null) {
   row?.scrollIntoView({ block: "nearest" });
 }
 
-function SettingsSectionIcon({ to }: { to: SettingsPath }) {
+function SettingsSectionIcon({
+  to,
+  botEnvironmentId,
+}: {
+  to: SettingsPath;
+  botEnvironmentId?: EnvironmentId | null | undefined;
+}) {
+  if (to === "/settings/bot") {
+    return (
+      <BotPetIcon
+        environmentId={botEnvironmentId}
+        iconClassName="size-4 shrink-0 text-(--sidebar-icon-color)"
+      />
+    );
+  }
   const Icon = SETTINGS_SECTION_ICONS[to];
   return <Icon className="size-4 shrink-0 text-(--sidebar-icon-color)" />;
 }
@@ -173,13 +187,14 @@ export function SettingsSidebarNav({
   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
   const searchableItems = useAvailableSettingsSearchItems();
   const settingsScope = useOptionalSettingsScope();
-  const selectedBotSettings = settingsScope?.environment?.serverConfig?.settings;
-  const botSettings =
-    (selectedBotSettings?.botEnabled === true ? selectedBotSettings : null) ??
-    settingsScope?.connectedEnvironments.find(
-      (environment) => environment.serverConfig?.settings.botEnabled === true,
-    )?.serverConfig?.settings ??
-    null;
+  const selectedBotEnv =
+    settingsScope?.environment?.serverConfig?.settings.botEnabled === true
+      ? settingsScope.environment
+      : (settingsScope?.connectedEnvironments.find(
+          (environment) => environment.serverConfig?.settings.botEnabled === true,
+        ) ?? null);
+  const botSettings = selectedBotEnv?.serverConfig?.settings ?? null;
+  const botEnvironmentId = selectedBotEnv?.environmentId ?? null;
   const botDisplayName = botSettings ? effectiveBotName(botSettings.botName) : null;
   const sectionLabel = (to: SettingsPath) =>
     to === "/settings/bot" && botDisplayName !== null
@@ -509,7 +524,9 @@ export function SettingsSidebarNav({
                       onClick={() => handleSearchResultClick(item)}
                     >
                       <PickerRowContent
-                        icon={<SettingsSectionIcon to={item.to} />}
+                        icon={
+                          <SettingsSectionIcon to={item.to} botEnvironmentId={botEnvironmentId} />
+                        }
                         title={
                           <span className="truncate text-sm font-medium text-sidebar-foreground">
                             {t(m(item.title))}
@@ -618,9 +635,7 @@ export function SettingsSidebarNav({
                         <SidebarMenu>
                           {group.paths.map((to) => {
                             const Icon: ComponentType<{ className?: string }> =
-                              to === "/settings/bot"
-                                ? BOT_ICON_COMPONENTS[botSettings?.botIcon ?? DEFAULT_BOT_ICON]
-                                : SETTINGS_SECTION_ICONS[to];
+                              SETTINGS_SECTION_ICONS[to];
                             const navLabel =
                               to === "/settings/bot"
                                 ? (botDisplayName ?? SETTINGS_NAV_LABELS[to])
@@ -639,7 +654,14 @@ export function SettingsSidebarNav({
                                   onFocus={() => preloadSection(to)}
                                   onClick={() => handleSectionClick(to)}
                                 >
-                                  <Icon />
+                                  {to === "/settings/bot" ? (
+                                    <BotPetIcon
+                                      environmentId={botEnvironmentId}
+                                      iconClassName="size-4"
+                                    />
+                                  ) : (
+                                    <Icon />
+                                  )}
                                   <span
                                     className={cn(
                                       "truncate",

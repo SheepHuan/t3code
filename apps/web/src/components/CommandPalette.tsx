@@ -117,6 +117,7 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { copyActiveReference, resolveActiveReferenceCopyTarget } from "../lib/copyThreadReference";
 import { filterNonBotProjects, resolveBotTarget } from "../lib/bot";
 import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
+import { closeBotAmbientSheet, toggleBotAmbientSheet } from "./bot/botAmbientStore";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
@@ -2129,28 +2130,54 @@ function OpenCommandPaletteDialog(props: {
     const botName = effectiveBotName(botTarget.settings.botName);
     actionItems.push({
       kind: "action",
-      value: "action:bot",
+      value: "action:bot-panel",
+      shortcutCommand: "bot.panel.toggle",
       searchTerms: [
         botName,
         "bot",
+        "floating",
+        "panel",
+        "sheet",
+        "assistant",
+        "coordinator",
+        "pet",
+        "浮岛",
+        "浮层",
+        "面板",
+        "助理",
+        "宠物",
+        "哈基米",
+      ],
+      title: gt`Toggle ${{ name: botName }} floating panel`,
+      icon: <BotPetIcon environmentId={botTarget.environmentId} iconClassName={ITEM_ICON_CLASS} />,
+      run: async () => {
+        toggleBotAmbientSheet();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:bot",
+      shortcutCommand: "bot.brief.open",
+      searchTerms: [
+        botName,
+        "bot",
+        "brief",
+        "daily",
         "assistant",
         "coordinator",
         "pet",
         "fleet",
+        "晨报",
+        "简报",
         "主控",
         "助理",
         "宠物",
         "哈基米",
       ],
       title: gt`Open ${{ name: botName }}`,
-      icon: (
-        <BotPetIcon
-          icon={botTarget.settings.botIcon}
-          usePreferredAppearance
-          iconClassName={ITEM_ICON_CLASS}
-        />
-      ),
+      icon: <BotPetIcon environmentId={botTarget.environmentId} iconClassName={ITEM_ICON_CLASS} />,
       run: async () => {
+        closeBotAmbientSheet();
         await navigate({ to: "/bot", search: { env: botTarget.environmentId } });
       },
     });
@@ -2173,9 +2200,8 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Review ${{ name: botName }} pending decisions`,
       icon: (
         <BotPetIcon
-          icon={botTarget.settings.botIcon}
+          environmentId={botTarget.environmentId}
           visualState="attention"
-          usePreferredAppearance
           iconClassName={ITEM_ICON_CLASS}
         />
       ),

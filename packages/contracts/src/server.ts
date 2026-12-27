@@ -1250,6 +1250,7 @@ export const BotRouterInboxApprovalPayload = Schema.Struct({
   requestId: RuntimeRequestId,
   requestKind: ProviderRequestKind,
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(1_600))),
+  promptTruncated: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(600))),
   appName: Schema.optional(TrimmedNonEmptyString),
   responseCapability: Schema.Literals(["live", "not_resumable"]),

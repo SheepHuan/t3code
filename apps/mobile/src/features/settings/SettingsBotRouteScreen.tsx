@@ -7,21 +7,30 @@ import {
 import {
   AuthSettingsWriteScope,
   BOT_ACTIVITY_WINDOWS,
-  BOT_ICON_IDS,
+  BOT_ENTRY_PLACEMENTS,
   BOT_MEMORY_EMBEDDING_MODES,
+  BOT_PET_STYLES,
   BOT_THREAD_MEMORY_HANDOFF_MODES,
+  DEFAULT_BOT_ENTRY_PLACEMENT,
   DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL,
   DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
   DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
   DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
   DEFAULT_BOT_NAME,
+  DEFAULT_BOT_PET_STYLE,
+  customBotPetStyle,
   effectiveBotName,
   isSecretReference,
+  normalizeBotEntryPlacement,
   resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
-  type BotIconId,
   type BotMemoryEmbeddingMode,
+  type BotPetPackManifest,
+  type BotPetStyle,
   type BotThreadMemoryHandoffMode,
+  type BuiltInBotPetStyle,
+  type CanonicalBotEntryPlacement,
+  type CustomBotPetId,
   type EnvironmentId,
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
@@ -48,13 +57,26 @@ import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import {
+  botPreferencesSaveCommand,
+  useBotPetStyleOverride,
+  useBotPetStyleOverridesByEnv,
+} from "../../state/bot";
+import {
+  useBotPetActions,
+  useCustomBotPetSyncCounts,
+  useEnvironmentBotPetIds,
+  useEnvironmentSupportsBotPets,
+  useMergedBotPetCatalog,
+} from "../../state/botPets";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { botSymbolName } from "../bot/bot.logic";
+import { resolveEffectiveBotPetStyle } from "../bot/bot.logic";
+import { BotPetCreatorSheet } from "./BotPetCreatorSheet";
 import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -67,24 +89,40 @@ import {
 } from "./settings-scoped-server";
 import { useSettingsWriter } from "./useSettingsWriter";
 
-const BOT_ICON_LABELS: Readonly<Record<BotIconId, string | Msg>> = {
-  cat: msg({ context: "pet bot icon" })`Cat`,
-  paw: msg({ context: "pet bot icon" })`Cat paw`,
-  dog: msg({ context: "pet bot icon" })`Dog`,
-  rabbit: msg({ context: "pet bot icon" })`Rabbit`,
-  bird: msg({ context: "pet bot icon" })`Bird`,
-  squirrel: msg({ context: "pet bot icon" })`Squirrel`,
-  turtle: msg({ context: "pet bot icon" })`Turtle`,
-  fish: msg({ context: "pet bot icon" })`Fish`,
-  bot: msg({ context: "pet bot icon" })`Robot`,
+const BOT_PET_STYLE_LABELS: Readonly<Record<BuiltInBotPetStyle, string | Msg>> = {
+  dewey: msg({ context: "bot pet style" })`Dewey`,
+  pixel_cat: msg({ context: "bot pet style" })`Pixel cat`,
 };
 
-/** Three fixed rows of three keep the picker from wrapping under Android's Yoga layout. */
-const BOT_ICON_ROWS = [
-  BOT_ICON_IDS.slice(0, 3),
-  BOT_ICON_IDS.slice(3, 6),
-  BOT_ICON_IDS.slice(6, 9),
-] as const;
+const BOT_PET_STYLE_SUBTITLES: Readonly<Record<BuiltInBotPetStyle, string | Msg>> = {
+  dewey: msg({ context: "bot pet style subtitle" })`Mochi cat`,
+  pixel_cat: msg({ context: "bot pet style subtitle" })`Pixel art cat`,
+};
+
+const BOT_ENTRY_PLACEMENT_ORDER: readonly CanonicalBotEntryPlacement[] = [
+  "composer_pet",
+  ...BOT_ENTRY_PLACEMENTS.filter((placement) => placement !== "composer_pet"),
+];
+
+const BOT_ENTRY_PLACEMENT_META: Readonly<
+  Record<
+    CanonicalBotEntryPlacement,
+    { readonly label: string | Msg; readonly description: string | Msg }
+  >
+> = {
+  composer_pet: {
+    label: msg({ context: "bot entry placement" })`Above composer`,
+    description: msg`Rest the pet on the top edge of the chat composer.`,
+  },
+  topbar_capsule: {
+    label: msg({ context: "bot entry placement" })`Top bar capsule`,
+    description: msg`Show a compact status capsule in the top bar.`,
+  },
+  corner_pet: {
+    label: msg({ context: "bot entry placement" })`Corner pet`,
+    description: msg`Pin the pet to the bottom-right corner of the workspace.`,
+  },
+};
 
 const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Msg>> = {
   "1h": msg`Last hour`,
@@ -729,6 +767,15 @@ export function SettingsBotRouteScreen({
   const [supervisionModelPickerEnvId, setSupervisionModelPickerEnvId] =
     useState<EnvironmentId | null>(null);
   const [activityPickerEnvId, setActivityPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [petCreatorSheet, setPetCreatorSheet] = useState<
+    | { readonly mode: "create"; readonly environmentId: EnvironmentId }
+    | {
+        readonly mode: "edit";
+        readonly environmentId: EnvironmentId;
+        readonly pet: BotPetPackManifest;
+      }
+    | null
+  >(null);
   const [handoffPickerEnvId, setHandoffPickerEnvId] = useState<EnvironmentId | null>(null);
   const [embeddingPickerEnvId, setEmbeddingPickerEnvId] = useState<EnvironmentId | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -745,6 +792,9 @@ export function SettingsBotRouteScreen({
   if (activityPickerEnvId !== null && activityPickerEnvId !== activeEnvironmentId) {
     setActivityPickerEnvId(null);
   }
+  if (petCreatorSheet !== null && petCreatorSheet.environmentId !== activeEnvironmentId) {
+    setPetCreatorSheet(null);
+  }
   if (handoffPickerEnvId !== null && handoffPickerEnvId !== activeEnvironmentId) {
     setHandoffPickerEnvId(null);
   }
@@ -757,6 +807,15 @@ export function SettingsBotRouteScreen({
     () => new Set(),
   );
   const writeSettings = useSettingsWriter();
+  const devicePetStyleOverride = useBotPetStyleOverride();
+  const devicePetStyleOverridesByEnv = useBotPetStyleOverridesByEnv();
+  const savePreferences = useAtomCommand(botPreferencesSaveCommand, { reportFailure: false });
+  const mergedBotPetCatalog = useMergedBotPetCatalog();
+  const customPetSyncCounts = useCustomBotPetSyncCounts();
+  const activeEnvPetIds = useEnvironmentBotPetIds(activeEnvironmentId);
+  const supportsBotPets = useEnvironmentSupportsBotPets(activeEnvironmentId);
+  const { remove: removeCustomPet, reconcileConnected: reconcileCustomPets } = useBotPetActions();
+  const [deletingPetId, setDeletingPetId] = useState<CustomBotPetId | null>(null);
   // Switch toggles paint immediately instead of flickering back while the write is in flight.
   // `writeToTarget` already serializes and merges concurrent writes per environment.
   const [optimisticPatch, setOptimisticPatch] = useState<{
@@ -834,6 +893,7 @@ export function SettingsBotRouteScreen({
     setModelPickerEnvId(null);
     setSupervisionModelPickerEnvId(null);
     setActivityPickerEnvId(null);
+    setPetCreatorSheet(null);
     setHandoffPickerEnvId(null);
     setEmbeddingPickerEnvId(null);
   };
@@ -850,6 +910,8 @@ export function SettingsBotRouteScreen({
     return reason === undefined ? subtitle : gt`${{ subtitle }} · ${{ reason }}`;
   };
   const disabledFor = (key: string) => disabled || managed(key) !== undefined;
+  const botPetStyleDisabled = disabledFor("botPetStyle") || !supportsBotPets;
+  const botEntryPlacementDisabled = disabledFor("botEntryPlacement") || !supportsBotPets;
 
   // Drop an override when the page switches environments. An override for the environment on
   // screen is cleared by the write queue itself, so a rapid toggle never flickers back to an older
@@ -886,6 +948,114 @@ export function SettingsBotRouteScreen({
   };
 
   const displayBotName = effectiveBotName(scopedTarget?.settings.botName);
+  const envPetStyle = optimisticValue(
+    "botPetStyle",
+    scopedTarget?.settings.botPetStyle ?? DEFAULT_BOT_PET_STYLE,
+  );
+  const envDevicePetStyleOverride =
+    activeEnvironmentId === null
+      ? null
+      : (devicePetStyleOverridesByEnv[activeEnvironmentId] ?? null);
+  const effectivePetStyle = resolveEffectiveBotPetStyle(
+    devicePetStyleOverride,
+    envPetStyle,
+    devicePetStyleOverridesByEnv,
+    activeEnvironmentId,
+  );
+
+  const customPetOptions: ReadonlyArray<{
+    readonly id: CustomBotPetId;
+    readonly style: BotPetStyle;
+    readonly name: string;
+    readonly manifest: BotPetPackManifest;
+  }> = mergedBotPetCatalog.activePacks.map((pack) => ({
+    id: pack.id,
+    style: customBotPetStyle(pack.id),
+    name: pack.name,
+    manifest: pack,
+  }));
+
+  const petStyleLabel = (style: BotPetStyle): string => {
+    if (style === "dewey" || style === "pixel_cat") {
+      return m(BOT_PET_STYLE_LABELS[style]);
+    }
+    const found = customPetOptions.find((entry) => entry.style === style);
+    return found?.name ?? style;
+  };
+
+  const updateEnvDevicePetStyleOverride = (next: BotPetStyle | null) => {
+    if (activeEnvironmentId === null) return;
+    const nextMap = { ...devicePetStyleOverridesByEnv };
+    if (next === null) {
+      delete nextMap[activeEnvironmentId];
+    } else {
+      nextMap[activeEnvironmentId] = next;
+    }
+    void savePreferences({ botPetStyleOverridesByEnv: nextMap });
+  };
+
+  const resolveDeleteTargetEnvId = (pet: BotPetPackManifest): EnvironmentId | null => {
+    if (activeEnvironmentId === null) return null;
+    if (activeEnvPetIds.has(pet.id)) return activeEnvironmentId;
+    return (
+      mergedBotPetCatalog.sourceEnvIdByPetId.get(pet.id) ??
+      mergedBotPetCatalog.sourceEnvIdByDigest.get(pet.digest) ??
+      activeEnvironmentId
+    );
+  };
+
+  const handleDeleteCustomPet = async (pet: BotPetPackManifest) => {
+    if (activeEnvironmentId === null || deletingPetId !== null) return;
+    const targetEnvId = resolveDeleteTargetEnvId(pet);
+    if (targetEnvId === null || !readEnvironmentScope(targetEnvId, AuthSettingsWriteScope)) return;
+    setDeletingPetId(pet.id);
+    const result = await removeCustomPet({
+      environmentId: targetEnvId,
+      input: { id: pet.id },
+    });
+    setDeletingPetId(null);
+    if (result._tag !== "Success") {
+      if (!isAtomCommandInterrupted(result)) {
+        Dialog.alert(
+          gt`Could not delete custom pet`,
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+        );
+      }
+      return;
+    }
+    const styleRef = customBotPetStyle(pet.id);
+    if (envPetStyle === styleRef && !botPetStyleDisabled) {
+      writeOptimistic({ botPetStyle: DEFAULT_BOT_PET_STYLE });
+    }
+    let overridesChanged = false;
+    const nextOverridesByEnv: Record<string, BotPetStyle> = {};
+    for (const [envKey, style] of Object.entries(devicePetStyleOverridesByEnv)) {
+      if (style === styleRef) {
+        overridesChanged = true;
+        continue;
+      }
+      nextOverridesByEnv[envKey] = style;
+    }
+    const clearGlobalOverride = devicePetStyleOverride === styleRef;
+    if (clearGlobalOverride || overridesChanged) {
+      void savePreferences({
+        ...(clearGlobalOverride ? { botPetStyleOverride: null } : {}),
+        ...(overridesChanged ? { botPetStyleOverridesByEnv: nextOverridesByEnv } : {}),
+      });
+    }
+    void reconcileCustomPets({}).catch(() => undefined);
+  };
+
+  const openBotPetCreator = () => {
+    if (activeEnvironmentId === null || !canWriteSettings) return;
+    setPetCreatorSheet({ mode: "create", environmentId: activeEnvironmentId });
+  };
+  const effectiveEntryPlacement = normalizeBotEntryPlacement(
+    optimisticValue(
+      "botEntryPlacement",
+      scopedTarget?.settings.botEntryPlacement ?? DEFAULT_BOT_ENTRY_PLACEMENT,
+    ),
+  );
   const currentModel = scopedTarget?.settings.botModelSelection ?? null;
   const referenceServerConfig = useEnvironmentServerConfig(activeEnvironmentId);
   const modelOptions = referenceServerConfig
@@ -986,7 +1156,7 @@ export function SettingsBotRouteScreen({
           <>
             <SettingsSection title={gt`Bot`} footer={managed("botEnabled")}>
               <SettingsSwitchRow
-                icon={botSymbolName(scopedTarget.settings.botIcon)}
+                icon="cat"
                 label={gt`Enable Bot`}
                 subtitle={managedSubtitle(
                   "botEnabled",
@@ -999,8 +1169,8 @@ export function SettingsBotRouteScreen({
             </SettingsSection>
             {optimisticValue("botEnabled", scopedTarget.settings.botEnabled) !== true ? null : (
               <>
-                <SettingsSection title={gt`Identity`} footer={managed("botName", "botIcon")}>
-                  <View className="gap-3 p-4">
+                <SettingsSection title={gt`Identity`} footer={managed("botName", "botPetStyle")}>
+                  <View className="gap-4 p-4">
                     <View className="gap-1.5">
                       <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Name`}</Text>
                       <BotNameField
@@ -1010,72 +1180,317 @@ export function SettingsBotRouteScreen({
                         onChange={(botName) => writeToTarget(scopedTarget.environment, { botName })}
                       />
                     </View>
-                    <View className="gap-2 pt-1">
-                      <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Icon`}</Text>
-                      {/* Explicit 3x3 rows: flex-wrap lets Android Yoga stretch the first row and
-                      clip the rest inside this card. */}
-                      <View className="gap-2">
-                        {BOT_ICON_ROWS.map((row) => (
-                          <View key={row[0]} className="flex-row gap-2">
-                            {row.map((iconId) => {
-                              const selected = scopedTarget.settings.botIcon === iconId;
-                              const label = m(BOT_ICON_LABELS[iconId]);
-                              return (
+                    <View className="gap-2">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Pet style`}</Text>
+                        {supportsBotPets && canWriteSettings ? (
+                          <Button
+                            label={gt`Create from photo`}
+                            size="inline"
+                            tone="secondary"
+                            onPress={openBotPetCreator}
+                          />
+                        ) : null}
+                      </View>
+                      <View className="flex-row gap-2">
+                        {BOT_PET_STYLES.map((style) => {
+                          const selected = envPetStyle === style;
+                          const label = m(BOT_PET_STYLE_LABELS[style]);
+                          const subtitle = m(BOT_PET_STYLE_SUBTITLES[style]);
+                          return (
+                            <Pressable
+                              key={style}
+                              accessibilityRole="button"
+                              accessibilityLabel={label}
+                              accessibilityState={{
+                                selected,
+                                disabled: botPetStyleDisabled,
+                              }}
+                              disabled={botPetStyleDisabled}
+                              onPress={() => writeOptimistic({ botPetStyle: style })}
+                              className={cn(
+                                "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-3 py-3.5",
+                                selected
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border-subtle bg-surface",
+                                botPetStyleDisabled && "opacity-50",
+                              )}
+                            >
+                              <BotPetIcon
+                                petStyle={style}
+                                size={28}
+                                color={
+                                  selected
+                                    ? themeVariables["--color-primary"]
+                                    : themeVariables["--color-icon"]
+                                }
+                              />
+                              <Text
+                                numberOfLines={1}
+                                className={cn(
+                                  "text-sm",
+                                  selected
+                                    ? "font-t3-semibold text-primary"
+                                    : "font-t3-medium text-foreground",
+                                )}
+                              >
+                                {label}
+                              </Text>
+                              <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                                {subtitle}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      {customPetOptions.length > 0 ? (
+                        <View className="gap-2">
+                          {customPetOptions.map((pet) => {
+                            const selected = envPetStyle === pet.style;
+                            const deleting = deletingPetId === pet.id;
+                            const syncCount = customPetSyncCounts.get(pet.id);
+                            const deleteTargetEnvId = resolveDeleteTargetEnvId(pet.manifest);
+                            const canDeletePet =
+                              deleteTargetEnvId !== null &&
+                              writableEnvironments.has(deleteTargetEnvId);
+                            const canEditPet = supportsBotPets && canWriteSettings;
+                            return (
+                              <View
+                                key={pet.style}
+                                className={cn(
+                                  "flex-row items-center gap-3 rounded-2xl border px-3.5 py-2.5",
+                                  selected
+                                    ? "border-primary bg-primary/10"
+                                    : "border-border-subtle bg-surface",
+                                  botPetStyleDisabled && "opacity-50",
+                                )}
+                              >
                                 <Pressable
-                                  key={iconId}
                                   accessibilityRole="button"
-                                  accessibilityLabel={label}
+                                  accessibilityLabel={pet.name}
                                   accessibilityState={{
                                     selected,
-                                    disabled: disabledFor("botIcon"),
+                                    disabled: botPetStyleDisabled,
                                   }}
-                                  disabled={disabledFor("botIcon")}
-                                  onPress={() =>
-                                    writeToTarget(scopedTarget.environment, { botIcon: iconId })
-                                  }
-                                  className={cn(
-                                    "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-2 py-2.5",
-                                    selected
-                                      ? "border-primary bg-primary/10"
-                                      : "border-border-subtle bg-surface",
-                                    disabledFor("botIcon") && "opacity-50",
-                                  )}
+                                  disabled={botPetStyleDisabled}
+                                  onPress={() => writeOptimistic({ botPetStyle: pet.style })}
+                                  className="min-w-0 flex-1 flex-row items-center gap-3 py-0.5"
                                 >
-                                  <BotPetIcon
-                                    icon={iconId}
-                                    size={20}
-                                    color={
-                                      selected
-                                        ? themeVariables["--color-primary"]
-                                        : themeVariables["--color-icon"]
-                                    }
-                                  />
-                                  <Text
-                                    numberOfLines={1}
-                                    className={cn(
-                                      "text-xs",
-                                      selected
-                                        ? "font-t3-semibold text-primary"
-                                        : "text-foreground-muted",
-                                    )}
-                                  >
-                                    {label}
-                                  </Text>
+                                  <View className="size-10 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-screen">
+                                    <BotPetIcon
+                                      petStyle={pet.style}
+                                      size={28}
+                                      color={
+                                        selected
+                                          ? themeVariables["--color-primary"]
+                                          : themeVariables["--color-icon"]
+                                      }
+                                    />
+                                  </View>
+                                  <View className="min-w-0 flex-1 gap-0.5">
+                                    <Text
+                                      numberOfLines={1}
+                                      className={cn(
+                                        "text-sm",
+                                        selected
+                                          ? "font-t3-semibold text-primary"
+                                          : "font-t3-medium text-foreground",
+                                      )}
+                                    >
+                                      {pet.name}
+                                    </Text>
+                                    <Text
+                                      numberOfLines={1}
+                                      className="text-xs text-foreground-muted"
+                                    >
+                                      {syncCount !== undefined && syncCount.totalCapableCount > 1
+                                        ? gt`Synced ${{ synced: syncCount.syncedCount }}/${{ total: syncCount.totalCapableCount }}`
+                                        : gt`Custom`}
+                                    </Text>
+                                  </View>
                                 </Pressable>
-                              );
-                            })}
-                          </View>
-                        ))}
+                                {(canEditPet || (supportsBotPets && canDeletePet)) &&
+                                activeEnvironmentId !== null ? (
+                                  <View className="shrink-0 flex-row items-center gap-1.5">
+                                    {canEditPet ? (
+                                      <Button
+                                        label={gt`Edit`}
+                                        accessibilityLabel={gt`Edit ${{ name: pet.name }}`}
+                                        size="inline"
+                                        tone="secondary"
+                                        disabled={deletingPetId !== null}
+                                        onPress={() =>
+                                          setPetCreatorSheet({
+                                            mode: "edit",
+                                            environmentId: activeEnvironmentId,
+                                            pet: pet.manifest,
+                                          })
+                                        }
+                                      />
+                                    ) : null}
+                                    {supportsBotPets && canDeletePet ? (
+                                      <Button
+                                        label={deleting ? gt`Deleting…` : gt`Delete`}
+                                        accessibilityLabel={gt`Delete ${{ name: pet.name }}`}
+                                        size="inline"
+                                        tone="secondary"
+                                        disabled={deletingPetId !== null}
+                                        onPress={() => {
+                                          Dialog.confirm({
+                                            title: gt`Delete custom pet?`,
+                                            message: gt`Remove “${{ name: pet.name }}” from this environment and synced machines.`,
+                                            confirmText: gt`Delete`,
+                                            destructive: true,
+                                            onConfirm: () => {
+                                              void handleDeleteCustomPet(pet.manifest);
+                                            },
+                                          });
+                                        }}
+                                      />
+                                    ) : null}
+                                  </View>
+                                ) : null}
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </View>
+                    <View className="gap-2 border-t border-border-subtle pt-3">
+                      <View className="gap-0.5">
+                        <Text className="text-sm font-t3-medium text-foreground-muted">{gt`This environment on this device`}</Text>
+                        <Text className="text-xs text-foreground-muted">
+                          {gt`Override the pet shown for ${{ environment: activeEnvironment?.label ?? "" }} on this device only.`}
+                        </Text>
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        {(
+                          [
+                            null,
+                            ...BOT_PET_STYLES,
+                            ...customPetOptions.map((p) => p.style),
+                          ] as const
+                        ).map((option) => {
+                          const selected = envDevicePetStyleOverride === option;
+                          const label =
+                            option === null ? gt`Follow device default` : petStyleLabel(option);
+                          const accessibilityLabel =
+                            option === null
+                              ? gt`This environment: Follow device default`
+                              : gt`This environment: ${{ style: label }}`;
+                          return (
+                            <Pressable
+                              key={`env-${option ?? "follow"}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={accessibilityLabel}
+                              accessibilityState={{ selected }}
+                              onPress={() => updateEnvDevicePetStyleOverride(option)}
+                              className={cn(
+                                "min-h-11 items-center justify-center rounded-xl border px-3 py-2",
+                                selected
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border-subtle bg-surface",
+                              )}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                className={cn(
+                                  "text-xs",
+                                  selected
+                                    ? "font-t3-semibold text-primary"
+                                    : "font-t3-medium text-foreground-muted",
+                                )}
+                              >
+                                {label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                    <View className="gap-2 border-t border-border-subtle pt-3">
+                      <View className="gap-0.5">
+                        <Text className="text-sm font-t3-medium text-foreground-muted">{gt`This device`}</Text>
+                        <Text className="text-xs text-foreground-muted">
+                          {gt`Override the environment pet style on this device only.`}
+                        </Text>
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        {(
+                          [
+                            null,
+                            ...BOT_PET_STYLES,
+                            ...customPetOptions.map((p) => p.style),
+                          ] as const
+                        ).map((option) => {
+                          const selected = devicePetStyleOverride === option;
+                          const label =
+                            option === null ? gt`Follow environment` : petStyleLabel(option);
+                          const accessibilityLabel =
+                            option === null
+                              ? gt`Follow environment`
+                              : option === "dewey"
+                                ? gt`This device: Dewey`
+                                : option === "pixel_cat"
+                                  ? gt`This device: Pixel cat`
+                                  : gt`This device: ${{ style: label }}`;
+                          return (
+                            <Pressable
+                              key={`device-${option ?? "follow"}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={accessibilityLabel}
+                              accessibilityState={{ selected }}
+                              onPress={() => {
+                                void savePreferences({ botPetStyleOverride: option });
+                              }}
+                              className={cn(
+                                "min-h-11 items-center justify-center rounded-xl border px-3 py-2",
+                                selected
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border-subtle bg-surface",
+                              )}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                className={cn(
+                                  "text-xs",
+                                  selected
+                                    ? "font-t3-semibold text-primary"
+                                    : "font-t3-medium text-foreground-muted",
+                                )}
+                              >
+                                {label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
                       </View>
                     </View>
                   </View>
+                </SettingsSection>
+
+                <SettingsSection title={gt`Entry position`} footer={managed("botEntryPlacement")}>
+                  {BOT_ENTRY_PLACEMENT_ORDER.map((placement, index) => {
+                    const meta = BOT_ENTRY_PLACEMENT_META[placement];
+                    return (
+                      <ListChoiceRow
+                        key={placement}
+                        label={m(meta.label)}
+                        description={m(meta.description)}
+                        selected={effectiveEntryPlacement === placement}
+                        separated={index > 0}
+                        disabled={botEntryPlacementDisabled}
+                        onPress={() => writeOptimistic({ botEntryPlacement: placement })}
+                      />
+                    );
+                  })}
                 </SettingsSection>
 
                 <SettingsSection title={gt`Model`} footer={managed("botModelSelection")}>
                   <ListRow
                     leading={
                       <BotPetIcon
-                        icon={scopedTarget.settings.botIcon}
+                        petStyle={effectivePetStyle}
                         size={20}
                         color={themeVariables["--color-icon"]}
                       />
@@ -1378,6 +1793,32 @@ export function SettingsBotRouteScreen({
             ))}
           </View>
         </Sheet>
+      ) : null}
+      {petCreatorSheet !== null &&
+      petCreatorSheet.environmentId === activeEnvironmentId &&
+      scopedTarget !== null ? (
+        petCreatorSheet.mode === "create" ? (
+          <BotPetCreatorSheet
+            mode="create"
+            environmentId={petCreatorSheet.environmentId}
+            botThreadId={scopedTarget.settings.botThreadId}
+            onSaved={(style) => {
+              if (!disabledFor("botPetStyle")) {
+                writeOptimistic({ botPetStyle: style });
+              }
+            }}
+            onClose={() => setPetCreatorSheet(null)}
+          />
+        ) : (
+          <BotPetCreatorSheet
+            mode="edit"
+            environmentId={petCreatorSheet.environmentId}
+            botThreadId={scopedTarget.settings.botThreadId}
+            pet={petCreatorSheet.pet}
+            onSaved={() => {}}
+            onClose={() => setPetCreatorSheet(null)}
+          />
+        )
       ) : null}
       {handoffPickerEnvId !== null &&
       handoffPickerEnvId === activeEnvironmentId &&

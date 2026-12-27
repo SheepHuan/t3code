@@ -199,6 +199,7 @@ const applicationServerSettingsTransferPolicy = {
   botThreadId: "local",
   botName: "portable",
   botIcon: "portable",
+  botPetStyle: "portable",
   botEntryPlacement: "portable",
   botActivityWindow: "portable",
   botWechatEnabled: "local",

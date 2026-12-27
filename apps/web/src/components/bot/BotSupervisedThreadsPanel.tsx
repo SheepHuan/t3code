@@ -528,7 +528,7 @@ export function BotSupervisedThreadsPanel({
             }
           >
             <span className="flex size-4 shrink-0 items-center justify-center">
-              <BotPetIcon icon={settings.botIcon} />
+              <BotPetIcon environmentId={environmentId} />
             </span>
             <span
               data-privacy="title"

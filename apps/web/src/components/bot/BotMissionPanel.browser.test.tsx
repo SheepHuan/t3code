@@ -24,11 +24,7 @@ import { BotMissionFallbackPopover, type BotMissionDetailsView } from "./BotMiss
 import { BotMissionPanel, type BotMissionPanelTab } from "./BotMissionPanel";
 import { BotReviewView } from "./BotReviewView";
 import { BotSettingsPanel } from "./BotSettingsPanel";
-import {
-  BotRouterHeaderAddon,
-  BotRouterHeaderTrailing,
-  BotRouterOverflowMenu,
-} from "./BotRouterHeader";
+import { BotRouterHeaderTrailing, BotRouterOverflowMenu } from "./BotRouterHeader";
 import { useBotInboxActions } from "./useBotInboxActions";
 import "../../index.css";
 
@@ -146,6 +142,7 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
       botRouterConfirmIssueCreate: token("confirmIssueCreate"),
       botRouterActOnTriage: token("actOnTriage"),
       updateSettings: token("updateSettings"),
+      settingsValueAtom: () => ({ kind: "settingsValue" }),
     } as never,
   };
 });
@@ -380,7 +377,6 @@ function Harness() {
     <BotMissionPanel
       environmentId={ENV}
       botName="Bot"
-      botIcon="cat"
       overview={state.overview}
       overviewLoading={false}
       overviewError={null}
@@ -1001,7 +997,6 @@ it("shows disabled watchdog as Off instead of Healthy in the settings panel", as
     <BotSettingsPanel
       environmentId={ENV}
       botName="Bot"
-      botIcon="cat"
       forceExpanded
       onOpenMemory={() => {}}
       onOpenWatchdog={() => {}}
@@ -1040,7 +1035,6 @@ it("opens memory and toggles supervision inside the bot settings panel", async (
     <BotSettingsPanel
       environmentId={ENV}
       botName="Bot"
-      botIcon="cat"
       forceExpanded
       onOpenMemory={onOpenMemory}
       onOpenWatchdog={onOpenWatchdog}
@@ -1076,17 +1070,6 @@ function FallbackPopoverHarness() {
   return (
     <div>
       <div ref={headerRef} className="flex items-center justify-between gap-2 p-2">
-        <BotRouterHeaderAddon
-          pendingCount={inbox.buckets.needsYou.length}
-          runningCount={0}
-          supervisedCount={0}
-          environmentSelector={null}
-          onOpenMissionPanel={(tab) => {
-            setView("mission");
-            setMissionTab(tab);
-            setOpen(true);
-          }}
-        />
         <div className="flex items-center gap-1">
           <BotRouterOverflowMenu
             onOpenMemory={() => {
@@ -1114,7 +1097,6 @@ function FallbackPopoverHarness() {
         details={{
           runtime: {
             botName: "Bot",
-            botIcon: "cat",
             overview: state.overview,
             overviewLoading: false,
             overviewError: null,
@@ -1202,7 +1184,6 @@ function ReviewGuardHarness({
         environmentId={ENV}
         environmentLabel="Local"
         botName="Bot"
-        botIcon="cat"
         celebrating={false}
         environmentSelector={null}
         inbox={inbox}

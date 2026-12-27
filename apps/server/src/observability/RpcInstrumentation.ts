@@ -412,6 +412,12 @@ const RPC_AGGREGATES = {
   [WS_METHODS.tagsSetRepositoryTags]: "tags",
   [WS_METHODS.tagsReorder]: "tags",
   [WS_METHODS.tagsSyncApply]: "tags",
+  [WS_METHODS.botPetsSubscribe]: "bot-pets",
+  [WS_METHODS.botPetsList]: "bot-pets",
+  [WS_METHODS.botPetsGetPack]: "bot-pets",
+  [WS_METHODS.botPetsUpsert]: "bot-pets",
+  [WS_METHODS.botPetsDelete]: "bot-pets",
+  [WS_METHODS.botPetsSyncApply]: "bot-pets",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

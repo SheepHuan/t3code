@@ -1,0 +1,303 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- renders the ambient entry anchors against mocked aggregated multi-environment Bot data, matching BotMissionPanel.browser.test.tsx.
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ThreadId,
+  type BotPetStyle,
+  type BotRouterInboxItem,
+  type CanonicalBotEntryPlacement,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import "~/index.css";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
+import { render } from "../../../test/render";
+import { closeBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
+import type { BotPetVisualState } from "./botPetState";
+import type { AllEnvironmentsBotData } from "./useAllEnvironmentsBotData";
+
+const ENV_LOCAL = EnvironmentId.make("env:local");
+const ENV_REMOTE = EnvironmentId.make("env:remote");
+
+const mockState = vi.hoisted(() => ({
+  botData: null as AllEnvironmentsBotData | null,
+  allDataCalls: 0,
+}));
+
+vi.mock(import("./useAllEnvironmentsBotData"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useActiveBotEntryPlacement: () => mockState.botData?.placement ?? null,
+  useAllEnvironmentsBotData: () => {
+    mockState.allDataCalls += 1;
+    return mockState.botData!;
+  },
+}));
+
+import { BotCornerPet, BotTopbarCapsule } from "./BotAmbientAnchors";
+import { BotComposerBadge } from "./BotComposerBadge";
+import { BotPetIcon } from "./BotPetIcon";
+
+function makeInboxItem(overrides: Partial<BotRouterInboxItem> = {}): BotRouterInboxItem {
+  return {
+    id: "item-1",
+    kind: "approval",
+    createdAt: "2026-12-27T02:00:00.000Z",
+    resolvedAt: null,
+    targetThreadId: ThreadId.make("thread:1"),
+    targetTitle: "Deploy billing worker",
+    laneThreadId: null,
+    summary: "Allow command",
+    detail: null,
+    requestId: null,
+    ...overrides,
+  };
+}
+
+function makeBotData(overrides?: {
+  readonly placement?: CanonicalBotEntryPlacement;
+  readonly effectivePetStyle?: BotPetStyle;
+  readonly visualState?: BotPetVisualState;
+  readonly pendingItems?: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+    readonly item: BotRouterInboxItem;
+  }[];
+  readonly hasDanger?: boolean;
+  readonly totalWorkingCount?: number;
+  readonly botName?: string;
+}): AllEnvironmentsBotData {
+  const placement = overrides?.placement ?? "composer_pet";
+  const effectivePetStyle = overrides?.effectivePetStyle ?? "dewey";
+  const pendingItems = overrides?.pendingItems ?? [];
+  const hasDanger = overrides?.hasDanger ?? false;
+  const visualState =
+    overrides?.visualState ??
+    (hasDanger ? "stuck" : pendingItems.length > 0 ? "attention" : "idle");
+  const botName = overrides?.botName ?? "Bot";
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botName,
+    botPetStyle: effectivePetStyle,
+    botEntryPlacement: placement,
+  };
+  const target = {
+    environmentId: ENV_LOCAL,
+    label: "Local",
+    settings,
+    overview: null,
+    loading: false,
+    botName,
+    effectivePetStyle,
+  };
+  return {
+    targets: [target],
+    activeTarget: target,
+    placement,
+    effectivePetStyle,
+    visualState,
+    aggregated: {
+      needsYou: pendingItems.map((entry) => ({
+        key: `${entry.environmentId}:${entry.item.id}`,
+        environmentId: entry.environmentId,
+        environmentLabel: entry.environmentLabel,
+        item: entry.item,
+      })),
+      updates: [],
+      totalPendingCount: pendingItems.length,
+      totalUpdateCount: 0,
+      hasDanger,
+      totalRunningLaneCount: overrides?.totalWorkingCount ?? 0,
+      byEnvironment: new Map(),
+    },
+    totalWorkingCount: overrides?.totalWorkingCount ?? 0,
+    refreshAll: () => {},
+    refreshEnvironment: () => {},
+  };
+}
+
+function AmbientOpenProbe() {
+  const state = useBotAmbientState();
+  return <output data-testid="ambient-open">{state.open ? "open" : "closed"}</output>;
+}
+
+function withCleanState(): Disposable {
+  closeBotAmbientSheet();
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  mockState.allDataCalls = 0;
+  return {
+    [Symbol.dispose]() {
+      closeBotAmbientSheet();
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      mockState.allDataCalls = 0;
+    },
+  };
+}
+
+describe("BotPetIcon", () => {
+  it("resolves explicit petStyle over client override and defaults to Dewey", async () => {
+    using _cleanup = withCleanState();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, botPetStyleOverride: "pixel_cat" });
+
+    await using screen = await render(
+      <div>
+        <div data-testid="client-override">
+          <BotPetIcon visualState="attention" />
+        </div>
+        <div data-testid="explicit-dewey">
+          <BotPetIcon petStyle="dewey" visualState="attention" hideCornerCue />
+        </div>
+      </div>,
+    );
+
+    const overridePet = screen.container.querySelector(
+      '[data-testid="client-override"] [data-bot-pet-style]',
+    );
+    const explicitPet = screen.container.querySelector(
+      '[data-testid="explicit-dewey"] [data-bot-pet-style]',
+    );
+    expect(overridePet?.getAttribute("data-bot-pet-style")).toBe("pixel_cat");
+    expect(overridePet?.getAttribute("data-bot-pet-state")).toBe("attention");
+    expect(explicitPet?.getAttribute("data-bot-pet-style")).toBe("dewey");
+    expect(explicitPet?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 24 24");
+  });
+});
+
+describe("Bot ambient entry anchors", () => {
+  it("renders composer_pet by default with aggregated count, privacy-marked micro-bubble, and sheet toggle", async () => {
+    using _cleanup = withCleanState();
+    mockState.botData = makeBotData({
+      placement: "composer_pet",
+      effectivePetStyle: "dewey",
+      pendingItems: [
+        {
+          environmentId: ENV_LOCAL,
+          environmentLabel: "Local",
+          item: makeInboxItem({ id: "i1", targetTitle: "Secret release approval" }),
+        },
+        {
+          environmentId: ENV_REMOTE,
+          environmentLabel: "Studio",
+          item: makeInboxItem({ id: "i2", targetTitle: "Remote check" }),
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <div className="relative pt-16">
+        <BotTopbarCapsule environmentId={ENV_LOCAL} />
+        <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+        <BotCornerPet environmentId={ENV_LOCAL} />
+        <AmbientOpenProbe />
+      </div>,
+      { router: "/threads/1" },
+    );
+
+    await expect.element(screen.getByTestId("bot-composer-badge")).toBeVisible();
+    expect(mockState.allDataCalls).toBe(1);
+    expect(screen.container.querySelector('[data-testid="bot-topbar-capsule"]')).toBeNull();
+    expect(screen.container.querySelector('[data-testid="bot-corner-pet"]')).toBeNull();
+    expect(
+      screen.container.querySelector('[data-bot-pending-count="2"]')?.textContent?.trim(),
+    ).toBe("2");
+
+    const bubble = screen.container.querySelector('[data-bot-micro-bubble="warning"]');
+    expect(bubble?.textContent).toContain("Secret release approval");
+    expect(bubble?.querySelector('[data-privacy="title"]')?.textContent).toBe(
+      "Secret release approval",
+    );
+
+    await screen.getByTestId("bot-composer-badge").click();
+    await expect.element(screen.getByTestId("ambient-open")).toHaveTextContent("open");
+    expect(screen.container.querySelector("[data-bot-micro-bubble]")).toBeNull();
+  });
+
+  it("renders topbar_capsule and corner_pet exclusively for their placements and hides all anchors on /bot", async () => {
+    using _cleanup = withCleanState();
+    mockState.botData = makeBotData({
+      placement: "topbar_capsule",
+      effectivePetStyle: "pixel_cat",
+      hasDanger: true,
+      pendingItems: [
+        {
+          environmentId: ENV_REMOTE,
+          environmentLabel: "Studio",
+          item: makeInboxItem({
+            id: "i-stuck",
+            kind: "watchdog_circuit_open",
+            targetTitle: "Stalled worker",
+          }),
+        },
+      ],
+    });
+
+    await using topbarScreen = await render(
+      <div>
+        <BotTopbarCapsule environmentId={ENV_LOCAL} />
+        <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+        <BotCornerPet environmentId={ENV_LOCAL} />
+        <AmbientOpenProbe />
+      </div>,
+      { router: "/threads/1" },
+    );
+
+    const capsule = topbarScreen.getByTestId("bot-topbar-capsule");
+    await expect.element(capsule).toBeVisible();
+    expect(topbarScreen.container.querySelector('[data-testid="bot-composer-badge"]')).toBeNull();
+    expect(topbarScreen.container.querySelector('[data-testid="bot-corner-pet"]')).toBeNull();
+    expect(topbarScreen.container.querySelector('[data-privacy="title"]')?.textContent).toBe(
+      "Stalled worker",
+    );
+    await capsule.click();
+    await expect.element(topbarScreen.getByTestId("ambient-open")).toHaveTextContent("open");
+    closeBotAmbientSheet();
+
+    mockState.botData = makeBotData({
+      placement: "corner_pet",
+      effectivePetStyle: "dewey",
+      visualState: "idle",
+    });
+    {
+      await using cornerScreen = await render(
+        <div className="relative h-64 w-96">
+          <BotTopbarCapsule environmentId={ENV_LOCAL} />
+          <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+          <BotCornerPet environmentId={ENV_LOCAL} narrowBottomOffset={96} />
+          <AmbientOpenProbe />
+        </div>,
+        { router: "/threads/1" },
+      );
+
+      await expect.element(cornerScreen.getByTestId("bot-corner-pet")).toBeVisible();
+      expect(cornerScreen.container.querySelector("[data-bot-micro-bubble]")).toBeNull();
+      await cornerScreen.getByTestId("bot-corner-pet").click();
+      await expect.element(cornerScreen.getByTestId("ambient-open")).toHaveTextContent("open");
+    }
+
+    await using botRouteScreen = await render(
+      <div>
+        <BotTopbarCapsule environmentId={ENV_LOCAL} />
+        <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+        <BotCornerPet environmentId={ENV_LOCAL} />
+      </div>,
+      { router: "/bot" },
+    );
+    expect(botRouteScreen.container.querySelector("[data-bot-anchor]")).toBeNull();
+
+    // Popped-out windows never mount chat Bot anchors or subscribe to aggregated Bot data.
+    mockState.allDataCalls = 0;
+    const popoutWindow = {} as Window;
+    await using popoutScreen = await render(
+      <OwnerWindowContext value={popoutWindow}>
+        <BotTopbarCapsule environmentId={ENV_LOCAL} />
+        <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+        <BotCornerPet environmentId={ENV_LOCAL} />
+      </OwnerWindowContext>,
+      { router: "/threads/1" },
+    );
+    expect(popoutScreen.container.querySelector("[data-bot-anchor]")).toBeNull();
+    expect(mockState.allDataCalls).toBe(0);
+  });
+});

@@ -17,6 +17,8 @@ import {
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  isBotPetStyle,
+  type BotPetStyle,
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
@@ -219,6 +221,8 @@ export interface Preferences {
   /** Thread row context menu layout (quick icons, primary, secondary, hidden). */
   readonly threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly workingShelfEnabled?: boolean;
+  readonly botPetStyleOverride?: BotPetStyle | null;
+  readonly botPetStyleOverridesByEnv?: Readonly<Record<string, BotPetStyle>>;
   readonly boringSidebarEnabled?: boolean;
   readonly boringSidebarMultilineRows?: boolean;
   readonly sidebarGroupBy?: SidebarGroupBy;
@@ -350,6 +354,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadRowLayoutSetAt?: string;
     threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
     workingShelfEnabled?: boolean;
+    botPetStyleOverride?: BotPetStyle | null;
+    botPetStyleOverridesByEnv?: Readonly<Record<string, BotPetStyle>>;
     boringSidebarEnabled?: boolean;
     boringSidebarMultilineRows?: boolean;
     sidebarGroupBy?: SidebarGroupBy;
@@ -600,6 +606,21 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;
+  }
+  if (parsed.botPetStyleOverride === null || isBotPetStyle(parsed.botPetStyleOverride)) {
+    preferences.botPetStyleOverride = parsed.botPetStyleOverride;
+  }
+  if (
+    typeof parsed.botPetStyleOverridesByEnv === "object" &&
+    parsed.botPetStyleOverridesByEnv !== null &&
+    !Array.isArray(parsed.botPetStyleOverridesByEnv)
+  ) {
+    preferences.botPetStyleOverridesByEnv = Object.fromEntries(
+      Object.entries(parsed.botPetStyleOverridesByEnv).filter(
+        (entry): entry is [string, BotPetStyle] =>
+          typeof entry[0] === "string" && entry[0].length > 0 && isBotPetStyle(entry[1]),
+      ),
+    );
   }
   if (typeof parsed.boringSidebarEnabled === "boolean") {
     preferences.boringSidebarEnabled = parsed.boringSidebarEnabled;

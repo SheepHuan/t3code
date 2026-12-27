@@ -100,9 +100,11 @@ const posts = new Set([
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
   "/peer/skills/sync",
+  "/peer/bot-pets/sync",
 ]);
 const PEER_SKILLS_BLOB_ROUTE =
   /^\/peer\/skills\/blob\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const PEER_BOT_PETS_PACK_ROUTE = /^\/peer\/bot-pets\/pack\/[a-z0-9][a-z0-9-]{0,47}\/[0-9a-f]{64}$/;
 const SSH_BRIDGE_PEER_PREFIX = /^\/api\/ssh-bridge\/[A-Za-z0-9_-]{8,64}(\/.*)$/;
 
 function isDirectPeerRoute(method: string, pathname: string, pathWithSearch: string) {
@@ -110,7 +112,8 @@ function isDirectPeerRoute(method: string, pathname: string, pathWithSearch: str
     return (
       reads.has(pathname) ||
       pathWithSearch === "/.well-known/t3/environment" ||
-      PEER_SKILLS_BLOB_ROUTE.test(pathWithSearch)
+      PEER_SKILLS_BLOB_ROUTE.test(pathWithSearch) ||
+      PEER_BOT_PETS_PACK_ROUTE.test(pathWithSearch)
     );
   }
   return (

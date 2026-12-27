@@ -18,7 +18,6 @@ import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
-  DEFAULT_BOT_ICON,
   effectiveBotName,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
@@ -27,12 +26,13 @@ import {
   type ServerSettings,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isElectron } from "../../env";
+import { selectAssistantCitationHref } from "../../lib/assistantCitationNavigation";
 import {
   getBotHandoffVersion,
   mergeBotHandoffPrompt,
@@ -64,6 +64,7 @@ import { Button } from "../ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
+import { BotBriefView } from "./BotBriefView";
 import { BotEnvironmentSwitcher, type BotEnvironmentSwitcherItem } from "./BotEnvironmentSwitcher";
 import { BotLaneView } from "./BotLaneView";
 import { BotLedgerView } from "./BotLedgerView";
@@ -101,6 +102,13 @@ export function BotPage() {
     from: "/_chat/bot",
     select: (search) => search.env ?? null,
   });
+  const routeView = useSearch({
+    from: "/_chat/bot",
+    select: (search) => search.view,
+  });
+  const hasAssistantCitation = useLocation({
+    select: (location) => selectAssistantCitationHref(location) !== null,
+  });
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
@@ -120,7 +128,7 @@ export function BotPage() {
         <Empty className="flex-1">
           <EmptyHeader className="max-w-md">
             <div className="mb-2 flex justify-center text-muted-foreground">
-              <BotPetIcon icon={DEFAULT_BOT_ICON} iconClassName="size-8" />
+              <BotPetIcon iconClassName="size-8" />
             </div>
             <EmptyTitle>{gt`Bot is turned off`}</EmptyTitle>
             <EmptyDescription>
@@ -152,6 +160,41 @@ export function BotPage() {
     environments.find((env) => env.environmentId === resolvedTarget.environmentId)?.label ??
     String(resolvedTarget.environmentId);
 
+  if (routeView === undefined && !hasAssistantCitation) {
+    return (
+      <BotWorkspaceShell>
+        <BotBriefView
+          preferredEnvironmentId={routeEnvironmentId ?? resolvedTarget.environmentId}
+          onOpenRouter={(envId) =>
+            void navigate({ to: "/bot", search: { env: envId, view: "router" } })
+          }
+          onOpenReview={(envId, itemId) =>
+            void navigate({
+              to: "/bot",
+              search: { env: envId, view: "review", ...(itemId ? { item: itemId } : {}) },
+            })
+          }
+          onOpenWatchdog={(envId) =>
+            void navigate({ to: "/bot", search: { env: envId, view: "watchdog" } })
+          }
+          onOpenLedger={(envId) =>
+            void navigate({ to: "/bot", search: { env: envId, view: "ledger" } })
+          }
+          onOpenLane={(envId, laneThreadId) =>
+            void navigate({
+              to: "/bot",
+              search: {
+                env: envId,
+                view: "lanes",
+                lane: botLaneTargetThreadId(laneThreadId) ?? laneThreadId,
+              },
+            })
+          }
+        />
+      </BotWorkspaceShell>
+    );
+  }
+
   return (
     <BotEnvironmentSession
       key={resolvedTarget.environmentId}
@@ -159,12 +202,11 @@ export function BotPage() {
       environmentLabel={resolvedEnvironmentLabel}
       configuredThreadId={resolvedTarget.settings.botThreadId}
       botName={effectiveBotName(resolvedTarget.settings.botName)}
-      botIcon={resolvedTarget.settings.botIcon}
       switcherTargets={switcherTargets}
       onSelectEnvironment={(nextEnvironmentId) => {
         void navigate({
           to: "/bot",
-          search: { env: nextEnvironmentId },
+          search: { env: nextEnvironmentId, view: routeView },
           replace: true,
         });
       }}
@@ -183,7 +225,6 @@ function BotEnvironmentSession({
   environmentLabel,
   configuredThreadId,
   botName,
-  botIcon,
   switcherTargets,
   onSelectEnvironment,
 }: {
@@ -191,7 +232,6 @@ function BotEnvironmentSession({
   readonly environmentLabel: string;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
-  readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly switcherTargets: ReadonlyArray<BotPageEnvironmentTarget>;
   readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
 }) {
@@ -316,6 +356,12 @@ function BotEnvironmentSession({
     !laneInList &&
     (!requestedLaneFamilyMounted || requestedLaneFamilyStatus === "pending");
 
+  const goBrief = () => {
+    void navigate({
+      to: "/bot",
+      search: { env: environmentId },
+    });
+  };
   const go = (next: { view: BotSupervisionView; lane?: ThreadId | null; item?: string | null }) => {
     void navigate({
       to: "/bot",
@@ -352,7 +398,7 @@ function BotEnvironmentSession({
           environmentId={environmentId}
           search={search}
           updateSearch={updateLedgerSearch}
-          onBack={() => go({ view: "router" })}
+          onBack={goBrief}
         />
       </BotWorkspaceShell>
     );
@@ -363,7 +409,7 @@ function BotEnvironmentSession({
       <BotWorkspaceShell>
         <BotWatchdogPanel
           environmentId={environmentId}
-          onBack={() => go({ view: "router" })}
+          onBack={goBrief}
           onMutated={() => overviewQuery.refresh()}
         />
       </BotWorkspaceShell>
@@ -445,7 +491,6 @@ function BotEnvironmentSession({
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           botName={botName}
-          botIcon={botIcon ?? DEFAULT_BOT_ICON}
           environmentSelector={environmentSelector}
           inbox={inbox}
           selectedItemId={search.item ?? null}
@@ -465,7 +510,6 @@ function BotEnvironmentSession({
         environmentId={environmentId}
         configuredThreadId={configuredThreadId}
         botName={botName}
-        botIcon={botIcon}
         environmentSelector={environmentSelector}
         overview={reconciledOverview}
         overviewLoading={overviewQuery.isPending}
@@ -474,6 +518,12 @@ function BotEnvironmentSession({
         inbox={inbox}
         lanes={lanes}
         celebrating={celebrating}
+        onOpenBrief={() =>
+          void navigate({
+            to: "/bot",
+            search: { env: environmentId },
+          })
+        }
         onOpenReview={(itemId) => go({ view: "review", item: itemId ?? null })}
         onOpenLane={openLaneByThreadId}
         onOpenLedger={() => go({ view: "ledger" })}
@@ -530,7 +580,6 @@ function BotRouterView({
   environmentId,
   configuredThreadId,
   botName,
-  botIcon,
   environmentSelector,
   overview,
   overviewLoading,
@@ -539,6 +588,7 @@ function BotRouterView({
   inbox,
   lanes,
   celebrating,
+  onOpenBrief,
   onOpenReview,
   onOpenLane,
   onOpenLedger,
@@ -547,7 +597,6 @@ function BotRouterView({
   readonly environmentId: EnvironmentId;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
-  readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly environmentSelector: React.ReactNode;
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly overviewLoading: boolean;
@@ -556,6 +605,7 @@ function BotRouterView({
   readonly inbox: BotInboxActions;
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
   readonly celebrating: boolean;
+  readonly onOpenBrief: () => void;
   readonly onOpenReview: (itemId?: string) => void;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onOpenLedger: () => void;
@@ -707,7 +757,6 @@ function BotRouterView({
   );
   const missionPanelRuntime: BotMissionPanelRuntime = {
     botName,
-    botIcon,
     overview,
     overviewLoading,
     overviewError,
@@ -729,6 +778,32 @@ function BotRouterView({
   };
   const showingFallback = readyThreadId === null || (poppedOut && activeThreadRef !== null);
 
+  const routerHeaderAddon = (
+    <span className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
+      {environmentSelector}
+      <div
+        role="group"
+        aria-label={gt`Bot view mode`}
+        className="inline-flex items-center rounded-lg bg-muted/65 p-0.5"
+      >
+        <button
+          type="button"
+          onClick={onOpenBrief}
+          className="inline-flex h-6 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          {gt`Brief`}
+        </button>
+        <button
+          type="button"
+          aria-current="page"
+          className="inline-flex h-6 cursor-default items-center rounded-md bg-background px-2 text-xs font-medium text-foreground shadow-2xs"
+        >
+          {gt`Chat`}
+        </button>
+      </div>
+    </span>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -736,10 +811,10 @@ function BotRouterView({
           <>
             <BotRouterFallbackHeader
               headerRef={fallbackHeaderRef}
+              environmentId={environmentId}
               botName={botName}
-              botIcon={botIcon}
               visualState={petVisualState}
-              addon={environmentSelector}
+              addon={routerHeaderAddon}
               trailing={fallbackTrailing}
             />
             <PoppedOutThreadState threadRef={activeThreadRef} />
@@ -754,7 +829,7 @@ function BotRouterView({
             hideLegacyBotDetails
             botPetVisualState={petVisualState}
             botActiveTaskCount={laneSummary.runningCount}
-            botHeaderAddon={environmentSelector}
+            botHeaderAddon={routerHeaderAddon}
             botHeaderTrailing={renderHeaderTrailing}
             botSubHeader={
               <BotPendingSummaryBar
@@ -770,10 +845,10 @@ function BotRouterView({
           <>
             <BotRouterFallbackHeader
               headerRef={fallbackHeaderRef}
+              environmentId={environmentId}
               botName={botName}
-              botIcon={botIcon}
               visualState={petVisualState}
-              addon={environmentSelector}
+              addon={routerHeaderAddon}
               trailing={fallbackTrailing}
             />
             <Empty className="flex-1">

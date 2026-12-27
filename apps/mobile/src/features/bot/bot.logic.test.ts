@@ -1,16 +1,29 @@
-import type {
-  BotIconId,
-  EnvironmentId,
-  ProjectId,
-  ServerSettings,
-  ThreadId,
+import {
+  BOT_PET_PACK_STATES,
+  CustomBotPetId,
+  DEFAULT_SERVER_SETTINGS,
+  type BotIconId,
+  type BotPetDigest,
+  type BotPetPackManifest,
+  type EnvironmentId,
+  type IsoDateTime,
+  type ProjectId,
+  type ServerSettings,
+  type ThreadId,
 } from "@t3tools/contracts";
+import { deriveMergedBotPetCatalog } from "@t3tools/client-runtime/state/botPets";
 import { describe, expect, it } from "vite-plus/test";
+import { deriveCustomBotPetSyncCounts, slugifyMobileBotPetId } from "../../state/botPets.logic";
 import {
   BOT_SYMBOL_BY_ICON,
   botNativeIosSfSymbol,
   botSymbolName,
+  formatBotTabBadgeCount,
   buildMobileBotSupervisionPatch,
+  buildMobileBriefActiveThreads,
+  buildMobileCrossMachinePendingSummary,
+  buildMobileMultiEnvMissionFleet,
+  deriveMobileMultiEnvInbox,
   filterMobileNonBotProjects,
   formatMobileCompactAge,
   formatMobileTokenUsage,
@@ -20,6 +33,7 @@ import {
   mobileContextUsagePercent,
   mobileWechatHeader,
   rankMobileInboxItems,
+  resolveEffectiveBotPetStyle,
 } from "./bot.logic";
 import {
   resolveAndroidMachineStripScrollX,
@@ -369,6 +383,169 @@ describe("Bot icon mapping", () => {
     expect(botNativeIosSfSymbol("bot")).toBe("cpu");
     expect(botNativeIosSfSymbol("cat")).toBe("cat");
   });
+
+  it("resolves effective pet style with per-env > local device > env default precedence", () => {
+    const envA = "env-a" as EnvironmentId;
+    const envB = "env-b" as EnvironmentId;
+    expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle(null, "pixel_cat")).toBe("pixel_cat");
+    expect(resolveEffectiveBotPetStyle("dewey", "pixel_cat")).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle("pixel_cat", "dewey")).toBe("pixel_cat");
+    expect(
+      resolveEffectiveBotPetStyle("dewey", "pixel_cat", { [envA]: "custom:mochi" }, envA),
+    ).toBe("custom:mochi");
+    expect(
+      resolveEffectiveBotPetStyle("dewey", "pixel_cat", { [envA]: "custom:mochi" }, envB),
+    ).toBe("dewey");
+  });
+
+  it("formats WeChat-style Bot tab badge counts capped at 99+", () => {
+    expect(formatBotTabBadgeCount(0)).toBeNull();
+    expect(formatBotTabBadgeCount(-3)).toBeNull();
+    expect(formatBotTabBadgeCount(Number.NaN)).toBeNull();
+    expect(formatBotTabBadgeCount(1)).toBe("1");
+    expect(formatBotTabBadgeCount(42)).toBe("42");
+    expect(formatBotTabBadgeCount(99)).toBe("99");
+    expect(formatBotTabBadgeCount(100)).toBe("99+");
+    expect(formatBotTabBadgeCount(250)).toBe("99+");
+  });
+});
+
+describe("buildMobileCrossMachinePendingSummary", () => {
+  const envA = "env-a" as EnvironmentId;
+  const envB = "env-b" as EnvironmentId;
+  const envC = "env-c" as EnvironmentId;
+
+  const makeOverview = (items: ReadonlyArray<Record<string, unknown>>) =>
+    ({
+      botThreadId: null,
+      inboxItems: items,
+      lanes: [],
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: 0,
+      totalEscalatedEventCount: 0,
+      updatedAt: "2026-01-01T00:00:00Z",
+    }) as never;
+
+  it("aggregates pending decisions across sibling machines and picks the highest-priority switch target", () => {
+    const summary = buildMobileCrossMachinePendingSummary({
+      targets: [
+        { environmentId: envA, label: "Machine A" },
+        { environmentId: envB, label: "Machine B" },
+        { environmentId: envC, label: "Machine C" },
+      ],
+      activeEnvironmentId: envA,
+      overviewsByEnv: new Map([
+        [envA, makeOverview([])],
+        [
+          envB,
+          makeOverview([
+            {
+              id: "triage:b1",
+              kind: "triage_proposal",
+              targetThreadId: null,
+              targetTitle: "Triage ticket on B",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:05Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+        [
+          envC,
+          makeOverview([
+            {
+              id: "watchdog:c1",
+              kind: "watchdog_circuit_open",
+              targetThreadId: null,
+              targetTitle: "Circuit open on C",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:01Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+      ]),
+      threadShells: [],
+    });
+
+    expect(summary.totalPendingCount).toBe(2);
+    expect(summary.localPendingCount).toBe(0);
+    expect(summary.otherPendingCount).toBe(2);
+    expect(summary.otherMachineCount).toBe(2);
+    expect(summary.otherHasDanger).toBe(true);
+    expect(summary.primaryOtherTarget).toEqual({
+      environmentId: envC,
+      environmentLabel: "Machine C",
+      pendingCount: 1,
+      firstTitle: "Circuit open on C",
+      hasDanger: true,
+    });
+  });
+
+  it("splits local and remote pending items when both active and sibling machines need decisions", () => {
+    const summary = buildMobileCrossMachinePendingSummary({
+      targets: [
+        { environmentId: envA, label: "Machine A" },
+        { environmentId: envB, label: "Machine B" },
+      ],
+      activeEnvironmentId: envA,
+      overviewsByEnv: new Map([
+        [
+          envB,
+          makeOverview([
+            {
+              id: "approval:b1",
+              kind: "approval",
+              targetThreadId: null,
+              targetTitle: "Approve deploy on B",
+              laneThreadId: null,
+              summary: "",
+              detail: null,
+              requestId: null,
+              createdAt: "2026-01-01T00:00:02Z",
+              resolvedAt: null,
+            },
+          ]),
+        ],
+      ]),
+      activeOverviewOverride: makeOverview([
+        {
+          id: "approval:a1",
+          kind: "approval",
+          targetThreadId: null,
+          targetTitle: "Approve local command",
+          laneThreadId: null,
+          summary: "",
+          detail: null,
+          requestId: null,
+          createdAt: "2026-01-01T00:00:03Z",
+          resolvedAt: null,
+        },
+      ]),
+      threadShells: [],
+    });
+
+    expect(summary.totalPendingCount).toBe(2);
+    expect(summary.localPendingCount).toBe(1);
+    expect(summary.localFirstTitle).toBe("Approve local command");
+    expect(summary.otherPendingCount).toBe(1);
+    expect(summary.otherMachineCount).toBe(1);
+    expect(summary.primaryOtherTarget).toEqual({
+      environmentId: envB,
+      environmentLabel: "Machine B",
+      pendingCount: 1,
+      firstTitle: "Approve deploy on B",
+      hasDanger: false,
+    });
+  });
 });
 
 describe("Supervision summary helpers", () => {
@@ -488,5 +665,285 @@ describe("summarizeOtherBotEnvironments", () => {
         contentWidth: 560,
       }),
     ).toBe(300);
+  });
+});
+
+describe("multi-machine inbox, fleet, and brief aggregation", () => {
+  const envA = "env-a" as EnvironmentId;
+  const envB = "env-b" as EnvironmentId;
+  const projA = "proj-a" as ProjectId;
+  const projB = "proj-b" as ProjectId;
+  const threadA = "thread-a" as ThreadId;
+  const threadB = "thread-b" as ThreadId;
+
+  const makeShell = (
+    envId: EnvironmentId,
+    id: ThreadId,
+    projectId: ProjectId,
+    title: string,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    ({
+      environmentId: envId,
+      id,
+      projectId,
+      title,
+      branch: null,
+      archivedAt: null,
+      deletedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+      handoff: null,
+      pullRequests: [],
+      updatedAt: "2026-04-01T00:00:00Z",
+      source: { status: "running", pendingBackgroundTasks: [] },
+      runtime: {
+        status: "running",
+        activeRunId: "run:1",
+        providerInstanceId: "provider:1",
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-04-01T00:00:00Z",
+      },
+      latestRun: null,
+      ...overrides,
+    }) as never;
+
+  it("derives unified multi-env inbox items, filters per machine, and reconciles settled shells", () => {
+    const overviewA = {
+      botThreadId: "bot-a" as ThreadId,
+      inboxItems: [
+        {
+          id: "app:a1",
+          kind: "approval",
+          targetThreadId: threadA,
+          targetTitle: "Stale title A",
+          laneThreadId: null,
+          summary: "",
+          detail: null,
+          requestId: null,
+          createdAt: "2026-04-01T00:00:01Z",
+          resolvedAt: null,
+        },
+      ],
+      lanes: [],
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: 0,
+      totalEscalatedEventCount: 0,
+      updatedAt: "2026-04-01T00:00:01Z",
+    } as never;
+    const overviewB = {
+      botThreadId: "bot-b" as ThreadId,
+      inboxItems: [
+        {
+          id: "wd:b1",
+          kind: "watchdog_circuit_open",
+          targetThreadId: threadB,
+          targetTitle: "Stalled job B",
+          laneThreadId: null,
+          summary: "",
+          detail: null,
+          requestId: null,
+          createdAt: "2026-04-01T00:00:02Z",
+          resolvedAt: null,
+        },
+      ],
+      lanes: [],
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: 2,
+      totalEscalatedEventCount: 0,
+      updatedAt: "2026-04-01T00:00:02Z",
+    } as never;
+
+    const all = deriveMobileMultiEnvInbox({
+      targets: [
+        { environmentId: envA, label: "Mac Studio" },
+        { environmentId: envB, label: "Linux Box" },
+      ],
+      overviewsByEnv: new Map([
+        [envA, overviewA],
+        [envB, overviewB],
+      ]),
+      threadShells: [makeShell(envA, threadA, projA, "Renamed Thread A")],
+      filterEnvironmentId: null,
+    });
+    expect(all.needsYou.map((entry) => [entry.environmentId, entry.item.targetTitle])).toEqual([
+      [envB, "Stalled job B"],
+      [envA, "Renamed Thread A"],
+    ]);
+
+    const onlyA = deriveMobileMultiEnvInbox({
+      targets: [
+        { environmentId: envA, label: "Mac Studio" },
+        { environmentId: envB, label: "Linux Box" },
+      ],
+      overviewsByEnv: new Map([
+        [envA, overviewA],
+        [envB, overviewB],
+      ]),
+      threadShells: [makeShell(envA, threadA, projA, "Renamed Thread A")],
+      filterEnvironmentId: envA,
+    });
+    expect(onlyA.needsYou.map((entry) => entry.environmentId)).toEqual([envA]);
+    expect(onlyA.aggregation.totalPendingCount).toBe(2);
+  });
+
+  it("aggregates supervised threads across machines for Mission Fleet and Daily Brief", () => {
+    const settingsA = {
+      ...DEFAULT_SERVER_SETTINGS,
+      botEnabled: true,
+      botGlobalSupervision: true,
+    };
+    const settingsB = {
+      ...DEFAULT_SERVER_SETTINGS,
+      botEnabled: true,
+      botGlobalSupervision: true,
+    };
+    const threads = [
+      makeShell(envA, threadA, projA, "Build API", {
+        source: { status: "running", pendingBackgroundTasks: [] },
+        updatedAt: "2026-04-01T01:00:00Z",
+      }),
+      makeShell(envB, threadB, projB, "Deploy worker", {
+        hasPendingApprovals: true,
+        source: { status: "waiting", pendingBackgroundTasks: [] },
+        updatedAt: "2026-04-01T02:00:00Z",
+      }),
+    ];
+    const projects = [
+      { environmentId: envA, id: projA, title: "Backend" },
+      { environmentId: envB, id: projB, title: "Worker" },
+    ];
+
+    const fleet = buildMobileMultiEnvMissionFleet({
+      sources: [
+        {
+          environmentId: envA,
+          environmentLabel: "Mac Studio",
+          settings: settingsA,
+          lanes: [],
+          watchdogTargets: [],
+          workItems: [],
+        },
+        {
+          environmentId: envB,
+          environmentLabel: "Linux Box",
+          settings: settingsB,
+          lanes: [],
+          watchdogTargets: [],
+          workItems: [],
+        },
+      ],
+      threads,
+      projects,
+      nowMs: Date.parse("2026-04-01T03:00:00Z"),
+    });
+    expect(fleet.summary).toMatchObject({ total: 2, running: 1, attention: 1, danger: 0 });
+    expect(fleet.activeRows.map((entry) => [entry.environmentLabel, entry.row.title])).toEqual([
+      ["Linux Box", "Deploy worker"],
+      ["Mac Studio", "Build API"],
+    ]);
+
+    const briefRows = buildMobileBriefActiveThreads({
+      targets: [
+        { environmentId: envA, label: "Mac Studio", settings: settingsA },
+        { environmentId: envB, label: "Linux Box", settings: settingsB },
+      ],
+      overviewsByEnv: new Map(),
+      threads,
+      projects,
+    });
+    expect(briefRows.map((row) => [row.environmentId, row.status, row.title])).toEqual([
+      [envB, "attention", "Deploy worker"],
+      [envA, "running", "Build API"],
+    ]);
+  });
+});
+
+describe("custom Bot pet sync counts and ID slugification", () => {
+  const envA = "env-a" as EnvironmentId;
+  const envB = "env-b" as EnvironmentId;
+  const mochiId = CustomBotPetId.make("mochi");
+  const digest1 = "a".repeat(64) as BotPetDigest;
+  const digest2 = "b".repeat(64) as BotPetDigest;
+
+  const pack = (overrides: Partial<BotPetPackManifest> = {}): BotPetPackManifest => ({
+    id: mochiId,
+    name: "Mochi",
+    format: "webp",
+    digest: digest1,
+    states: [...BOT_PET_PACK_STATES],
+    sizeBytes: 2048,
+    updatedAt: "2026-04-01T00:00:00.000Z" as IsoDateTime,
+    deletedAt: null,
+    ...overrides,
+  });
+
+  it("tracks synced N/M counts across capable environments without extra RPC calls", () => {
+    const snapA = {
+      packs: [
+        pack({
+          name: "Mochi V2",
+          digest: digest2,
+          updatedAt: "2026-04-02T00:00:00.000Z" as IsoDateTime,
+        }),
+      ],
+    };
+    const snapBStale = {
+      packs: [
+        pack({
+          name: "Mochi",
+          digest: digest1,
+          updatedAt: "2026-04-01T00:00:00.000Z" as IsoDateTime,
+        }),
+      ],
+    };
+    const mergedPartial = deriveMergedBotPetCatalog([
+      { environmentId: envA, snapshot: snapA },
+      { environmentId: envB, snapshot: snapBStale },
+    ]);
+    const partialCounts = deriveCustomBotPetSyncCounts({
+      mergedCatalog: mergedPartial,
+      capableEnvironmentIds: [envA, envB],
+      snapshotsByEnv: new Map([
+        [envA, snapA],
+        [envB, snapBStale],
+      ]),
+    });
+    expect(partialCounts.get(mochiId)).toEqual({ syncedCount: 1, totalCapableCount: 2 });
+
+    const snapBSynced = {
+      packs: [
+        pack({
+          name: "Mochi V2",
+          digest: digest2,
+          updatedAt: "2026-04-02T00:00:00.000Z" as IsoDateTime,
+        }),
+      ],
+    };
+    const mergedFull = deriveMergedBotPetCatalog([
+      { environmentId: envA, snapshot: snapA },
+      { environmentId: envB, snapshot: snapBSynced },
+    ]);
+    const fullCounts = deriveCustomBotPetSyncCounts({
+      mergedCatalog: mergedFull,
+      capableEnvironmentIds: [envA, envB],
+      snapshotsByEnv: new Map([
+        [envA, snapA],
+        [envB, snapBSynced],
+      ]),
+    });
+    expect(fullCounts.get(mochiId)).toEqual({ syncedCount: 2, totalCapableCount: 2 });
+  });
+
+  it("slugifies ASCII, Unicode, and reserved names into valid CustomBotPetIds", () => {
+    expect(slugifyMobileBotPetId("Mochi Cat!")).toBe("mochi-cat");
+    expect(slugifyMobileBotPetId("dewey")).toBe("dewey-pet");
+    expect(slugifyMobileBotPetId("七喜")).toMatch(/^pet-[a-z0-9]+$/);
   });
 });

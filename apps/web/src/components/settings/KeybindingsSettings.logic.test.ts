@@ -72,6 +72,8 @@ describe("KeybindingsSettings.logic", () => {
       ).filter((row) => row.binding !== null),
     );
     expect(groups.map((group) => group.id)).toEqual(["navigation"]);
+    expect(commandLabel("bot.panel.toggle")).toBe("Bot: Toggle Floating Panel");
+    expect(commandLabel("bot.brief.open")).toBe("Bot: Open Daily Brief");
   });
 
   it("keeps sibling row identities when a saved binding moves to the end", () => {
