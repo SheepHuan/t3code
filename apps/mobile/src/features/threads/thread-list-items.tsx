@@ -2247,8 +2247,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ? projectPresentation.showGroupIcons
         : projectPresentation.showRepositoryIcons),
     projectIconFallbacks,
-    branch: thread.branch,
-    isWorktree: Boolean(thread.worktreePath?.trim()),
+    branch:
+      thread.branch ||
+      (!props.project?.isScratch && Boolean(thread.worktreePath?.trim())
+        ? m(msg("Detached HEAD"))
+        : null),
+    isWorktree: !props.project?.isScratch && Boolean(thread.worktreePath?.trim()),
     issues: thread.issues,
     issueAction:
       !props.preview && !selectionMode && issueBadgeLabel
@@ -2339,7 +2343,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       <View
         className={cn(
           "items-center justify-center",
-          multiSelected ? "border-primary bg-primary" : "border-secondary-border bg-transparent",
+          multiSelected ? "border-primary bg-primary" : "border-foreground/55 bg-transparent",
         )}
         style={{
           width: checkboxSize,

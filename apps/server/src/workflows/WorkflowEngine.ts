@@ -43,6 +43,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
+  makeSlotCorrections,
   nextScheduledRunAt,
 } from "../scheduledTasks/Schedule.ts";
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/webhookOrigin.ts";
@@ -472,9 +473,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ),
   );
   const unrepresentableSchedules = new Set<string>();
+  const slotCorrections = makeSlotCorrections();
+  let schedulesSweptAt: DateTime.DateTime | undefined;
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
+    slotCorrections.observe(DateTime.toEpochMillis(now));
     for (const definition of latestDefinitions) {
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "schedule") continue;
@@ -482,6 +486,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const due = yield* store.triggerNext(id);
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
+          const corrected = slotCorrections.correct(
+            id,
+            trigger.schedule,
+            dueAt,
+            now,
+            schedulesSweptAt,
+          );
+          if (corrected !== null) {
+            yield* store.triggerSet(id, DateTime.formatIso(corrected));
+            continue;
+          }
           if (DateTime.isLessThan(now, dueAt)) continue;
           const missed = isMissedFixedTimeRun(trigger.schedule, dueAt, now);
           // A missed daily time does not skip a later one the server is back in time for.
@@ -524,6 +539,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* store.triggerSet(id, nextAt.toISOString());
       }
     }
+    schedulesSweptAt = now;
   }).pipe(Effect.withSpan("Workflows.fireSchedules"));
 
   // Trackers and hosts count requests, and nothing here is in that much of a hurry.

@@ -600,6 +600,9 @@ const checkContextsPage = (
         pullRequest: {
           state: "OPEN",
           headRefOid,
+          headRefName: "feat/page",
+          headRepositoryOwner: null,
+          isCrossRepository: false,
           commits: {
             nodes: [
               {

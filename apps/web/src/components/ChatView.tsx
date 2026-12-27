@@ -370,6 +370,7 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useComposerEffectiveSkills } from "../hooks/useComposerEffectiveSkills";
+import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -491,10 +492,7 @@ import {
   latestProviderTurnTokenUsage,
   shouldOfferResumeCompaction,
 } from "@t3tools/client-runtime/state/context-window";
-import {
-  MOBILE_COMPOSER_VIEW_TRANSITION_NAME,
-  MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
-} from "./chat/draftHeroTransition";
+import { MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME } from "./chat/draftHeroTransition";
 import {
   buildLocalDraftThread,
   deriveBotMentionReceiptMessageIds,
@@ -508,7 +506,6 @@ import {
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
   startNewThreadForProject,
-  codexArtifactTemplatePromptToAppend,
   shouldRefocusComposerOnWindowFocus,
   hasCompactableConversation,
 } from "./ChatView.logic";
@@ -563,7 +560,10 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
-import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
+import {
+  codexArtifactTemplatePromptToAppend,
+  type CodexArtifactTemplate,
+} from "@t3tools/shared/codexArtifactTemplates";
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
@@ -922,7 +922,10 @@ export default function ChatView(props: ChatViewProps) {
     () => (syncingPrimaryThread ? holdBrowserTraceUploads() : undefined),
     [syncingPrimaryThread],
   );
-  const threadDetailLoading = threadSyncPhase === "loading";
+  const threadLoadError =
+    threadSyncPhase === "failed" && serverProjection === null ? threadSyncError : null;
+  // After a failed load the detail is still missing, and a send would treat the thread as empty.
+  const threadDetailLoading = threadSyncPhase === "loading" || threadLoadError !== null;
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
   const delayedThreadSyncPhase = useDelayedStatus(routeThreadKey, threadSyncPhase);
   const activeProviderThread = findActiveProviderThread(serverProjection);
@@ -3147,6 +3150,23 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo,
     tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
   });
+  const prepareWorktreeOnEdit = useStableCallback(() => {
+    if (
+      !isLocalDraftThread ||
+      sendEnvMode !== "worktree" ||
+      activeWorktreePath ||
+      worktreeRepositoryChoices.tracksGitRepositories
+    )
+      return;
+    createWorktreeWhileTyping(
+      appAtomRegistry,
+      vcsEnvironment,
+      serverConfig,
+      activeProject,
+      activeThreadBranch,
+      startFromOrigin,
+    );
+  });
   // Only a new thread's draft holds a choice; anything else leaves it to the server's default.
   const worktreeRepositories = resolveWorktreeRepositorySelection({
     choices: worktreeRepositoryChoices.choices,
@@ -4302,7 +4322,11 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
     if (sendEnvMode !== "local") {
-      setDraftThreadContext(composerDraftTarget, { envMode: "local", startFromOrigin: false });
+      setDraftThreadContext(composerDraftTarget, {
+        envMode: "local",
+        startFromOrigin: false,
+        workspaceExplicit: true,
+      });
       return;
     }
     resendAfterWorkLocallyStable();
@@ -4842,6 +4866,8 @@ export default function ChatView(props: ChatViewProps) {
                     activeProjectIsGroupOverride={isAdhocGroupDraft}
                     parentThreadLink={headerParentThreadLink}
                     onOpenThread={onOpenRelatedThreadStable}
+                    originThreadEnvironmentId={activeThread.environmentId}
+                    originThreadId={headerParentThreadLink?.threadId}
                     // A pop-out is pinned to its thread, so its project is a label there.
                     {...(poppedOut
                       ? {}
@@ -5001,7 +5027,7 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (
-                      <ThreadSyncStatus phase={shownThreadSyncPhase} />
+                      <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
                     )
                   }
                   listRef={legendListRef}
@@ -5141,12 +5167,12 @@ export default function ChatView(props: ChatViewProps) {
                   ) : null}
                   <div
                     ref={draftHeroComposerAnchorRef}
-                    className="relative z-10"
-                    style={
-                      forceExpandedMobileComposer
-                        ? { viewTransitionName: MOBILE_COMPOSER_VIEW_TRANSITION_NAME }
-                        : undefined
-                    }
+                    className={cn(
+                      "relative z-10",
+                      // Only while the transition runs: the name stops the glass inside from blurring.
+                      forceExpandedMobileComposer &&
+                        "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
+                    )}
                   >
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
@@ -5171,6 +5197,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 modelLabel={providerSubagentModelLabel}
                                 effortLabel={providerSubagentEffortLabel}
+                                environmentId={environmentId}
                                 status={providerSubagentStatus}
                                 onOpenParent={parentThreadLink?.open ?? null}
                                 actions={
@@ -5210,6 +5237,7 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
@@ -5278,12 +5306,14 @@ export default function ChatView(props: ChatViewProps) {
                                           ? gt`Rewinding conversation`
                                           : feedbackUploading
                                             ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : (unboundModelMessage ??
-                                                  projectCloneSendBlockReason)))
+                                            : threadLoadError !== null
+                                              ? gt`Could not load conversation`
+                                              : threadDetailLoading
+                                                ? gt`Messages loading`
+                                                : worktreeSetupBlocksSend
+                                                  ? gt`Preparing worktree`
+                                                  : (unboundModelMessage ??
+                                                    projectCloneSendBlockReason)))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}

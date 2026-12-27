@@ -1,3 +1,8 @@
+import {
+  type AttachmentAddition,
+  insertInAddedOrder,
+} from "@t3tools/client-runtime/state/attachments";
+import { type ModelOptionMemory } from "@t3tools/client-runtime/model-option-memory";
 import { useAtomValue } from "@effect/atom-react";
 import type { AssistantCitation } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -22,7 +27,6 @@ import {
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
-  type ProviderOptionSelection,
   type RuntimeMode,
   type ScopedThreadRef,
   type TagId,
@@ -478,6 +482,7 @@ export function insertComposerDraftContext(
     attachments?: ReadonlyArray<DraftComposerAttachment>;
   },
   target?: ComposerDraftInsertion,
+  addition?: AttachmentAddition,
 ): boolean {
   let inserted = false;
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
@@ -492,7 +497,7 @@ export function insertComposerDraftContext(
       return current;
     const nextDraft = draftWithInsertedContext(
       draftKey,
-      { ...draft, attachments: [...draft.attachments, ...attachments] },
+      { ...draft, attachments: insertInAddedOrder(draft.attachments, attachments, addition) },
       content,
       target,
     );
@@ -769,9 +774,7 @@ export const stickyComposerModelSelectionAtom = Atom.make<ModelSelection | null>
   Atom.withLabel("mobile:sticky-composer-model-selection"),
 );
 
-export type ModelOptionMemoryState = Readonly<
-  Record<string, Readonly<Record<string, ReadonlyArray<ProviderOptionSelection>>>>
->;
+export type ModelOptionMemoryState = ModelOptionMemory;
 
 export const modelOptionMemoryAtom = Atom.make<ModelOptionMemoryState>({}).pipe(
   Atom.keepAlive,
@@ -1742,12 +1745,16 @@ export function appendComposerDraftAttachments(
   incoming: ReadonlyArray<DraftComposerAttachment>,
   options?: {
     readonly restore?: boolean;
+    /** Skips the caps but not the duplicate check; the send guards then ask the user to trim. */
+    readonly uncapped?: boolean;
     readonly appendReference?: boolean;
     readonly skipImageReferencesWithoutText?: boolean;
     readonly insertion?: ComposerDraftInsertion;
     readonly maxAttachments?: number;
     /** Leaves the draft unchanged unless every attachment is accepted. */
     readonly allOrNothing?: boolean;
+    /** The work that prepared them, when it took time: keeps them in the order they were added. */
+    readonly addition?: AttachmentAddition;
   },
 ): number {
   if (incoming.length === 0) {
@@ -1773,7 +1780,7 @@ export function appendComposerDraftAttachments(
             seen.push(attachment);
             return true;
           });
-      if (options?.restore) {
+      if (options?.restore || options?.uncapped) {
         return { unique, accepted: unique };
       }
       let slots = Math.max(
@@ -1810,7 +1817,10 @@ export function appendComposerDraftAttachments(
     if (accepted.length === 0 || (options?.allOrNothing && rejected.length > 0)) {
       return current;
     }
-    let draft = { ...existing, attachments: [...existing.attachments, ...accepted] };
+    let draft = {
+      ...existing,
+      attachments: insertInAddedOrder(existing.attachments, accepted, options?.addition),
+    };
     const referenced = accepted.filter(needsReference);
     if (referenced.length > 0) {
       const records = referenced.map((attachment) => attachmentContextRecord(attachment));
@@ -1822,7 +1832,7 @@ export function appendComposerDraftAttachments(
           context: { version: 1, records },
         },
         options?.insertion,
-        options?.restore ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
+        options?.restore || options?.uncapped ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
       );
       if (!inserted) {
         rejected = attachments;

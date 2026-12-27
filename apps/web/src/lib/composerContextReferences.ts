@@ -5,6 +5,7 @@ import {
   isInsideMarkdownCode,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { RULE_LINE } from "~/composer-rich-text";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;
@@ -48,6 +49,10 @@ export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" 
     const fenceEnd = start + prompt.slice(start).search(/[^ \t\r]|$/);
     if (!isInsideMarkdownCode(prompt, fenceEnd)) return "\n";
   }
+  // The empty line drawn below a last-line divider is not in the prompt, so its caret sits here.
+  if (start === prompt.length && RULE_LINE.test(line) && !isInsideMarkdownCode(prompt, start)) {
+    return "\n";
+  }
   return /\s/.test(prompt[start - 1] ?? " ") ? "" : " ";
 }
 
@@ -88,10 +93,12 @@ export function appendInlineContextReference(
 
 export function removeInlineContextReference(
   prompt: string,
-  contextId: string,
+  contextId: string | ReadonlySet<string>,
 ): { prompt: string; cursor: number } {
-  const occurrences = collectComposerContextReferences(prompt).filter(
-    (candidate) => candidate.contextId === contextId,
+  const occurrences = collectComposerContextReferences(prompt).filter((candidate) =>
+    typeof contextId === "string"
+      ? candidate.contextId === contextId
+      : contextId.has(candidate.contextId),
   );
   if (occurrences.length === 0) return { prompt, cursor: prompt.length };
   let result = prompt;

@@ -41,8 +41,14 @@ import { connectionProjectionPhase } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import {
+  pendingDeletedThreadSequence,
+  registerActiveThreadDeleteObserver,
+  registerResumeThreadDeleteTarget,
+} from "./deletedThreadCache.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
@@ -85,6 +91,13 @@ import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   type EnvironmentThreadStatus,
+} from "./threadState.ts";
+export {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  resolveThreadSyncPhase,
+  type EnvironmentThreadState,
+  type EnvironmentThreadStatus,
+  type ThreadSyncPhase,
 } from "./threadState.ts";
 import { MAX_TEXT_DELTA_RESYNCS, THREAD_SUBSCRIPTION_RETRY_DELAY } from "./threadStream.ts";
 
@@ -229,6 +242,9 @@ interface ThreadResumeSnapshot {
 interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  /** The sequence its environment deleted the thread at; the reader open then saves nothing older. */
+  deletedAt?: number | undefined;
+  unregisterDeleteTarget?: (() => void) | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -323,15 +339,53 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // Only a removal counts: an environment the registry never listed still saves its cache.
   const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
-  const candidate = resumeCache?.snapshot;
-  const retained =
-    candidate &&
-    Option.isSome(candidate.state.data) &&
-    hasMissingPendingQuestionCard(candidate.state.data.value)
-      ? undefined
-      : candidate;
+  // A restored backup can bring a deleted thread back under lower sequences, so a new reader
+  // inherits neither an earlier deletion nor the page it kept from being saved.
+  if (resumeCache !== undefined) {
+    if (resumeCache.deletedAt !== undefined) {
+      resumeCache.deletedAt = undefined;
+      resumeCache.snapshot = undefined;
+      resumeCache.owner = undefined;
+    }
+    resumeCache.unregisterDeleteTarget?.();
+    resumeCache.unregisterDeleteTarget = registerResumeThreadDeleteTarget(
+      cache,
+      { environmentId, threadId },
+      resumeCache,
+    );
+  }
   const owner = {};
   if (resumeCache) resumeCache.owner = owner;
+  let deletedAt = pendingDeletedThreadSequence(cache, { environmentId, threadId });
+  const currentDeletedAt = () =>
+    Math.max(
+      deletedAt,
+      resumeCache?.deletedAt ?? 0,
+      pendingDeletedThreadSequence(cache, { environmentId, threadId }),
+    );
+  // Register before the persist finalizer so LIFO cleanup sees any deletion that arrived first.
+  const unregisterDeleteObserver = registerActiveThreadDeleteObserver(
+    cache,
+    { environmentId, threadId },
+    {
+      onDelete: (sequence) => {
+        deletedAt = Math.max(deletedAt, sequence);
+        if (resumeCache !== undefined && resumeCache.owner === owner) {
+          resumeCache.deletedAt = Math.max(resumeCache.deletedAt ?? 0, sequence);
+          resumeCache.snapshot = undefined;
+        }
+      },
+    },
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(unregisterDeleteObserver));
+  const candidate = resumeCache?.snapshot;
+  const retained =
+    candidate === undefined ||
+    candidate.sequence < currentDeletedAt() ||
+    (Option.isSome(candidate.state.data) &&
+      hasMissingPendingQuestionCard(candidate.state.data.value))
+      ? undefined
+      : candidate;
   const loaded =
     retained === undefined
       ? yield* cache.loadThread(environmentId, threadId).pipe(
@@ -350,7 +404,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Old bounded caches can omit a pending question's card; replay alone cannot restore it.
   const cached = Option.filter(
     loaded,
-    (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
+    (snapshot) =>
+      snapshot.snapshotSequence >= currentDeletedAt() &&
+      !hasMissingPendingQuestionCard(snapshot.projection),
   );
   const cachedThread = Option.map(cached, (snapshot) =>
     restoreCachedProjectionVisibility(snapshot.projection),
@@ -419,6 +475,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache?.owner === owner)
       resumeCache.snapshot =
         (yield* isEnvironmentRegistered) &&
+        sequence >= currentDeletedAt() &&
         !(current.status === "deleted" && !authoritativelyDeleted)
           ? committed
           : undefined;
@@ -438,6 +495,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     if (!(yield* isEnvironmentRegistered)) return;
     if (committed.state.status === "deleted") return;
+    if (snapshot.snapshotSequence < currentDeletedAt()) return;
     if (
       committed.persisted &&
       matchesThreadSnapshot(
@@ -449,25 +507,39 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     )
       return;
     yield* cache.saveThread(environmentId, snapshot).pipe(
-      Effect.tap(() =>
-        isEnvironmentRegistered.pipe(
-          Effect.map((registered) => {
-            savedSnapshot = snapshot;
-            if (
-              !matchesThreadSnapshot(
-                committed,
-                snapshot.projection,
-                snapshot.snapshotSequence,
-                historyMetaFromSnapshot(snapshot),
-              )
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          if (snapshot.snapshotSequence < currentDeletedAt()) {
+            if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
+            yield* cache.removeThread(environmentId, threadId).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
+                  Effect.annotateLogs({
+                    environmentId,
+                    threadId,
+                    ...safeErrorLogAttributes(error),
+                  }),
+                ),
+              ),
+            );
+            return;
+          }
+          const registered = yield* isEnvironmentRegistered;
+          savedSnapshot = snapshot;
+          if (
+            !matchesThreadSnapshot(
+              committed,
+              snapshot.projection,
+              snapshot.snapshotSequence,
+              historyMetaFromSnapshot(snapshot),
             )
-              return;
-            committed = { ...committed, persisted: true };
-            if (resumeCache?.owner === owner) {
-              resumeCache.snapshot = registered ? committed : undefined;
-            }
-          }),
-        ),
+          )
+            return;
+          committed = { ...committed, persisted: true };
+          if (resumeCache?.owner === owner) {
+            resumeCache.snapshot = registered ? committed : undefined;
+          }
+        }),
       ),
       Effect.catch((error) =>
         Effect.logWarning("Could not persist the thread cache.").pipe(
@@ -582,15 +654,17 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           : options?.resetHistory === true
             ? EMPTY_THREAD_HISTORY_META
             : previous.history;
+      // An error from before the first load is over once the thread loads.
+      const error = Option.isNone(previous.data) ? Option.none<string>() : previous.error;
       return {
         ...previous,
         data: Option.some(thread),
-        status: Option.isSome(previous.error)
+        status: Option.isSome(error)
           ? ("cached" as const)
           : waiting
             ? ("synchronizing" as const)
             : ("live" as const),
-        error: previous.error,
+        error,
         history,
         sequence,
       };
@@ -1580,16 +1654,22 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   );
   const deltaResyncs = yield* Ref.make(0);
   const pendingDeltaResyncDelay = yield* Ref.make<Duration.Duration | undefined>(undefined);
-  const markSynchronizing = Effect.gen(function* () {
+  // Retries run several times a second, so a thread that never loaded keeps its error through
+  // them instead of flickering back to loading. A new connection starts over.
+  let attemptedSession: RpcSession | undefined;
+  const markSynchronizing = Effect.fnUntraced(function* (session?: RpcSession) {
+    const retrying = session !== undefined && session === attemptedSession;
+    attemptedSession = session;
     if (yield* Ref.get(resumingLive)) return;
-    yield* SubscriptionRef.update(state, (current) => ({
-      ...current,
-      status: current.status === "deleted" ? current.status : ("synchronizing" as const),
-      error: Option.none(),
-    }));
+    yield* SubscriptionRef.update(state, (current) =>
+      current.status === "deleted" ||
+      (retrying && Option.isNone(current.data) && Option.isSome(current.error))
+        ? current
+        : { ...current, status: "synchronizing" as const, error: Option.none() },
+    );
   });
 
-  yield* markSynchronizing;
+  yield* markSynchronizing();
   let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
@@ -1624,7 +1704,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
           const config = yield* Effect.option(session.initialConfig);
           yield* Ref.set(awaitingCompletion, true);
-          yield* markSynchronizing;
+          yield* markSynchronizing(session);
           yield* Ref.set(resumingLive, false);
 
           // A server that pages snapshots sends the same bounded window over the
@@ -1857,10 +1937,17 @@ export function createEnvironmentThreadStateAtoms<R, E>(
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((get): ThreadResumeCache => {
+      const resume: ThreadResumeCache = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      get.addFinalizer(() => {
+        resume.unregisterDeleteTarget?.();
+        resume.unregisterDeleteTarget = undefined;
+      });
+      return resume;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
@@ -1877,6 +1964,11 @@ export function createEnvironmentThreadStateAtoms<R, E>(
           const exists = get(existsAtom);
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
+          if (resume.deletedAt !== undefined) {
+            resume.deletedAt = undefined;
+            resume.snapshot = undefined;
+            resume.owner = undefined;
+          }
           // A local draft the host has never seen has nothing to subscribe to yet;
           // the atom resubscribes when the shell confirms it or the draft is dropped.
           if (

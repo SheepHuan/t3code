@@ -68,6 +68,7 @@ export function createCodeViewScrollRestore() {
   let scopeKey: string | null = null;
   let settled = true;
   let loadMore: (() => void) | null = null;
+  let loadPlaceholder: ((id: string) => boolean) | null = null;
   let viewer: Viewer | undefined;
   let handle: ScrollRestoreHandle | null = null;
   let pending: SavedPosition | null = null;
@@ -76,9 +77,11 @@ export function createCodeViewScrollRestore() {
   const flush = () => {
     if (pending === null || !viewer || !handle || viewer.getHeight() === 0) return;
     const { line } = pending;
-    if (!userScrolled && line !== null && viewer.getTopForItem(line.id) !== undefined) {
+    if (line !== null && viewer.getTopForItem(line.id) !== undefined) {
+      // The viewer drops a scroll to a line it does not have yet.
+      if (!userScrolled && loadPlaceholder?.(line.id)) return;
       pending = null;
-      handle.scrollTo({ type: "line", ...line, align: "start" });
+      if (!userScrolled) handle.scrollTo({ type: "line", ...line, align: "start" });
       return;
     }
     const maxScrollTop = viewer.getScrollHeight() - viewer.getHeight();
@@ -104,10 +107,12 @@ export function createCodeViewScrollRestore() {
       nextScopeKey: string | null,
       nextSettled: boolean,
       nextLoadMore: (() => void) | null = null,
+      nextLoadPlaceholder: ((id: string) => boolean) | null = null,
     ) {
       scopeKey = nextScopeKey;
       settled = nextSettled;
       loadMore = nextLoadMore;
+      loadPlaceholder = nextLoadPlaceholder;
     },
     attach(next: ScrollRestoreHandle | null) {
       handle = next;
@@ -143,6 +148,11 @@ export function createCodeViewScrollRestore() {
       if (scopeKey !== null) positionByScopeKey.delete(scopeKey);
     },
     flush,
+    // A scroll requested inside a render pass settles on estimated heights, before wrapped lines
+    // around the target are measured.
+    flushAfterRender() {
+      if (pending !== null) queueMicrotask(flush);
+    },
   };
 }
 
@@ -150,9 +160,11 @@ export function useCodeViewScrollRestore(
   scopeKey: string | null,
   settled: boolean,
   loadMore: (() => void) | null = null,
+  /** Requests an item listed before its lines are loaded; false once it has them. */
+  loadPlaceholder: ((id: string) => boolean) | null = null,
 ) {
   const [restore] = useState(createCodeViewScrollRestore);
-  restore.update(scopeKey, settled, loadMore);
+  restore.update(scopeKey, settled, loadMore, loadPlaceholder);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a loaded batch can leave the viewer's rendered items alone, so no ref or post-render call re-checks the pending position
   useEffect(() => restore.flush());
   // A layout cleanup runs before the DOM is removed and before the child viewer tears down.

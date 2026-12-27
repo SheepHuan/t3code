@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1514,6 +1515,104 @@ setInterval(() => {}, 1_000);
       assert.include(blocker ?? "", "Not enough free disk space");
       assert.include(blocker ?? "", "10.8 GB needed, 8.0 GB free");
       assert.include(blocker ?? "", "The server was not stopped");
+    }),
+  );
+
+  it.effect("waits for space when a rollback cannot copy the database backup back", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-restore-full-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const dbPath = path.join(root, "userdata", "statev2.sqlite");
+      yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
+      const db = new NodeSqlite.DatabaseSync(dbPath);
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE events (payload TEXT)");
+      db.exec("INSERT INTO events VALUES ('before trial')");
+      db.close();
+
+      const realDbPath = yield* fs.realPath(dbPath);
+      // Refuse cp only when writing back to the database target, so backup succeeds and restore hits node:fs.
+      const bin = path.join(root, "bin");
+      yield* fs.makeDirectory(bin, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(bin, "cp"),
+        `#!/bin/sh\nfor last in "$@"; do :; done\ncase "$last" in "${dbPath}"|"${realDbPath}") exit 1 ;; esac\nexec /bin/cp "$@"\n`,
+      );
+      yield* fs.chmod(path.join(bin, "cp"), 0o755);
+      vi.stubEnv("PATH", `${bin}:${(yield* HostProcess.Environment).PATH ?? ""}`);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+
+      let full = true;
+      const copyFile = NodeFSP.copyFile;
+      const copy = vi
+        .spyOn(NodeFS.promises, "copyFile")
+        .mockImplementation(async (from, to, mode) => {
+          if (full && (String(to) === dbPath || String(to) === realDbPath)) {
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          }
+          return copyFile(from, to, mode);
+        });
+      NodeModule.syncBuiltinESMExports();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          copy.mockRestore();
+          NodeModule.syncBuiltinESMExports();
+        }),
+      );
+
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          `
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (context.update?.status === "pending") process.exit(1);
+process.on("message", () => {});
+process.send("ready");
+`,
+        );
+      }
+      const pending = {
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.0.0",
+        update: {
+          id: "update-1",
+          fromVersion: "1.0.0",
+          targetVersion: "1.1.0",
+          dbPath,
+          status: "pending",
+        },
+      } as const;
+      yield* Effect.promise(() => writeServiceState(statePath, pending));
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })),
+        () => Effect.sync(() => vi.useRealTimers()),
+      );
+      const waiting = Promise.withResolvers<"waiting">();
+      const ready = Promise.withResolvers<"ready">();
+      const launcher = new Launcher(root, pending, {
+        writeLog: (line) => {
+          if (line.includes("Waiting for free space")) waiting.resolve("waiting");
+        },
+        onChildSpawn: (child) => {
+          child.on("message", (message) => {
+            if (message === "ready") ready.resolve("ready");
+          });
+        },
+      });
+      const ended = launcher.run().then(() => "ended" as const);
+      yield* Effect.addFinalizer(() => Effect.promise(() => launcher.stop("SIGTERM")));
+      assert.equal(yield* Effect.promise(() => Promise.race([waiting.promise, ended])), "waiting");
+      assert.equal(yield* Effect.promise(() => serviceLauncherIsServing(root)), false);
+
+      full = false;
+      vi.advanceTimersByTime(60_000);
+      assert.equal(yield* Effect.promise(() => Promise.race([ready.promise, ended])), "ready");
+      const saved = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(saved.activeVersion, "1.0.0");
+      assert.equal(saved.update?.status, "rolled-back");
     }),
   );
 });

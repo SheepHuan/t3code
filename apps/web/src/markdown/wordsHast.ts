@@ -13,6 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
+import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import { ascendingRangeLookup, type MarkdownRange } from "@t3tools/shared/markdownRanges";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
@@ -26,8 +27,21 @@ import {
 } from "@t3tools/shared/markdownHast";
 
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
-import { rehypeHeadingIds } from "../components/chat/markdownFragments";
+import { createHeadingIds, rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
+import {
+  CLOSES_PARAGRAPH,
+  createHtmlTagScanState,
+  ELEMENT_TAG,
+  hastSize,
+  type HtmlBlock,
+  htmlBlocks,
+  type HtmlTagScanState,
+  matchSpecialHtmlTokenEnd,
+  VOID,
+} from "./htmlBlocks";
+
+const MAX_HTML_STACK_DEPTH = 256;
 
 /** What a kind of message adds to chat Markdown. Pass a stable object: renderers cache by it. */
 export interface MarkdownExtensions {
@@ -86,22 +100,10 @@ const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-tem
 
 const RAW_HEADING = /<h[12][\s/>]/i;
 const HEADING = /^h[1-6]$/;
-const VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
-
-// Unlike CommonMark, an HTML parser keeps `=` in an unquoted attribute value (`src=a.png?size=2`).
-// As in an HTML parser, an attribute can follow a quoted value directly, and a `/` after a space
-// or quote that does not end the tag (`<img src="a" / >`) separates attributes like a space.
-const TAG =
-  /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
 const ATTRIBUTE =
   /([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'<>`]+)))?/g;
 
-// Start tags an HTML parser closes an open `<p>` for, and the elements that scope that search.
-const CLOSES_PARAGRAPH = new Set(
-  "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p plaintext pre search section summary table ul xmp dd dt".split(
-    " ",
-  ),
-);
+// The elements that scope the search for an open `<p>`.
 const PARAGRAPH_SCOPE = new Set([
   "applet",
   "caption",
@@ -184,6 +186,8 @@ interface Tokenized {
   readonly positioned: Element[];
   /** `<br />` elements followed by `\n`; raw `<br />\n` can match this shape until filtered. */
   readonly hardBreaks: Array<{ readonly element: Element; readonly raw: boolean }>;
+  /** How much of the HTML was read. */
+  readonly end: number;
 }
 
 const markdownHardBreaks = new WeakSet<Element>();
@@ -196,18 +200,21 @@ export function isMarkdownHardBreak(node: ElementContent | undefined): boolean {
 /**
  * Hast for Words' HTML. Its own markup is well formed; raw HTML closes where its end tags say,
  * and is sanitized afterwards, so a misnested tag can only change structure, never safety.
+ * With `blockAt`, it reads only the top-level block that starts there.
  */
 function tokenize(
   html: string,
   offsetOf: (byte: number) => number,
   rawBreakTag?: string,
+  blockAt?: number,
+  scanState: HtmlTagScanState = createHtmlTagScanState(),
 ): Tokenized {
   const root: Root = { type: "root", children: [] };
   const positioned: Element[] = [];
   const hardBreaks: Array<{ readonly element: Element; readonly raw: boolean }> = [];
   const stack: Array<Root | Element> = [root];
   let svgDepth = 0;
-  let last = 0;
+  let last = blockAt ?? 0;
   // rehypePreserveBareAnchorPlaceholders: an `<a>` with no attributes that never closes is text.
   // One that does close also closed the attributed anchor it opened in (`nested`), as `<a>` does.
   const anchors: Array<{
@@ -235,11 +242,40 @@ function tokenize(
     if (previous?.type === "text") previous.value += value;
     else parent.children.push({ type: "text", value } as Text);
   };
-  for (const match of html.matchAll(TAG)) {
-    text(match.index);
-    last = match.index + match[0].length;
-    const tagName = match[2]?.toLowerCase();
-    if (!tagName) continue;
+  const tag = new RegExp(ELEMENT_TAG.source, "y");
+  let isWholeBlock = false;
+  let searchFrom = last;
+  for (let at = html.indexOf("<", searchFrom); at >= 0; at = html.indexOf("<", searchFrom)) {
+    const nextCode = html.charCodeAt(at + 1);
+    if (nextCode === 33 || nextCode === 63) {
+      const specialEnd = matchSpecialHtmlTokenEnd(html, at, scanState);
+      if (specialEnd < 0) {
+        searchFrom = at + 1;
+        continue;
+      }
+      if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
+        isWholeBlock = !anchors.some((anchor) => anchor !== null);
+        if (isWholeBlock) break;
+      }
+      text(at);
+      last = specialEnd;
+      searchFrom = last;
+      continue;
+    }
+    tag.lastIndex = at;
+    const match = tag.exec(html);
+    if (!match) {
+      searchFrom = at + 1;
+      continue;
+    }
+    if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
+      isWholeBlock = !anchors.some((anchor) => anchor !== null);
+      if (isWholeBlock) break;
+    }
+    text(at);
+    last = tag.lastIndex;
+    searchFrom = last;
+    const tagName = match[2]!.toLowerCase();
     // An HTML parser reads `</br>` as `<br>`, without its attributes.
     const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
     if (match[1] && !endBreak) {
@@ -381,16 +417,18 @@ function tokenize(
       );
     }
     // The HTML parser ignores `/>` on elements that are not void, such as `<a/>`.
-    if (!VOID.has(tagName) && (!match[4] || !inSvg)) {
+    if (!VOID.has(tagName) && (!match[4] || !inSvg) && stack.length < MAX_HTML_STACK_DEPTH) {
       stack.push(element);
       if (tagName === "svg") svgDepth++;
     }
     // An HTML parser drops the line ending right after `<pre>` and `<listing>`.
     if (!inSvg && (tagName === "pre" || tagName === "listing")) {
       last += /^(?:\r\n?|\n)/.exec(html.slice(last, last + 2))?.[0].length ?? 0;
+      searchFrom = last;
     }
   }
-  text(html.length);
+  const end = isWholeBlock ? last : html.length;
+  if (!isWholeBlock) text(end);
   for (const anchor of anchors) {
     if (anchor) unclosed.set(anchor.element, anchor);
   }
@@ -419,12 +457,12 @@ function tokenize(
   }
   normalizeRawTables(root);
   // Words ends each block with a newline; hast from remark has none after the last.
-  const end = root.children.at(-1);
-  if (end?.type === "text") {
-    end.value = end.value.replace(/\n$/, "");
-    if (end.value.trim() === "") root.children.pop();
+  const lastChild = root.children.at(-1);
+  if (lastChild?.type === "text") {
+    lastChild.value = lastChild.value.replace(/\n$/, "");
+    if (lastChild.value.trim() === "") root.children.pop();
   }
-  return { root, positioned, hardBreaks };
+  return { root, positioned, hardBreaks, end };
 }
 
 const positionKey = (node: Element) =>
@@ -466,13 +504,14 @@ function parseSource(
   escaped?: ReturnType<typeof escapeFileLinkDollars>,
 ) {
   const source = escaped ? escaped.source : markdown;
+  const parsedSource = options.texDelimiters ? markdownWithWholeDisplayMath(source, false) : source;
   const utf16 = utf16Offsets(source);
   const offsetOf = escaped ? (byte: number) => escaped.toOriginal(utf16(byte)) : utf16;
   const render = (escapeHtml?: true) =>
     tokenize(
       decoder.decode(
         renderToHtml(
-          source,
+          parsedSource,
           {
             ...options,
             ...(escapeHtml ? { escapeHtml } : {}),
@@ -1633,6 +1672,152 @@ export function wordsHast(markdown: string, options: WordsHastOptions): Root {
   return hast;
 }
 
+export interface WordsBlocks {
+  /** The file's top-level blocks. One without a `tagName` stands for the whole file. */
+  readonly blocks: ReadonlyArray<Omit<HtmlBlock, "tagName"> & { readonly tagName?: string }>;
+  /** Blocks `first` up to `last` as `wordsHast` gives them for the whole file. */
+  readonly hast: (first: number, last: number, mathSearch?: boolean) => Root;
+  /** The ids in those blocks when headings have them all, which is quicker to tell than `hast`. */
+  readonly headingIds: (first: number, last: number) => readonly string[] | null;
+}
+
+// An attribute can follow a quoted value or a `/` with no space.
+const HAS_ID = /[\s"'/]id\s*=/i;
+const HEADING_TAG = /<h[1-6][\s>]/i;
+
+/**
+ * A file's Markdown for a list that shows a few blocks at a time. Words reads the whole file, so
+ * references and footnotes resolve, but making hast of its HTML takes over ten times as long, so
+ * that waits until blocks are asked for.
+ */
+export function wordsBlocks(markdown: string, math: boolean): WordsBlocks {
+  const options: WordsHastOptions = {
+    math,
+    breaks: false,
+    escapeHtml: false,
+    insights: false,
+    extensions: {},
+  };
+  const renderOptions: RenderOptions = {
+    math,
+    texDelimiters: math,
+    autolinkBoundaries: true,
+    cjk: true,
+    singleTilde: true,
+    leadingWhitespace: false,
+    windowsPaths: true,
+    codeMeta: true,
+    directives: CODEX_DIRECTIVES,
+  };
+  const baseTree = parse(markdown, renderOptions);
+  const escaped = math
+    ? escapeFileLinkDollars(markdown, (links) => mathRanges(baseTree, links))
+    : null;
+  const source = escaped ? escaped.source : markdown;
+  const parsedSource = renderOptions.texDelimiters
+    ? markdownWithWholeDisplayMath(source, false)
+    : source;
+  const utf16 = utf16Offsets(source);
+  const offsetOf = escaped ? (byte: number) => escaped.toOriginal(utf16(byte)) : utf16;
+  const copiesPositions = /data-sourcepos/i.test(markdown);
+  const html = decoder.decode(
+    renderToHtml(parsedSource, { ...renderOptions, sourcePositions: true }, markdown),
+  );
+  const sharedScanState = createHtmlTagScanState();
+  const blocks = htmlBlocks(
+    html,
+    (start) => {
+      const { root, end } = tokenize(html, () => 0, undefined, start, sharedScanState);
+      return { end, size: hastSize(root) };
+    },
+    sharedScanState,
+  );
+  const isWhole = copiesPositions || blocks.length === 0;
+  const part = (first: number, last: number) =>
+    html.slice(first === 0 ? 0 : blocks[first]?.start, blocks[last]?.start);
+  let documentDefinitions: string[] | undefined;
+  const contentOf = (first: number, last: number) => {
+    const tree = isWhole
+      ? parse(markdown, renderOptions)
+      : tokenize(part(first, last), offsetOf).root;
+    const walk: Walk = {
+      definitions: (chunk) =>
+        [
+          ...markdownReferenceDefinitions(chunk),
+          ...(documentDefinitions ??= markdownReferenceDefinitions(markdown)),
+        ]
+          .map((definition) => `${definition}\n\n`)
+          .join(""),
+      render: (chunk) => parse(chunk, { ...renderOptions, leadingWhitespace: false }),
+      source: markdown,
+      options,
+      mathEnabled: math,
+      math: new Map(),
+      mathKey: `t3-math-${Math.random().toString(36).slice(2)}`,
+      insightMarker: null,
+      breakHeadings: false,
+    };
+    transform(tree, walk, false, false);
+    preserveImageSourceMeta(tree as never);
+    normalizeLocalFileLinks(tree as never);
+    const hast = sanitizeChatHast(tree);
+    if (walk.math.size > 0) restoreMath(hast, walk.math);
+    return hast;
+  };
+
+  // A repeated heading's id counts those before it, so they are read once the blocks after are.
+  const headingIds = createHeadingIds();
+  const idsByBlock = new Map<number, ReadonlyArray<string | undefined>>();
+  let idsUpTo = 0;
+  let isReserved = false;
+  const readIdsUpTo = (block: number) => {
+    if (!isReserved) {
+      isReserved = true;
+      if (HAS_ID.test(markdown)) {
+        for (let index = 0; index < blocks.length; index++) {
+          if (HAS_ID.test(part(index, index + 1))) {
+            headingIds.reserve(contentOf(index, index + 1));
+          }
+        }
+      }
+    }
+    for (; idsUpTo < block; idsUpTo++) {
+      if (!HEADING_TAG.test(part(idsUpTo, idsUpTo + 1))) continue;
+      idsByBlock.set(idsUpTo, headingIds.assign(contentOf(idsUpTo, idsUpTo + 1)));
+    }
+  };
+  const idsIn = (first: number, last: number) => {
+    const ids: Array<string | undefined> = [];
+    for (let index = first; index < last; index++) ids.push(...(idsByBlock.get(index) ?? []));
+    return ids;
+  };
+
+  return {
+    blocks: isWhole ? [{ start: 0, end: markdown.length, size: markdown.length }] : blocks,
+    hast: (first, last) => {
+      const hast = contentOf(first, last);
+      if (isWhole) addHeadingIds(hast);
+      else {
+        readIdsUpTo(first);
+        if (idsUpTo === first) {
+          idsByBlock.set(first, headingIds.assign(hast));
+          idsUpTo = last;
+        } else {
+          headingIds.restore(hast, idsIn(first, last));
+        }
+      }
+      addTextDirection(hast as never);
+      groupChipPunctuation(hast as never);
+      return hast;
+    },
+    headingIds: (first, last) => {
+      if (isWhole || HAS_ID.test(part(first, last))) return null;
+      readIdsUpTo(last);
+      return idsIn(first, last).filter((id) => id !== undefined);
+    },
+  };
+}
+
 export interface CodexDirectiveSource {
   readonly name: string;
   readonly attributes: Record<string, string>;
@@ -1769,23 +1954,1118 @@ export function escapeAsterisksOutsideMath(text: string): string {
   return escaped + escapeAsterisks(text.slice(from));
 }
 
+/**
+ * Returns a short (<= 10 chars) private-use marker guaranteed not to occur anywhere in `text`,
+ * in a single O(N) pass so repeated insertions stay O(N) in both time and space.
+ */
+function uniquePrivateMarker(text: string): string {
+  if (!text.includes("\uE000")) return "\uE000";
+  const used = new Set<number>();
+  let i = text.indexOf("\uE000");
+  while (i >= 0) {
+    const limit = Math.min(text.length, i + 10);
+    let parsed = 0;
+    let digits = 0;
+    for (let k = i + 1; k < limit; k++) {
+      const code = text.charCodeAt(k);
+      if (code === 0xe001) {
+        if (digits > 0) used.add(parsed);
+        break;
+      }
+      if (code >= 48 && code <= 57) {
+        parsed = parsed * 36 + (code - 48);
+        digits += 1;
+      } else if (code >= 97 && code <= 122) {
+        parsed = parsed * 36 + (code - 87);
+        digits += 1;
+      } else {
+        break;
+      }
+    }
+    i = text.indexOf("\uE000", i + 1);
+  }
+  for (let id = 0; ; id++) {
+    if (!used.has(id)) return `\uE000${id.toString(36)}\uE001`;
+  }
+}
+
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
-export function markdownHtmlComments(markdown: string): Array<{ start: number; end: number }> {
-  const openers = [...markdown.matchAll(/<!--(?!-?>)/g)].map((match) => match.index);
+export function markdownHtmlComments(
+  markdown: string,
+): Array<{ start: number; end: number; closed: boolean }> {
+  const openers: number[] = [];
+  const closers: number[] = [];
+  const shortClosers: number[] = [];
+  const events: Array<{
+    readonly kind: "o" | "c" | "s";
+    readonly pos: number;
+    readonly id: number;
+  }> = [];
+  let nextOpen = markdown.indexOf("<!--");
+  let nextClose = markdown.indexOf("-->");
+  let i = 0;
+  while (i < markdown.length) {
+    if (nextOpen >= 0 && nextOpen < i) nextOpen = markdown.indexOf("<!--", i);
+    if (nextClose >= 0 && nextClose < i) nextClose = markdown.indexOf("-->", i);
+    if (nextOpen < 0 && nextClose < 0) break;
+    if (nextOpen >= 0 && (nextClose < 0 || nextOpen <= nextClose)) {
+      if (markdown.startsWith("<!-->", nextOpen)) {
+        events.push({ kind: "s", pos: nextOpen + 5, id: shortClosers.length });
+        shortClosers.push(nextOpen + 5);
+        i = nextOpen + 5;
+      } else if (markdown.startsWith("<!--->", nextOpen)) {
+        events.push({ kind: "s", pos: nextOpen + 6, id: shortClosers.length });
+        shortClosers.push(nextOpen + 6);
+        i = nextOpen + 6;
+      } else {
+        events.push({ kind: "o", pos: nextOpen + 4, id: openers.length });
+        openers.push(nextOpen);
+        i = nextOpen + 4;
+      }
+    } else {
+      events.push({ kind: "c", pos: nextClose, id: closers.length });
+      closers.push(nextClose);
+      i = nextClose + 3;
+    }
+  }
   if (openers.length === 0) return [];
-  // A mark after each opener keeps a comment a comment; Words writes only real ones unescaped.
+  const mark = uniquePrivateMarker(markdown);
+  // Marking openers, normal `-->` closers, and short `<!-->`/`<!--->` closers maps every real
+  // unescaped closer in Words' HTML back to its exact source offset while ignoring escaped `--&gt;`.
   let marked = "";
   let from = 0;
-  for (const [index, at] of openers.entries()) {
-    marked += `${markdown.slice(from, at + 4)}\uE000${index}\uE001`;
-    from = at + 4;
+  for (const ev of events) {
+    marked += `${markdown.slice(from, ev.pos)}${mark}${ev.kind}${ev.id}${mark}`;
+    from = ev.pos;
   }
   const html = decoder.decode(renderToHtml(marked + markdown.slice(from), { windowsPaths: true }));
-  return [...html.matchAll(/<!--\uE000(\d+)\uE001/g)].map((match) => {
-    const start = openers[Number(match[1])]!;
-    const close = markdown.indexOf("-->", start + 4);
-    return { start, end: close < 0 ? markdown.length : close + 3 };
-  });
+  const openPrefix = `<!--${mark}o`;
+  const closeMarkerPrefix = `${mark}c`;
+  const shortMarkerPrefix = `${mark}s`;
+  const ranges: Array<{ start: number; end: number; closed: boolean }> = [];
+  let lastEnd = 0;
+  let searchFrom = 0;
+  while (searchFrom < html.length) {
+    const hit = html.indexOf(openPrefix, searchFrom);
+    if (hit < 0) break;
+    const numStart = hit + openPrefix.length;
+    const numEnd = html.indexOf(mark, numStart);
+    if (numEnd < 0) break;
+    searchFrom = numEnd + mark.length;
+    const openerIndex = Number(html.slice(numStart, numEnd));
+    const start = openers[openerIndex];
+    if (start === undefined || start < lastEnd) continue;
+    const htmlClose = html.indexOf("-->", searchFrom);
+    if (htmlClose < 0) {
+      ranges.push({ start, end: markdown.length, closed: false });
+      break;
+    }
+    let end = -1;
+    let nextSearch = htmlClose + 3;
+    const markEndPos = htmlClose - mark.length;
+    if (markEndPos >= searchFrom && html.startsWith(mark, markEndPos)) {
+      const scanFloor = Math.max(searchFrom, markEndPos - closeMarkerPrefix.length - 12);
+      const cStart = html.indexOf(closeMarkerPrefix, scanFloor);
+      if (cStart >= scanFloor && cStart < markEndPos) {
+        const closerIdx = Number(html.slice(cStart + closeMarkerPrefix.length, markEndPos));
+        const closerOffset = closers[closerIdx];
+        if (closerOffset !== undefined && closerOffset >= start + 4) {
+          end = closerOffset + 3;
+        }
+      }
+    }
+    if (end < 0 && html.startsWith(shortMarkerPrefix, nextSearch)) {
+      const sNumStart = nextSearch + shortMarkerPrefix.length;
+      const sNumEnd = html.indexOf(mark, sNumStart);
+      if (sNumEnd > sNumStart) {
+        const shortIdx = Number(html.slice(sNumStart, sNumEnd));
+        const shortEnd = shortClosers[shortIdx];
+        if (shortEnd !== undefined && shortEnd >= start + 4) {
+          end = shortEnd;
+          nextSearch = sNumEnd + mark.length;
+        }
+      }
+    }
+    if (end < 0) {
+      ranges.push({ start, end: markdown.length, closed: false });
+      break;
+    }
+    ranges.push({ start, end, closed: true });
+    lastEnd = end;
+    searchFrom = nextSearch;
+  }
+  return ranges;
+}
+
+export type FootnoteContainerStep =
+  | { readonly kind: "quote" }
+  | { readonly kind: "list"; readonly width: number };
+
+export interface FootnoteDefCandidate {
+  readonly label: string;
+  readonly bracketOffset: number;
+  readonly afterColonOffset: number;
+  readonly afterColonCol: number;
+  readonly containers: readonly FootnoteContainerStep[];
+  readonly continuationPrefix: string;
+}
+
+function leadingWhitespaceColumns(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+): { readonly next: number; readonly columns: number; readonly endCol: number } {
+  let i = start;
+  let columns = pendingSpaces;
+  let col = startCol + pendingSpaces;
+  while (i < line.length) {
+    const code = line.charCodeAt(i);
+    if (code === 32) {
+      columns += 1;
+      col += 1;
+      i += 1;
+    } else if (code === 9) {
+      const step = 4 - (col % 4);
+      columns += step;
+      col += step;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return { next: i, columns, endCol: col };
+}
+
+function advanceLeadingColumns(
+  line: string,
+  start: number,
+  startCol: number,
+  pendingSpaces: number,
+  count: number,
+): {
+  readonly next: number;
+  readonly col: number;
+  readonly pendingSpaces: number;
+} | null {
+  let remaining = count;
+  let pos = start;
+  let col = startCol;
+  let pending = pendingSpaces;
+  if (pending > 0) {
+    const take = Math.min(pending, remaining);
+    pending -= take;
+    col += take;
+    remaining -= take;
+  }
+  while (pos < line.length && remaining > 0) {
+    const code = line.charCodeAt(pos);
+    if (code === 32) {
+      remaining -= 1;
+      col += 1;
+      pos += 1;
+    } else if (code === 9) {
+      const step = 4 - (col % 4);
+      if (step <= remaining) {
+        remaining -= step;
+        col += step;
+        pos += 1;
+      } else {
+        col += remaining;
+        pending = step - remaining;
+        pos += 1;
+        remaining = 0;
+      }
+    } else {
+      return null;
+    }
+  }
+  return remaining === 0 ? { next: pos, col, pendingSpaces: pending } : null;
+}
+
+function scanLinePrefixToOffset(
+  line: string,
+  fromPos: number,
+  fromCol: number,
+  fromQuoteDepth: number,
+  fromQuoteStartCol: number,
+  targetPos: number,
+): {
+  readonly col: number;
+  readonly quoteDepth: number;
+  readonly quoteStartCol: number;
+} {
+  let pos = fromPos;
+  let col = fromCol;
+  let quoteDepth = fromQuoteDepth;
+  let quoteStartCol = fromQuoteStartCol;
+  while (pos < targetPos && pos < line.length) {
+    const code = line.charCodeAt(pos);
+    if (code === 62) {
+      quoteDepth += 1;
+      col += 1;
+      pos += 1;
+      if (pos < targetPos && line.charCodeAt(pos) === 32) {
+        col += 1;
+        pos += 1;
+        quoteStartCol = col;
+      } else if (pos < targetPos && line.charCodeAt(pos) === 9) {
+        const step = 4 - (col % 4);
+        quoteStartCol = col + 1;
+        col += step;
+        pos += 1;
+      } else {
+        quoteStartCol = col;
+      }
+    } else if (code === 9) {
+      col += 4 - (col % 4);
+      pos += 1;
+    } else {
+      col += 1;
+      pos += 1;
+    }
+  }
+  return { col, quoteDepth, quoteStartCol };
+}
+
+function matchListMarker(
+  line: string,
+  pos: number,
+  col: number,
+  pendingSpaces: number,
+): {
+  readonly width: number;
+  readonly next: number;
+  readonly col: number;
+  readonly pendingSpaces: number;
+} | null {
+  const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+  if (ws.columns >= 4 || ws.next >= line.length) return null;
+  const p = ws.next;
+  const ch = line[p]!;
+  let markerLen = 0;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    markerLen = 1;
+  } else if (ch >= "0" && ch <= "9") {
+    let d = p;
+    while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+    if (d < line.length && (line[d] === "." || line[d] === ")")) {
+      markerLen = d - p + 1;
+    }
+  }
+  if (markerLen === 0) return null;
+  const afterMarkerPos = p + markerLen;
+  const afterMarkerCol = ws.endCol + markerLen;
+  const after = leadingWhitespaceColumns(line, afterMarkerPos, afterMarkerCol, 0);
+  if (after.next === line.length) {
+    return {
+      width: ws.columns + markerLen + 1,
+      next: after.next,
+      col: after.endCol,
+      pendingSpaces: 0,
+    };
+  }
+  if (after.columns < 1) return null;
+  if (after.columns <= 4) {
+    return {
+      width: ws.columns + markerLen + after.columns,
+      next: after.next,
+      col: after.endCol,
+      pendingSpaces: 0,
+    };
+  }
+  const oneCol = advanceLeadingColumns(line, afterMarkerPos, afterMarkerCol, 0, 1);
+  if (oneCol === null) return null;
+  return {
+    width: ws.columns + markerLen + 1,
+    next: oneCol.next,
+    col: oneCol.col,
+    pendingSpaces: oneCol.pendingSpaces,
+  };
+}
+
+function matchLargestListIndentIdx(
+  stack: readonly { readonly startLine: number; readonly contentCol: number }[],
+  lineIdx: number,
+  columns: number,
+): number {
+  if (stack.length === 0 || stack[0]!.contentCol > columns) return -1;
+  let lo = 0;
+  let hi = stack.length - 1;
+  let matched = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const entry = stack[mid]!;
+    if (entry.contentCol <= columns) {
+      if (entry.startLine < lineIdx) matched = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return matched;
+}
+
+export interface SelectionCodeBlockSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+export interface SelectionOffsetRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface MarkdownSelectionStructure {
+  readonly codeBlocks: readonly SelectionCodeBlockSpan[];
+  readonly links: readonly SelectionOffsetRange[];
+  readonly images: readonly SelectionOffsetRange[];
+  readonly listItems: readonly SelectionOffsetRange[];
+  readonly listIndents: readonly (readonly (readonly number[])[] | undefined)[];
+}
+
+function selectionRenderOptions(math: boolean): RenderOptions {
+  return {
+    math,
+    texDelimiters: math,
+    autolinkBoundaries: true,
+    cjk: true,
+    singleTilde: true,
+    leadingWhitespace: false,
+    windowsPaths: true,
+    codeMeta: true,
+    directives: CODEX_DIRECTIVES,
+  };
+}
+
+function computeLineStarts(lines: readonly string[]): readonly number[] {
+  const starts: number[] = new Array(lines.length);
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    starts[i] = offset;
+    offset += lines[i]!.length + 1;
+  }
+  return starts;
+}
+
+function collectListIndentsFromItems(
+  lines: readonly string[],
+  lineStarts: readonly number[],
+  rawItems: readonly SelectionOffsetRange[],
+): readonly (readonly (readonly number[])[] | undefined)[] {
+  const indents: Array<readonly (readonly number[])[] | undefined> = new Array(lines.length).fill(
+    undefined,
+  );
+  if (rawItems.length === 0) return indents;
+
+  // Compute each Words-parsed <li>'s starting line, blockquote depth, and content indent in O(N).
+  const parsed: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly startLine: number;
+    readonly quoteDepth: number;
+    readonly contentCol: number;
+  }> = [];
+  let scanLine = 0;
+  let cachedLine = -1;
+  let cachedPos = 0;
+  let cachedCol = 0;
+  let cachedQuoteDepth = 0;
+  let cachedQuoteStartCol = 0;
+  for (const item of rawItems) {
+    while (scanLine + 1 < lines.length && lineStarts[scanLine + 1]! <= item.start) {
+      scanLine += 1;
+    }
+    const line = lines[scanLine]!;
+    const liPosInLine = item.start - lineStarts[scanLine]!;
+    if (cachedLine !== scanLine || liPosInLine < cachedPos) {
+      cachedLine = scanLine;
+      cachedPos = 0;
+      cachedCol = 0;
+      cachedQuoteDepth = 0;
+      cachedQuoteStartCol = 0;
+    }
+    const scanned = scanLinePrefixToOffset(
+      line,
+      cachedPos,
+      cachedCol,
+      cachedQuoteDepth,
+      cachedQuoteStartCol,
+      liPosInLine,
+    );
+    cachedPos = liPosInLine;
+    cachedCol = scanned.col;
+    cachedQuoteDepth = scanned.quoteDepth;
+    cachedQuoteStartCol = scanned.quoteStartCol;
+    const colsBeforeMarker = scanned.col - scanned.quoteStartCol;
+    const marker = matchListMarker(line, liPosInLine, scanned.col, 0);
+    if (marker === null) continue;
+    parsed.push({
+      start: item.start,
+      end: item.end,
+      startLine: scanLine,
+      quoteDepth: scanned.quoteDepth,
+      contentCol: colsBeforeMarker + marker.width,
+    });
+  }
+
+  // Sweep lines once; match per-depth individual list widths only on footnote candidate lines.
+  const activeByDepth = new Map<
+    number,
+    Array<{ readonly end: number; readonly startLine: number; readonly contentCol: number }>
+  >();
+  let itemIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lineStart = lineStarts[i]!;
+    const line = lines[i]!;
+    const lineEnd = lineStart + line.length;
+
+    if (line.includes("[^")) {
+      let depthIndents: Array<readonly number[]> | null = null;
+      let d = 0;
+      let pPos = 0;
+      let pCol = 0;
+      let pPending = 0;
+      while (true) {
+        const stack = activeByDepth.get(d);
+        if (stack !== undefined) {
+          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+        }
+        let ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
+        if (stack !== undefined && stack.length > 0) {
+          const matchedIdx = matchLargestListIndentIdx(stack, i, ws.columns);
+          if (matchedIdx >= 0) {
+            const totalWidth = stack[matchedIdx]!.contentCol;
+            const stripped = advanceLeadingColumns(line, pPos, pCol, pPending, totalWidth);
+            if (stripped !== null) {
+              const widths: number[] = [];
+              let prevCol = 0;
+              for (let k = 0; k <= matchedIdx; k++) {
+                const col = stack[k]!.contentCol;
+                if (col > prevCol) {
+                  widths.push(col - prevCol);
+                  prevCol = col;
+                }
+              }
+              depthIndents ??= [];
+              while (depthIndents.length < d) depthIndents.push([]);
+              depthIndents.push(widths);
+              pPos = stripped.next;
+              pCol = stripped.col;
+              pPending = stripped.pendingSpaces;
+              ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
+            }
+          }
+        }
+        if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
+        d += 1;
+        pPos = ws.next + 1;
+        pCol = ws.endCol + 1;
+        pPending = 0;
+        if (line[pPos] === " ") {
+          pPos += 1;
+          pCol += 1;
+        } else if (line[pPos] === "\t") {
+          const step = 4 - (pCol % 4);
+          pPos += 1;
+          pCol += 1;
+          pPending = step - 1;
+        }
+      }
+      if (depthIndents !== null) indents[i] = depthIndents;
+    }
+
+    while (itemIdx < parsed.length && parsed[itemIdx]!.start <= lineEnd) {
+      const entry = parsed[itemIdx]!;
+      itemIdx += 1;
+      if (entry.end <= lineStart) continue;
+      let depthStack = activeByDepth.get(entry.quoteDepth);
+      if (depthStack === undefined) {
+        depthStack = [];
+        activeByDepth.set(entry.quoteDepth, depthStack);
+      }
+      while (depthStack.length > 0 && depthStack.at(-1)!.end <= lineStart) depthStack.pop();
+      depthStack.push({
+        end: entry.end,
+        startLine: entry.startLine,
+        contentCol: entry.contentCol,
+      });
+    }
+  }
+  return indents;
+}
+
+const FOOTNOTES_SECTION_TAG = '<section class="footnotes" data-footnotes>';
+
+function findHtmlTagClose(html: string, start: number, limit: number): number {
+  let i = start + 1;
+  let quote = 0;
+  while (i < limit) {
+    const code = html.charCodeAt(i);
+    if (quote !== 0) {
+      if (code === quote) quote = 0;
+    } else if (code === 34 || code === 39) {
+      quote = code;
+    } else if (code === 62) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function parseSourceposAttr(
+  tag: string,
+  offsetOf: (byte: number) => number,
+  sourceLength: number,
+): SelectionOffsetRange | null {
+  const attr = 'data-sourcepos="';
+  const idx = tag.indexOf(attr);
+  if (idx < 0) return null;
+  const valStart = idx + attr.length;
+  const dash = tag.indexOf("-", valStart);
+  const valEnd = tag.indexOf('"', valStart);
+  if (dash <= valStart || valEnd <= dash + 1) return null;
+  const startByte = Number(tag.slice(valStart, dash));
+  const endByte = Number(tag.slice(dash + 1, valEnd));
+  if (!Number.isFinite(startByte) || !Number.isFinite(endByte)) return null;
+  const start = offsetOf(startByte);
+  const end = Math.min(offsetOf(endByte), sourceLength);
+  return start < sourceLength && end > start ? { start, end } : null;
+}
+
+function findRealFootnotesSectionStart(
+  html: string,
+  source: string,
+  options: RenderOptions,
+): number {
+  const idx = html.lastIndexOf(FOOTNOTES_SECTION_TAG);
+  if (idx < 0 || !html.trimEnd().endsWith("</section>")) return -1;
+  if (options.escapeHtml || !/data-footnotes/i.test(source)) return idx;
+  const escapedHtml = decoder.decode(
+    renderToHtml(source, { ...options, escapeHtml: true }, source),
+  );
+  return escapedHtml.includes(FOOTNOTES_SECTION_TAG) ? idx : -1;
+}
+
+/**
+ * Scans Words' `escapeHtml: true` body HTML (already sliced before `<section data-footnotes>`),
+ * where every `<pre>`, `<a>`, `<img>`, and `<li>` tag is guaranteed to be Words-generated rather
+ * than spoofed raw HTML or unclosed raw tags.
+ */
+function scanEscapedBodyHtmlSpans(
+  bodyHtml: string,
+  offsetOf: (byte: number) => number,
+  sourceLength: number,
+): {
+  readonly codeBlocks: SelectionCodeBlockSpan[];
+  readonly links: SelectionOffsetRange[];
+  readonly images: SelectionOffsetRange[];
+  readonly listItems: SelectionOffsetRange[];
+} {
+  const codeBlocks: SelectionCodeBlockSpan[] = [];
+  const links: SelectionOffsetRange[] = [];
+  const images: SelectionOffsetRange[] = [];
+  const listItems: SelectionOffsetRange[] = [];
+
+  const limit = bodyHtml.length;
+  let i = 0;
+  let noPreClose = false;
+  while (i < limit) {
+    const lt = bodyHtml.indexOf("<", i);
+    if (lt < 0) break;
+    const gt = findHtmlTagClose(bodyHtml, lt, limit);
+    if (gt < 0) break;
+    const tag = bodyHtml.slice(lt, gt + 1);
+    i = gt + 1;
+
+    if (!tag.includes('data-sourcepos="')) continue;
+    const range = parseSourceposAttr(tag, offsetOf, sourceLength);
+    if (range === null) continue;
+
+    if (tag.startsWith("<pre ") && !noPreClose) {
+      const codeOpenEnd = bodyHtml.indexOf(">", i);
+      const closeIdx = bodyHtml.indexOf("</code></pre>", i);
+      if (closeIdx < 0) {
+        noPreClose = true;
+      } else if (codeOpenEnd >= 0 && closeIdx >= codeOpenEnd) {
+        const text = decode(bodyHtml.slice(codeOpenEnd + 1, closeIdx));
+        codeBlocks.push({ ...range, text });
+        i = closeIdx + "</code></pre>".length;
+      }
+    } else if (tag.startsWith("<a ")) {
+      // Only record the link's own offset range; keep scanning inside so nested <img> spans are collected.
+      links.push(range);
+    } else if (tag.startsWith("<img ")) {
+      images.push(range);
+    } else if (tag.startsWith("<li ")) {
+      listItems.push(range);
+    }
+  }
+  return { codeBlocks, links, images, listItems };
+}
+
+function renderSourceHtmlForSelection(
+  markdown: string,
+  options: RenderOptions,
+): {
+  readonly html: string;
+  readonly offsetOf: (byte: number) => number;
+  readonly preparedSource: string;
+} {
+  const escaped =
+    options.math && markdown.includes("$")
+      ? escapeFileLinkDollars(markdown, (links) => mathRanges(parse(markdown, options), links))
+      : null;
+  const source = escaped ? escaped.source : markdown;
+  const preparedSource = options.texDelimiters
+    ? markdownWithWholeDisplayMath(source, false)
+    : source;
+  const utf16 = utf16Offsets(source);
+  const offsetOf = escaped ? (byte: number) => escaped.toOriginal(utf16(byte)) : utf16;
+  const html = decoder.decode(
+    renderToHtml(preparedSource, { ...options, sourcePositions: true }, markdown),
+  );
+  return { html, offsetOf, preparedSource };
+}
+
+function extractSelectionStructureFromEscapedHtml(
+  escapedHtml: string,
+  offsetOf: (byte: number) => number,
+  sourceLength: number,
+  lines: readonly string[],
+): MarkdownSelectionStructure {
+  const fnStart = escapedHtml.lastIndexOf(FOOTNOTES_SECTION_TAG);
+  const bodyHtml =
+    fnStart >= 0 && escapedHtml.trimEnd().endsWith("</section>")
+      ? escapedHtml.slice(0, fnStart)
+      : escapedHtml;
+  const scanned = scanEscapedBodyHtmlSpans(bodyHtml, offsetOf, sourceLength);
+  const lineStarts = computeLineStarts(lines);
+  const listIndents = collectListIndentsFromItems(lines, lineStarts, scanned.listItems);
+  return {
+    codeBlocks: scanned.codeBlocks,
+    links: scanned.links,
+    images: scanned.images,
+    listItems: scanned.listItems,
+    listIndents,
+  };
+}
+
+/**
+ * Extracts Words-exact code blocks, links, images, and list indents from `escapeHtml: true` HTML
+ * (linear O(N), immune to spoofed raw HTML `data-sourcepos`). Appends `extraDefinitions` past EOF.
+ */
+export function markdownSelectionStructure(
+  normalizedMarkdown: string,
+  options: { readonly math?: boolean; readonly extraDefinitions?: readonly string[] } = {},
+): MarkdownSelectionStructure {
+  const extra =
+    options.extraDefinitions !== undefined && options.extraDefinitions.length > 0
+      ? `\n\n${options.extraDefinitions.join("\n")}`
+      : "";
+  const full = normalizedMarkdown + extra;
+  const renderOptions: RenderOptions = {
+    ...selectionRenderOptions(options.math === true),
+    escapeHtml: true,
+  };
+  const { html, offsetOf } = renderSourceHtmlForSelection(full, renderOptions);
+  return extractSelectionStructureFromEscapedHtml(
+    html,
+    offsetOf,
+    normalizedMarkdown.length,
+    normalizedMarkdown.split("\n"),
+  );
+}
+
+/**
+ * Linear (non-regex) scanner recognizing a candidate `[^label]:` definition line at top level,
+ * on a list continuation line (`enclosingListIndent`), or nested inside blockquotes/lists with
+ * CommonMark 4-column tab stops.
+ */
+export function scanFootnoteDefCandidate(
+  line: string,
+  enclosingListIndents?: readonly (readonly number[])[],
+): FootnoteDefCandidate | null {
+  let pos = 0;
+  let col = 0;
+  let pendingSpaces = 0;
+  const containers: FootnoteContainerStep[] = [];
+  let continuationPrefix = "";
+  let quoteDepth = 0;
+  let appliedEnclosingAtDepth = -1;
+
+  while (pos < line.length) {
+    const enclosingWidths =
+      appliedEnclosingAtDepth < quoteDepth ? enclosingListIndents?.[quoteDepth] : undefined;
+    if (enclosingWidths !== undefined && enclosingWidths.length > 0) {
+      let totalWidth = 0;
+      for (const w of enclosingWidths) totalWidth += w;
+      const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, totalWidth);
+      if (stripped !== null) {
+        for (const w of enclosingWidths) {
+          containers.push({ kind: "list", width: w });
+        }
+        continuationPrefix += " ".repeat(totalWidth);
+        pos = stripped.next;
+        col = stripped.col;
+        pendingSpaces = stripped.pendingSpaces;
+      }
+      appliedEnclosingAtDepth = quoteDepth;
+    }
+
+    const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+    if (ws.columns >= 4 || ws.next >= line.length) return null;
+    const p = ws.next;
+    const ch = line[p]!;
+
+    if (ch === ">") {
+      containers.push({ kind: "quote" });
+      continuationPrefix += `${" ".repeat(ws.columns)}> `;
+      quoteDepth += 1;
+      pos = p + 1;
+      col = ws.endCol + 1;
+      pendingSpaces = 0;
+      if (line[pos] === " ") {
+        pos += 1;
+        col += 1;
+      } else if (line[pos] === "\t") {
+        const step = 4 - (col % 4);
+        pos += 1;
+        col += 1;
+        pendingSpaces = step - 1;
+      }
+      continue;
+    }
+
+    if (ch === "-" || ch === "*" || ch === "+") {
+      const afterMarker = leadingWhitespaceColumns(line, p + 1, ws.endCol + 1, 0);
+      if (afterMarker.columns >= 1 && afterMarker.columns <= 4 && afterMarker.next < line.length) {
+        const width = ws.columns + 1 + afterMarker.columns;
+        containers.push({ kind: "list", width });
+        continuationPrefix += " ".repeat(width);
+        pos = afterMarker.next;
+        col = afterMarker.endCol;
+        pendingSpaces = 0;
+        appliedEnclosingAtDepth = quoteDepth;
+        continue;
+      }
+      break;
+    }
+
+    if (ch >= "0" && ch <= "9") {
+      let d = p;
+      while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+      if (d < line.length && (line[d] === "." || line[d] === ")")) {
+        const markerLen = d - p + 1;
+        const afterMarker = leadingWhitespaceColumns(line, d + 1, ws.endCol + markerLen, 0);
+        if (
+          afterMarker.columns >= 1 &&
+          afterMarker.columns <= 4 &&
+          afterMarker.next < line.length
+        ) {
+          const width = ws.columns + markerLen + afterMarker.columns;
+          containers.push({ kind: "list", width });
+          continuationPrefix += " ".repeat(width);
+          pos = afterMarker.next;
+          col = afterMarker.endCol;
+          pendingSpaces = 0;
+          appliedEnclosingAtDepth = quoteDepth;
+          continue;
+        }
+      }
+      break;
+    }
+
+    break;
+  }
+
+  const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
+  if (ws.columns >= 4) return null;
+  const p = ws.next;
+  if (line[p] !== "[" || line[p + 1] !== "^") return null;
+  let j = p + 2;
+  while (j < line.length) {
+    const ch = line[j]!;
+    if (ch === "\\") {
+      if (j + 1 >= line.length) return null;
+      j += 2;
+      continue;
+    }
+    if (ch === "]" || ch === "[" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      break;
+    }
+    j += 1;
+  }
+  if (j === p + 2 || line[j] !== "]" || line[j + 1] !== ":") return null;
+  return {
+    label: line.slice(p + 2, j),
+    bracketOffset: p,
+    afterColonOffset: j + 2,
+    afterColonCol: ws.endCol + (j + 2 - p),
+    containers,
+    continuationPrefix,
+  };
+}
+
+function stripOneSeparatorColumn(rest: string, startCol: number): string {
+  if (rest.startsWith(" ")) return rest.slice(1);
+  if (rest.startsWith("\t")) {
+    const step = 4 - (startCol % 4);
+    return " ".repeat(step - 1) + rest.slice(1);
+  }
+  return rest;
+}
+
+interface FootnoteRenderSignature {
+  readonly bodyRefs: readonly string[];
+  readonly items: readonly {
+    readonly refs: readonly string[];
+    readonly backrefs: readonly string[];
+    readonly text: string;
+    readonly resolvedLine: number | null;
+  }[];
+}
+
+function collectFootnoteSignature(
+  tree: Root,
+  mark?: string,
+  lineCount?: number,
+): FootnoteRenderSignature {
+  const bodyRefs: string[] = [];
+  const collectRefs = (node: Root | Element, out: string[], skipFootnotes: boolean) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (
+        skipFootnotes &&
+        child.tagName === "section" &&
+        child.properties.dataFootnotes !== undefined
+      ) {
+        continue;
+      }
+      if (child.tagName === "a" && child.properties.dataFootnoteRef !== undefined) {
+        out.push(String(child.properties.href ?? ""));
+      } else {
+        collectRefs(child, out, skipFootnotes);
+      }
+    }
+  };
+  const collectBackrefs = (node: Element, out: string[]) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (child.tagName === "a" && child.properties.dataFootnoteBackref !== undefined) {
+        out.push(String(child.properties.href ?? ""));
+      } else {
+        collectBackrefs(child, out);
+      }
+    }
+  };
+
+  collectRefs(tree, bodyRefs, true);
+
+  const section = tree.children.find(
+    (child): child is Element =>
+      isElement(child, "section") && child.properties.dataFootnotes !== undefined,
+  );
+  const list = section?.children.find((child): child is Element => isElement(child, "ol"));
+  if (!list) return { bodyRefs, items: [] };
+
+  const items: FootnoteRenderSignature["items"][number][] = [];
+  for (const child of list.children) {
+    if (!isElement(child, "li")) continue;
+    const refs: string[] = [];
+    const backrefs: string[] = [];
+    collectRefs(child, refs, false);
+    collectBackrefs(child, backrefs);
+    let rawText = textOf(child);
+    let resolvedLine: number | null = null;
+    if (mark !== undefined && lineCount !== undefined) {
+      const start = rawText.indexOf(mark);
+      if (start >= 0) {
+        const numStart = start + mark.length;
+        const end = rawText.indexOf(mark, numStart);
+        if (end >= 0) {
+          const parsed = Number(rawText.slice(numStart, end));
+          if (Number.isInteger(parsed) && parsed >= 0 && parsed < lineCount) {
+            resolvedLine = parsed;
+            rawText = rawText.slice(0, start) + rawText.slice(end + mark.length);
+          }
+        }
+      }
+    }
+    items.push({
+      refs,
+      backrefs,
+      text: rawText.replace(/\s+/g, " ").trim(),
+      resolvedLine,
+    });
+  }
+  return { bodyRefs, items };
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function collectBodyFootnoteRefsFromHtml(html: string, limit: number): readonly string[] {
+  const refs: string[] = [];
+  let i = 0;
+  while (i < limit) {
+    const tagStart = html.indexOf("<a ", i);
+    if (tagStart < 0 || tagStart >= limit) break;
+    const tagEnd = findHtmlTagClose(html, tagStart, limit);
+    if (tagEnd < 0) break;
+    const tag = html.slice(tagStart, tagEnd + 1);
+    if (tag.includes("data-footnote-ref")) {
+      const hrefAttr = 'href="';
+      const hrefIdx = tag.indexOf(hrefAttr);
+      if (hrefIdx >= 0) {
+        const valStart = hrefIdx + hrefAttr.length;
+        const valEnd = tag.indexOf('"', valStart);
+        if (valEnd > valStart) refs.push(tag.slice(valStart, valEnd));
+      }
+    }
+    i = tagEnd + 1;
+  }
+  return refs;
+}
+
+function collectFootnoteSignatureFromHtml(
+  html: string,
+  source: string,
+  options: RenderOptions,
+  mark?: string,
+  lineCount?: number,
+): FootnoteRenderSignature {
+  const fnStart = findRealFootnotesSectionStart(html, source, options);
+  if (fnStart < 0) return { bodyRefs: [], items: [] };
+  const bodyRefs = collectBodyFootnoteRefsFromHtml(html, fnStart);
+  const fnTree = tokenize(html.slice(fnStart), () => 0).root;
+  const sig = collectFootnoteSignature(fnTree, mark, lineCount);
+  return { bodyRefs, items: sig.items };
+}
+
+/**
+ * Returns, in rendered `<section data-footnotes> > ol > li` order, the 0-based source line index
+ * of the winning footnote definition Words actually renders for each item, verified against an
+ * unmodified Words render with the same options (`math`, directives, etc.). Returns `null` if the
+ * probe perturbs footnote structure or citation order so callers never attach a comment to the wrong line.
+ */
+export function markdownRenderedFootnoteLines(
+  markdown: string,
+  math = false,
+): ReadonlyArray<number | null> | null {
+  if (!markdown.includes("[^")) return [];
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const renderOptions = selectionRenderOptions(math);
+  const actualRender = renderSourceHtmlForSelection(normalized, renderOptions);
+  const actualFnStart = findRealFootnotesSectionStart(
+    actualRender.html,
+    actualRender.preparedSource,
+    renderOptions,
+  );
+  if (actualFnStart < 0) return [];
+  const actualSig = collectFootnoteSignatureFromHtml(
+    actualRender.html,
+    actualRender.preparedSource,
+    renderOptions,
+  );
+  if (actualSig.items.length === 0) return [];
+
+  const escapedHtml = decoder.decode(
+    renderToHtml(
+      actualRender.preparedSource,
+      { ...renderOptions, escapeHtml: true, sourcePositions: true },
+      normalized,
+    ),
+  );
+  const structure = extractSelectionStructureFromEscapedHtml(
+    escapedHtml,
+    actualRender.offsetOf,
+    normalized.length,
+    lines,
+  );
+  const lineStarts = computeLineStarts(lines);
+  const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
+  let foundAny = false;
+  let codeIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lineStart = lineStarts[i]!;
+    const line = lines[i]!;
+    if (!line.includes("[^")) continue;
+    const cand = scanFootnoteDefCandidate(line, structure.listIndents[i]);
+    if (cand === null) continue;
+    const bracketPos = lineStart + cand.bracketOffset;
+    while (
+      codeIdx < structure.codeBlocks.length &&
+      structure.codeBlocks[codeIdx]!.end <= bracketPos
+    ) {
+      codeIdx += 1;
+    }
+    const activeCode = structure.codeBlocks[codeIdx];
+    if (activeCode !== undefined && activeCode.start <= bracketPos && activeCode.end > bracketPos) {
+      continue;
+    }
+    candidates[i] = cand;
+    foundAny = true;
+  }
+  if (!foundAny) return [];
+
+  const mark = uniquePrivateMarker(normalized);
+  const probeLines = lines.slice();
+  for (let i = 0; i < lines.length; i++) {
+    const cand = candidates[i];
+    if (!cand) continue;
+    const line = lines[i]!;
+    const token = `${mark}${i}${mark}`;
+    const head = line.slice(0, cand.afterColonOffset);
+    const rest = line.slice(cand.afterColonOffset);
+    const trimmedRest = rest.trimStart();
+    if (trimmedRest.length === 0) {
+      // An ATX heading ends on this line with no blank line, preserving HTML blocks and next-line code.
+      probeLines[i] = `${head} # ${token}`;
+      continue;
+    }
+    const afterSep = stripOneSeparatorColumn(rest, cand.afterColonCol);
+    const afterSepCols = leadingWhitespaceColumns(afterSep, 0, cand.afterColonCol + 1, 0).columns;
+    const nextBlock = afterSepCols >= 4 ? " ".repeat(afterSepCols) + trimmedRest : trimmedRest;
+    // Place the marker on its own ATX heading line so any line-0 block syntax (reference defs,
+    // empty lists, HTML blocks, indented code) preserves its exact parsing semantics.
+    probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${nextBlock}`;
+  }
+
+  const probeRender = renderSourceHtmlForSelection(probeLines.join("\n"), renderOptions);
+  const probeSig = collectFootnoteSignatureFromHtml(
+    probeRender.html,
+    probeRender.preparedSource,
+    renderOptions,
+    mark,
+    lines.length,
+  );
+  if (
+    !sameStringArray(actualSig.bodyRefs, probeSig.bodyRefs) ||
+    actualSig.items.length !== probeSig.items.length
+  ) {
+    return null;
+  }
+  for (let i = 0; i < actualSig.items.length; i++) {
+    const actual = actualSig.items[i]!;
+    const probe = probeSig.items[i]!;
+    if (
+      !sameStringArray(actual.refs, probe.refs) ||
+      !sameStringArray(actual.backrefs, probe.backrefs) ||
+      actual.text !== probe.text
+    ) {
+      return null;
+    }
+  }
+  return probeSig.items.map((item) => item.resolvedLine);
 }
 
 const footnoteRefAnchor = (node: Element) => {
@@ -1885,4 +3165,137 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
   };
   visit(parse(probe, { windowsPaths: true }));
   return definitions;
+}
+
+const FOOTNOTE_PROBE_OPTIONS: RenderOptions = {
+  ...selectionRenderOptions(false),
+  escapeHtml: true,
+};
+
+function openPrefixForContainers(containers: readonly FootnoteContainerStep[]): string {
+  let out = "";
+  let contSoFar = "";
+  for (const step of containers) {
+    if (step.kind === "quote") {
+      out += "> ";
+      contSoFar += "> ";
+      continue;
+    }
+    let remaining = step.width;
+    while (remaining > 0) {
+      // Preserve each real CommonMark list level's exact width (2..17) so partial-indent
+      // continuations see identical container boundaries; put 15..17-col markers with leading
+      // spaces on a continuation line so those spaces cannot merge with an outer list marker.
+      if (remaining <= 17) {
+        if (remaining <= 4) {
+          out += `-${" ".repeat(Math.max(1, remaining - 1))}`;
+        } else if (remaining <= 11) {
+          out += `${"1".repeat(remaining - 2)}. `;
+        } else if (remaining <= 14) {
+          out += `111111111.${" ".repeat(remaining - 10)}`;
+        } else {
+          const lead = remaining - 14;
+          if (contSoFar.length > 0) out += `x\n${contSoFar}\n${contSoFar}`;
+          out += `${" ".repeat(lead)}111111111.    `;
+        }
+        contSoFar += " ".repeat(remaining);
+        remaining = 0;
+      } else {
+        const chunk = remaining - 11 === 1 ? 10 : 11;
+        out += `${"1".repeat(chunk - 2)}. `;
+        contSoFar += " ".repeat(chunk);
+        remaining -= chunk;
+      }
+    }
+  }
+  return out;
+}
+
+function contPrefixForContainers(containers: readonly FootnoteContainerStep[]): string {
+  let out = "";
+  for (const step of containers) {
+    out += step.kind === "quote" ? "> " : " ".repeat(step.width);
+  }
+  return out;
+}
+
+function createFootnoteBodyProbe(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+  containers: readonly FootnoteContainerStep[] = [],
+): (count: number) => boolean {
+  const joinedBody =
+    probeLines.length > 0 ? `${firstBodyLine}\n${probeLines.join("\n")}` : firstBodyLine;
+  const mark = uniquePrivateMarker(joinedBody);
+  const lineEnds: number[] = new Array(probeLines.length + 1);
+  lineEnds[0] = firstBodyLine.length;
+  for (let i = 0; i < probeLines.length; i++) {
+    lineEnds[i + 1] = lineEnds[i]! + 1 + probeLines[i]!.length;
+  }
+  const label = `p${mark}`;
+  const sentinel = `${mark} ${mark}`;
+  const openPrefix = openPrefixForContainers(containers);
+  const contPrefix = contPrefixForContainers(containers);
+  const prefix = `[^${label}]\n\n${openPrefix}[^${label}]:${firstBodyLine.length > 0 ? " " : ""}`;
+  const suffix = `\n${contPrefix}\n${contPrefix}    ${sentinel}`;
+  return (count: number) => {
+    const html = decoder.decode(
+      renderToHtml(
+        `${prefix}${joinedBody.slice(0, lineEnds[count]!)}${suffix}`,
+        FOOTNOTE_PROBE_OPTIONS,
+      ),
+    );
+    const fnIdx = html.lastIndexOf('<section class="footnotes" data-footnotes>');
+    return fnIdx >= 0 && html.indexOf(sentinel, fnIdx) >= 0;
+  };
+}
+
+/**
+ * Returns whether Words keeps all of `probeLines` inside a footnote definition whose first line is
+ * `firstBodyLine` (using `escapeHtml: true` so raw HTML cannot spoof `<section data-footnotes>`).
+ */
+export function footnoteAcceptsBodyWithWords(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+  containers: readonly FootnoteContainerStep[] = [],
+): boolean {
+  return createFootnoteBodyProbe(firstBodyLine, probeLines, containers)(probeLines.length);
+}
+
+/**
+ * Finds the exact prefix length in `[0, probeLines.length]` that Words keeps inside a footnote
+ * definition, given the sorted 0-based indices `breakCandidates` of non-blank `< 4`-column lines
+ * (the only lines that can terminate an open footnote early) where `breakCandidates[0]` already
+ * passed `footnoteAcceptsBodyWithWords`.
+ */
+export function resolveFootnoteBodyLengthWithWords(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+  breakCandidates: readonly number[],
+  hintCandidateIdx = -1,
+  containers: readonly FootnoteContainerStep[] = [],
+): number {
+  const probeInside = createFootnoteBodyProbe(firstBodyLine, probeLines, containers);
+  if (probeInside(probeLines.length)) return probeLines.length;
+  if (
+    hintCandidateIdx >= 1 &&
+    hintCandidateIdx < breakCandidates.length &&
+    probeInside(breakCandidates[hintCandidateIdx - 1]! + 1) &&
+    !probeInside(breakCandidates[hintCandidateIdx]! + 1)
+  ) {
+    return breakCandidates[hintCandidateIdx]!;
+  }
+  let lo = 1;
+  let hi = breakCandidates.length - 1;
+  let firstFail = probeLines.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (probeInside(breakCandidates[mid]! + 1)) {
+      lo = mid + 1;
+    } else {
+      firstFail = breakCandidates[mid]!;
+      hi = mid - 1;
+    }
+  }
+  return firstFail;
 }

@@ -26,6 +26,7 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { resolveThreadNavigationRouteNow } from "../lib/botThreadRoute";
@@ -120,6 +121,15 @@ export function startThreadNotifications(
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
+  /** The thread in the open tab of the route thread's panel. */
+  const activePanelThreadId = (byThreadKey = useRightPanelStore.getState().byThreadKey) => {
+    const { environmentId, threadId } = activeThread();
+    if (environmentId === undefined || threadId === undefined) return null;
+    const activeRef = { environmentId, threadId };
+    if (isThreadPoppedOut(activeRef)) return null;
+    const surface = selectActiveRightPanelSurface(byThreadKey, activeRef);
+    return surface?.kind === "thread" ? surface.threadId : null;
+  };
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const forgetNotification = (tag: string, notification: Notification) => {
@@ -178,9 +188,7 @@ export function startThreadNotifications(
       openToasts.delete(key);
     }
   };
-  const closeOpenedThreadNotifications = () => {
-    const { environmentId, threadId } = activeThread();
-    if (environmentId === undefined || threadId === undefined) return;
+  const closeThreadNotifications = (environmentId: EnvironmentId, threadId: ThreadId) => {
     const opened = threadKey({ environmentId, threadId });
     closeToasts((key) => key === opened);
     if (macDesktop) {
@@ -191,6 +199,18 @@ export function startThreadNotifications(
         forgetNotification(tag, entry.notification);
       }
     }
+  };
+  const closePanelThreadNotifications = () => {
+    const { environmentId } = activeThread();
+    const threadId = activePanelThreadId();
+    if (environmentId === undefined || threadId === null) return;
+    closeThreadNotifications(environmentId, threadId);
+  };
+  const closeOpenedThreadNotifications = () => {
+    const { environmentId, threadId } = activeThread();
+    if (environmentId === undefined || threadId === undefined) return;
+    closeThreadNotifications(environmentId, threadId);
+    closePanelThreadNotifications();
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
@@ -354,11 +374,12 @@ export function startThreadNotifications(
     for (const rawThread of threads) {
       if (
         isBotLaneThreadId(rawThread.id) ||
-        isShownUnderParent(
-          { environmentId, threadId: rawThread.id },
-          rawThread.lineage,
-          delegatedUnderParent,
-        )
+        (rawThread.lineage.sideChat !== true &&
+          isShownUnderParent(
+            { environmentId, threadId: rawThread.id },
+            rawThread.lineage,
+            delegatedUnderParent,
+          ))
       ) {
         continue;
       }
@@ -865,6 +886,12 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadNotifications);
+  const unsubscribePanel = useRightPanelStore.subscribe((state, previous) => {
+    if (state.byThreadKey === previous.byThreadKey) return;
+    if (activePanelThreadId() !== activePanelThreadId(previous.byThreadKey)) {
+      closePanelThreadNotifications();
+    }
+  });
   onSettings();
 
   return () => {
@@ -874,6 +901,7 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
+    unsubscribePanel();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

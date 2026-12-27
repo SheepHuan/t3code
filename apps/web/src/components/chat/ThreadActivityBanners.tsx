@@ -20,7 +20,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import * as DateTime from "effect/DateTime";
 import { msg, T, Var, mSource } from "gt-react";
@@ -36,7 +35,7 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 import type { MessageResolver } from "~/i18n/messages";
-import { tickTextContent } from "~/lib/tickTextContent";
+import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
 import { isSensitiveBranchName } from "~/privacy/privacyMode";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
@@ -195,6 +194,7 @@ export function goalNowItem(
 export function runStopNowItem(
   input: {
     readonly resolve?: MessageResolver;
+    readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly stop: RunStopPresentation;
     readonly canForceStop: boolean;
@@ -220,10 +220,7 @@ export function runStopNowItem(
     actions: (
       <>
         <span
-          ref={tickTextContent(
-            (nowMs) => formatDuration(Math.max(1_000, nowMs - requestedAtMs), resolve),
-            true,
-          )}
+          ref={tickLiveDuration(input.environmentId, requestedAtMs, resolve)}
           className="tabular-nums"
         />
         {unresponsive && input.canForceStop ? (
@@ -389,10 +386,7 @@ function backgroundWorkNowItem(
       <>
         {startedAtMs === null ? null : (
           <span
-            ref={tickTextContent(
-              (nowMs) => formatDuration(Math.max(1_000, nowMs - startedAtMs), resolve),
-              true,
-            )}
+            ref={tickLiveDuration(input.environmentId, startedAtMs, resolve)}
             className="tabular-nums"
           />
         )}

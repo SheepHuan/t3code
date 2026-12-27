@@ -35,6 +35,10 @@ export type ServicePreflightResult =
       readonly status: "blocked";
       readonly version: string;
       readonly reason: string;
+      /** Checking again gives the same answer until the service restarts. Clients stop offering the
+          release, so it is false when a probe or read failed or the answer can change. Undefined
+          from releases that predate it. */
+      readonly untilRestart: boolean | undefined;
     };
 
 export function runServicePreflight(input: {
@@ -57,6 +61,7 @@ export function runServicePreflight(input: {
         "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
         `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`,
       ].join(" "),
+      untilRestart: true,
     };
   }
 
@@ -66,12 +71,14 @@ export function runServicePreflight(input: {
       status: "blocked",
       version,
       reason: `Could not read this database to confirm t3@${version} supports it.`,
+      untilRestart: false,
     };
   }
-  if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
+  if ("message" in recorded) {
+    return { status: "blocked", version, reason: recorded.message, untilRestart: false };
+  }
   const { reason } = checkMigrationHistory(recorded);
-  if (reason) return { status: "blocked", version, reason };
-
+  if (reason) return { status: "blocked", version, reason, untilRestart: true };
   return { status: "ready", version, launcherProtocol };
 }
 
@@ -95,7 +102,12 @@ function decodeServicePreflightResult(
     typeof record.version === "string" &&
     typeof record.reason === "string"
   ) {
-    return { status: "blocked", version: record.version, reason: record.reason };
+    return {
+      status: "blocked",
+      version: record.version,
+      reason: record.reason,
+      untilRestart: typeof record.untilRestart === "boolean" ? record.untilRestart : undefined,
+    };
   }
   return undefined;
 }
@@ -156,6 +168,7 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
       return yield* new PinnedRuntimePreflightBlockedError({
         version: input.targetVersion,
         reason: preflight.reason,
+        untilRestart: preflight.untilRestart,
       });
     }
   },

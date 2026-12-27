@@ -67,6 +67,7 @@ import {
   projectedRowEncodedBytes,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -990,6 +991,9 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         subagentStatuses: ["idle", "pending", "running", "waiting"],
       })
       .pipe(Effect.withTracer(byId.tracer));
+    yield* store
+      .getThreadRecords(threadId, ["subagents"], { subagentRunIds: [found.runs[0]!.id] })
+      .pipe(Effect.withTracer(byId.tracer));
     for (const [table, index] of [
       ...[
         "runs",
@@ -1002,6 +1006,7 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
       ].map((name) => [name, `sqlite_autoindex_orchestration_v2_projection_${name}_1`] as const),
       ["subagents", "orchestration_v2_projection_subagents_child_thread_idx"],
       ["subagents", "orchestration_v2_projection_subagents_settled_idx (thread_id=? AND status=?)"],
+      ["subagents", "orchestration_v2_projection_subagents_settled_idx (thread_id=?)"],
       ["turn_items", "orchestration_v2_projection_turn_items_node_ordinal_idx"],
     ] as const) {
       const plans = yield* Effect.forEach(
@@ -5838,6 +5843,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const itemId = TurnItemId.make(`item:${key}`);
       const nodeId = NodeId.make(`node:${key}`);
       const providerTurnId = ProviderTurnId.make(`provider-turn:${key}`);
+      const storedItem = sql`
+        SELECT provider_turn_id, node_id, status FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${itemId}
+      `;
 
       const parsedPayloads = yield* Effect.acquireUseRelease(
         Effect.sync(() => vi.spyOn(JSON, "parse")),
@@ -5904,6 +5913,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               occurredAt: updatedAt,
               payload: { ...item.payload, providerTurnId, updatedAt },
             });
+            assert.deepStrictEqual(yield* storedItem, [
+              { provider_turn_id: providerTurnId, node_id: null, status: "running" },
+            ]);
+            // Settling keeps the item's IDs, except for a node that arrives late.
+            for (const [step, lateNodeId] of [
+              ["settled", null],
+              ["late-node", nodeId],
+            ] as const) {
+              yield* store.apply({
+                ...item,
+                id: EventId.make(`event:${key}:${step}`),
+                occurredAt: updatedAt,
+                payload: {
+                  ...item.payload,
+                  providerTurnId,
+                  nodeId: lateNodeId,
+                  status: "completed",
+                  completedAt: updatedAt,
+                  updatedAt,
+                },
+              });
+              assert.deepStrictEqual(yield* storedItem, [
+                { provider_turn_id: providerTurnId, node_id: lateNodeId, status: "completed" },
+              ]);
+            }
             return parse.mock.calls
               .filter(([json]) => typeof json === "string" && json.includes(text))
               .map(([json]) => (JSON.parse(json) as { readonly id: string }).id);
@@ -5927,10 +5961,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.deepStrictEqual(
         yield* sql`
-          SELECT updated_at, provider_turn_id FROM orchestration_v2_projection_turn_items
+          SELECT updated_at FROM orchestration_v2_projection_turn_items
           WHERE turn_item_id = ${itemId}
         `,
-        [{ updated_at: DateTime.formatIso(updatedAt), provider_turn_id: providerTurnId }],
+        [{ updated_at: DateTime.formatIso(updatedAt) }],
       );
     }),
   );
@@ -9472,6 +9506,124 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
       // Later tests in this shared store expect only listed threads in awareness snapshots.
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${now} WHERE thread_id = ${stepId}`;
+    }),
+  );
+
+  it.effect("lists a thread's status without its shell only where the shell would agree", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:known-status");
+      const at = DateTime.makeUnsafe("2026-09-01T00:00:00.000Z");
+      const watch = {
+        host: "github.com",
+        repository: "acme/web",
+        number: 1,
+        url: "https://github.com/acme/web/pull/1",
+        source: "manual",
+        linkedAt: DateTime.formatIso(at),
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: DateTime.formatIso(at),
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          remarksThrough: DateTime.formatIso(at),
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      };
+      // Each run is [status, completion minute]; null means only the shell can tell.
+      const cases = [
+        { name: "idle", runs: [], known: "idle" },
+        {
+          name: "completed",
+          runs: [
+            ["failed", 1],
+            ["completed", 2],
+          ],
+          known: "completed",
+        },
+        { name: "interrupted", runs: [["interrupted", 1]], known: "interrupted" },
+        { name: "cancelled", runs: [["cancelled", 1]], known: "cancelled" },
+        {
+          name: "failed",
+          runs: [
+            ["completed", 1],
+            ["failed", 2],
+          ],
+          known: "failed",
+        },
+        {
+          name: "failed-last",
+          runs: [
+            ["failed", 2],
+            ["completed", 1],
+          ],
+          known: null,
+        },
+        {
+          name: "running",
+          runs: [
+            ["completed", 1],
+            ["running", null],
+          ],
+          known: null,
+        },
+        { name: "archived", runs: [["completed", 1]], known: "completed", archived: true },
+        {
+          name: "archived-watch",
+          runs: [["completed", 1]],
+          known: null,
+          archived: true,
+          watched: true,
+        },
+      ] as const;
+      for (const entry of cases) {
+        const id = ThreadId.make(`thread:known-status:${entry.name}`);
+        yield* store.apply(threadCreatedEvent(`event:${id}`, makeThread(id, at, { projectId })));
+        for (const [index, [status, minute]] of entry.runs.entries()) {
+          const completedAt = minute === null ? null : `2026-09-01T00:0${minute}:00.000Z`;
+          yield* sql`INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)
+            VALUES (${`${id}:${index}`}, ${id}, ${index + 1}, ${driver}, ${providerInstanceId}, ${status},
+              ${DateTime.formatIso(at)}, ${completedAt}, ${`{"startedAt":"2026-09-01T00:00:00.000Z"}`})`;
+        }
+        if ("archived" in entry) {
+          yield* sql`UPDATE orchestration_v2_projection_threads
+            SET archived_at = ${DateTime.formatIso(at)},
+              payload_json = json_set(payload_json, '$.archivedAt', ${DateTime.formatIso(at)}
+                ${"watched" in entry ? sql`, '$.pullRequests', json(${JSON.stringify([watch])})` : sql``})
+            WHERE thread_id = ${id}`;
+        }
+      }
+      const everyStatus = ["idle", "completed", "interrupted", "cancelled", "failed"] as const;
+      const listed = [
+        ...(yield* store.listActiveThreads(projectId, false, undefined, false, everyStatus)),
+        ...(yield* store.listActiveThreads(projectId, false, undefined, true, everyStatus)),
+      ];
+      const failed = yield* store.listActiveThreads(projectId, false, undefined, false, ["failed"]);
+      assert.sameMembers(
+        failed.map((entry) => entry.id.split(":").at(-1)),
+        ["failed", "failed-last", "running"],
+      );
+      assert.deepEqual(
+        Object.fromEntries(listed.map((entry) => [entry.id, entry.knownStatus ?? null])),
+        Object.fromEntries(cases.map(({ name, known }) => [`thread:known-status:${name}`, known])),
+      );
+      const snapshot = yield* store.getShellSnapshot({ projectId });
+      const shells = new Map(
+        [...snapshot.threads, ...snapshot.archivedThreads].map((shell) => [shell.id, shell]),
+      );
+      for (const { id, knownStatus } of listed) {
+        if (knownStatus !== undefined) assert.equal(shells.get(id)?.status, knownStatus);
+      }
+      // Later tests in this shared store read every thread.
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE thread_id LIKE 'thread:known-status:%'`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${DateTime.formatIso(at)}
+        WHERE project_id = ${projectId}`;
     }),
   );
 
@@ -14169,7 +14321,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               id: item.id,
               threadId,
               runId: item.runId,
-              nodeId: null,
+              nodeId: NodeId.make(`node:${item.id}`),
               providerThreadId: item.providerThreadId,
               providerTurnId: null,
               nativeItemRef: null,
@@ -14192,7 +14344,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           currentProviderThreadId: pt1,
           currentRunOrdinal: 3,
         });
-        assert.deepEqual(routes, [{ id: matchId, runId: interruptedRun }]);
+        assert.deepEqual(routes, [
+          { id: matchId, runId: interruptedRun, nodeId: NodeId.make(`node:${matchId}`) },
+        ]);
       }),
   );
 
@@ -18215,9 +18369,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           .join("\n");
         assert.include(awarenessPlan, "orchestration_v2_projection_threads_active_shell_idx");
         assert.lengthOf(
-          awarenessPlan.match(/orchestration_v2_projection_messages_latest_user_idx/g) ?? [],
+          awarenessPlan.match(/orchestration_v2_projection_messages_latest_authored_idx/g) ?? [],
           1,
         );
+        assert.notInclude(awarenessPlan, "orchestration_v2_projection_messages_latest_user_idx");
         const awarenessBytecode = yield* sql.unsafe<{ readonly p4: string | null }>(
           `EXPLAIN ${awarenessQuery}`,
         );
@@ -18244,6 +18399,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           .map((row) => row.detail)
           .join("\n");
         assert.include(unsettledPlan, "orchestration_v2_projection_threads_active_shell_idx");
+        assert.include(unsettledPlan, "orchestration_v2_projection_messages_latest_user_idx");
+        assert.include(unsettledPlan, "orchestration_v2_projection_messages_latest_authored_idx");
         const unsettledBytecode = yield* sql.unsafe<{ readonly p4: string | null }>(
           `EXPLAIN ${unsettledQuery}`,
         );
@@ -19067,5 +19224,190 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-01T00:07:00.000Z' WHERE thread_id = ${threadId}`;
         assert.deepStrictEqual(yield* countFts, [0, 0]);
       }),
+  );
+
+  it.effect("keeps normal runs foldable when the same thread has an oversized run", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:mixed-oversized-fold");
+      const now = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+      const nowIso = DateTime.formatIso(now);
+      yield* store.apply(
+        threadCreatedEvent("event:mixed-oversized-fold:create", makeThread(threadId, now)),
+      );
+
+      const oversizedCount = THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS + 1;
+      const foldableCount = 1_000;
+      const runs = [
+        { id: RunId.make("run:mixed-oversized-fold:1"), ordinal: 1 },
+        { id: RunId.make("run:mixed-oversized-fold:2"), ordinal: 2 },
+        { id: RunId.make("run:mixed-oversized-fold:3"), ordinal: 3 },
+      ] as const;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const run of runs) {
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_runs (
+                run_id, thread_id, ordinal, provider, provider_thread_id, status,
+                requested_at, completed_at, payload_json
+              ) VALUES (
+                ${run.id}, ${threadId}, ${run.ordinal}, 'codex', NULL, 'completed',
+                ${nowIso}, ${nowIso},
+                ${encodeUnknownJsonString({
+                  id: run.id,
+                  threadId,
+                  ordinal: run.ordinal,
+                  providerInstanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: `message:mixed-oversized-fold:${run.ordinal}`,
+                  rootNodeId: `node:mixed-oversized-fold:${run.ordinal}`,
+                  activeAttemptId: null,
+                  status: "completed",
+                  requestedAt: nowIso,
+                  startedAt: nowIso,
+                  completedAt: nowIso,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                })}
+              )
+            `;
+          }
+
+          const insertRunItems = (runId: RunId, startOrdinal: number, count: number) => sql`
+            WITH RECURSIVE seq(n) AS (
+              SELECT 0
+              UNION ALL
+              SELECT n + 1 FROM seq WHERE n + 1 < ${count}
+            )
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+              parent_item_id, ordinal, type, status, updated_at, payload_json
+            )
+            SELECT
+              'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+              ${threadId},
+              ${runId},
+              NULL,
+              NULL,
+              NULL,
+              NULL,
+              ${startOrdinal} + n,
+              CASE
+                WHEN n = 0 THEN 'user_message'
+                WHEN n = ${count - 1} THEN 'assistant_message'
+                ELSE 'command_execution'
+              END,
+              'completed',
+              ${nowIso},
+              CASE
+                WHEN n = 0 THEN json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'user_message',
+                  'status', 'completed',
+                  'title', 'Turn ' || (${startOrdinal} + n),
+                  'createdBy', 'user',
+                  'creationSource', 'web',
+                  'messageId', 'message:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'inputIntent', 'turn_start',
+                  'text', 'Turn ' || (${startOrdinal} + n),
+                  'attachments', json('[]'),
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+                WHEN n = ${count - 1} THEN json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'assistant_message',
+                  'status', 'completed',
+                  'title', 'Reply ' || (${startOrdinal} + n),
+                  'messageId', 'message:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'text', 'Reply ' || (${startOrdinal} + n),
+                  'streaming', json('false'),
+                  'attachments', json('[]'),
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+                ELSE json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'command_execution',
+                  'status', 'completed',
+                  'title', 'cmd ' || (${startOrdinal} + n),
+                  'input', 'echo ok',
+                  'output', 'ok',
+                  'exitCode', 0,
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+              END
+            FROM seq
+          `;
+
+          yield* insertRunItems(runs[0].id, 1, oversizedCount);
+          yield* insertRunItems(runs[1].id, oversizedCount + 1, foldableCount);
+          yield* insertRunItems(runs[2].id, oversizedCount + foldableCount + 1, 2);
+        }),
+      );
+
+      const { statements, tracer } = traceSqlStatements();
+      const snapshot = yield* store
+        .getThreadSnapshotWindow(threadId, {
+          rowLimit: 77,
+          userTurnLimit: 10,
+          deferWork: "work",
+        })
+        .pipe(Effect.withTracer(tracer));
+
+      const items = snapshot.projection.visibleTurnItems;
+      // The 1,000-item middle run stays folded so the window continues back into the
+      // newest unfolded rows of the oversized run instead of truncating at ordinal 20,002.
+      assert.isBelow(items[0]!.item.ordinal, oversizedCount);
+      assert.isAtLeast(items.length, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      const foldedRunAnchor = items.find(
+        (row) => row.item.runId === runs[1].id && row.item.deferredWork !== undefined,
+      );
+      assert.isDefined(foldedRunAnchor);
+      assert.strictEqual(foldedRunAnchor!.item.deferredWork?.itemCount, foldableCount - 2);
+      assert.isUndefined(
+        items.find((row) => row.item.runId === runs[0].id && row.item.deferredWork !== undefined),
+      );
+
+      const tailQuery = statements.find((statement) => statement.includes("nonfolding_tail AS"));
+      assert.isDefined(tailQuery);
+      const tailPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${tailQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(tailPlan, "SEARCH size_counts USING PRIMARY KEY (thread_id=? AND run_key=?)");
+    }),
   );
 });

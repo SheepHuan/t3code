@@ -57,8 +57,13 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import { restoreDraftAttachments } from "./restoreDraftAttachments";
 import {
   asKnownContextRecord,
+  isResponseContextRecord,
+  previewAnnotationContextId,
+  previewAnnotationContextReference,
+  previewAnnotationFromRecord,
   reviewCommentContextId,
   reviewCommentContextReference,
   reviewCommentFromRecord,
@@ -335,11 +340,37 @@ export async function rewindToMessage(input: {
     }
     if (!isRetry) {
       const currentPrompt = draft?.prompt ?? "";
+      const records = message.context?.records ?? [];
+      // Page annotations go back as drafts; the store replaces by id, so a held id gets a fresh one.
+      const heldAnnotations = store.getComposerDraft(draftTarget)?.previewAnnotations ?? [];
+      const annotationChips = new Map<string, string>();
+      const annotationIdByScreenshot = new Map<string, string>();
+      const previewAnnotations = records.flatMap((candidate) => {
+        const record = asKnownContextRecord(candidate);
+        if (record?.kind !== "preview-annotation") return [];
+        const imported = previewAnnotationFromRecord(record);
+        const restored = heldAnnotations.some((entry) => entry.id === imported.id)
+          ? { ...imported, id: randomUUID() }
+          : imported;
+        annotationChips.set(
+          record.contextId,
+          formatInlineContextReference(previewAnnotationContextReference(restored)),
+        );
+        const screenshot = records.find((entry) => entry.contextId === record.screenshotContextId);
+        if (screenshot && "attachmentId" in screenshot) {
+          annotationIdByScreenshot.set(screenshot.attachmentId, restored.id);
+        }
+        return [restored];
+      });
       const attachmentIds = new Map<string, string>(
-        (message.attachments ?? []).map((attachment) => [attachment.id, randomUUID()] as const),
+        (message.attachments ?? []).map(
+          (attachment) =>
+            [attachment.id, annotationIdByScreenshot.get(attachment.id) ?? randomUUID()] as const,
+        ),
       );
-      const attachmentChips = new Map(
-        (message.context?.records ?? []).flatMap((record) => {
+      const attachmentChips = new Map([
+        ...annotationChips,
+        ...records.flatMap((record) => {
           if ((record.kind !== "image" && record.kind !== "file") || !("attachmentId" in record))
             return [];
           const id = attachmentIds.get(record.attachmentId);
@@ -356,7 +387,7 @@ export async function rewindToMessage(input: {
                 ] as const,
               ];
         }),
-      );
+      ]);
       // Terminal excerpts go back as drafts; one the draft already holds keeps its chip.
       const heldTerminalContexts = store.getComposerDraft(draftTarget)?.terminalContexts ?? [];
       const terminalContexts: TerminalContextDraft[] = [];
@@ -413,6 +444,18 @@ export async function rewindToMessage(input: {
       store.addEnvironmentContexts(draftTarget, mentions.environmentContexts, {
         appendReference: false,
       });
+      for (const annotation of previewAnnotations) {
+        if (restoredPrompt.includes(previewAnnotationContextId(annotation.id))) {
+          store.addPreviewAnnotation(draftTarget, annotation, { appendReference: false });
+        }
+      }
+      // The reply shows above the composer, not in the text. One picked since then wins.
+      const reply = records
+        .filter(isResponseContextRecord)
+        .find((record) => message.text.includes(record.contextId));
+      if (reply && !store.getComposerDraft(draftTarget)?.replyTo) {
+        store.setReplyTo(draftTarget, reply);
+      }
       store.addTerminalContexts(
         draftTarget,
         terminalContexts.filter((context) =>
@@ -605,8 +648,7 @@ export function restoreComposerDraft(
     current?.prompt.trim() ? `${current.prompt}\n\n${snapshot.draftText}` : snapshot.draftText,
   );
   store.setReplyTo(draftTarget, current?.replyTo ?? snapshot.replyTo);
-  store.addImages(draftTarget, images);
-  store.addFiles(draftTarget, snapshot.files);
+  restoreDraftAttachments(draftTarget, images, snapshot.files);
   store.setTerminalContexts(
     draftTarget,
     withRestored(current?.terminalContexts, snapshot.terminalContexts, (context) => context.id),

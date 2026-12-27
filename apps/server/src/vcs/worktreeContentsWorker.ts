@@ -153,16 +153,52 @@ function removeAside(fs: typeof NodeFS, aside: string) {
 
 export function removeWorktreeContents(
   worktreePath: string,
-  options?: { readonly makeWritable?: boolean; readonly fs?: typeof NodeFS },
+  options?: {
+    readonly makeWritable?: boolean;
+    readonly fs?: typeof NodeFS;
+    readonly mark?: string;
+    readonly serverPid?: number;
+  },
 ) {
   const fs = options?.fs ?? unpatchedFs();
+  const mark = options?.mark;
+  const serverPid = options?.serverPid;
+  // A crashed server does not take this process with it, and its successor may already be undoing
+  // the move. Leave the rest to that.
+  const stopWithServer = () => {
+    if (serverPid === undefined || !Number.isFinite(serverPid)) return;
+    try {
+      process.kill(serverPid, 0);
+    } catch {
+      process.exit(1);
+    }
+  };
+  // Beside the worktree, so the moves stay on its filesystem.
+  const prefix = `${worktreePath}.removing-`;
   if (NodePath.sep === "/") {
     const restore = prepareTreeRemovableSync(fs, worktreePath, Boolean(options?.makeWritable));
     let aside: string | undefined;
+    let movedTo: string | undefined;
     try {
-      aside = fs.mkdtempSync(`${worktreePath}.removing-`);
-      const staged = NodePath.join(aside, "tree");
-      fs.renameSync(worktreePath, staged);
+      stopWithServer();
+      try {
+        aside = fs.mkdtempSync(prefix);
+        movedTo = NodePath.join(aside, "tree");
+        fs.renameSync(worktreePath, movedTo);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
+        if (aside !== undefined) {
+          try {
+            fs.rmdirSync(aside);
+          } catch {}
+          aside = undefined;
+        }
+        // A full disk has no room for a new folder, so rename the tree directly beside itself.
+        const directAside = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
+        stopWithServer();
+        fs.renameSync(worktreePath, directAside);
+        aside = directAside;
+      }
     } catch (cause) {
       if (aside !== undefined) {
         try {
@@ -176,29 +212,95 @@ export function removeWorktreeContents(
     return;
   }
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
+  const movedLinks: string[] = [];
+  let movingBack = false;
+  let leftAside = 0;
   const moveTree = (from: string, to: string) => {
     const { mode } = fs.statSync(from);
     // Moving back, a directory that was never removed is already there and keeps its mode.
     const created = fs.mkdirSync(to, { recursive: true }) !== undefined;
+    const leftAsideBefore = leftAside;
     const entries = fs.readdirSync(from, { withFileTypes: true });
     // `.git` moves last, so a worktree whose move was killed is still one.
     entries.sort((a, b) => Number(a.name === ".git") - Number(b.name === ".git"));
     for (const entry of entries) {
+      stopWithServer();
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
-      if (entry.isDirectory()) moveTree(source, target);
-      else fs.renameSync(source, target);
+      const existing = movingBack ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
+      // Only a real directory is entered: a link in its place can lead outside the worktree.
+      if (existing && !(entry.isDirectory() && existing.isDirectory())) leftAside++;
+      else if (entry.isDirectory()) moveTree(source, target);
+      else {
+        fs.renameSync(source, target);
+        if (entry.isSymbolicLink()) movedLinks.push(target);
+      }
     }
     if (created) fs.chmodSync(to, mode);
-    fs.rmdirSync(from);
+    if (leftAside === leftAsideBefore) fs.rmdirSync(from);
   };
-  // Beside the worktree, so the moves stay on its filesystem.
-  const aside = fs.mkdtempSync(`${worktreePath}.removing-`);
+  // A full disk has no room for new folders, but renaming what is left as one piece needs none.
+  // Deleting it must not stop partway, so whatever would have refused to move refuses here.
+  const moveWhole = (to: string) => {
+    const mounts = "/proc/self/mountinfo";
+    if (fs.existsSync(mounts)) {
+      const root = `${fs.realpathSync(worktreePath)}/`;
+      for (const line of fs.readFileSync(mounts, "utf8").split("\n")) {
+        const mountPoint = line
+          .split(" ")[4]
+          ?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+        if (mountPoint?.startsWith(root)) throw new Error(`'${mountPoint}' is a mount point`);
+      }
+    }
+    const { dev } = fs.lstatSync(worktreePath);
+    const refuseProtected = (path: string) => {
+      const stat = fs.lstatSync(path);
+      if (stat.dev !== dev) throw new Error(`'${path}' is on another filesystem`);
+      fs.chmodSync(path, stat.mode);
+    };
+    const inspect = (directory: string) => {
+      refuseProtected(directory);
+      const entries = fs.readdirSync(directory, { withFileTypes: true });
+      if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
+      for (const entry of entries) {
+        const source = NodePath.join(directory, entry.name);
+        if (entry.isDirectory()) inspect(source);
+        else if (entry.isSymbolicLink())
+          movedLinks.push(NodePath.join(to, NodePath.relative(worktreePath, source)));
+        else refuseProtected(source);
+      }
+    };
+    inspect(worktreePath);
+    stopWithServer();
+    fs.renameSync(worktreePath, to);
+  };
+  const asides: string[] = [];
   try {
-    moveTree(worktreePath, aside);
-  } catch (cause) {
     try {
+      asides.push(fs.mkdtempSync(prefix));
+      // Nothing has moved yet, so a full disk that has no room for the mark needs none.
+      if (mark !== undefined) fs.writeFileSync(mark, asides[0]!, { flush: true });
+      moveTree(worktreePath, asides[0]!);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
+      const rest = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
+      moveWhole(rest);
+      asides.push(rest);
+    }
+  } catch (cause) {
+    const aside = asides[0];
+    if (aside === undefined) throw cause;
+    movingBack = true;
+    try {
+      // First, because the mark is only found through it.
+      const gitFile = NodePath.join(aside, ".git");
+      const gitTarget = NodePath.join(worktreePath, ".git");
+      if (fs.existsSync(gitFile) && !fs.lstatSync(gitTarget, { throwIfNoEntry: false })) {
+        fs.mkdirSync(worktreePath, { recursive: true });
+        fs.renameSync(gitFile, gitTarget);
+      }
       moveTree(aside, worktreePath);
+      if (mark !== undefined) fs.rmSync(mark, { force: true });
     } catch (restoreCause) {
       throw new AggregateError(
         [cause, restoreCause],
@@ -208,7 +310,12 @@ export function removeWorktreeContents(
     }
     throw cause;
   }
-  removeAside(fs, aside);
+  // Unlink moved symlinks before rmSync so broken links inside the moved tree do not block removal.
+  for (const link of movedLinks) fs.unlinkSync(link);
+  for (const aside of asides) {
+    removeAside(fs, aside);
+    if (fs.existsSync(aside)) throw new Error(`'${aside}' is still there after deleting it`);
+  }
 }
 
 /**

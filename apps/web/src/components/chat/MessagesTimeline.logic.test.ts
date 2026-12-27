@@ -3107,6 +3107,164 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  ["before", 2],
+  ["after", 10],
+])("keeps a long answer visible when a delegated task's row lands %s it", (_, childSecond) => {
+  const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const work = (id: string, run: string, second: number, wake = false): TimelineEntry => ({
+    kind: "work",
+    id,
+    createdAt: time(second),
+    entry: {
+      id,
+      runId: RunId.make(run),
+      createdAt: time(second),
+      label: id,
+      tone: "info",
+      ...(wake
+        ? {
+            itemType: "notification" as const,
+            projectedItem: {
+              item: {
+                type: "notification",
+                source: { kind: "delegated_task", taskIds: ["review"] },
+                outcome: "completed",
+              },
+            } as never,
+          }
+        : {}),
+    },
+  });
+  const answer = (id: string, run: string, second: number, text: string): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt: time(second),
+    message: {
+      id: MessageId.make(id),
+      role: "assistant",
+      text,
+      runId: RunId.make(run),
+      createdAt: time(second),
+      updatedAt: time(second),
+      streaming: false,
+    },
+  });
+  const child: TimelineEntry = {
+    kind: "event",
+    id: "child-review",
+    createdAt: time(childSecond),
+    projectedItem: {
+      item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
+    } as never,
+  };
+  const ids = deriveMessagesTimelineRows({
+    timelineEntries: [
+      work("delegate", "initial", 1),
+      ...(childSecond < 5 ? [child] : []),
+      answer(
+        "summary",
+        "initial",
+        5,
+        "### What changes for US tenants\n\n- Calling hours now have a default window.\n- Launches refuse to start without a valid timezone.\n- Sports drops the old regional copy.",
+      ),
+      ...(childSecond > 5 ? [child] : []),
+      work("review", "wake", 20, true),
+      work("check-size", "wake", 21),
+      work("read-logs", "wake", 22),
+      answer("status", "wake", 25, "The review approved the PR. Checking the test logs now."),
+    ],
+    latestRun: {
+      runId: RunId.make("wake"),
+      status: "completed",
+      startedAt: time(20),
+      completedAt: time(25),
+    },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  }).map((row) => row.id);
+  expect(ids).toContain("summary");
+  expect(ids).toContain("status");
+  expect(ids).not.toContain("read-logs");
+});
+
+it("leaves the idle gap before a delegated task wakes the thread out of the worked time", () => {
+  const at = (hour: number, second: number) =>
+    new Date(Date.UTC(2026, 0, 1, hour, 0, second)).toISOString();
+  const entry = (id: string, run: string, createdAt: string, wake = false): TimelineEntry => ({
+    kind: "work",
+    id,
+    createdAt,
+    entry: {
+      id,
+      runId: RunId.make(run),
+      createdAt,
+      label: id,
+      tone: "info",
+      ...(wake
+        ? {
+            itemType: "notification",
+            projectedItem: {
+              item: {
+                type: "notification",
+                source: { kind: "delegated_task", taskIds: ["task"] },
+                outcome: "completed",
+              },
+            } as never,
+          }
+        : {}),
+    },
+  });
+  const answer = (id: string, run: string, createdAt: string): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt,
+    message: {
+      id: MessageId.make(id),
+      role: "assistant",
+      text: id,
+      runId: RunId.make(run),
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    },
+  });
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      entry("launch-tools", "launch", at(0, 1)),
+      {
+        kind: "event",
+        id: "child-task",
+        createdAt: at(0, 2),
+        projectedItem: {
+          item: { type: "subagent", runId: "launch", subagentId: "task", status: "completed" },
+        } as never,
+      },
+      answer("launched", "launch", at(0, 5)),
+      // The child finishes a day later and wakes the parent.
+      entry("wake", "wake", at(24, 20), true),
+      entry("read", "wake", at(24, 22)),
+      answer("summary", "wake", at(24, 25)),
+    ],
+    latestRun: {
+      runId: RunId.make("wake"),
+      status: "completed",
+      startedAt: at(24, 20),
+      completedAt: at(24, 25),
+    },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  const fold = rows.find((row) => row.id === "turn-fold:launch");
+  expect(fold).toBeDefined();
+  // About 9s of work across the two runs, not the 24h between them.
+  expect(fold).toMatchObject({ label: expect.not.stringMatching(/\d+h/) });
+});
+
 it("keeps the working header in place across worktree setup handoff", () => {
   const snapshot: WorktreeSetupSnapshot = {
     threadId: ThreadId.make("thread-setup"),

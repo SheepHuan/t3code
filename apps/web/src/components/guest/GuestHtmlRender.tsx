@@ -9,6 +9,7 @@ import {
   htmlRenderResult,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  htmlRenderHeightFollower,
   readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest,
 } from "@t3tools/shared/htmlRender";
@@ -60,6 +61,7 @@ export function GuestHtmlRender({
   useEffect(() => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   }, [theme]);
+  const [followHeight] = useState(htmlRenderHeightFollower);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window message listener for the iframe's height reports and link requests
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -67,7 +69,7 @@ export function GuestHtmlRender({
       if (frame === null || event.source !== frame.contentWindow) return;
       const height = readHtmlRenderContentHeight(event.data);
       if (height !== undefined) {
-        setContentHeight(height);
+        followHeight(height, frame.clientWidth, setContentHeight);
         return;
       }
       // Only while the reader is using this frame, so a page cannot open links on its own.
@@ -84,7 +86,7 @@ export function GuestHtmlRender({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [followHeight]);
 
   return (
     <div

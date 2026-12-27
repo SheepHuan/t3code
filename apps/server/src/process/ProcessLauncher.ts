@@ -55,13 +55,15 @@ class HostedChild
   started = false;
   /** No longer awaited: its spawn failed, timed out or it exited. */
   settled = false;
+  readonly id: number;
   readonly launcher: Launcher;
   readonly detached: boolean;
   /** The fds requested as pipes, each of which must arrive before the child counts as started. */
   readonly pipes: ReadonlyArray<number>;
 
-  constructor(launcher: Launcher, options: NodeChildProcess.SpawnOptions) {
+  constructor(id: number, launcher: Launcher, options: NodeChildProcess.SpawnOptions) {
     super();
+    this.id = id;
     this.launcher = launcher;
     this.detached = options.detached === true;
     this.pipes = stdioModes(options.stdio).flatMap((mode, fd) => (isPipe(mode) ? [fd] : []));
@@ -78,13 +80,19 @@ class HostedChild
   }
 
   ref(): void {
-    this.referenced = true;
-    syncRef(this.launcher);
+    if (!this.referenced && !this.settled) {
+      this.referenced = true;
+      syncRef(this.launcher);
+      sendRef(this.launcher, this.id, true);
+    }
   }
 
   unref(): void {
-    this.referenced = false;
-    syncRef(this.launcher);
+    if (this.referenced) {
+      this.referenced = false;
+      syncRef(this.launcher);
+      if (!this.settled) sendRef(this.launcher, this.id, false);
+    }
   }
 
   fail(error: Error): void {
@@ -150,6 +158,11 @@ const syncRef = (launcher: Launcher) => {
   } else {
     launcher.worker.channel?.unref();
   }
+};
+
+const sendRef = (launcher: Launcher, id: number, referenced: boolean) => {
+  if (launcher.closed || !launcher.worker.connected) return;
+  launcher.worker.send({ type: "ref", id, referenced } satisfies LauncherRequest, () => {});
 };
 
 const killChild = (pid: number, detached: boolean) => {
@@ -344,6 +357,8 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       worker = NodeChildProcess.spawn(executablePath, args, {
         cwd: "/",
         env,
+        // Outside the server's process group, so force-killing that group leaves it to stop children.
+        detached: true,
         // Inheriting stderr lets libuv put the server's copy of the same fd into blocking mode.
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
@@ -393,7 +408,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       return NodeChildProcess.spawn(command, [...commandArgs], options);
     }
     const id = ++nextId;
-    const child = new HostedChild(launcher, options);
+    const child = new HostedChild(id, launcher, options);
     launcher.children.set(id, child);
     syncRef(launcher);
     const request: LauncherSpawnRequest = {

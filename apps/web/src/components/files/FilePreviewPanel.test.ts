@@ -105,7 +105,7 @@ describe("document preview contents", () => {
   it("decodes rich text formatting and Unicode without showing hidden destinations", () => {
     const result = openRtf(
       bytes(
-        String.raw`{\rtf1\ansi{\fonttbl{\f0 Hidden font;}}Hello \b bold\b0\par Unicode: \u945?{\*\unknown hidden\_\emspace\zwj}{\field{\*\fldinst HYPERLINK "https://example.com"}{\fldrslt visible}}}`,
+        String.raw`{\rtf1\ansi{\fonttbl{\f0 Hidden font;}}Hello \b bold\b0\par Unicode: \u945?{\*\unknown hidden\_\emspace\zwj}{\bkmkstart AAAC}{\bkmkend AAAC}{\field{\*\fldinst HYPERLINK "https://example.com"}{\fldrslt visible}}}`,
       ),
     );
     expect(result.type).toBe("document");
@@ -370,7 +370,7 @@ describe("document preview contents", () => {
             { kind: "text", text: "string fallback" },
             { kind: "text", text: "space fallback" },
             { kind: "text", text: "42\n" },
-            { kind: "text", text: "100%|##########|\ndone\nX  ready\n" },
+            { kind: "text", text: "100%|##########|\ndone\nX ready\n" },
             { kind: "html", text: "<b>Results</b>" },
             { kind: "text", text: "| a |\n|---|" },
             { kind: "text", text: "plain wins" },
@@ -384,8 +384,8 @@ describe("document preview contents", () => {
             { kind: "text", text: "Finished" },
             { kind: "text", text: "Streamed" },
             { kind: "text", text: "Eight-bit" },
-            { kind: "text", text: "Kept\u0007Done" },
-            { kind: "text", text: "beforeRESULT\u0007after" },
+            { kind: "text", text: "KeptDone" },
+            { kind: "text", text: "beforeRESULTafter" },
             { kind: "text", text: "RESULT" },
           ],
         },

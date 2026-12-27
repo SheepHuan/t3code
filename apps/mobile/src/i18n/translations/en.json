@@ -26,6 +26,7 @@
   "008cfd4cecc13fd4": ["Stop workflow ", ["label"]],
   "009cca2f3dd7fb4d": "Chat",
   "00a81a460be9ba18": ["Open approval from ", ["title"]],
+  "00c70cca91282195": "Search memories",
   "00c7d74fcc606d43": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
   "00dc6c25d399e444": "Could not stop agent",
   "00df188d82d1318a": [["open"], " open · Changes requested"],
@@ -252,6 +253,7 @@
   "0521b5748d7f17ca": "Request changes",
   "053874d81eaeaa89": "Usage limits",
   "053e2daa6d09b84c": "Enter a value, or remove it.",
+  "054d9bc74d78a225": "Pet style",
   "055014fc8f5555d6": [
     "This device's access to ",
     ["host"],
@@ -323,6 +325,7 @@
   ],
   "078f435792420947": "Deliver them when it's back",
   "07a774f89818bc8f": "Add comment",
+  "07bfa593206ab1ca": "Memory scope",
   "07c684feedd0abad": "Reconnect the environment to load the terminal.",
   "07cd3e723ffbe3d9": "This draft is no longer available.",
   "07e22f29bc10acdc": "Could not read relay agent activity snapshot:",
@@ -334,6 +337,7 @@
   "08423c29da470aa7": "Send Message",
   "08450a53b35a1bec": ["Updating ", ["count"], " environments…"],
   "084c575a3deafc62": "This connection does not have permission to manage access.",
+  "0850c6d3d0ab7c02": "Follow environment",
   "08a29ac62ed7b44d": "Unpin",
   "08a665e9d68c0120": "Could not connect to live transcription.",
   "08ace06c89b1257e": "Finish sign-in",
@@ -342,7 +346,9 @@
   "08edaeb8f59af541": ["Not authenticated · ", ["method"]],
   "08f051faff6541de": "Copy log path",
   "08f84137ff220fcd": "Date and time",
+  "08fa8e71e77379df": "Downloads ~118 MB of quantized ONNX weights on demand into local state.",
   "0917c826a5fdee5a": "on pace",
+  "091cc6252d93576a": "Project",
   "09238d48a640c193": "The issue was sent to the existing thread.",
   "093d5b4900e8179d": "Oldest updated",
   "0951cf56cf62050c": "Switch branch, create branch, or move to a worktree",
@@ -677,11 +683,13 @@
   "0f01679cbd70c2eb": "Relay client device listing timed out.",
   "0f06b04571a97324": "This run is not in the list",
   "0f07629ec19e8b16": "No project is available on this machine.",
+  "0f098aa9cb8dbb8f": "Delete custom pet?",
   "0f31682a17c49180": [["used"], "% used"],
   "0f383e3376d7de0b": ["Checking access on ", ["target"], "…"],
   "0f3a7823d6ec8641": [["provider"], " on ", ["environment"]],
   "0f49fc3cb22a25ad": "All menu actions are hidden.",
   "0f504cbe523e5f00": "Until it clears",
+  "0f50fb9f56cfb67d": "Create a link on a machine: Settings → Sharing & access → Clients → Create link, then paste its code here.",
   "0f51af35ebc9e0b0": [
     [
       "status",
@@ -707,6 +715,7 @@
   "0fa47bab705b125d": "Saved. Enter a new value to replace it",
   "0fbd3d602ac34d33": "Provider",
   "0fc91263aa1e4422": "The shared content is no longer available.",
+  "0fca89d9bf2ef7ed": ["Semantic index: ", ["indexed"], "/", ["total"]],
   "0fcc836b691057f8": [
     [
       "status",
@@ -729,6 +738,7 @@
   "0fffdb73d513d796": "Released",
   "100e5214c35bf0c2": ["Automatic resume was withheld: ", ["reason"]],
   "10120b5d944f12a4": ["Could not encode the local connection catalog: ", ["cause"]],
+  "10200591bc4fb5e9": "API / Ollama",
   "10205cfa484b5416": "Find out why the sidebar jumps when the window is resized in split view",
   "103ee12472d788da": "This connection does not have permission to start Bot on this environment.",
   "10521545b6e92148": "The selected project is unavailable. Reconnect and try again.",
@@ -736,6 +746,7 @@
   "1072a927e7f1d2be": ["↻ +", ["percent"], "% Resets momentarily"],
   "1074b03709914a69": "Checking for an active link…",
   "1076a1951e6b3b7a": "Writing to this tracker needs the source-control write scope.",
+  "107ff5d9c23c6c12": "Pin",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
   "10da7d087cc8511f": "Close",
   "10dd299ab951138d": "Script",
@@ -817,6 +828,7 @@
   "12e4510bcfeef6b2": "Approval",
   "12ebc88b678d7a97": "Issues cannot be browsed for this host yet.",
   "12f0c6d486795cbe": "Requests approval to access or modify files.",
+  "1307b6a55206b9c1": "Mochi cat",
   "13088a28b16e51e8": [
     "Update ",
     ["platform"],
@@ -887,6 +899,7 @@
   "14ed820c14822664": "New T3 Connect devices wait",
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
   "14f5d6a341385b4b": [["project"], ", done"],
+  "14fbe77d7fae6b19": "My Pet",
   "15054a99a0bf2e22": "The saved credential was rejected.",
   "150c59747cd2f473": "Could not attach file",
   "150f968e128f81fd": "Add the commits without a merge commit.",
@@ -1123,19 +1136,33 @@
   ],
   "19884bc2089327b0": "This project is a repository subdirectory. Choose another branch or add the repository root as a project to reuse this worktree.",
   "19a158e0e79f75a5": "Re-run CI",
+  "19a24977d937fc02": "Memory changed elsewhere. Review the latest content and try again.",
   "19b00cde38765136": ["Linked a machine · ", ["access"]],
   "19b48fcc52328f1a": "Interrupt a T3 thread",
   "19bceaa4b0a695ee": "Couldn't check T3 Connect",
+  "19d302ac8185e6b4": "Router decides",
   "19d71c2192b36785": "Could not access issues on this environment. Check the connection or try again.",
   "19dd7c79d1e9f4bd": "Watching",
   "19ec7f443ee94399": "Update T3 Code on this environment to pair directly.",
   "19f516bedbfd712b": ["Could not read this thread through ", ["via"]],
+  "1a02237a3eedd5fd": "All caught up. Nothing needs your call right now.",
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
   "1a19a53b433734ef": [["group"], ", working"],
   "1a1bbef01a4c2aaf": "Destination",
   "1a1d465c97518165": "Change environment settings",
   "1a1e09aebc2abf9c": "Goal paused",
   "1a2b68082e99f6b1": "Supervision error",
+  "1a31a461a75073e0": "Could not reindex memory",
+  "1a4494b93438242a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs your call across ", ["machines"], " machines"],
+        "other": [["count"], " need your call across ", ["machines"], " machines"]
+      }
+    ]
+  ],
   "1a4a8e845b1c3a17": "Select a project with a checkout on a connected environment.",
   "1a6b35db7df4873b": "Paste",
   "1a7617a039b685ae": ["Close terminal \"", ["label"], "\"?"],
@@ -1163,6 +1190,7 @@
   "1ae0f59f32d82ff4": "Reset to default",
   "1ae1c265cf9f96a7": "Trace ID:",
   "1aebef947729bc17": "Edit connection URL",
+  "1af4e6abad28c803": "Corner pet",
   "1af78ee204448b39": ["Revoke on ", ["count"]],
   "1afc6188772d29dd": "Could not snooze thread",
   "1b0858497edb849a": [
@@ -1318,6 +1346,7 @@
       "v": "v"
     }
   ],
+  "1d655ec9ae61ad10": "Episode",
   "1d6570e528c6fab4": [
     [
       "count",
@@ -1369,6 +1398,7 @@
   "1dfec1c0298657df": "line",
   "1e09c4e5dd025d69": "Unable to load skill files.",
   "1e1462aa94650d01": "Could not save the download",
+  "1e1cdf27bdb984b9": "View dimension details",
   "1e1ed38dd443dc18": [
     [
       "term",
@@ -1460,6 +1490,7 @@
   ],
   "1f3c5326013a2ef9": "Hours",
   "1f4cbbe2dbf718ea": "Connect an environment to see its workflow runs.",
+  "1f61542aae3d271a": "Entry position",
   "1f8486f9b5a75976": "Could not save usage access",
   "1f88f218752922de": "Last 6 hours",
   "1f95832ba43ac6e8": "Enable Bot",
@@ -1510,7 +1541,7 @@
   "2006e6c5be04829c": "new line",
   "200b118f02777c45": "Add",
   "201d23b39a70d0df": "Resume",
-  "434e56cd74e98446": "Pause",
+  "201fc6ceef9cd6fd": "Global",
   "202218c66cf95127": "Sent by T3 Code",
   "202963f8f7fc9a31": "The review will load as soon as the environment is ready.",
   "2038a9d827f53f5e": "You can read the previous guide, or rewrite it for the latest changes.",
@@ -1580,6 +1611,7 @@
     ["deletions"]
   ],
   "20973d6691a119af": "Retrying connection…",
+  "209fdeb2bdc2ea0d": "Dewey",
   "20a26851a7d52523": "Remove",
   "20bcb51b72f81d18": "Load anyway",
   "20c926c1fb1d93c4": "Connect from any network",
@@ -1656,6 +1688,7 @@
   "222987ddb84639e7": "By involvement",
   "222f13f4adfb81ed": ["Continue as ", ["email"], " on OpenAI."],
   "222febaf80bd2401": "Out of date",
+  "2241e48a05295b69": [["changeRequest"], " #", ["number"], " already closed"],
   "2269639b96d04225": "Could not start task",
   "228a4d50a9bcd113": ["Remove from favorites: ", ["provider"], ", ", ["model"]],
   "228db7a2da45aef5": [
@@ -1716,6 +1749,7 @@
   "23a96c11e07eb8af": "Pair",
   "23b3f2a1a09d7f81": "Could not update T3 Connect access.",
   "23b5f4edc5d06e7a": "Requirements",
+  "23c72800ee4f2b24": "Save & use pet",
   "23cc5aaa9124554a": "Command",
   "23d72ecd455642cc": [
     "WeChat is connected. Bind it directly to ",
@@ -1730,6 +1764,7 @@
       "v": "v"
     }
   ],
+  "24291cb0bcc3a7e8": "Pet ID",
   "242f1aecbd300a3e": [
     "On ",
     ["environments"],
@@ -1868,6 +1903,7 @@
       }
     ]
   ],
+  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
   "26424b49761bacf4": "transcription model",
   "264a434905bff2fe": [
     ["device"],
@@ -1875,6 +1911,7 @@
     ["product"],
     ". If this was not you, remove it in Settings → Access in T3 Code on each computer."
   ],
+  "265850dde9dd6b7a": "Thread memory handoff",
   "2658bf077d28e922": "T3 Code registers a client itself when the server signs in with OAuth and allows it.",
   "2658f051a485969e": [
     [
@@ -1902,6 +1939,7 @@
     ]
   ],
   "26d505c29e2ee659": "Next run due",
+  "26d9fdf40eb20509": "Off",
   "26e3b5867302b070": "Messages not cached",
   "26ed779f41b71a4d": "Caution",
   "26eefc67379c4b39": "Settled",
@@ -1975,6 +2013,7 @@
   ],
   "285a81db1c306669": "Could not un-settle thread",
   "287c3a4af473530e": "Docs",
+  "2881df481342efb5": [["machine"], ": Auto-fix issues before reporting"],
   "28876a1af0f91aaf": [["name"], " (setup)"],
   "289a225a6b746ff3": "Close a preview tab",
   "28a1a0e55dfe76f7": "Diff was truncated before it could be parsed completely. Showing the raw excerpt.",
@@ -2126,17 +2165,6 @@
     ]
   ],
   "2b81b746b5fc7a6b": "Could not save instructions",
-  "a9b7dc3e3139b9cc": "All",
-  "201fc6ceef9cd6fd": "Global",
-  "d9b2f69920e5faac": "Shared across all projects",
-  "091cc6252d93576a": "Project",
-  "66a7acd65a88554d": "Tag",
-  "59d202489d34097f": "Local",
-  "487cd0164c871375": "Stays on this environment only",
-  "d99c8edeb5ad9292": "Preference",
-  "ff69785f6e7135fa": "Fact",
-  "c7167622316c44fb": "Lesson",
-  "1d655ec9ae61ad10": "Episode",
   "2b90e6673f2ebded": "Picture in picture is unavailable.",
   "2b9745f9017f252d": "Long press to copy the trace ID",
   "2b9999cdd82a2860": ["Use ", ["version"], " for full support."],
@@ -2182,13 +2210,13 @@
     ]
   ],
   "2c10c4eeba1b1d7e": "This request can no longer be approved here. Open the thread to continue.",
-  "638ff9829071899b": "Command preview is truncated. Inspect the full command in the thread.",
   "2c1b72057929c0eb": ["Remove ", ["item"]],
   "2c35be7a859941f0": ["Creating ", ["label"]],
   "2c4a1f91841daf05": "One thread, same conversation",
   "2c5ad3233c3687d6": "Signed in",
   "2c5bf0d0534bc852": "Could not load diff. Select the file to retry.",
   "2c61b7165fa9c4bb": "Uses the headers set here. Every agent in this project gets it.",
+  "2c7ee0d9513a8da3": "Cross-machine memory sync",
   "2c810fe24aa3cabc": "Find a branch",
   "2c9688a7e941d0c6": "Copy quote",
   "2c9fe5d16838766f": "Add server",
@@ -2269,10 +2297,19 @@
   "2dbf1c7e4745f022": "connections",
   "2dc9aa6d357cd5bd": "Remove queued message",
   "2dd1b3ac133792fd": ["Authenticated · ", ["detail"]],
+  "2dda864ac26b7a41": [
+    "Create a link on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": Settings → Sharing & access → Clients → Create link, then paste its code here."
+  ],
   "2decd7b55c7e3ff2": ["Searched ", ["query"]],
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "2e07ac73a545eb58": "Selected environments use different values",
   "2e109cbe2e177777": "Quick question about the sidebar",
+  "2e1528c34c9e4387": ["WEBP · ", ["size"]],
   "2e1a4001acc58215": "Could not mute the thread",
   "2e27dde274c005b2": "No checks reported",
   "2e718509d180ba8f": "Capture workspace baseline",
@@ -2287,6 +2324,7 @@
     ]
   ],
   "2e7dc4607c528a79": "Retry. If it keeps failing, sign out of T3 Connect and sign in again.",
+  "2e9e06dff0460b3a": "Stuck",
   "2ea780ec428947a0": "No hidden actions.",
   "2eb7d8b046cc3ba5": "Waiting transfer",
   "2ee673f4bfdda8d7": [
@@ -2364,6 +2402,7 @@
   "307416b42698c471": "Issues",
   "30744965b7824336": "Off",
   "307700bae39791ff": "Requests approval to run a command.",
+  "3080b9e2611503e8": ["Semantic index: ", ["indexed"], "/", ["total"], " · Error"],
   "3086508951da85a5": "Check out files",
   "308ad1255ec17a7e": [
     [
@@ -2436,6 +2475,7 @@
   "31de93afb846448c": "Test files included",
   "31e04598b19a2d2d": "Address",
   "31e290fc869d43cb": "Git action failed",
+  "31e590c025103fc6": "Watch active threads automatically unless paused.",
   "31e93d3950dd4548": "Metadata only",
   "31f9b9adac633168": "No reset credit left.",
   "32021d835fb856bd": "Font",
@@ -2452,6 +2492,7 @@
       }
     ]
   ],
+  "3245c3d5a462059a": ["Edit ", ["name"]],
   "324e032b346e5dd0": "DPoP URL is invalid.",
   "32797e6594b78e39": "Voice transcription is still finishing. Try again shortly.",
   "327bba2f0381e93b": "Choose the repositories this thread works on.",
@@ -2469,14 +2510,6 @@
   "3282ec1a1be28f04": "Live Update Settings",
   "3285a72e3c54dfb1": "Unknown device",
   "3286abe604774ebb": "Waiting for an answer in the original thread",
-  "328711cef53afae8": [
-    "Create a link on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ": Settings → Sharing & access → Authorized clients → Create link, then paste its code here."
-  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -2737,6 +2770,7 @@
     ["organization"],
     " manages T3 Code updates. Only stable releases can be installed."
   ],
+  "37a2764e8a4665ad": ["This device: ", ["style"]],
   "37c2334897cd002b": ["Phase ", ["number"]],
   "37c363ef09a08a15": ["removed the ", ["label"], " label"],
   "37d7ca14bf018946": "No threads in selected projects",
@@ -2832,6 +2866,7 @@
   "3986ce9d9623ea06": ["The agent needs you to finish this step: ", ["reason"]],
   "398d542a78877bd4": "Comment on quote",
   "3993cda2f9c34815": "Repositories inside this project's folder are part of it as soon as they are there.",
+  "39a1aae1fa47332a": "In motion",
   "39a66c878b4e7a04": "Couldn't check stack membership. Refresh before merging.",
   "39adbae8d6cc5a6e": ["in ", ["duration"]],
   "39b198b273068df8": "Linking…",
@@ -2869,6 +2904,7 @@
   "3a213909e52af774": "Every 6 hours",
   "3a22d6e521b377c5": "Started by hand",
   "3a2e817f94fbcc10": "No connected environment offers threads without a project.",
+  "3a38879cd4d5dac5": "Could not delete custom pet",
   "3a406f232980d076": ["Goes in ", ["path"], " on ", ["environment"]],
   "3a572375d74f0cb9": "automatically pull",
   "3a5a0fec59ad0d3d": "referenced this",
@@ -2931,6 +2967,7 @@
   "3b22f02b2bbd49c2": "Run after the current turn",
   "3b240ec4e6df5717": "Off",
   "3b27f87b265de32a": "Discard a pending attachment",
+  "3b2899028d662baa": ["Suggested skills (", ["count"], ")"],
   "3b2d9ef9d4799c03": "Opening threads",
   "3b3e92c2b7d50036": "Use template",
   "3b42ebead24a1d8a": ["WeChat is now bound to ", ["name"], "."],
@@ -3002,6 +3039,7 @@
   "3bcdb4aa83c99ebf": "Value",
   "3be8820e21d6191e": "View terminals",
   "3c1a42111c032ddc": "It waits for you to resume it.",
+  "3c1b66a2c683daa3": "Send",
   "3c2bc9e956ca3e16": [
     "Last run failed: ",
     {
@@ -3083,6 +3121,7 @@
   "3de25d9875977472": "Source control providers",
   "3df28e6504fad0c4": "Use the filter above to select a connected environment.",
   "3dfb6a8ee0838fb4": "Desktop",
+  "3e0eea97f96b0436": "Rename your custom pet, preview all 5 visual states, or replace its photo. Changes sync automatically across connected machines.",
   "3e1325a7c4923f84": "Needs you",
   "3e18133e696d7e8c": "Paste as text",
   "3e1fb0fa426dd629": "Copy it instead.",
@@ -3126,9 +3165,6 @@
   ],
   "3ea21a6ba0ff1f07": "Its own server",
   "3ec5fb24a1d31358": "Clear",
-  "e1a304bf7c2b8eb1": "API key",
-  "3f8f50ccfe32de0f": "Saved key · enter a new one to replace",
-  "80d5fd529885598b": "Optional for local Ollama",
   "3ed5fd8f21977301": "Some items could not be dismissed. Try again.",
   "3ed6c4abd72e6b31": ["Open side chat ", ["title"], ", needs input"],
   "3ee11581d8862b41": "Choose days",
@@ -3174,6 +3210,7 @@
   "3f7a4f552eb9ee75": "Connected",
   "3f88500d7601f8a7": "This file requires a password.",
   "3f8d665962f5a2a4": "Not added",
+  "3f8f50ccfe32de0f": "Saved key · enter a new one to replace",
   "3f9292c8eec80d91": "final answers only",
   "3f9563182b529c14": "Could not sign DPoP proof.",
   "3fbece5efdbb9f6a": "Set the issuer only if it isn't the server itself, and the token endpoint only if it isn't on the issuer's address.",
@@ -3334,6 +3371,7 @@
   "43411429dcf45859": "Take control",
   "434454a0d31e8eab": "Failed to start",
   "4349281c5fbbf97e": "Couldn't save the reaction",
+  "434e56cd74e98446": "Pause",
   "436d833f066e20b7": [
     "This signs every other client out of ",
     ["environments"],
@@ -3341,6 +3379,7 @@
   ],
   "4377c622a7ac4705": "Source unreachable",
   "4381c94345c4140e": "No matching commands.",
+  "43824d37b162ab38": "Could not consolidate memory",
   "4392c6489e7cf233": "WeChat not bound",
   "43958d41c4759e96": "Version unknown",
   "43a4f3d9d06615c9": "Could not get relay environment status:",
@@ -3349,6 +3388,7 @@
   "43ce76ce529e969b": ["Filter threads by project: ", ["projects"]],
   "43d4ed1d0f0b2b36": "Open parent",
   "43d902dbe42420e5": "dark mode",
+  "43f1e517b0d8f644": "API base URL",
   "43f8b64a91308514": "Git URL",
   "43fd78982dfdb01f": "Description",
   "4409a0724b5312d6": "Could not copy context",
@@ -3426,6 +3466,7 @@
   "465ec9c5fcd05367": [["host"], " must be connected before pairing."],
   "465f0a0a3fb6f95c": "Send attachments",
   "46662d828180d1bc": "Mark ready for review",
+  "466637e4e63421cb": "Pick photo",
   "4669773d3fc591ca": "Inspect changes, uncommitted edits, and turn diffs",
   "4679260d9418bfce": ["Tab ", ["position"]],
   "46825d7858411a48": [["label"], " is not reachable from this device"],
@@ -3471,16 +3512,8 @@
       }
     ]
   ],
+  "46e81ea785a740b7": "Remember a preference, convention, or constraint…",
   "46f0bf07a021151c": "All history",
-  "26d9fdf40eb20509": "Off",
-  "19d302ac8185e6b4": "Router decides",
-  "a2c23354d3e87e6b": "Automatic",
-  "b0203f3e88771b5b": "Off",
-  "b25b618b214924bb": "Local offline",
-  "10200591bc4fb5e9": "API / Ollama",
-  "9eb69fe8e5a9012c": "Download & index",
-  "c9d2917dba17ecce": "Local model ID",
-  "08fa8e71e77379df": "Downloads ~118 MB of quantized ONNX weights on demand into local state.",
   "46f608cd8fa95054": "Worktree ready, setup script failed",
   "46f91eae2220c770": "Open deliveries",
   "4706e84535c91ec9": [
@@ -3530,6 +3563,16 @@
   "47719334d5ef34c0": ["The link from ", ["via"], " to ", ["label"], " expired"],
   "47767104cca3319b": "Edit workspace files and save plans to disk.",
   "477da4673de3dc5d": "Too many context items",
+  "47941cb21442b684": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Did not watch ", ["count"], " pull request"],
+        "other": ["Did not watch ", ["count"], " pull requests"]
+      }
+    ]
+  ],
   "4794fd5ae2302a97": [["count"], " always allowed"],
   "479890264f91101c": "Remove some context from this thread's draft, then try again.",
   "47d48991411b7be7": "Keep the current session",
@@ -3550,6 +3593,7 @@
     " or later."
   ],
   "487cb8e319034ca3": "Snooze",
+  "487cd0164c871375": "Stays on this environment only",
   "488894c9b68517b1": "Automatic updates",
   "48a075d9c7718d2d": "Continue thread",
   "48a25443db00cfd3": [
@@ -3562,6 +3606,7 @@
       }
     ]
   ],
+  "48ad9df35e0fd602": "Send to machine",
   "48af782b161a950c": [
     [
       "count",
@@ -3605,6 +3650,7 @@
   "49879f35d2028d77": "Pinned icons",
   "49976d69bc531856": [["name"], " is not configured."],
   "499d4cb718be8538": "Usage limit reached",
+  "49af3f304ee2e775": "Auto-learn & consolidate memories",
   "49b406b255637447": "Preview limited to files under 50 MB.",
   "49bca132e5515463": "Rewriting guide",
   "49be54dbb30869ff": [["hours"], "h ", ["seconds"], "s"],
@@ -3617,6 +3663,7 @@
   "49e66eafbd506561": "Token",
   "49e74882e07f017e": "Enter a valid HTTP(S) URL and the fields this source type requires.",
   "4a026afae5f2ff86": "Nothing to reset right now.",
+  "4a198d2c3876d4fb": ["Open Daily Brief for ", ["count"], " pending on ", ["machine"]],
   "4a2528bddfc4b083": "The request failed.",
   "4a5012f148aa9326": [
     [
@@ -3674,12 +3721,23 @@
   "4b074188993aa9b0": "Concurrent releases diverged across environments.",
   "4b105c80b77f55a1": "Add header",
   "4b115c9985529af1": "row height",
+  "4b13e78f751def8e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs your call on ", ["machine"]],
+        "other": [["count"], " need your call on ", ["machine"]]
+      }
+    ]
+  ],
   "4b158536bcdefb51": "Relay rejected the cloud session token.",
   "4b1cf431dfe17208": "Swap with main view",
   "4b1d10bc052bf149": "Loading threads...",
   "4b2a03ff6edb3323": "Comment",
   "4b3c32488aeb6888": ["This device's session on ", ["host"], " expired"],
   "4b3f325c246a02d7": "Add a todo…",
+  "4b4347a583a51a97": "Needs you",
   "4b4e3f89847aaaef": [
     [
       "count",
@@ -3705,6 +3763,7 @@
   "4bd35765a78a3771": ["Manage ", ["environment"]],
   "4bd5e84ea39b7c8b": "None assigned",
   "4be158f9c86c2b99": "No matching mentions.",
+  "4bf2add612400e42": "Command",
   "4c021f76b1e2d51b": [
     [
       "count",
@@ -3755,6 +3814,7 @@
   "4caaafb5bd6e5556": "Legal",
   "4cb6713c457f6d35": ["Unreachable on ", ["environment"]],
   "4cbc877d12a5a1c1": "The unsent message could not be restored.",
+  "4cc45db0fc1f7f48": ["Sort skills: ", ["sort"]],
   "4cc505ac3795d0e4": "Unreachable",
   "4ce41aeaef6ba83d": "Meituan Code",
   "4cea84cc88f5c326": [
@@ -3942,6 +4002,7 @@
   "50a7302620702fd1": "Sending feedback to OpenAI...",
   "50b9cb99643f1b8c": "Actions may use broader source control permissions than the original environment.",
   "50bf2c8a1914d74d": "No longer registered on this server",
+  "50d8a6c06dd7907e": ["Waiting ", ["delay"], "ms before retry."],
   "51010804cdb18f40": "Open browser previews and host browser automation.",
   "512c0fd8ae5f4b68": "Archived",
   "513d92d3dc60aff7": "Context unavailable",
@@ -3974,6 +4035,7 @@
   "51bac5d7ec223674": "All environments",
   "51bc0e376d49308f": "1 hour",
   "51be347f869ce7c8": "Try another search or environment.",
+  "51c22d916321553a": "Wake coding threads to fix failing checks or review feedback.",
   "51cf77004985633a": "Connecting to DaXiang",
   "51d1e328cda18a2f": [["count"], "d left"],
   "51dba0dc3fafe4af": "Organize a thread",
@@ -3988,6 +4050,7 @@
     ]
   ],
   "51ff4b14a3664903": ["Can't see clients on ", ["environments"], "."],
+  "51ffef2c3cf63c7d": "This device: Dewey",
   "5200d1e06ba2b6af": "No encryption key in your Keychain. Sign in to that browser once, then retry.",
   "52057c74d550af7f": "Open source licenses",
   "5209de45d9f417c8": "Resolve",
@@ -4081,6 +4144,7 @@
     ["owner"],
     " or remove it from the draft."
   ],
+  "5324cad1631ac8fc": "photo",
   "533dc4383434bc67": ["Timed out obtaining the T3 Connect session token (", ["detail"], ")."],
   "5340698fdf39b0a2": "Create a tag first to bind this repository.",
   "53448af1cb6be211": "Use a trusted pairing link",
@@ -4160,6 +4224,7 @@
   "54c8274338c255ec": "Change source control",
   "54dc64ded641cab5": "Use compatible versions of the app and server to connect.",
   "55023ba0bf45e03e": "Waiting",
+  "55119f5d377bc05d": ["This environment: ", ["style"]],
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "552052a11ae4c14c": "Idle",
   "552e139c0166cffe": "On pace",
@@ -4174,6 +4239,7 @@
       }
     ]
   ],
+  "55577e4e9a4e0694": "New memory note",
   "555a6c4a3f7f4b6b": "Accepted remote version",
   "5576fbfe6ee82d77": "Loading threads…",
   "559fd34749ff5eb2": [
@@ -4184,6 +4250,7 @@
   "55b3d573e44ed675": "Tried to link pull requests",
   "55b4658514f95743": ["Details for ", ["setting"]],
   "55b84e11252e3862": "Agent activity updates are enabled. Add an environment to start receiving updates.",
+  "55c0a393e37319cb": "custom pet",
   "55c1f1fbda09abfe": ["Project: ", ["project"]],
   "55d3e5896e6959d2": "Available · Relay status unknown",
   "55e1dbf06069a49a": "Tab order",
@@ -4243,6 +4310,7 @@
   "579588d6a5d4e933": "Supervision on · not added to this thread",
   "57a2b2f0a8bbe64e": ["Relay rejected the agent activity publish proof (", ["reason"], ")."],
   "57a3351e8b33d2a4": "Attach the file again and retry.",
+  "57a990ffbe91cc3f": "pet style",
   "57b997ea239b01eb": "The environment did not receive credentials for this request.",
   "57c4e6708495cd47": ["Installed ", ["installed"], " · Desired ", ["desired"]],
   "57e709214d46e57b": "The thread could not be un-settled.",
@@ -4326,6 +4394,7 @@
   "599f8a0035749616": "Could not verify your permissions. Retrying automatically.",
   "59b07e1480fafc69": "Reads its usage database and Go key.",
   "59bcd47c1df6c071": "Auto-retry paused",
+  "59d202489d34097f": "Local",
   "59d37f458cb2ba37": "none",
   "59e0c9a6a91c48b9": ["Close ", ["title"]],
   "59e5d2811cc6d5c8": "Force stop",
@@ -4342,11 +4411,13 @@
   "5a06944b3cd8eb05": "Stalled",
   "5a1271fb492ed596": "Commented",
   "5a190a1ff9c1bfeb": "Headings",
+  "5a20e728267cbf1d": "Pixel cat",
   "5a260e8fb05a491b": ["Failed to read '", ["name"], "'."],
   "5a5b5cef22274c05": "Convert to draft",
   "5a67f03227000497": ["Composer · ", ["label"]],
   "5a6ecd53c23f1ef1": [["address"], " · paired directly"],
   "5a71c832489d5820": "Speed up the build cache",
+  "5a7a9cc6bf56f8b1": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Clients in that machine's Sharing & access, where it can be revoked.",
   "5a7d7ce57f3fea7a": [
     [
       "count",
@@ -4388,6 +4459,7 @@
     ]
   ],
   "5af6e43fb2e80520": "resize image attachments",
+  "5b33a61b8aef7aee": "Could not update Bot setting",
   "5b391681a87cebb2": "access",
   "5b3f232fefb17efc": "repositories",
   "5b477f9fe68cfe61": ["Saved for ", ["hosts"], "."],
@@ -4487,6 +4559,7 @@
   "5d8e9eaa0b66771c": "This text appears more than once. Choose the passage you selected.",
   "5d909061745095f6": "nobody answered",
   "5d91deb6e6c5cb88": "Ready",
+  "5d951bbad16901a1": "Pinned",
   "5d98112954dddcb2": "Could not apply the dumbo-web card enhancement. Listening with the original CLI.",
   "5d9ec13a4496fad2": "Could not save image",
   "5da082b32876f6ff": "Drag in the preview browser",
@@ -4603,6 +4676,7 @@
       }
     ]
   ],
+  "612015feaf2b373d": "Could not send task to Bot",
   "6121a350c9f27859": "Reconnect to merge.",
   "613383a88d730855": "Link several environments",
   "613fe02481d0de04": "Remove server",
@@ -4709,6 +4783,8 @@
       }
     ]
   ],
+  "638b01f59d874191": ["Target environment: ", ["environment"]],
+  "638ff9829071899b": "Command preview is truncated. Inspect the full command in the thread.",
   "639eca5ec1a73f26": "A risk to judge",
   "63b1d0d5fac389c6": "Live Activities unavailable",
   "63b544ca065ab8d5": "Hide skipped",
@@ -4716,6 +4792,7 @@
   "63cba75f47f3e20a": "Idle",
   "63db6c03731f2fdf": ["Lines ", ["first"], "-", ["last"]],
   "63dd1b5421a581ed": "Could not save plan",
+  "63def787367abec1": "Could not save custom Bot pet.",
   "63e273eb1ff6ddca": "Page",
   "63e5559bcec057a3": "Could not read linked T3 Chat account.",
   "63f700e941af192e": [
@@ -4731,6 +4808,7 @@
     "” will be permanently deleted, including its terminal history."
   ],
   "6412eceb5b20f04d": "Keep the commits and add a merge commit.",
+  "6416532abdd548d3": "Top bar capsule",
   "641b628eee739c41": "Approval needed",
   "641e9b4479fbe647": "Save to To do",
   "6420d1b544e25bc0": "Allow commands and edits without prompts.",
@@ -4872,6 +4950,7 @@
   "667cfc8bcb7590ba": "Open sign-in page",
   "669ab9125fd81a10": "Selector",
   "669bcd01847bdf30": "Could not open the photo library.",
+  "66a7acd65a88554d": "Tag",
   "66b784f787acf8c1": "Another voice recording is already active.",
   "66c6ece3071da3ba": [["label"], ", error"],
   "66cfa2b205f47297": "Wait for the preview page",
@@ -4922,6 +5001,7 @@
     " runs an older server version and is excluded from totals."
   ],
   "67be8dbe33272c02": "The provider could not complete this action. Try again.",
+  "67c703301167df00": "Add",
   "67f0f24add51966c": "Watch and control devices open in this thread",
   "67f3bf55b1e3c2b9": "Could not restore review drafts. Reopen this screen to retry.",
   "67f6e81571e30cf8": "Bot",
@@ -4985,6 +5065,7 @@
     "."
   ],
   "6958c12e7c5bf16f": "Retry",
+  "695fae0ffb06a5c3": "No active supervised threads right now.",
   "69643c4709fff61e": [["hours"], "h ", ["minutes"], "m ", ["seconds"], "s"],
   "696d4f99ef8a6902": "Custom instructions",
   "6979c1e59fade2f9": "Usage sources",
@@ -5057,7 +5138,6 @@
       }
     ]
   ],
-  "6a566abbb26c0730": ["Retrying in ", ["delay"], "s."],
   "6a66deb361123960": "Posting comment",
   "6a725327493f7e12": "Open skills",
   "6a7eefcdebd51956": "The environment credential is invalid.",
@@ -5246,6 +5326,7 @@
   "6ce488aca787e6c3": "Checked linked issues",
   "6cecf6b05caea42f": "No environments",
   "6d094f19f872ffda": "Tools",
+  "6d0f490869e0b79f": [["machine"], ": Supervise all active threads"],
   "6d105eb6d0655ea7": [
     [
       "count",
@@ -5270,6 +5351,7 @@
     ]
   ],
   "6d5fe0f3ed0e8102": "Shared skills",
+  "6d793a88e56c4493": ["Synced ", ["synced"], "/", ["total"]],
   "6d9f3fb9c7f97392": [
     [
       "count",
@@ -5409,6 +5491,7 @@
   "6f99299bcc321604": "This environment's T3 server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server.",
   "6f9afd26b0a99540": "Choose machine…",
   "6fc38d4f0413a5d5": "Too many machines are waiting for this address.",
+  "6fd57036eedbeb0e": "Search memories…",
   "6fe2a1d2cdd2b639": "It may be overloaded, asleep, or off the network.",
   "6fe3385a8943d5ae": [["host"], " disconnected."],
   "6ff164d8395e780b": "Could not bind WeChat",
@@ -5466,6 +5549,7 @@
   ],
   "70e10e8240b25752": "steer",
   "710b4429b8e77959": "You are offline",
+  "71187fe2291723a1": "Edit memory detail",
   "712008dc3d24f18f": "This thread has no repository worktrees yet.",
   "713e62905a105d79": "Fast",
   "7143e444132a8d5a": [
@@ -5615,6 +5699,7 @@
   "73c0b71886204b98": "Choose a pull request from the sidebar to review it.",
   "73c1c19ec2b2398d": "Almost out of disk space",
   "73c444d8a301d049": "Open a scheduled task form first.",
+  "73ccfb64b1106c0d": "No memory notes yet.",
   "73cfb218d47b7fb4": "Video decoder restarted.",
   "73d44d409110de05": "The sign-in couldn't continue. Try again.",
   "73d61ab5913c6ed3": "Comment on an issue",
@@ -5653,6 +5738,7 @@
       "v": "v"
     }
   ],
+  "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
   "744985ab3a0d1e4e": "Cancel",
   "744a9a7c84032115": "Cancel a queued run",
   "7463f235e8461310": "Needs confirmation",
@@ -5681,11 +5767,13 @@
   "7575ab5ac39016f6": "auth",
   "757d376bb86f6109": "Could not load a preview for this skill.",
   "758c8f730c4e347f": "Archived threads can't receive messages. Unarchive the thread to send this.",
+  "75a36817a6766a0e": "No matching memories.",
   "75a44bdd14d5f8f2": "Comment",
   "75ade74292559f5e": "Top",
   "75ae5b22718a4133": "manage environments",
   "75bda118b81be0be": "T3 Code couldn't verify the MCP server's TLS certificate when checking for sign-in. If you use a private CA, set NODE_EXTRA_CA_CERTS to its PEM file and restart the T3 Code server.",
   "75c9bfc379dc7215": "Uncached input",
+  "75ce758be9eb3c53": ["Override the pet shown for ", ["environment"], " on this device only."],
   "75dd3c31eac27ae9": ["Work item: ", ["title"]],
   "75e52cedfdbdcedd": "Failed to parse patch. Showing raw patch.",
   "75eebef7da96d050": ["Participate in client-bridge sync on ", ["environment"]],
@@ -5794,6 +5882,7 @@
   "7766a956419c9155": "Close labels",
   "776aa8e1314f266d": "This workspace is not a git repository.",
   "776b57ff6b80a04d": "Search settings",
+  "7778565bdc18c000": "This environment: Follow device default",
   "778771cda9fabf61": "a machine",
   "778f2b7d61bd74d0": "Allow access via this machine",
   "7791742364cd45b9": [
@@ -5814,6 +5903,7 @@
   "77a5a402f217da4b": "Permissions",
   "77a5ed2fca169850": "Runs go to",
   "77a81425efc4d055": "Comment audience",
+  "77b412babfa42110": "All machines",
   "77c48c3c35e9fdd6": [
     [
       "count",
@@ -6046,11 +6136,23 @@
     ]
   ],
   "7b7075fbefa09a51": ["Remove ", ["route"], " route"],
+  "7b79d961477d4e6b": "Attention",
   "7b8a4f8cd110064f": "Git action failed.",
   "7baeba88b961ec4c": "Environment-wide setting. Select All projects to change it.",
   "7bb9a86bb580a2b4": "Selected repositories do not share a compatible environment.",
   "7bc860e0e3025f5d": "Group by",
   "7bfe6d72241ff293": "Filters",
+  "7c092214a86b8aa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " more across ", ["machines"], " machines"],
+        "other": [["count"], " more across ", ["machines"], " machines"]
+      }
+    ]
+  ],
+  "7c0dcfb04c5dc320": "Celebrate",
   "7c1807136c3a6c13": "All PRs",
   "7c2012f984145017": "Create a task to start a new coding runtime in one of your connected projects.",
   "7c23536b145592bd": [["used"], " / ", ["budget"], " tokens"],
@@ -6096,6 +6198,7 @@
     "; its usage is excluded from totals."
   ],
   "7d87cf28496f22d7": "One line",
+  "7d8ffe2859155d11": "Custom",
   "7d916906b652735a": "Request copied. Send it to your workspace admin.",
   "7d9704d50fa99df2": "Input",
   "7de1163e87f29054": "Relay timed out while contacting the environment endpoint.",
@@ -6242,6 +6345,7 @@
   "80b2d0995e0674a7": "Could not connect relay environment.",
   "80c7d5ba3fa1bc47": "Opens this agent's thread",
   "80cef7d8c9f3f8c4": "has conflicts",
+  "80d5fd529885598b": "Optional for local Ollama",
   "80eea8bf570080ab": "Review",
   "80f2e896f90df81a": "The environment is not connected.",
   "80f92def206defa8": [
@@ -6262,6 +6366,7 @@
   "816a5b426cba009e": "Archive",
   "816aa5221d68ebab": "Assign",
   "817181fac980f349": "Cancel setup",
+  "817af559f0c9d3e8": "Follow device default",
   "817b8840be530998": "Disable auto-merge",
   "81851c967394f4c3": ["Origin environment: ", ["environment"]],
   "819a868b666b7c22": "Remove from this device?",
@@ -6305,6 +6410,7 @@
   "81f6e90eef5f263d": ["Could not reach the environment: ", ["detail"]],
   "820956969bef9b61": "project",
   "820ab9da43259b4a": "Open question",
+  "8212bd587520fae2": "Selected photo",
   "822b2e379e3b5146": "High",
   "82410ee7e0b0a43f": "No address another machine can reach",
   "8250168b4848d840": "Camera access needed",
@@ -6497,7 +6603,6 @@
   "851e344cd1d660bb": "Disable line wrap",
   "85206a0434b9308d": "Edit & retry",
   "852568b9d5341ccc": "Double tap to hide the message.",
-  "852caba091be79ab": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "8548f1e331cf7d33": [
     "You can no longer submit line comments on this ",
     [
@@ -6549,6 +6654,7 @@
   "867c4eca1aa35e9d": "Changes",
   "867fcf71df86d4e0": ["Connecting to ", ["environment"]],
   "86bfd4007360f1b2": "Agents fail once the disk is full. Remove worktrees you no longer need.",
+  "86cdc54f0faea944": ["Semantic index: ", ["indexed"], "/", ["total"], " · Ready"],
   "86d82205f1fe5f7b": "Failed to refresh git status.",
   "86dc00963b0c0848": "PR link copied",
   "86df38dc79ddadb3": [
@@ -6598,6 +6704,7 @@
   "8787cd7cbc42d9c9": "Select a diff",
   "878dfa56ffa95ed2": ["Increase ", ["label"]],
   "8797eaf60f0c284c": ["Work item id: ", ["workItemId"]],
+  "87abe3e83516a37c": ["Hand off a task to ", ["name"], "…"],
   "87b0b4cbe64e9021": "Password",
   "87b62d18b0d19c65": [
     [
@@ -6671,6 +6778,7 @@
   "88e62b27bfc8fb32": "draft",
   "88f29e56d5447e8d": "Stopping...",
   "88fd7892a67d9bac": "Opens this message in the composer for editing",
+  "89070b90c828c15d": [["changeRequest"], " #", ["number"], " already merged"],
   "890d9af4a3637219": [
     "This app has no address for ",
     {
@@ -6745,6 +6853,7 @@
   "8aa3e3ac3bbc5255": "Update T3 Code to transcribe on an environment.",
   "8aa55921887920b0": ["Starts on ", ["triggers"]],
   "8aa9ad39cfb09049": "Relay is limiting agent activity updates from this environment.",
+  "8aaa6d7161a77293": "Original frames could not be loaded.",
   "8ab0b82371b72126": "Choose a page from the sidebar.",
   "8ab39dcbb580141d": ["Managed by T3 Code · v", ["version"], "."],
   "8abbb805af80b2a5": "The pairing details are invalid.",
@@ -6961,6 +7070,13 @@
   ],
   "8d4eca3355d9ff35": ["Not shown while offline: ", ["environments"]],
   "8d57196a7854d2e7": "Relay mobile device registration timed out.",
+  "8d5b7da6a94e6f07": [
+    "/t3-bot-pet-creator Help me stylize or redraw my custom Bot pet \"",
+    ["name"],
+    "\" (",
+    ["id"],
+    ")."
+  ],
   "8d6121f852cb7856": "List queued messages",
   "8d666f2c01cecc2c": ["A project can cover up to ", ["max"], " folders."],
   "8d7d4c2cb1e435e6": ["Retrying provider (", ["progress"], ")"],
@@ -6975,19 +7091,10 @@
     ]
   ],
   "8d8c6560ae7c6983": "The T3 Connect session token is unavailable.",
+  "8d90279a2295d13b": "API key (optional for local Ollama)",
   "8d9150851ebc6c50": "Other paired clients will need a new pairing link before reconnecting.",
   "8d962e28492f3fd6": [["minutes"], "m"],
   "8da2cb2319c96a81": "Discard",
-  "43f1e517b0d8f644": "API base URL",
-  "e93a2e4a53108c47": "Embedding model",
-  "8d90279a2295d13b": "API key (optional for local Ollama)",
-  "9a7160012020a576": "Memory",
-  "265850dde9dd6b7a": "Thread memory handoff",
-  "49af3f304ee2e775": "Auto-learn & consolidate memories",
-  "96711870a9128f83": "Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.",
-  "2c7ee0d9513a8da3": "Cross-machine memory sync",
-  "c7fb1e6d3322105f": "Opt-in sync for portable global, tag, and Git repository memories across trusted peers.",
-  "bd46e4c861ec55dc": "Semantic memory recall",
   "8da6d26f2524bdc3": [
     [
       "count",
@@ -7231,6 +7338,7 @@
   "8fb40031cb85a684": "This session can't open the browser stream. Reconnect to try again.",
   "8fb4e4ff63e100b1": "Occasionally ask a lightweight text model whether a watched thread that stopped advancing is semantically stuck.",
   "8fbd7d4dc64e6ae8": ["The open-source license manifest contains a duplicate entry: ", ["key"]],
+  "8fc61c2fdcafed7c": ["Remove “", ["name"], "” from this environment and synced machines."],
   "8fd035f7e9ab81f2": "Device viewer could not start. Reconnect to try again.",
   "8fd193dc021bfb86": "Usage allowance for third-party models such as Claude, GPT, and Gemini.",
   "8fdabcc14086937b": ["Pairing links are off by policy on ", ["environments"], "."],
@@ -7388,6 +7496,7 @@
   "93daa01af70d179e": [["open"], " open · Checks failing"],
   "93e4cb5e21ff0d3c": ["Move ", ["tab"], " up"],
   "93e7a1cb3567fa04": "Could not create the todo",
+  "93efe2d31392f93f": "Paused",
   "94085cbbb38a0351": "Make pane wider",
   "940ee98ee3c7a51e": ["Can't change ", ["count"], " environments"],
   "942cf8575f9f220f": "Skipped",
@@ -7454,6 +7563,7 @@
   "94a4108f41bb9fa7": ["The t3@", ["version"], " update rolled-back."],
   "94b99087ba8d4d56": "Each repository starts from its own default branch",
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
+  "94c269c5e5089978": [["format"], " · ", ["size"]],
   "94cdb67e3a37baf6": "Show account details",
   "94cfaf9b5d917194": "Assignee…",
   "94e2249f07c5618b": "Worktree setup details",
@@ -7573,6 +7683,7 @@
   "9632dbc64e5b24b5": [["name"], " at ", ["address"], ", paired ", ["date"], "."],
   "96416bed11a3cdfc": "Show code",
   "966ec889649149e8": "Passing checks",
+  "96711870a9128f83": "Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.",
   "967be4590b4e8cee": "Branch is behind upstream. Pull/rebase before pushing.",
   "967d2af58c666135": "Respond to a preview browser dialog",
   "967e098b5f1cd486": "Available",
@@ -7820,6 +7931,7 @@
   ],
   "9971ae2cae1008af": "Checking status",
   "99764ff16fb386f2": ["This device does not have permission to access ", ["host"]],
+  "997aac75e3a7437b": "Hide dimension details",
   "99868f19860aac63": "permissions",
   "99910f405516c793": [
     [
@@ -7836,6 +7948,7 @@
     ]
   ],
   "9993eae2878cea04": "Compacting context",
+  "99944d312e54b4b7": "Resolve all threads before merging.",
   "999562c318a5feab": [
     [
       "count",
@@ -7920,6 +8033,7 @@
     " ",
     ["version"]
   ],
+  "9a4d11b95b014f0e": ["Waiting ", ["delay"], "s before retry."],
   "9a51a5f0242574c1": "Wake",
   "9a5cbda6f54635b3": "It needs a new pairing link to connect again.",
   "9a70900ce98fb00e": [
@@ -7932,6 +8046,7 @@
       }
     ]
   ],
+  "9a7160012020a576": "Memory",
   "9a72bddd0bfab649": "Totals",
   "9a76539bee663935": "A pairing link lets one more device connect to this environment.",
   "9a7af577fc282616": "Generate the complete name with no added prefix or suffix.",
@@ -8014,6 +8129,7 @@
   "9ca614fdc51fd59d": "This connection cannot change source control.",
   "9cadf972da80c2d7": ["Revoke ", ["name"], "?"],
   "9cafaac53d033b63": "Allow edits from maintainers",
+  "9cbcc01c58a0deab": "Could not compress this photo within the custom pet size limit.",
   "9cbe2390d5d508d8": "Only supervise threads where you @-mention this assistant or resume supervision manually.",
   "9cbfb8fc9be6b579": ["Watching pull requests ", ["references"]],
   "9cc1ac1b431dc72e": "Meituan mtskills",
@@ -8187,6 +8303,7 @@
       }
     ]
   ],
+  "9eb69fe8e5a9012c": "Download & index",
   "9ec134e05179b9f0": "Could not load conversation",
   "9ec40be10697b223": "Setting up worktree…",
   "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
@@ -8331,6 +8448,7 @@
     ". Files on disk are not touched."
   ],
   "a1578428b5f6df44": "File comment",
+  "a1670d4aec17f2a1": "On Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "a1959ad320a84f28": "Commands",
   "a1a649d4ccc2fbc1": [["passed"], " of ", ["total"]],
   "a1a79b14515e8dba": "Could not load this video. Check the connection and try again.",
@@ -8454,6 +8572,8 @@
       }
     ]
   ],
+  "a2c23354d3e87e6b": "Automatic",
+  "a2c3a26b0dd4298d": "Edit custom pet",
   "a2d531704cf91055": ["Type the question after ", ["command"], ", then send it."],
   "a2dc6f9019170ad9": [
     [
@@ -8498,6 +8618,8 @@
   "a3a757da09429992": "Background work",
   "a3ba97233cdeb61c": ["Sign out all other clients on ", ["count"], " environments?"],
   "a3bf0c85c10be78d": "Side chats cannot start side chats.",
+  "a3ce00359ba14cd3": ["Semantic index: ", ["indexed"], "/", ["total"], " · Indexing…"],
+  "a3eb4cdf4e8c46db": "Choose a photo to crop into a crisp 128×128 pet icon reused across all states, or use Bot Skill for a 5-state redraw. Custom pets sync automatically across all connected machines.",
   "a3ecf9b201227aaa": "Could not paste context",
   "a3edb5a4f8bb2dce": "Dismiss voice input error",
   "a3f19ba5f71bb931": "Un-settle",
@@ -8627,6 +8749,7 @@
   "a5caf3bdb8b7f889": "Could not reach T3 Connect. Check your network.",
   "a5d0450a81e31cfa": "Paste the secret",
   "a5da2235db62fa30": ["Argument ", ["number"]],
+  "a5e227771eebdf8b": "Memory kind",
   "a5f0d6f39bc93635": "DaXiang",
   "a5f1381358ff85c4": "Low on memory",
   "a5f8407d3022c4c2": "Code",
@@ -8656,6 +8779,7 @@
       }
     ]
   ],
+  "a6dd37fcd36ffb86": "Loading pet frames…",
   "a6fa2e924e9b2ab2": "Resume at reset",
   "a70213a92747bc79": [["count"], " working"],
   "a7035bda0397843c": "Could not cancel the move",
@@ -8664,6 +8788,7 @@
   "a71dbfe78544267d": ["Delete ", ["title"]],
   "a73818744f5dc8fa": "Skip release",
   "a739c0fdb95bf5cd": "Create local copy",
+  "a73ae39f3f5e394f": "Scoped memories",
   "a73f75d3b7d5a956": "Mark every layer being merged ready for review.",
   "a759bbcb11b10e8c": [["who"], " answered ", ["choice"]],
   "a7723be8b02333ac": "No preview for this file",
@@ -8801,6 +8926,7 @@
   "a98430e73239726f": "Add project",
   "a98dd2820514f1f8": "Update queued",
   "a9a28873cfcc18bd": "These servers apply to the whole environment. Select All projects to change them.",
+  "a9b7dc3e3139b9cc": "All",
   "a9c009ddc444e832": "Dismiss",
   "a9c14e8fb67f765e": "This host does not offer end-to-end encryption. Update the host or allow compatibility connections in Environments.",
   "a9c744b211a180ea": "Tags",
@@ -8863,41 +8989,6 @@
   "ab6c5c4ec7614435": "Push is currently unavailable.",
   "ab6c733017464571": "Opens the sign-in. Long press to copy.",
   "ab72d114d0d156a9": "Save",
-  "a73ae39f3f5e394f": "Scoped memories",
-  "ee2e08be223cca77": "Consolidate",
-  "00c70cca91282195": "Search memories",
-  "6fd57036eedbeb0e": "Search memories…",
-  "e373254ff67db148": [
-    "Merged ",
-    ["merged"],
-    ", promoted ",
-    ["promoted"],
-    ", archived ",
-    ["archived"],
-    "."
-  ],
-  "fd83dd4835d318f4": "Memories are already clean.",
-  "3b2899028d662baa": ["Suggested skills (", ["count"], ")"],
-  "e3cb488bf4e05705": ["Semantic index: ", ["indexed"], "/", ["total"], " · Downloading…"],
-  "a3ce00359ba14cd3": ["Semantic index: ", ["indexed"], "/", ["total"], " · Indexing…"],
-  "86cdc54f0faea944": ["Semantic index: ", ["indexed"], "/", ["total"], " · Ready"],
-  "c59f42cdf427ed7a": ["Semantic index: ", ["indexed"], "/", ["total"], " · Error: ", ["error"]],
-  "3080b9e2611503e8": ["Semantic index: ", ["indexed"], "/", ["total"], " · Error"],
-  "0fca89d9bf2ef7ed": ["Semantic index: ", ["indexed"], "/", ["total"]],
-  "f3b2cbe5b15627a9": "Reindex",
-  "55577e4e9a4e0694": "New memory note",
-  "46e81ea785a740b7": "Remember a preference, convention, or constraint…",
-  "07bfa593206ab1ca": "Memory scope",
-  "a5e227771eebdf8b": "Memory kind",
-  "67c703301167df00": "Add",
-  "bfbf992f83b4405f": "Edit memory summary",
-  "71187fe2291723a1": "Edit memory detail",
-  "f6d29f7d47661a58": "Optional details or search keywords…",
-  "b427b56752cbd453": "Could not load memory.",
-  "5d951bbad16901a1": "Pinned",
-  "93efe2d31392f93f": "Paused",
-  "b3b87fb870e58948": "Unpin",
-  "107ff5d9c23c6c12": "Pin",
   "ab7d5903575b6096": "You can't revoke the device you're using.",
   "ab8b99fc67ddcb25": ["Remove source ", ["name"]],
   "ab8c13ed56c1c28b": "Suggest next prompt",
@@ -9081,6 +9172,7 @@
     ]
   ],
   "aef62d5995a9efb9": "Could not link relay environment.",
+  "af03e5a3619bdf08": "Choose a photo",
   "af1a0ba0094d5dab": "Address",
   "af202eef507795c9": "Failed",
   "af3f008d527296eb": "Stop voice input",
@@ -9102,6 +9194,7 @@
   "aff931ed5de6d89b": ["Goes in ", ["path"]],
   "affc02fbf3024379": "primary menu",
   "b00acc791a8e0a29": "Ahead of pace",
+  "b0203f3e88771b5b": "Off",
   "b0207a2c1cec365b": [
     [
       "count",
@@ -9227,6 +9320,7 @@
     "% left, ",
     ["resetsIn"]
   ],
+  "b25b618b214924bb": "Local offline",
   "b25c8e5689b78802": "Audio",
   "b262e505f1757e67": ["Install ", ["name"]],
   "b270daa51cf1d73d": ["Remove from ", ["environment"]],
@@ -9300,7 +9394,9 @@
     ]
   ],
   "b3ae5ea211907291": "Assistant unavailable",
+  "b3b022c0d1cf665a": "Pin the pet to the bottom-right corner of the workspace.",
   "b3b64259d6648e1d": "Decline",
+  "b3b87fb870e58948": "Unpin",
   "b3ba5706e76376b1": "Move draft to this line",
   "b3c6dd9e7b331554": [
     "Via ",
@@ -9320,6 +9416,8 @@
   "b41988d3bac56d0c": "No speech was detected.",
   "b41dac24853bef0c": "Involvement",
   "b41df0905d0e909e": "No session limit reported",
+  "b427b56752cbd453": "Could not load memory.",
+  "b42e67e2943ed5ce": "Mochi",
   "b44898ac71701021": "Working",
   "b44af9ec1c794684": "Could not read limits.",
   "b451c62a2d45932a": "Ultrafast",
@@ -9360,6 +9458,7 @@
   ],
   "b496347fa0c25ab7": "Tablet",
   "b4ab0ee0d594ed0d": "Recovery started",
+  "b4b040ea31e8cc1f": "Show in Usage",
   "b4bd920198f2446f": [
     [
       "count",
@@ -9399,7 +9498,6 @@
     ]
   ],
   "b53051b56dba06cd": ["Stack, ", ["position"], " of ", ["total"]],
-  "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
   "b554ce38015db36b": "The environment rejected the authentication request.",
   "b55a46e7bc8068f6": [["environment"], " doesn't share its localhost"],
   "b574088365d63a31": ["Hide model: ", ["provider"], ", ", ["model"]],
@@ -9505,6 +9603,7 @@
   "b787aa9ced655c64": "Laptop",
   "b78b10cdc142d34b": "Double tap to show the message.",
   "b7a9f45c51f95881": ["Sign in to your T3 account to set up ", ["product"], "."],
+  "b7c9158316f893b0": "State previews",
   "b7d2b3e87fd73e81": [["remaining"], "% left"],
   "b7dc7d87177ab427": "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.",
   "b7ed9428405781b8": "Usage source",
@@ -9531,6 +9630,7 @@
   "b8434f1fce7a0d70": "Unresolve",
   "b84fc0aff5bdf076": "The tags for this thread could not be updated.",
   "b85b2b5b53c9a874": "Another environment answered",
+  "b85bd984bbddad8e": "This device: Pixel cat",
   "b86eb469cfb03009": [
     [
       "count",
@@ -9549,8 +9649,6 @@
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "b8bb7c3bbe8631d1": "Navigation tabs",
   "b8e78444797ef2fb": "Search marketplace skills",
-  "638b01f59d874191": ["Target environment: ", ["environment"]],
-  "4cc45db0fc1f7f48": ["Sort skills: ", ["sort"]],
   "b8e807658f728d5b": "Its other sessions here can end too.",
   "b8e877bba55ea3a9": "Cost",
   "b8e9427dcf37abec": "Remove some context from the draft and try again.",
@@ -9595,6 +9693,7 @@
   "b9d80ae67b7a9536": ["If the other ", ["name"], " is the same device, revoke that one too."],
   "b9f013faa0494d8b": "Expand all",
   "b9f620d6a5295805": "Preview",
+  "b9f8ad7d1402bc0d": "entry position",
   "ba0c52bdf79fe0ce": [
     "Approvals, questions, and triage proposals from ",
     ["name"],
@@ -9632,9 +9731,6 @@
   "bb037186150844ec": "Off",
   "bb13948928f4ce11": "Installing…",
   "bb14880f6000d5a4": "Could not save memory",
-  "19a24977d937fc02": "Memory changed elsewhere. Review the latest content and try again.",
-  "43824d37b162ab38": "Could not consolidate memory",
-  "1a31a461a75073e0": "Could not reindex memory",
   "bb2de4c542ba09b3": "This thread was deleted or is no longer available.",
   "bb39394924cd6ba0": "Couldn't load work. Tap to retry.",
   "bb53479ab88146fa": "Could not change the viewport",
@@ -9694,12 +9790,15 @@
   "bd011a70a5d3a000": "Could not pull",
   "bd07ccc79ad985fc": "Limited support",
   "bd0e479a7d43b093": [["name"], " diagram"],
+  "bd125d1883f4a594": "Auto-fix issues before reporting",
   "bd145f3772eb978d": [
     "Shrinks on its own over time. Reclaiming it now restarts T3 Code there. It will be offline for about ",
     ["minutes"],
     " min."
   ],
   "bd1803359fc85c16": "The attachment could not be opened.",
+  "bd21b24b3daa65e9": ["Switch handoff target: ", ["machine"]],
+  "bd46e4c861ec55dc": "Semantic memory recall",
   "bd4f319919f61b8c": "Run interrupted",
   "bd5965bbb97ce156": "Collapse machine switcher",
   "bd711f8382029bd2": "Ready",
@@ -9713,6 +9812,7 @@
   "bdb94d9f79978c6b": "View branches and worktrees",
   "bdd9d29335cb297f": "No skill-sync capable environments are currently connected.",
   "bde787813659d239": "The ZIP wasn't downloaded. Try again to list its files.",
+  "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
   "bded2f25f574dd1f": "Host",
   "bdfb75051e0ccbcf": "Limit what the paired client can do.",
   "be0b1613de92e6ea": [["count"], "m"],
@@ -9857,10 +9957,12 @@
   "bfb41b8d99a6f69d": "Unlinked pull requests",
   "bfb55a9e974a3475": "Allow T3 Connect without end-to-end encryption",
   "bfb9a8421ee70d25": ["Choose environment, ", ["label"], ", Connected"],
+  "bfbf992f83b4405f": "Edit memory summary",
   "bfcfcc0085e2ba92": "Update policy",
   "bfd3963d0138f8e3": "Sent to existing thread",
   "bfe15d7f26aa7012": "List workspace branches",
   "bfe8496c33b2169d": "Background compaction",
+  "bfea440b9c1f4c9d": "Save changes",
   "bfea4e1c08096661": "Saving video…",
   "bff148052d4f9ff3": ["On ", ["label"], " via ", ["via"]],
   "bff221736dc3a885": "Choose Files",
@@ -9910,6 +10012,16 @@
   "c0c0088eed04bdaa": "Keep source control requests on this environment.",
   "c0c720add533e30c": "Updating…",
   "c0ccdf04ac123a4d": "List issues",
+  "c0d96bfefa386713": [
+    [
+      "watching",
+      "plural",
+      {
+        "one": ["Watching ", ["watching"], " pull request, ", ["unwatched"], " not watched"],
+        "other": ["Watching ", ["watching"], " pull requests, ", ["unwatched"], " not watched"]
+      }
+    ]
+  ],
   "c0e943a50a58a9bf": "This provider is installed but disabled for new sessions in T3 Code.",
   "c0f95819f7b40c4a": "Relay rejected the authenticated request.",
   "c1063e828b48acfd": "Could not force stop the agent",
@@ -9942,6 +10054,7 @@
   "c1e424b1544bf550": "Details",
   "c20515b04d978265": ["Failed to update ", ["name"], " supervision"],
   "c20d89314335a0ef": "Clarification queued",
+  "c21fc97f2cc48857": "Rest the pet on the top edge of the chat composer.",
   "c2214771bde36125": "Linked a machine",
   "c222cb94d9e147e5": "regenerating title",
   "c250e7baa84197cf": "Add labels",
@@ -9964,6 +10077,7 @@
   "c28f422543af48ca": "Always allow in this project",
   "c28f63d5f6bd956f": "Could not resume the run",
   "c2907381c6545c71": "Couldn't read this file",
+  "c2beebce85252a36": "Display name",
   "c2c58c0234355f79": "Subagent",
   "c2c6dc4b52093b02": [["used"], " tokens"],
   "c2cd1abeed1da46d": "Context compaction",
@@ -10002,6 +10116,7 @@
   "c37f986818531665": "Edit pending message",
   "c3a48b9bbe9004ae": "Show usage consumed",
   "c3b53d05717c10dd": "Source control",
+  "c3c94d8a2f5db3d9": "Show a compact status capsule in the top bar.",
   "c3d5f88c4dc5acfb": ["Add to all ", ["count"], " connected"],
   "c3d8eeb0eb52e4da": "Available",
   "c3ebf54d06929c29": [["label"], " Off"],
@@ -10091,7 +10206,18 @@
   "c574c9ec59fa6145": "usage limits",
   "c582e63ceef6b938": "Gate script (optional)",
   "c58b93a7d1fc5b54": "Issue",
+  "c59f42cdf427ed7a": ["Semantic index: ", ["indexed"], "/", ["total"], " · Error: ", ["error"]],
   "c5b5baa12282ba8b": "It cannot go on until its workflow version is registered again.",
+  "c5bcf210bc26a9c3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " more on ", ["machine"]],
+        "other": [["count"], " more on ", ["machine"]]
+      }
+    ]
+  ],
   "c5d0d5f1f2266b17": "Find a model",
   "c5e8abebeb78e918": [
     [
@@ -10151,6 +10277,7 @@
   "c6ccd6adb1eecab8": "Saved. Enter a new token to replace it",
   "c6fd2848c9e031cd": ["License entry ", ["number"], " is not an object."],
   "c70c7533436ba2cf": "Meituan Code sign-in could not be verified",
+  "c7167622316c44fb": "Lesson",
   "c72015a5a7735f5e": "model",
   "c731275acd4c8c2c": [
     [
@@ -10177,6 +10304,7 @@
   "c77dcd5536c20ccc": "The provider refused the change.",
   "c77fb2068a5a56ec": "Providers",
   "c79c264491fe6fdf": "Username",
+  "c7a72e668d1175a6": "This environment on this device",
   "c7aa6b713c58215c": [["name"], " supervision"],
   "c7ad0565a997b609": "Nightly dependency check",
   "c7b3ae5f93e6f973": "Other servers",
@@ -10191,8 +10319,10 @@
   ],
   "c7bc92f8419607f1": ["Move ", ["item"], " down"],
   "c7d523a8080278d1": "Usage providers",
+  "c7da215ce53c8c2b": "Could not load existing pet frames. Replace the photo or retry.",
   "c7e754bdace59255": ["It may be deleted or not on ", ["environment"], "."],
   "c7ec24a2861ad919": "This skill will only remain on the selected environment; copies on other environments will be revoked.",
+  "c7fb1e6d3322105f": "Opt-in sync for portable global, tag, and Git repository memories across trusted peers.",
   "c800cb87b7a3067d": "Android Emulator screen",
   "c81395b5770debd2": "Needs no sign-in. Every agent in this project gets it.",
   "c8167d85aa7c6334": "Could not change project",
@@ -10300,11 +10430,13 @@
   "c9490daa2b447b64": "Discard draft?",
   "c95c7a4b64686703": ["Could not unlink the environment from cloud: ", ["detail"]],
   "c97264361b2fcd48": "Wants access",
+  "c9842910aa606f5f": "Stylize with Bot Skill",
   "c9891dc3d7c338f5": "URL",
   "c99e8d1021a90ea8": "Could not deregister server",
   "c9a2870e17c42878": "Try again when connected.",
   "c9a869e3fbaae7e6": "No synced skills yet",
   "c9be494877701d18": "Worktree setup cancelled",
+  "c9d2917dba17ecce": "Local model ID",
   "c9d86f68f5e2e61f": "Undo",
   "c9e7bc311a041f09": "Project",
   "c9f96c1fc8b77635": "Tencent TRACE",
@@ -10402,6 +10534,7 @@
   "cc1a9b02fe13c9a9": "Runs on this machine. T3 Code still holds its sign-in.",
   "cc1e7cb932c643db": "Loading the run's steps…",
   "cc219dda86f357ab": "Resume interrupted threads after an update or restart.",
+  "cc274ca68179cb42": "Agent browser access",
   "cc40fa7b1a0a2f5b": "Save this key privately?",
   "cc423ba542c74378": "Reload",
   "cc499174112e9433": "Failing",
@@ -10671,6 +10804,7 @@
   "d07e2b7e8fb4477a": "The file could not be loaded. Reconnect and try again.",
   "d081e3732b61a373": "Add a key or password, kept out of chat",
   "d08ccb18ce9f350f": "The environment HTTP connection is not ready.",
+  "d0ac2ff90b2a5867": "Filter by machine",
   "d0ac7748c5bef346": [
     "Write ",
     ["reference"],
@@ -10912,6 +11046,7 @@
   "d4f8c09b90b099fd": "updates",
   "d5042c871aa6729a": "Enabled",
   "d507ee6caf81d7fd": "Closed",
+  "d5195f1df987c349": "Saving this photo replaces the existing multi-state frames with a single image.",
   "d5259ca21948c425": "dumbo-web is not installed",
   "d539069ef50b4453": "Source control & issues",
   "d541200967925ba0": "Not started",
@@ -10933,6 +11068,7 @@
       }
     ]
   ],
+  "d5a4d22466b43d86": "Quick task handoff",
   "d5b0e09ba936e07b": "Working",
   "d5bd9f385954e282": [
     [
@@ -11023,6 +11159,13 @@
   "d6e51caf0bf1df54": "Saved",
   "d6ea3e6e3cae3dbb": "Link a machine",
   "d709f5b9ca38b7d9": "Sending…",
+  "d716495c3d2acb30": [
+    "Open Daily Brief for ",
+    ["count"],
+    " pending across ",
+    ["machines"],
+    " machines"
+  ],
   "d718fdf33b5ef28a": "Your next message starts a fresh session. The agent won't see earlier messages in this thread.",
   "d71f94698ef8a903": "Vercel skills",
   "d72c13c30407b66f": "Managed tunnel",
@@ -11083,6 +11226,7 @@
   "d7f8b61c6d07f60c": "Latest supervision note",
   "d7f98b25055ea418": "Nothing is running.",
   "d80ba0b64baf79e6": "Make pane narrower",
+  "d810ec7c6078968a": ["Delete ", ["name"]],
   "d818bb7d6e141dec": "Threads",
   "d818fe0e2e529c56": "API estimate",
   "d82249f9e509cefe": "Paste a repository, local path, or CLI command (npx skills add ..., mtskills i ...).",
@@ -11123,6 +11267,7 @@
   ],
   "d8b7199edb364a4e": "Standard",
   "d8c2d73904ed6464": "Started writing review guides",
+  "d8c9a345f6ee89b2": "Override the environment pet style on this device only.",
   "d903e67e2412c53b": "Delivery unknown",
   "d9154846aa52a7cf": [
     [
@@ -11180,6 +11325,8 @@
       }
     ]
   ],
+  "d99c8edeb5ad9292": "Preference",
+  "d9b2f69920e5faac": "Shared across all projects",
   "d9bd02973d2041d5": ["Reset ", ["date"], "."],
   "d9c09b63603efb6d": ["Base branch: ", ["branch"]],
   "d9c969ed5c516772": "Other wired",
@@ -11314,6 +11461,8 @@
   ],
   "dc1b132c2317f2eb": "Couldn't load this diff. Tap to try again.",
   "dc360738243c759c": "Update a pull request",
+  "dc38130d41d52691": "Above composer",
+  "dc4a285f7683986d": "Brain & routines",
   "dc6af53d84b061d9": [
     [
       "count",
@@ -11332,6 +11481,7 @@
   "dc7e5a6180d4c3c2": ["Could not read '", ["name"], "'."],
   "dc7ecc07d4412ed6": "pinned icons",
   "dc845cca193227bc": "pinned projects",
+  "dc84aef04475098c": "Create from photo",
   "dcb3b2331bd58557": "Untagged",
   "dccefaab6417df17": "Setup script output",
   "dccf14facc5fd5a5": ["Update this environment's ", ["product"], " server to use side chats."],
@@ -11383,8 +11533,6 @@
     "ago"
   ],
   "dda0b75fc5854fda": "Delete",
-  "75a36817a6766a0e": "No matching memories.",
-  "73ccfb64b1106c0d": "No memory notes yet.",
   "dda9fdfd76d93cca": ["Running for ", ["elapsed"], "s"],
   "ddb2ccd4a8b666ac": "Thread started",
   "ddc0929c7efc970d": "Restart turn",
@@ -11690,8 +11838,10 @@
   ],
   "e15223b5e89cdd51": "This environment did not accept your session. Reconnect to try again.",
   "e15dec65e9af7991": "No archived threads",
+  "e169b445a1824e4a": "Switch",
   "e16a5f04ad34bea6": "Edit scheduled task",
   "e1709511719b1949": "Prevent macOS Spotlight from indexing the frequently written .t3 folder.",
+  "e1a304bf7c2b8eb1": "API key",
   "e1b165f1d98ec781": "Some shared content was skipped",
   "e1b7c11173f4c01a": "Set up or replace T3 Connect, including its trusted pairing credential issuer.",
   "e1bd85c4f298dc02": "add environment",
@@ -11794,13 +11944,13 @@
     ]
   ],
   "e2b8b44f3a238cca": "Problem",
+  "e2db01cec7ce378d": "Brief",
   "e2dd1df33d37f171": "ChatGPT usage limit reached",
   "e2e8254c030c566c": "Hidden from agent",
   "e2e8d16bb34d30c9": "Extra High",
   "e2ee6e4a9f2bcaaa": "Turned off in settings. T3 Code still holds its sign-in.",
   "e2fb20ffcf133b45": "Changed files",
   "e302d19ce54a659b": "Open a device in the Device panel",
-  "e30ed48a0b98a0ca": ["Retrying in ", ["delay"], "ms."],
   "e312df138d5ee316": [
     [
       "term",
@@ -11847,6 +11997,15 @@
   "e3637d4c1e914b96": "Reconnect to make changes.",
   "e367113a55139373": "No local CLI export targets configured on this environment.",
   "e36ec1053d6d6d48": "Steer",
+  "e373254ff67db148": [
+    "Merged ",
+    ["merged"],
+    ", promoted ",
+    ["promoted"],
+    ", archived ",
+    ["archived"],
+    "."
+  ],
   "e37a0d0f47315ac9": [
     [
       "seconds",
@@ -11872,6 +12031,7 @@
   "e3c5b4c1821c139f": "Could not copy the request. Try again.",
   "e3c6dbaa22519ac7": [["reason"], " Switch the task to a timer, or turn it off, to save it."],
   "e3c934558953f8ae": "Sharing & access",
+  "e3cb488bf4e05705": ["Semantic index: ", ["indexed"], "/", ["total"], " · Downloading…"],
   "e3dd7349bbddbd48": "Package files",
   "e3e59889b55da4b1": "automations",
   "e4069c27c3532b77": "Checks running",
@@ -11889,10 +12049,12 @@
   ],
   "e436d1f11615460e": ["Sent to ", ["name"], " · supervision on (not added to this thread)"],
   "e45dcf348dd8213e": "This connection cannot change threads.",
+  "e46febe9491012a9": "Square 128×128 static WebP, synced across connected machines.",
   "e47267484ec399d1": "AirPods, headsets, and cars not listed here",
   "e476c7992bc7bd3e": "Reclaim database space",
   "e47bff1f4fec4e62": ["Source control operation '", ["operation"], "' is unavailable."],
   "e484739922d1e141": ["Previews stop at ", ["size"], ". Save the file to open it in another app."],
+  "e48bc51f6e6146f0": "Create custom pet",
   "e4a4479ddf39a081": "environment",
   "e4a5c813644623b8": "Already linked",
   "e4adaf21c36c5b5d": [["appName"], ": ", ["reason"]],
@@ -11900,8 +12062,6 @@
   "e4cc0c9d2dab4b7a": "This project has no saved scripts yet",
   "e4dd96709b8fccf9": "Can connect",
   "e4e071829618784c": ["Score ", ["score"]],
-  "997aac75e3a7437b": "Hide dimension details",
-  "1e1cdf27bdb984b9": "View dimension details",
   "e4e3a0e32860a38a": "Your session there cannot create pairing codes",
   "e4fb22480f8277d0": "Use the environment's default ready model",
   "e5019e8ccbb2fe6d": ["Searched in ", ["target"]],
@@ -12062,7 +12222,7 @@
   "e81ec06986c421be": "Search labels…",
   "e8218ab1e3f848fe": [["count"], "m ago"],
   "e821adbeb7085e2f": "Later",
-  "e8235ebb43ad7228": "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
+  "e8285376d9d0b861": "Daily Brief",
   "e829707b333ba513": ["Show ", ["item"], " as"],
   "e83195b8efce45d6": "The side chat is no longer available.",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",
@@ -12113,6 +12273,7 @@
   "e90eb1e1e6dc6210": "Assigned to you",
   "e92dfeb97c2a385e": "Mission panel",
   "e92e5e418cebaf3e": "Diff options",
+  "e93a2e4a53108c47": "Embedding model",
   "e93c7d300004d24c": ["Wants access to ", ["environment"]],
   "e9425ec49c42b470": "Thought",
   "e942d115da5043b7": [["returnKey"], " inserts a new line. ", ["sendKeys"], " sends the message."],
@@ -12184,6 +12345,7 @@
   "ea32f6cc2405afb2": "Browse a folder on disk",
   "ea43bceb3c7ca3df": "Could not register relay mobile device.",
   "ea582287833b8fde": "Queue",
+  "ea59a37d51ad7dd7": "Branch naming instructions",
   "ea5ada135b0ccf17": "Could not exchange relay DPoP access token.",
   "ea623708e11a1143": "Could not create the MCM plan",
   "ea63f60d442e9f7b": "View diagnostics and usage",
@@ -12358,6 +12520,7 @@
   "ed88bb62b921040d": "Delete tag",
   "edb75d060a9d1e01": "This server's host is missing libraries its browser needs. Run this once on the host, then try again:",
   "edb858c509e59378": "Finished paragraphs",
+  "edba9adaa9e24170": "Pet name",
   "edbf20fd9c940163": "Clear filters",
   "ede7243a4d410419": "No unviewed files loaded yet",
   "edfb4e1dda239c75": [
@@ -12377,6 +12540,7 @@
   ],
   "ee013911cb499b1e": "Linked pull requests",
   "ee01a488c3181a26": "Loading usage…",
+  "ee029c326c2dab2c": "Replace photo",
   "ee07a37a7d4fa36f": "The next page failed.",
   "ee1bae693dd07db6": "No conflicts",
   "ee22957b5fbb641a": "This connection cannot search host files.",
@@ -12392,6 +12556,7 @@
   ],
   "ee277fa06d5b661e": "Share PR data with other enabled environments.",
   "ee2a86b9e8fc959c": ["Connect to ", ["provider"]],
+  "ee2e08be223cca77": "Consolidate",
   "ee361b7450085f83": "Copy preview",
   "ee4c5bea7f1f91a2": "Your environments run this server differently.",
   "ee4d104c54e60bd3": "Agents",
@@ -12639,6 +12804,7 @@
       }
     ]
   ],
+  "f3b2cbe5b15627a9": "Reindex",
   "f3c2b23c360a24a1": "A far higher API rate limit than a personal token or CLI login.",
   "f3cd1ab45268f350": "read and write access to pull requests and contents",
   "f3eaa973466fdb02": ["Open ", ["app"]],
@@ -12786,6 +12952,7 @@
   "f6c5e2ca220012a7": ["Tablet (", ["device"], ")"],
   "f6c74e8a09b35ab9": "Changes",
   "f6cda4f7a8ff1ba6": "Hide test files",
+  "f6d29f7d47661a58": "Optional details or search keywords…",
   "f6dd82054d2c8b75": [
     "After you stop, ",
     ["environment"],
@@ -13068,6 +13235,7 @@
   "fb9cfa823dc71795": "Thread",
   "fba290adc1774d1d": "Enter a valid HTTPS, SSH, or localhost HTTP URL with a safe optional #ref.",
   "fbaa353d6e4e9cdc": "Up to 5 icons shown in the horizontal quick-action bar at the top of the menu.",
+  "fbb68321d08e4970": "Pixel art cat",
   "fbc4eeaff3065c7c": "Danger",
   "fbd8f6c6e68baa18": "The environment was removed.",
   "fc03ea4f0b8998b7": "Same as /side",
@@ -13090,6 +13258,15 @@
   ],
   "fc276e57fc0e5c99": "Could not share the link",
   "fc2ffe5f298d89fa": "This environment session is no longer valid (invalid_credential). Refresh the page or quit and reopen T3 Code.",
+  "fc490d6ce5b5cca0": [
+    "Switch to ",
+    ["machine"],
+    ", ",
+    ["count"],
+    " pending across ",
+    ["machines"],
+    " machines"
+  ],
   "fc4d22d805be5987": "Account",
   "fc504215ae399b8d": "Get preview browser status",
   "fc5b2a4b55f5fcc0": ["Delete (", ["count"], ")"],
@@ -13129,6 +13306,7 @@
   "fd6bb66debd917e2": "An agent is reading the change and writing the tour. You can leave and come back when it’s ready.",
   "fd7b862bd82a258e": ["Group threads: ", ["mode"]],
   "fd7eb789f771b34b": ["Phone (", ["device"], ")"],
+  "fd83dd4835d318f4": "Memories are already clean.",
   "fd84b9005becf313": "This ZIP64 directory is too large or damaged.",
   "fd895c390f33d87d": "Move this thread",
   "fd9d2ae3840573a0": "Saving and sharing files is unavailable on this device.",
@@ -13233,6 +13411,7 @@
   "ff2e51e9d2eb215b": "Other deliveries",
   "ff4857d648aecb3d": "Connect",
   "ff6670e91c97a037": "Opening attachment…",
+  "ff69785f6e7135fa": "Fact",
   "ff6c7578d7672602": [
     [
       "status",
@@ -13279,156 +13458,5 @@
     ]
   ],
   "fffe0c4762768026": "Reset all",
-  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
-  "4b4347a583a51a97": "Needs you",
-  "1a02237a3eedd5fd": "All caught up. Nothing needs your call right now.",
-  "57a990ffbe91cc3f": "pet style",
-  "55c0a393e37319cb": "custom pet",
-  "5324cad1631ac8fc": "photo",
-  "b9f8ad7d1402bc0d": "entry position",
-  "31e590c025103fc6": "Watch active threads automatically unless paused.",
-  "6d0f490869e0b79f": [["machine"], ": Supervise all active threads"],
-  "bd125d1883f4a594": "Auto-fix issues before reporting",
-  "51c22d916321553a": "Wake coding threads to fix failing checks or review feedback.",
-  "2881df481342efb5": [["machine"], ": Auto-fix issues before reporting"],
-  "9cbcc01c58a0deab": "Could not compress this photo within the custom pet size limit.",
-  "c7da215ce53c8c2b": "Could not load existing pet frames. Replace the photo or retry.",
-  "7b79d961477d4e6b": "Attention",
-  "2e9e06dff0460b3a": "Stuck",
-  "7c0dcfb04c5dc320": "Celebrate",
-  "14fbe77d7fae6b19": "My Pet",
-  "63def787367abec1": "Could not save custom Bot pet.",
-  "8d5b7da6a94e6f07": [
-    "/t3-bot-pet-creator Help me stylize or redraw my custom Bot pet \"",
-    ["name"],
-    "\" (",
-    ["id"],
-    ")."
-  ],
-  "dc4a285f7683986d": "Brain & routines",
-  "3a38879cd4d5dac5": "Could not delete custom pet",
-  "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
-  "a2c3a26b0dd4298d": "Edit custom pet",
-  "e48bc51f6e6146f0": "Create custom pet",
-  "2e1528c34c9e4387": ["WEBP · ", ["size"]],
-  "94c269c5e5089978": [["format"], " · ", ["size"]],
-  "e46febe9491012a9": "Square 128×128 static WebP, synced across connected machines.",
-  "3e0eea97f96b0436": "Rename your custom pet, preview all 5 visual states, or replace its photo. Changes sync automatically across connected machines.",
-  "a3eb4cdf4e8c46db": "Choose a photo to crop into a crisp 128×128 pet icon reused across all states, or use Bot Skill for a 5-state redraw. Custom pets sync automatically across all connected machines.",
-  "8212bd587520fae2": "Selected photo",
-  "af03e5a3619bdf08": "Choose a photo",
-  "ee029c326c2dab2c": "Replace photo",
-  "466637e4e63421cb": "Pick photo",
-  "b7c9158316f893b0": "State previews",
-  "d5195f1df987c349": "Saving this photo replaces the existing multi-state frames with a single image.",
-  "a6dd37fcd36ffb86": "Loading pet frames…",
-  "8aaa6d7161a77293": "Original frames could not be loaded.",
-  "edba9adaa9e24170": "Pet name",
-  "b42e67e2943ed5ce": "Mochi",
-  "24291cb0bcc3a7e8": "Pet ID",
-  "bfea440b9c1f4c9d": "Save changes",
-  "23c72800ee4f2b24": "Save & use pet",
-  "c9842910aa606f5f": "Stylize with Bot Skill",
-  "d716495c3d2acb30": [
-    "Open Daily Brief for ",
-    ["count"],
-    " pending across ",
-    ["machines"],
-    " machines"
-  ],
-  "4a198d2c3876d4fb": ["Open Daily Brief for ", ["count"], " pending on ", ["machine"]],
-  "e2db01cec7ce378d": "Brief",
-  "e169b445a1824e4a": "Switch",
-  "209fdeb2bdc2ea0d": "Dewey",
-  "5a20e728267cbf1d": "Pixel cat",
-  "1307b6a55206b9c1": "Mochi cat",
-  "fbb68321d08e4970": "Pixel art cat",
-  "dc38130d41d52691": "Above composer",
-  "c21fc97f2cc48857": "Rest the pet on the top edge of the chat composer.",
-  "6416532abdd548d3": "Top bar capsule",
-  "c3c94d8a2f5db3d9": "Show a compact status capsule in the top bar.",
-  "1af4e6abad28c803": "Corner pet",
-  "b3b022c0d1cf665a": "Pin the pet to the bottom-right corner of the workspace.",
-  "7c092214a86b8aa8": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " more across ", ["machines"], " machines"],
-        "other": [["count"], " more across ", ["machines"], " machines"]
-      }
-    ]
-  ],
-  "c5bcf210bc26a9c3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " more on ", ["machine"]],
-        "other": [["count"], " more on ", ["machine"]]
-      }
-    ]
-  ],
-  "1a4494b93438242a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs your call across ", ["machines"], " machines"],
-        "other": [["count"], " need your call across ", ["machines"], " machines"]
-      }
-    ]
-  ],
-  "4b13e78f751def8e": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs your call on ", ["machine"]],
-        "other": [["count"], " need your call on ", ["machine"]]
-      }
-    ]
-  ],
-  "fc490d6ce5b5cca0": [
-    "Switch to ",
-    ["machine"],
-    ", ",
-    ["count"],
-    " pending across ",
-    ["machines"],
-    " machines"
-  ],
-  "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
-  "054d9bc74d78a225": "Pet style",
-  "dc84aef04475098c": "Create from photo",
-  "6d793a88e56c4493": ["Synced ", ["synced"], "/", ["total"]],
-  "7d8ffe2859155d11": "Custom",
-  "3245c3d5a462059a": ["Edit ", ["name"]],
-  "d810ec7c6078968a": ["Delete ", ["name"]],
-  "0f098aa9cb8dbb8f": "Delete custom pet?",
-  "8fc61c2fdcafed7c": ["Remove “", ["name"], "” from this environment and synced machines."],
-  "c7a72e668d1175a6": "This environment on this device",
-  "75ce758be9eb3c53": ["Override the pet shown for ", ["environment"], " on this device only."],
-  "817af559f0c9d3e8": "Follow device default",
-  "7778565bdc18c000": "This environment: Follow device default",
-  "55119f5d377bc05d": ["This environment: ", ["style"]],
-  "d8c9a345f6ee89b2": "Override the environment pet style on this device only.",
-  "0850c6d3d0ab7c02": "Follow environment",
-  "51ffef2c3cf63c7d": "This device: Dewey",
-  "b85bd984bbddad8e": "This device: Pixel cat",
-  "37a2764e8a4665ad": ["This device: ", ["style"]],
-  "1f61542aae3d271a": "Entry position",
-  "5b33a61b8aef7aee": "Could not update Bot setting",
-  "612015feaf2b373d": "Could not send task to Bot",
-  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
-  "87abe3e83516a37c": ["Hand off a task to ", ["name"], "…"],
-  "48ad9df35e0fd602": "Send to machine",
-  "bd21b24b3daa65e9": ["Switch handoff target: ", ["machine"]],
-  "d5a4d22466b43d86": "Quick task handoff",
-  "3c1b66a2c683daa3": "Send",
-  "e8285376d9d0b861": "Daily Brief",
-  "d0ac2ff90b2a5867": "Filter by machine",
-  "77b412babfa42110": "All machines",
-  "39a1aae1fa47332a": "In motion",
-  "695fae0ffb06a5c3": "No active supervised threads right now."
+  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there."
 }

@@ -21,8 +21,15 @@ export async function runCliCommand() {
     const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
     const args = process.argv.slice(3);
     const makeWritable = args[0] === "--make-writable";
-    const targetPath = makeWritable ? args[1]! : args[0]!;
-    removeWorktreeContents(targetPath, { makeWritable });
+    const offset = makeWritable ? 1 : 0;
+    const targetPath = args[offset]!;
+    const mark = args[offset + 1];
+    const serverPid = args[offset + 2];
+    removeWorktreeContents(targetPath, {
+      makeWritable,
+      ...(mark === undefined || mark === "" ? {} : { mark }),
+      ...(serverPid === undefined || serverPid === "" ? {} : { serverPid: Number(serverPid) }),
+    });
   } else if (command === "__remove-rebuildable-folders") {
     const { removeRebuildableFolders } = await import("./vcs/worktreeContentsWorker.ts");
     const { text } = await import("node:stream/consumers");

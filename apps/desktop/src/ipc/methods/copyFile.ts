@@ -12,6 +12,11 @@ import * as Stream from "effect/Stream";
 import * as Electron from "electron";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import {
+  isWaylandSession,
+  windowFocused,
+  writeClipboardFile,
+} from "../../electron/ElectronClipboard.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
@@ -29,14 +34,6 @@ class CopyFileError extends Schema.TaggedError<CopyFileError, { readonly brand: 
 
 const failWith = (reason: CopyFileError["reason"]) => (cause: unknown) =>
   new CopyFileError({ reason, cause });
-
-const isWaylandSession = (
-  platform: NodeJS.Platform,
-  env: Readonly<Record<string, string | undefined>>,
-): boolean =>
-  platform === "linux" &&
-  (env.XDG_SESSION_TYPE?.trim().toLowerCase() === "wayland" ||
-    Boolean(env.WAYLAND_DISPLAY?.trim()));
 
 const copiesDirectory = Effect.map(DesktopEnvironment.DesktopEnvironment, (environment) =>
   environment.path.join(environment.stateDir, "copied-files"),
@@ -59,19 +56,10 @@ const removeCopies = Effect.fn("desktop.copyFile.removeCopies")(function* (
   );
 });
 
-const windowFocused = Effect.callback<void>((resume) => {
-  if (Electron.BrowserWindow.getFocusedWindow()) return resume(Effect.void);
-  const onFocus = () => resume(Effect.void);
-  Electron.app.once("browser-window-focus", onFocus);
-  return Effect.sync(() => Electron.app.removeListener("browser-window-focus", onFocus));
-});
-
 const writeFileToClipboard = Effect.fn("desktop.copyFile.writeClipboard")(function* (file: string) {
   const { path, platform } = yield* DesktopEnvironment.DesktopEnvironment;
   const uri = (yield* path.toFileUrl(file)).href;
-  // Wayland compositors silently drop a clipboard write from an app without the keyboard focus.
-  if (isWaylandSession(platform, yield* HostProcess.Environment)) yield* windowFocused;
-  const item = new Electron.ClipboardItem({
+  yield* writeClipboardFile({
     // Electron maps this type to each platform's native "copied files" format.
     "text/uri-list": uri,
     // Thunar pastes files only from this one.
@@ -80,11 +68,7 @@ const writeFileToClipboard = Effect.fn("desktop.copyFile.writeClipboard")(functi
           'electron application/osclipboard;format="x-special/gnome-copied-files"': `copy\n${uri}`,
         }
       : {}),
-  });
-  yield* Effect.tryPromise({
-    try: () => Electron.clipboard.write([item]),
-    catch: failWith("clipboard-failed"),
-  });
+  }).pipe(Effect.mapError(failWith("clipboard-failed")));
 });
 
 const download = Effect.fn("desktop.copyFile.download")(function* (url: string, target: string) {

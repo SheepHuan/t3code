@@ -18,10 +18,12 @@ import { getClientSettings, mergeEnvironmentSettings } from "../../hooks/useSett
 import {
   getCustomModelOptionsByInstance,
   getTextGenerationModelOptionsByInstance,
+  resolveAppModelSelectionState,
 } from "../../modelSelection";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
+  isProviderInstancePickerReady,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { readEnvironmentProviders, useEnvironmentProviders } from "../../state/environments";
@@ -114,6 +116,51 @@ export function targetsLackingModel(
         ),
       );
     });
+}
+
+/**
+ * The model a "use a separate model" switch starts from: the first of `candidates`, which come in
+ * order of preference, that every target has, else the first the shown target has.
+ */
+function chooseSeparateModel<Target>(input: {
+  readonly candidates: readonly [SettingsModelSelection, ...SettingsModelSelection[]];
+  readonly shownTarget: Target;
+  readonly targetsLacking: (selection: SettingsModelSelection) => readonly Target[];
+}): SettingsModelSelection {
+  const { candidates, shownTarget, targetsLacking } = input;
+  const usable = candidates.filter((selection) => selection.model !== "");
+  return (
+    usable.find((selection) => targetsLacking(selection).length === 0) ??
+    usable.find((selection) => !targetsLacking(selection).includes(shownTarget)) ??
+    candidates[0]
+  );
+}
+
+/** `chooseSeparateModel` over the selected environments: `preferred`, then each ready provider's. */
+export function separateModelSeed(input: {
+  readonly key: ModelSettingKey;
+  readonly targets: readonly ScopedSettingsTarget[];
+  readonly source: ScopedSettingsTarget | null;
+  readonly settings: UnifiedSettings;
+  readonly providers: readonly ServerProvider[];
+  readonly entries: readonly ProviderInstanceEntry[];
+  readonly preferred: SettingsModelSelection;
+}): SettingsModelSelection {
+  const { key, targets, source, settings, providers, entries, preferred } = input;
+  if (source === null) return preferred;
+  const ready = new Set(
+    entries.filter(isProviderInstancePickerReady).map((entry) => entry.instanceId),
+  );
+  return chooseSeparateModel({
+    candidates: [
+      preferred,
+      ...providers
+        .filter((provider) => ready.has(provider.instanceId))
+        .map((provider) => resolveAppModelSelectionState(settings, [provider])),
+    ],
+    shownTarget: source,
+    targetsLacking: (selection) => targetsLackingModel(targets, source, { [key]: selection }),
+  });
 }
 
 /** Why no selected environment can run a model. Saving skips the ones that lack it. */

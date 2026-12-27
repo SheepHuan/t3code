@@ -7,6 +7,8 @@ export type ComposerSlashCommand = "model" | "plan" | "default";
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
   query: string;
+  /** What to search for while no result shows that `query`, typed on across a space, is still a name. */
+  searchQuery?: string;
   rangeStart: number;
   rangeEnd: number;
 }
@@ -98,12 +100,12 @@ const CURRENCY_AMOUNT_QUERY = new RegExp(
  * (`$5-10`, `$1,000+`, `$5+tax`, `$20/month`, `$3/1M`, `$8/user/month`) and the punctuation after
  * one (`$10k.`, `($5)`). Partial forms (`$5-`, `$20/`) match so the menu doesn't flash.
  */
-function isCurrencyAmountQuery(query: string): boolean {
+export function isCurrencyAmountQuery(query: string): boolean {
   return CURRENCY_AMOUNT_QUERY.test(query);
 }
 
 /** `@table.tsx:266-271` and `@terminal-1:12` already name lines, so there is no file left to search for. */
-function isLineReferenceQuery(query: string): boolean {
+export function isLineReferenceQuery(query: string): boolean {
   return /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u.test(query);
 }
 

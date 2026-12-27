@@ -37,6 +37,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import { beginDeletedThreadCache } from "./deletedThreadCache.ts";
 import {
   type EnvironmentRpcInput,
   subscribeDynamicWithInput,
@@ -364,6 +365,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // Register before scoped worker fibers so reverse finalizer order interrupts
     // those fibers first and this flush sees a stable latestLiveSnapshot.
     yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
+    const pendingDeleteCleanups = new Set<() => void>();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        for (const finish of pendingDeleteCleanups) finish();
+        pendingDeleteCleanups.clear();
+      }),
+    );
 
     yield* runCachePersistence(persistence, persist, SHELL_CACHE_PERSIST_INTERVAL).pipe(
       Effect.forkScoped,
@@ -555,6 +563,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       let receivedAuthoritativeSnapshot = false;
       let snapshotRequired = false;
       let deltas: Array<ShellStreamEvent> = [];
+      const deletedThreads = new Map<ThreadId, number>();
       const receivedAtMs = yield* Clock.currentTimeMillis;
       const flushDeltas = () => {
         if (deltas.length > 0 && Option.isSome(next.snapshot)) {
@@ -619,6 +628,17 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           break;
         }
         if (item.kind !== "snapshot" && item.kind !== "synchronized") {
+          // Noted before deltas apply: a full snapshot that replaces dropped ones names no deletes.
+          if (
+            item.kind === "thread.removed" &&
+            item.deleted &&
+            item.sequence > (Option.getOrUndefined(next.snapshot)?.snapshotSequence ?? 0)
+          ) {
+            deletedThreads.set(
+              item.threadId,
+              Math.max(deletedThreads.get(item.threadId) ?? 0, item.sequence),
+            );
+          }
           deltas.push(item);
           continue;
         }
@@ -740,6 +760,41 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             ? undefined
             : { ...identity, snapshotAt: yield* Clock.currentTimeMillis };
         yield* Ref.set(origin, nextOrigin);
+      }
+      if (deletedThreads.size > 0) {
+        const removals = Array.from(deletedThreads, ([threadId, sequence]) => {
+          const release = beginDeletedThreadCache(cache, { environmentId, threadId }, sequence);
+          const finish = () => {
+            pendingDeleteCleanups.delete(finish);
+            release();
+          };
+          pendingDeleteCleanups.add(finish);
+          return { threadId, finish };
+        });
+        yield* Effect.forEach(
+          removals,
+          ({ threadId, finish }) =>
+            cache.removeThread(environmentId, threadId).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
+                  Effect.annotateLogs({
+                    environmentId,
+                    threadId,
+                    ...safeErrorLogAttributes(error),
+                  }),
+                ),
+              ),
+              Effect.ensuring(Effect.sync(finish)),
+            ),
+          { discard: true },
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              for (const { finish } of removals) finish();
+            }),
+          ),
+          Effect.forkIn(stateScope),
+        );
       }
       if (next === initial) return receivedAuthoritativeSnapshot;
       if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {

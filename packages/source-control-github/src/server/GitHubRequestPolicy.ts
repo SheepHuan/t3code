@@ -65,7 +65,7 @@ export class GitHubApiAuthenticationError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("GitHubApiAuthenticationError", { host: Schema.String, operation: Schema.String }) {
   override get message(): string {
-    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
+    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\`, or check the account in Settings → Source control & issues.`;
   }
 }
 

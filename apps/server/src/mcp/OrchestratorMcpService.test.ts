@@ -53,6 +53,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -63,10 +64,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -422,6 +425,7 @@ interface McpServiceOverrides {
   readonly wrapScheduledTasks?: (
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
+  readonly withoutSql?: boolean;
 }
 
 const layerOrchestratorMcp = (
@@ -523,6 +527,17 @@ const layerOrchestratorMcp = (
       ),
     );
   }
+  if (overrides.withoutSql === true) {
+    const inner = layer;
+    layer = Layer.effect(
+      OrchestratorMcpService.OrchestratorMcpService,
+      Layer.build(inner).pipe(
+        Effect.scoped,
+        Effect.map((built) => Context.get(built, OrchestratorMcpService.OrchestratorMcpService)),
+        Effect.updateContext((ctx) => Context.omit(SqlClient.SqlClient)(ctx) as typeof ctx),
+      ),
+    );
+  }
   return layer;
 };
 
@@ -532,6 +547,7 @@ const layerIsolatedMcpEnvironment = (options: {
   readonly settings?: TestServerSettingsInput;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
+  readonly dbPath?: string;
   readonly wrapThreads?: (
     real: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -543,7 +559,11 @@ const layerIsolatedMcpEnvironment = (options: {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
   }).pipe(Layer.provide(NodeServices.layer));
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+  const layerDatabase = (
+    options.dbPath === undefined
+      ? SqlitePersistence.layerMemory
+      : SqlitePersistence.layerFromPath(options.dbPath)
+  ).pipe(Layer.provide(NodeServices.layer));
   const layerSettings = ServerSettings.layerTest(options.settings ?? {});
   const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(options.adapters);
   const layerStores = Layer.mergeAll(
@@ -6665,6 +6685,181 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
     }).pipe(Effect.provide(service)),
   );
+
+  it.effect(
+    "keeps total and pagination consistent when either on-page or off-page candidates drift without a SQL snapshot",
+    () =>
+      Effect.gen(function* () {
+        const firstId = ThreadId.make("thread:a-first");
+        const secondId = ThreadId.make("thread:a-second");
+        const firstCompleted = shell("thread:a-first", "project:a", false);
+        const secondCompleted = shell("thread:a-second", "project:a", false);
+        const makeRunning = (base: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell => ({
+          ...base,
+          status: "running",
+          activityRunStatus: "running",
+        });
+
+        for (const drifting of ["first", "second"] as const) {
+          const shellsById = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [firstId, drifting === "first" ? makeRunning(firstCompleted) : firstCompleted],
+            [secondId, drifting === "second" ? makeRunning(secondCompleted) : secondCompleted],
+          ]);
+          const mockService = layerOrchestratorMcp({
+            withoutSql: true,
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                listProjectThreads: () =>
+                  Effect.succeed([
+                    { ...firstCompleted, knownStatus: "completed" as const },
+                    { ...secondCompleted, knownStatus: "completed" as const },
+                  ]),
+                getShellSnapshot: (options) =>
+                  Effect.succeed(
+                    makeShellSnapshot(
+                      (options?.threadIds ?? []).flatMap((id) => shellsById.get(id) ?? []),
+                    ),
+                  ),
+              }),
+            wrapProjects: (real) =>
+              ProjectService.ProjectService.of({
+                ...real,
+                getById: (id) =>
+                  id === ProjectId.make("project:a")
+                    ? Effect.succeedSome(
+                        makeProject({ id, title: id, workspaceRoot: `/projects/${id}` }),
+                      )
+                    : Effect.succeedNone,
+              }),
+          });
+          const listed = yield* Effect.gen(function* () {
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* mcp.listThreads(client, {
+              projectId: ProjectId.make("project:a"),
+              statuses: ["completed"],
+              limit: 1,
+            });
+          }).pipe(Effect.provide(mockService));
+          assert.deepStrictEqual(
+            listed.threads.map((thread) => thread.threadId),
+            [drifting === "first" ? secondId : firstId],
+          );
+          assert.equal(listed.total, 1);
+          assert.equal(listed.nextCursor, null);
+        }
+      }),
+  );
+
+  it.effect(
+    "reads listProjectThreads and shell snapshots from one SQLite WAL snapshot across concurrent run starts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-list-snapshot-" });
+          const dbPath = path.join(tmpDir, "statev2.sqlite");
+          const afterList = yield* Deferred.make<void>();
+          const writeDone = yield* Deferred.make<void>();
+          let hookArmed = false;
+
+          const projectId = ProjectId.make("project:wal-snapshot");
+          const threadId = ThreadId.make("thread:wal-snapshot");
+          const modelSelection: ModelSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          };
+
+          const walLayer = layerIsolatedMcpEnvironment({
+            name: "mcp-list-wal-snapshot",
+            adapters: [
+              makeStubAdapter(ProviderInstanceId.make("codex"), ProviderDriverKind.make("codex")),
+            ],
+            dbPath,
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                listProjectThreads: (input) =>
+                  Effect.gen(function* () {
+                    const listed = yield* real.listProjectThreads(input);
+                    if (hookArmed) {
+                      hookArmed = false;
+                      yield* Deferred.succeed(afterList, undefined);
+                      yield* Deferred.await(writeDone);
+                    }
+                    return listed;
+                  }),
+              }),
+          });
+
+          yield* Effect.gen(function* () {
+            const projects = yield* ProjectService.ProjectService;
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            yield* projects.create({
+              commandId: CommandId.make("cmd:wal:project"),
+              projectId,
+              title: "WAL Snapshot",
+              workspaceRoot: tmpDir,
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("cmd:wal:create"),
+              threadId,
+              projectId,
+              title: "Idle thread",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+
+            // Start a turn on the writer connection while listThreads sits between
+            // candidate listing and shell loading on its read-only WAL transaction.
+            const writerFiber = yield* Effect.gen(function* () {
+              yield* Deferred.await(afterList);
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("cmd:wal:start-1"),
+                threadId,
+                messageId: MessageId.make("msg:wal:1"),
+                text: "Start turn",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+            }).pipe(Effect.ensuring(Deferred.succeed(writeDone, undefined)), Effect.forkChild);
+
+            hookArmed = true;
+            const duringRace = yield* mcp.listThreads(client, {
+              projectId,
+              statuses: ["idle"],
+            });
+            yield* Fiber.join(writerFiber);
+
+            assert.equal(duringRace.total, 1);
+            assert.deepStrictEqual(
+              duringRace.threads.map((thread) => [thread.threadId, thread.status]),
+              [[threadId, "idle"]],
+            );
+
+            // After the read snapshot closes, the committed new run is visible.
+            const afterRace = yield* mcp.listThreads(client, {
+              projectId,
+              statuses: ["idle"],
+            });
+            assert.equal(afterRace.total, 0);
+            assert.deepStrictEqual(afterRace.threads, []);
+          }).pipe(Effect.provide(walLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("OrchestratorMcpService thread stop", () => {
@@ -6866,6 +7061,103 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.deepEqual(yield* interruptMessages(childThreadId), [expectedMessage]);
         }).pipe(Effect.provide(layerTest));
       }),
+  );
+
+  // A linked workflow keeps the run it started, so its stop names the one the restart cut off.
+  it.effect("t3_thread_interrupt of a run that a restart cut off stops its continuation", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-thread-interrupt-restarted");
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-thread-interrupt-restarted",
+        adapters: [liveAdapter(cwd)],
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:mcp-interrupt-restarted"),
+          title: "Restarted",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send:work"),
+          threadId,
+          messageId: MessageId.make("message:work"),
+          text: "work",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const cut = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make("restart"),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make("event:restart-cut"),
+              type: "run.updated",
+              threadId,
+              runId: cut.id,
+              occurredAt: now,
+              payload: { ...cut, status: "cancelled", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+        const running = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("continue"),
+          threadId,
+          messageId: MessageId.make("message:continue"),
+          text: "Note: the T3 server restarted.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          restartContinuationOfRunId: cut.id,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        const continuation = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+        assert.equal(continuation.status, "running");
+
+        assert.deepEqual(yield* service.interruptThread(client, { threadId, runId: cut.id }), {
+          threadId,
+          runId: continuation.id,
+          status: "interrupt_requested",
+        });
+        assert.deepEqual(
+          (yield* orchestrator.getThreadProjection(threadId)).turnItems.flatMap((item) =>
+            item.type === "run_interrupt_request" ? [item.runId] : [],
+          ),
+          [continuation.id],
+        );
+      }).pipe(Effect.provide(layerTest));
+    }),
   );
 
   it.effect("t3_thread_send refuses a different message under a clientRequestId already used", () =>

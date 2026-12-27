@@ -41,7 +41,12 @@ import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/share
 import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
+import {
+  type IgnoreDecision,
+  type IgnoreFile,
+  globByteString,
+  parseIgnoreFile,
+} from "./IgnorePatterns.ts";
 
 // fff-node's native library stays external; single-executables require disk packages instead of importing them.
 const requireForFff = NodeModule.createRequire(import.meta.url);
@@ -922,9 +927,18 @@ type GlobToken =
   | { readonly kind: "star" }
   | { readonly kind: "alternatives"; readonly options: ReadonlyArray<ReadonlyArray<GlobToken>> };
 
-// fff's `*` and `?` cross folders. Matching tracks every reachable path offset at once, so a
-// typed glob costs its length times the path length, however many wildcards or braces it has.
+// fff's `*` and `?` cross folders, and `?` consumes one UTF-8 byte. Matching tracks every
+// reachable path offset at once, so a typed glob costs its length times the path length,
+// however many wildcards or braces it has.
 function globMatcher(glob: string): (path: string) => boolean {
+  if (glob.includes("?")) {
+    const match = compileGlobMatcher(globByteString(glob));
+    return (path) => match(globByteString(path));
+  }
+  return compileGlobMatcher(glob);
+}
+
+function compileGlobMatcher(glob: string): (path: string) => boolean {
   const tokens = parseGlob(glob, 0, glob.length, 0);
   return (path) => {
     const start = new Uint8Array(path.length + 1);

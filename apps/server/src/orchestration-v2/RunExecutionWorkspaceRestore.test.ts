@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -72,30 +73,15 @@ const makeRunExecutionLayer = (options: {
     ReadonlyArray<McpAppModelContext.McpAppModelContextEntry>,
     McpAppModelContext.McpAppModelContextError
   >;
-  readonly onRealPath?: (target: string) => Effect.Effect<void>;
 }) => {
   const layerNodeBase = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-  const layerFileSystem =
-    options.onRealPath === undefined
-      ? layerNodeBase
-      : Layer.merge(
-          layerNodeBase,
-          Layer.effect(
-            FileSystem.FileSystem,
-            Effect.map(FileSystem.FileSystem, (real) => ({
-              ...real,
-              realPath: (target) =>
-                options.onRealPath!(target).pipe(Effect.andThen(real.realPath(target))),
-            })),
-          ).pipe(Layer.provide(layerNodeBase)),
-        );
 
   const layerPlatform = Layer.mergeAll(
     ServerConfig.layerTest(options.baseDir, options.baseDir),
     ServerSettings.layerTest(),
     ManagedPolicy.layerTest(),
     ProviderInstanceRegistry.layerEmpty,
-  ).pipe(Layer.provideMerge(layerFileSystem));
+  ).pipe(Layer.provideMerge(layerNodeBase));
 
   const layerPersistence = SqlitePersistence.layerMemory.pipe(Layer.provideMerge(layerPlatform));
   const layerEventInfra = RuntimeLayer.layerEventInfrastructure.pipe(
@@ -376,11 +362,7 @@ it.effect(
       yield* Deferred.await(restoreHeld);
 
       let prompted = false;
-      const layer = makeRunExecutionLayer({
-        baseDir,
-        onRealPath: (target) =>
-          target === root ? Deferred.succeed(waiting, undefined).pipe(Effect.asVoid) : Effect.void,
-      });
+      const layer = makeRunExecutionLayer({ baseDir });
 
       const startup = yield* startStartupWithExtraRoot({
         key: "repository-startup-cancel",
@@ -389,7 +371,15 @@ it.effect(
           prompted = true;
         },
         onSubscriptionClose: Deferred.succeed(closed, undefined).pipe(Effect.asVoid),
-      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }));
+      }).pipe(
+        Effect.provide(layer),
+        Effect.provideService(Quiescence.Quiescence, {
+          busy: (effect) => effect,
+          waiting: (effect) => Deferred.succeed(waiting, undefined).pipe(Effect.andThen(effect)),
+          enqueue: () => () => {},
+        }),
+        Effect.forkChild({ startImmediately: true }),
+      );
 
       yield* Deferred.await(waiting);
       assert.isFalse(prompted);

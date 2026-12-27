@@ -956,7 +956,9 @@ export function PullRequestsScreen(
             <View className="items-center py-12">
               <AppActivityIndicator colorClassName="accent-icon" />
             </View>
-          ) : (
+          ) : connectedTargets.length > 0 &&
+            result.error === null &&
+            result.data.errors.length > 0 ? null : (
             <View className="px-8 py-12">
               <EmptyState title={emptyTitle} detail={emptyDetail} variant="plain" />
             </View>

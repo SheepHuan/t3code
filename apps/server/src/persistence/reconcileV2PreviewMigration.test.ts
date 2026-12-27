@@ -122,6 +122,12 @@ describe("V2 preview upgrade", () => {
           [213, "BotMemoryEmbeddings"],
           [214, "BotMemoryPropagationExplicit"],
           [215, "BotMemoryShortAsciiFts"],
+          [216, "DeletedThreadCleanupClaims"],
+          [217, "LatestAuthoredMessageIndex"],
+          [218, "FewerEventIndexWrites"],
+          [219, "ResumingMessageIndex"],
+          [220, "RunningNativeSubagentIndex"],
+          [221, "RefreshMultilineInlineCodeSearchText"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -215,6 +221,12 @@ describe("V2 preview upgrade", () => {
             { name: "BotMemoryEmbeddings" },
             { name: "BotMemoryPropagationExplicit" },
             { name: "BotMemoryShortAsciiFts" },
+            { name: "DeletedThreadCleanupClaims" },
+            { name: "LatestAuthoredMessageIndex" },
+            { name: "FewerEventIndexWrites" },
+            { name: "ResumingMessageIndex" },
+            { name: "RunningNativeSubagentIndex" },
+            { name: "RefreshMultilineInlineCodeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -324,6 +336,12 @@ describe("V2 preview upgrade", () => {
                 [213, "BotMemoryEmbeddings"],
                 [214, "BotMemoryPropagationExplicit"],
                 [215, "BotMemoryShortAsciiFts"],
+                [216, "DeletedThreadCleanupClaims"],
+                [217, "LatestAuthoredMessageIndex"],
+                [218, "FewerEventIndexWrites"],
+                [219, "ResumingMessageIndex"],
+                [220, "RunningNativeSubagentIndex"],
+                [221, "RefreshMultilineInlineCodeSearchText"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -401,6 +419,12 @@ describe("V2 preview upgrade", () => {
                 [213, "BotMemoryEmbeddings"],
                 [214, "BotMemoryPropagationExplicit"],
                 [215, "BotMemoryShortAsciiFts"],
+                [216, "DeletedThreadCleanupClaims"],
+                [217, "LatestAuthoredMessageIndex"],
+                [218, "FewerEventIndexWrites"],
+                [219, "ResumingMessageIndex"],
+                [220, "RunningNativeSubagentIndex"],
+                [221, "RefreshMultilineInlineCodeSearchText"],
               ],
         );
         assert.deepStrictEqual(
@@ -482,6 +506,12 @@ describe("V2 preview upgrade", () => {
             { name: "BotMemoryEmbeddings" },
             { name: "BotMemoryPropagationExplicit" },
             { name: "BotMemoryShortAsciiFts" },
+            { name: "DeletedThreadCleanupClaims" },
+            { name: "LatestAuthoredMessageIndex" },
+            { name: "FewerEventIndexWrites" },
+            { name: "ResumingMessageIndex" },
+            { name: "RunningNativeSubagentIndex" },
+            { name: "RefreshMultilineInlineCodeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -664,6 +694,12 @@ describe("V2 preview upgrade", () => {
         [213, "BotMemoryEmbeddings"],
         [214, "BotMemoryPropagationExplicit"],
         [215, "BotMemoryShortAsciiFts"],
+        [216, "DeletedThreadCleanupClaims"],
+        [217, "LatestAuthoredMessageIndex"],
+        [218, "FewerEventIndexWrites"],
+        [219, "ResumingMessageIndex"],
+        [220, "RunningNativeSubagentIndex"],
+        [221, "RefreshMultilineInlineCodeSearchText"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -907,6 +943,12 @@ describe("V2 preview upgrade", () => {
         [213, "BotMemoryEmbeddings"],
         [214, "BotMemoryPropagationExplicit"],
         [215, "BotMemoryShortAsciiFts"],
+        [216, "DeletedThreadCleanupClaims"],
+        [217, "LatestAuthoredMessageIndex"],
+        [218, "FewerEventIndexWrites"],
+        [219, "ResumingMessageIndex"],
+        [220, "RunningNativeSubagentIndex"],
+        [221, "RefreshMultilineInlineCodeSearchText"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

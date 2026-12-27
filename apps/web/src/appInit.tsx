@@ -18,6 +18,7 @@ import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { trimRememberedThreadTimelines } from "./components/ChatView.logic";
 import { clearHighlightedCodeCache } from "./components/chat/MarkdownCodeBlock";
 import { clearMarkdownRenderCache } from "./components/chat/markdownRenderer";
+import { startFollowingWorkspaceDefaults } from "./lib/followWorkspaceDefaults";
 import {
   dismissChatOverlays,
   retainThreadOverlaysForThread,
@@ -342,6 +343,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startFollowingWorkspaceDefaults();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

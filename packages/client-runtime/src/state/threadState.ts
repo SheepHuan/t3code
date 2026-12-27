@@ -5,6 +5,30 @@ import { EMPTY_THREAD_HISTORY_META, type ThreadHistoryMeta } from "./threadHisto
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";
 
+/** What the end of a thread's timeline says while its messages load or sync. */
+export type ThreadSyncPhase = "loading" | "syncing" | "failed";
+
+export function resolveThreadSyncPhase(input: {
+  readonly detailExists: boolean;
+  readonly shellExists: boolean;
+  readonly status: EnvironmentThreadStatus;
+  readonly hasError: boolean;
+}): ThreadSyncPhase | null {
+  if (!input.shellExists) {
+    return null;
+  }
+
+  switch (input.status) {
+    case "empty":
+    case "cached":
+    case "synchronizing":
+      if (input.hasError) return "failed";
+      return input.detailExists ? "syncing" : "loading";
+    case "deleted":
+    case "live":
+      return null;
+  }
+}
 export interface EnvironmentThreadState {
   readonly data: Option.Option<OrchestrationV2ThreadProjection>;
   readonly status: EnvironmentThreadStatus;

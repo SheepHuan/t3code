@@ -116,6 +116,7 @@ export const readClaudeUserInvocableSkills = Effect.fnUntraced(function* (input:
   readonly mcpSessions: McpProviderSessions.McpProviderSessions["Service"];
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
+  readonly hookSkills?: Set<string> | undefined;
 }) {
   const disabled = new Set((yield* input.mcpSessions.read(input.threadId))?.tools?.disabledSkills);
   return yield* discoverClaudeSkills(
@@ -123,6 +124,16 @@ export const readClaudeUserInvocableSkills = Effect.fnUntraced(function* (input:
     input.cwd ?? undefined,
     input.environment,
   ).pipe(
+    Effect.tap((skills) =>
+      Effect.sync(() => {
+        input.hookSkills?.clear();
+        for (const skill of skills) {
+          if (skill.addsSessionHooks && !disabled.has(skill.name)) {
+            input.hookSkills?.add(skill.name);
+          }
+        }
+      }),
+    ),
     Effect.map(
       (skills) =>
         new Map(

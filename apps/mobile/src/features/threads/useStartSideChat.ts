@@ -38,7 +38,7 @@ const secureKey = (key: string) => key.replace(/[^\w.-]/g, "_");
 const unconfirmedForks = makeUnconfirmedSideChatForks(() => ({
   getItem: (key) => SecureStore.getItem(secureKey(key), deviceOnly),
   setItem: (key, value) => SecureStore.setItem(secureKey(key), value, deviceOnly),
-  removeItem: (key) => void SecureStore.deleteItemAsync(secureKey(key), deviceOnly),
+  removeItem: (key) => SecureStore.deleteItemAsync(secureKey(key), deviceOnly),
 }));
 
 export type SideChatMessage = Pick<
@@ -85,7 +85,7 @@ export function useStartSideChat() {
       commandId: CommandId.make(uuidv4()),
     };
     // Stored before sending so an app restart while the fork is in flight still resends it.
-    unconfirmedForks.write(source, { targetThreadId, commandId });
+    await unconfirmedForks.write(source, { targetThreadId, commandId });
     const fork = await forkSideChat({
       environmentId: source.environmentId,
       input: {

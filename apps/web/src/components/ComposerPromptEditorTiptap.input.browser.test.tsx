@@ -681,19 +681,25 @@ it.each([
 );
 
 it.each([
-  { richText: true, composing: true, text: '"', expected: '"' },
-  { richText: true, composing: false, text: "*", expected: "*word*" },
-  { richText: false, composing: false, text: "*", expected: "*" },
-])("replaces or surrounds selected text: %j", async ({ richText, composing, text, expected }) => {
-  await using screen = await mountEditor("word", richText);
-  const { editor } = screen;
-  await act(async () => {
-    editor.commands.setTextSelection({ from: 1, to: 5 });
-    if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
-    typeText(editor, 1, 5, text);
-  });
-  await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
-});
+  { richText: true, composing: true, selectAll: false, text: '"', expected: '"' },
+  { richText: true, composing: false, selectAll: false, text: "*", expected: "*word*" },
+  { richText: true, composing: false, selectAll: true, text: "(", expected: "(word)" },
+  { richText: false, composing: false, selectAll: false, text: "*", expected: "*" },
+])(
+  "replaces or surrounds selected text: %j",
+  async ({ richText, composing, selectAll, text, expected }) => {
+    await using screen = await mountEditor("word", richText);
+    const { editor } = screen;
+    await act(async () => {
+      if (selectAll) editor.commands.selectAll();
+      else editor.commands.setTextSelection({ from: 1, to: 5 });
+      if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+      const { from, to } = editor.state.selection;
+      typeText(editor, from, to, text);
+    });
+    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
+  },
+);
 
 it("keeps replacement behavior at a prose mention boundary", async () => {
   await using screen = await mountEditor("echo @prod next");
@@ -2388,3 +2394,22 @@ it.each([
     expect(editor.state.selection.anchor).toBe(collapsed ? end : 1);
   },
 );
+
+it("focuses the composer while a voice typing edit is still unread", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(
+    <Composer value="hello send" richTextEnabled skills={[]} editorRef={editorRef} />,
+  );
+  const editor = editorIn(screen.container);
+  await act(async () => editorRef.current!.focusAtEnd());
+  const text = editor.view.dom.querySelector("p")!.firstChild!;
+
+  await act(async () => {
+    window.getSelection()!.setBaseAndExtent(text, 5, text, 10);
+    // Voice typing takes a spoken command back out; ProseMirror reads the DOM only after this task.
+    document.execCommand("delete");
+    editorRef.current!.focusAtEnd();
+  });
+
+  await vi.waitFor(() => expect(editor.state.doc.textContent).toBe("hello"));
+});

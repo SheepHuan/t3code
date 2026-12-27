@@ -35,8 +35,13 @@ function jsonStringBytes(value: string): number {
 }
 
 const MAX_ESTIMATE_DEPTH = 32;
+// Cache immutable domain events and payloads nested inside per-subscriber stream wrappers.
+const NESTED_CACHE_MAX_DEPTH = 2;
 
-function estimateJsonBytes(value: unknown, depth: number): number {
+// Immutable events are shared across subscribers; cache sizes without retaining events or serialized copies.
+const serializedSizes = new WeakMap<object, number>();
+
+function estimateJsonBytes(value: unknown, depth: number, cacheNested = false): number {
   switch (typeof value) {
     case "string":
       return jsonStringBytes(value);
@@ -49,7 +54,7 @@ function estimateJsonBytes(value: unknown, depth: number): number {
       if (depth > MAX_ESTIMATE_DEPTH) return Buffer.byteLength(JSON.stringify(value) ?? "");
       if (DateTime.isDateTime(value)) return 26;
       if ("toJSON" in value && typeof value.toJSON === "function") {
-        return estimateJsonBytes(value.toJSON(), depth + 1);
+        return estimateJsonBytes(value.toJSON(), depth + 1, false);
       }
       if (Array.isArray(value)) {
         let total = 2;
@@ -59,11 +64,16 @@ function estimateJsonBytes(value: unknown, depth: number): number {
           total +=
             entry === undefined || typeof entry === "function" || typeof entry === "symbol"
               ? 4
-              : estimateJsonBytes(entry, depth + 1);
+              : estimateJsonBytes(entry, depth + 1, cacheNested);
         }
         return total;
       }
       if (value instanceof Uint8Array) return 2 + value.byteLength * 2;
+      const shouldCache = cacheNested && depth > 0 && depth <= NESTED_CACHE_MAX_DEPTH;
+      if (shouldCache) {
+        const cached = serializedSizes.get(value);
+        if (cached !== undefined) return cached;
+      }
       let total = 2;
       let first = true;
       const record = value as Record<string, unknown>;
@@ -75,8 +85,9 @@ function estimateJsonBytes(value: unknown, depth: number): number {
         }
         if (!first) total += 1;
         first = false;
-        total += jsonStringBytes(key) + 1 + estimateJsonBytes(entry, depth + 1);
+        total += jsonStringBytes(key) + 1 + estimateJsonBytes(entry, depth + 1, cacheNested);
       }
+      if (shouldCache) serializedSizes.set(value, total);
       return total;
     }
     default:
@@ -84,15 +95,12 @@ function estimateJsonBytes(value: unknown, depth: number): number {
   }
 }
 
-// Immutable events are shared across subscribers; cache sizes without retaining events or serialized copies.
-const serializedSizes = new WeakMap<object, number>();
-
 export function estimateSerializedBytes(value: object): number {
   const cached = serializedSizes.get(value);
   if (cached !== undefined) {
     return cached;
   }
-  const bytes = estimateJsonBytes(value, 0);
+  const bytes = estimateJsonBytes(value, 0, true);
   serializedSizes.set(value, bytes);
   return bytes;
 }

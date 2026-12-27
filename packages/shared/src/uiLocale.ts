@@ -907,8 +907,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Show a predicted next message after a Claude or Codex turn. Uses native suggestions instead of the text generation model. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.":
     "Claude 或 Codex 每轮结束后显示下一条消息建议，使用原生建议替代文本生成模型。每次建议都会额外发起一次计入套餐用量的缓存请求。需要 Codex 0.165 或更新版本；Claude 会话重启后生效。",
   "Fast worktree checkout": "快速检出工作树",
-  "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.":
-    "在 Mac 上，从 T3 主目录缓存的检出副本克隆新工作树，减少逐文件写入；不可用时使用 Git 常规检出。关闭后会删除缓存。",
+  "On Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.":
+    "在 Linux 上，输入消息时会预先准备新会话的工作树；如果未发送，五分钟后会自动删除。在 Mac 上，会从缓存的检出副本克隆新工作树，关闭此选项时会删除缓存。",
   "Show folder threads on two lines: the title, then the branch, pull request, and agent.":
     "将文件夹内的会话显示为两行：第一行是标题，第二行是分支、拉取请求和智能体。",
   "tool calls in chat": "聊天中的工具调用",
@@ -6028,6 +6028,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "Link an environment": "关联环境",
   "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.":
     "关联后，此处的智能体可在目标环境中启动会话、发送消息并等待结果。该连接会显示在目标环境的“共享与访问 → 已授权客户端”中，可随时撤销。",
+  "Agents here can then launch, message and wait on threads there. It appears under Clients in that environment's Sharing & access, where it can be revoked.":
+    "关联后，此处的智能体可在目标环境中启动会话、发送消息并等待结果。该连接会显示在目标环境的“共享与访问 → 客户端”中，可随时撤销。",
+  "Agents here can then launch, message and wait on threads there. It appears under Clients in that machine's Sharing & access, where it can be revoked.":
+    "关联后，此处的智能体可在该机器中启动会话、发送消息并等待结果。该连接会显示在该机器的“共享与访问 → 客户端”中，可随时撤销。",
   "Already linked. Linking again renews it with the access you pick.":
     "已关联。再次关联会续期，并应用所选权限。",
   "This app has no address for {environment} that another machine can reach. Enter its https or Tailscale address.":
@@ -6035,6 +6039,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "From Sharing & access there, or t3 pair": "从目标环境的“共享与访问”获取，或在该环境运行 t3 pair",
   "Create a link on {environment}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.":
     "在 {environment} 中打开“设置 → 共享与访问 → 已授权客户端 → 创建链接”，然后将配对码粘贴到此处。",
+  "Create a link on {environment}: Settings → Sharing & access → Clients → Create link, then paste its code here.":
+    "在 {environment} 中打开“设置 → 共享与访问 → 客户端 → 创建链接”，然后将配对码粘贴到此处。",
+  "Create a link on {machine}: Settings → Sharing & access → Clients → Create link, then paste its code here.":
+    "在 {machine} 中打开“设置 → 共享与访问 → 客户端 → 创建链接”，然后将配对码粘贴到此处。",
   "Your session on {host} cannot create SSH bridge credentials. Sign in with access management on {host} to link other machines through its bridge.":
     "你在 {host} 上的会话无法创建 SSH 桥接凭据。请使用具备访问管理权限的会话登录 {host} 后再通过其桥接关联其他机器。",
   "Connect to {host} first to link machines through its SSH bridge.":

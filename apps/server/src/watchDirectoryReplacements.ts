@@ -25,18 +25,17 @@ interface DirectoryWatchBackendService {
     directory: string,
     listener: (event: string, filename: string | null) => void,
   ) => DirectoryWatchHandle;
-  readonly statIdentity: (path: string) => string | null;
+  readonly statIdentity: (path: string) => Effect.Effect<string | null>;
   readonly realPath: (entry: string) => Effect.Effect<string, NodeJS.ErrnoException>;
 }
 
-const defaultStatIdentity = (path: string): string | null => {
-  try {
-    const info = NodeFS.statSync(path, { bigint: true });
-    return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
-  } catch {
-    return null;
-  }
-};
+const defaultStatIdentity = (path: string) =>
+  Effect.promise(() =>
+    NodeFS.promises.stat(path, { bigint: true }).then(
+      (info) => `${info.dev}:${info.ino}:${info.birthtimeNs}`,
+      () => null,
+    ),
+  );
 
 // Node's JS realpath can collapse `..` before resolving a symlink in the preceding segment.
 const defaultRealPath = (entry: string) =>
@@ -46,16 +45,13 @@ const defaultRealPath = (entry: string) =>
     });
   });
 
-const entryIdentity = (info: NodeFS.Stats | null) =>
-  info === null ? null : `${info.dev}:${info.ino}:${info.birthtimeMs}`;
-
-const readEntryIdentity = (path: string) => {
-  try {
-    return entryIdentity(NodeFS.lstatSync(path));
-  } catch {
-    return null;
-  }
-};
+const readEntryIdentity = (path: string) =>
+  Effect.promise(() =>
+    NodeFS.promises.lstat(path, { bigint: true }).then(
+      (info) => `${info.dev}:${info.ino}:${info.birthtimeNs}`,
+      () => null,
+    ),
+  );
 
 export const DirectoryWatchBackend = Context.Reference<DirectoryWatchBackendService>(
   "t3/watchDirectoryReplacements/DirectoryWatchBackend",
@@ -106,46 +102,58 @@ export const watchDirectoryEntry = (
       pathOrDescriptor: directory,
       cause,
     });
-  // Filter in the native callback to avoid queueing and statting unrelated entries.
-  return Stream.callback<void, PlatformError.PlatformError>(
-    (events) =>
-      Effect.gen(function* () {
-        const backend = yield* DirectoryWatchBackend;
-        return yield* Effect.acquireRelease(
-          Effect.try({
-            try: () => {
-              let watched = backend.statIdentity(path);
-              let watchedEntry = filterEntryReplays ? readEntryIdentity(path) : null;
-              const watcher = backend.watch(directory, (_, filename) => {
-                if (filename !== name && filename !== null) return;
-                if (filterEntryReplays) {
-                  // FSEvents can replay creation of the entry after registration without replacing it.
-                  const nextEntry = readEntryIdentity(path);
-                  const sameExistingEntry = watchedEntry !== null && nextEntry === watchedEntry;
-                  watchedEntry = nextEntry;
-                  if (sameExistingEntry) return;
-                }
-                // Windows reports "change" for a folder whenever something inside it is written,
-                // and Linux reports "rename" for a chmod of it, even one that changes nothing.
-                const current = backend.statIdentity(path);
-                const replaced = current !== watched;
-                watched = current;
-                if (replaced || filename === null) {
-                  Queue.offerUnsafe(events, undefined);
-                }
-              });
-              watcher.on("error", (error) =>
-                Queue.failCauseUnsafe(events, Cause.fail(watchError(error))),
-              );
-              watcher.on("close", () => Queue.endUnsafe(events));
-              return watcher;
-            },
-            catch: watchError,
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const backend = yield* DirectoryWatchBackend;
+      // Windows reports changes to the folder for writes inside it. Collapse bursts while
+      // a slow stat is in flight, but always report an event with no filename, or one that
+      // arrives before the first identity: that stat may already describe the replacement.
+      const changes = yield* Queue.sliding<void, PlatformError.PlatformError | Cause.Done>(1);
+      let force = false;
+      let watched: string | null | undefined;
+      let watchedEntry: string | null | undefined;
+      yield* Effect.acquireRelease(
+        Effect.try({
+          try: () => {
+            const watcher = backend.watch(directory, (_, filename) => {
+              if (filename !== null && filename !== name) return;
+              if (filename === null || watched === undefined) force = true;
+              Queue.offerUnsafe(changes, undefined);
+            });
+            watcher.on("error", (error) =>
+              Queue.failCauseUnsafe(changes, Cause.fail(watchError(error))),
+            );
+            watcher.on("close", () => Queue.endUnsafe(changes));
+            return watcher;
+          },
+          catch: watchError,
+        }),
+        (watcher) => Effect.sync(() => watcher.close()),
+      );
+      watched = yield* backend.statIdentity(path);
+      if (filterEntryReplays) watchedEntry = yield* readEntryIdentity(path);
+      yield* Deferred.succeed(ready, undefined);
+      return Stream.fromQueue(changes).pipe(
+        Stream.filterEffect(() =>
+          Effect.gen(function* () {
+            const forced = force;
+            force = false;
+            if (filterEntryReplays) {
+              // FSEvents can replay creation of the entry after registration without replacing it.
+              const nextEntry = yield* readEntryIdentity(path);
+              const sameExistingEntry =
+                watchedEntry !== undefined && watchedEntry !== null && nextEntry === watchedEntry;
+              watchedEntry = nextEntry;
+              if (sameExistingEntry && !forced) return false;
+            }
+            const current = yield* backend.statIdentity(path);
+            const replaced = current !== watched;
+            watched = current;
+            return forced || replaced;
           }),
-          (watcher) => Effect.sync(() => watcher.close()),
-        ).pipe(Effect.tap(() => Deferred.succeed(ready, undefined)));
-      }),
-    { bufferSize: 1, strategy: "sliding" },
+        ),
+      );
+    }),
   );
 };
 

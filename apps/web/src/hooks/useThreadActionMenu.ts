@@ -91,6 +91,7 @@ function failureToast(title: string, error: unknown, m: M) {
 
 export function useThreadActionMenu(input: {
   readonly threadRef: ScopedThreadRef | null;
+  /** Null where the caller has no project at hand; the thread's own is then looked up. */
   readonly projectCwd: string | null;
   /** Omitted where no inline title editor is rendered; the rename item is then disabled. */
   readonly onStartRename?: (() => void) | undefined;
@@ -429,7 +430,12 @@ export function useThreadActionMenu(input: {
             (thread.workspace ? resolveWorkspaceCwd(thread.workspace) : undefined) ??
             thread.worktreePath ??
             thread.projectWorkspaceRoot ??
-            projectCwd;
+            projectCwd ??
+            projects.find(
+              (candidate) =>
+                candidate.environmentId === thread.environmentId &&
+                candidate.id === thread.projectId,
+            )?.workspaceRoot;
           if (!workspacePath) {
             toastManager.add(
               stackedThreadToast({

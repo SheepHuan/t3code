@@ -27,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
@@ -1518,6 +1519,47 @@ it.effect("refuses a worktree container as a new project and as a new workspace 
       assert.equal(secondaryUpdateRejected._tag, "ProjectInvalidError");
     }).pipe(Effect.provide(layerTest));
   }).pipe(Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("repairs a project whose folder is unreachable, not one it cannot read", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = "/work/unreachable-root";
+    let failure: "Unknown" | "PermissionDenied" = "PermissionDenied";
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fileSystem,
+        stat: (path) =>
+          path === root
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: failure,
+                  module: "FileSystem",
+                  method: "stat",
+                  pathOrDescriptor: path,
+                }),
+              )
+            : fileSystem.stat(path),
+      }),
+    );
+    const projectId = ProjectId.make("project:unreachable-root");
+    yield* service.create({
+      commandId: CommandId.make("command:unreachable-root:create"),
+      projectId,
+      title: "Unreachable root",
+      workspaceRoot: root,
+    });
+    const repair = (attempt: string) =>
+      service.update({
+        commandId: CommandId.make(`command:unreachable-root:${attempt}`),
+        projectId,
+        workspaceRoot: "/work/local",
+        expectedMissingWorkspaceRoot: root,
+      });
+    assert.equal((yield* repair("denied").pipe(Effect.flip))._tag, "ProjectInvalidError");
+    failure = "Unknown";
+    assert.equal((yield* repair("unreachable")).workspaceRoot, "/work/local");
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
 it.effect("serializes two projects claiming the same workspace root", () =>

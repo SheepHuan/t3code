@@ -739,6 +739,29 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
+  it("skips a CodeRabbit limit notice when only its walkthrough mentions failed checks", () => {
+    const notice = {
+      ...remark(
+        "coderabbitai[bot]",
+        "2026-10-02T12:05:00Z",
+        `<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->
+
+> [!WARNING]
+> ## Review limit reached
+>
+
+<!-- walkthrough_start -->
+The guide gains a section called Failed checks.
+<!-- walkthrough_end -->
+<!-- pre_merge_checks_walkthrough_start -->
+| Title check | Passed | The title names the Failed checks section. |
+<!-- pre_merge_checks_walkthrough_end -->`,
+      ),
+      kind: "issue-comment" as const,
+    };
+    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [notice]).changes, []);
+  });
+
   it.each([
     [
       "a bot's leading badge",

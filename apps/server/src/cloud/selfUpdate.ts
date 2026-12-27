@@ -6,6 +6,7 @@ import {
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateProgressStage,
   type ServerSelfUpdateResult,
+  type ServerUpdateRefusal,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
@@ -18,7 +19,9 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
 
 import {
@@ -41,6 +44,7 @@ import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
   pinnedRuntimePaths,
+  PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
@@ -76,6 +80,21 @@ export class ServerSelfUpdate extends Context.Service<
     ) => Effect.Effect<never, ServerSelfUpdateError>;
   }
 >()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
+
+// Nightlies ship several times a day, and every client config carries the list.
+const MAX_REFUSED_UPDATES = 20;
+
+/** Releases background staging refused until a restart. Clients can offer an older one than the
+ * newest, so each is kept. Client configs carry them. */
+export class RefusedUpdates extends Context.Service<
+  RefusedUpdates,
+  SubscriptionRef.SubscriptionRef<ReadonlyArray<ServerUpdateRefusal>>
+>()("t3/cloud/selfUpdate/RefusedUpdates") {}
+
+export const layerRefusedUpdates = Layer.effect(
+  RefusedUpdates,
+  SubscriptionRef.make<ReadonlyArray<ServerUpdateRefusal>>([]),
+);
 
 /**
  * A server starting from the runtime its launcher settled on means runtimes left by earlier
@@ -160,6 +179,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
   const installing = yield* Ref.make(false);
+  const refusedUpdates = yield* RefusedUpdates;
 
   yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
@@ -312,6 +332,23 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {
     let staged: string | undefined;
+    const isPreflightBlocked = Schema.is(PinnedRuntimePreflightBlockedError);
+    // A refused runtime is deleted, so staging it again would download it every hour.
+    let refused: string | undefined;
+    // Releases from before `untilRestart` do not say whether a refusal lasts. They check the
+    // launcher the way this build does, so this build's own preflight tells when that is why.
+    const launcherRefusesUntilRestart = runStagedServicePreflight({
+      runner,
+      runtime: pinnedRuntimePaths(path, serverConfig.baseDir, packageJson.version),
+      targetVersion: packageJson.version,
+      databasePath: serverConfig.dbPath,
+      launcherProtocol: launcher.protocol,
+    }).pipe(
+      Effect.as(false),
+      Effect.catch((error) =>
+        Effect.succeed(isPreflightBlocked(error) && error.untilRestart === true),
+      ),
+    );
     const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
       if (yield* Ref.get(installing)) return;
       const targetVersion = yield* mirror === undefined
@@ -319,10 +356,22 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         : resolveMirrorVersion(mirror, channel);
       if (
         !isExactServiceVersion(targetVersion) ||
+        targetVersion === refused ||
         compareExactServiceVersions(targetVersion, staged ?? packageJson.version) <= 0
       )
         return;
-      yield* update({ targetVersion, stageOnly: true });
+      yield* update({ targetVersion, stageOnly: true }).pipe(
+        Effect.tapError((error) =>
+          Effect.gen(function* () {
+            if (!isPreflightBlocked(error.cause)) return;
+            refused = targetVersion;
+            if (!(error.cause.untilRestart ?? (yield* launcherRefusesUntilRestart))) return;
+            yield* SubscriptionRef.update(refusedUpdates, (refusals) =>
+              [...refusals, { targetVersion, reason: error.reason }].slice(-MAX_REFUSED_UPDATES),
+            );
+          }),
+        ),
+      );
       staged = targetVersion;
       yield* Effect.logInfo("Server update ready to install.", { targetVersion });
       // A long-running nightly service can see many releases between restarts.

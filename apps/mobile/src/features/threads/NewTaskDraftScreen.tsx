@@ -1,3 +1,4 @@
+import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -66,6 +67,7 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 
 import {
   clearComposerDraftContent,
+  flushComposerDrafts,
   getComposerDraftSnapshot,
   setComposerDraftInitialScratchTagIds,
   updateComposerDraftSettings,
@@ -121,6 +123,7 @@ import { newTaskFlowKey } from "./new-task-flow-state";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { vcsEnvironment } from "../../state/vcs";
 import { mobilePreferencesAtom } from "../../state/preferences";
 
 import { cn } from "../../lib/cn";
@@ -645,6 +648,23 @@ export function NewTaskDraftScreen(props: {
   );
   const showBranchLoading =
     environmentConnected && flow.branchesLoading && flow.availableBranches.length === 0;
+  const changeDraft = (text: string) => {
+    flow.setPrompt(text);
+    if (
+      flow.workspaceMode !== "worktree" ||
+      flow.pullRequestReference ||
+      flow.tracksGitRepositories
+    )
+      return;
+    createWorktreeWhileTyping(
+      appAtomRegistry,
+      vcsEnvironment,
+      selectedEnvironmentServerConfig,
+      flow.selectedProject,
+      selectedBranchName,
+      flow.startFromOrigin,
+    );
+  };
 
   const {
     onPickDraftMedia: handlePickMedia,
@@ -789,6 +809,10 @@ export function NewTaskDraftScreen(props: {
       clearModelSelection: true,
       clearWorkspaceSelection: true,
       deferAttachmentCleanup: true,
+    });
+    // The outbox already holds the task; a kill before the debounced save would bring the draft back.
+    void flushComposerDrafts().catch((error) => {
+      console.warn("[composer-drafts] failed to persist a sent draft", error);
     });
     scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
     return message.messageId;
@@ -1392,7 +1416,7 @@ export function NewTaskDraftScreen(props: {
         serverConfig={selectedEnvironmentServerConfig}
         usesAutomaticContentInsets
         onOpenConnectionEditor={() => navigation.navigate("Connections")}
-        onChangeDraftMessage={flow.setPrompt}
+        onChangeDraftMessage={changeDraft}
         onPickDraftMedia={handlePickMedia}
         onPickDraftFiles={handlePickFiles}
         onNativePasteImages={handleNativePasteImages}

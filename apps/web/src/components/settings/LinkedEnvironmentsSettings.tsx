@@ -687,7 +687,7 @@ export function LinkEnvironmentDialog({
           </DialogTitle>
           <DialogDescription>
             {t(
-              "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.",
+              "Agents here can then launch, message and wait on threads there. It appears under Clients in that environment's Sharing & access, where it can be revoked.",
             )}
           </DialogDescription>
         </DialogHeader>
@@ -800,7 +800,7 @@ export function LinkEnvironmentDialog({
                 {machine !== null ? (
                   <span className="block text-xs text-muted-foreground">
                     {t(
-                      "Create a link on {environment}: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
+                      "Create a link on {environment}: Settings → Sharing & access → Clients → Create link, then paste its code here.",
                       { environment: machine.label },
                     )}
                   </span>

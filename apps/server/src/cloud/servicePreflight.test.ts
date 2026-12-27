@@ -21,7 +21,7 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
     version: "9.8.7",
   });
 
-  expect(result).toMatchObject({ status: "blocked", version: "9.8.7" });
+  expect(result).toMatchObject({ status: "blocked", version: "9.8.7", untilRestart: true });
   const reason = result.status === "blocked" ? result.reason : "";
   expect(reason).toMatch(new RegExp(`\\b${launcherProtocol}\\b`));
   expect(reason).toMatch(new RegExp(`\\b${SERVICE_LAUNCHER_PROTOCOL}\\b`));

@@ -40,6 +40,7 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,
+  readPreparedConnection: () => ({ httpBaseUrl: "http://environment.test" }) as never,
   useEnvironmentScope: () => true,
 }));
 vi.mock(import("~/state/filesystem"), async (original) => ({
@@ -97,10 +98,10 @@ vi.mock(import("~/state/assets"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const Effect = await import("effect/Effect");
   // Like the real query family, a minted URL stays cached until the atom is refreshed.
-  const createUrl = Atom.family((_key: string) =>
+  const createUrl = Atom.family((path: string) =>
     Atom.make(
       Effect.sync(() => ({
-        relativeUrl: `/api/assets/mint-${++state.browserAssetMints}/page.html`,
+        relativeUrl: `/api/assets/mint-${++state.browserAssetMints}/${path}`,
         expiresAt: Number.MAX_SAFE_INTEGER,
       })),
     ).pipe(Atom.keepAlive),
@@ -109,6 +110,8 @@ vi.mock(import("~/state/assets"), async (original) => {
     ...actual,
     assetEnvironment: {
       ...actual.assetEnvironment,
+      createUrl: ((target: { input: { resource: { path: string } } }) =>
+        createUrl(target.input.resource.path)) as never,
       verifyUrl: ((target: { input: { resource: { path: string } } }) =>
         createUrl(target.input.resource.path)) as never,
     },
@@ -143,11 +146,19 @@ vi.mock(import("./FileBrowserPanel"), () => ({
   default: ({
     onRefreshSelectedFile,
     onToggleLayout,
+    onSelectedFilesChange,
   }: {
     onRefreshSelectedFile?: () => void;
     onToggleLayout?: () => void;
+    onSelectedFilesChange?: (paths: readonly string[]) => void;
   }) => (
     <div role="tree">
+      <button
+        type="button"
+        onClick={() => onSelectedFilesChange?.(["a.txt", "docs/b.txt", "c.txt"])}
+      >
+        Select three files
+      </button>
       {onRefreshSelectedFile ? (
         <button type="button" onClick={onRefreshSelectedFile}>
           Refresh workspace files
@@ -488,6 +499,44 @@ describe("source file scroll", () => {
     await screen.rerender(sourceFile("a.ts", 2000));
 
     await vi.waitFor(() => expect(scroller()?.scrollTop).toBe(4200));
+  });
+
+  it("returns a file opened from a line link to where it was scrolled after the panel remounts", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const contents = Array.from({ length: 2000 }, (_, i) => `const line${i} = ${i};`).join("\n");
+    const linkedFile = () => {
+      state.file = {
+        relativePath: "linked.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      return (
+        <div style={{ height: 400, display: "flex", flexDirection: "column" }}>
+          {filePreview("linked.ts", { revealLine: 200, revealRequestId: 1 })}
+        </div>
+      );
+    };
+    const scroller = () => document.querySelector<HTMLElement>(".file-preview-virtualizer");
+
+    await using screen = await render(linkedFile());
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBeGreaterThan(1000));
+    // A wheel event is how the user takes the scroll position over from the reveal.
+    scroller()!.dispatchEvent(new WheelEvent("wheel"));
+    scroller()!.scrollTop = 9000;
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBe(9000));
+
+    await screen.rerender(<div />);
+    await vi.waitFor(() => expect(scroller()).toBeNull());
+    await screen.rerender(linkedFile());
+
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBeGreaterThan(0));
+    expect(scroller()?.scrollTop).toBe(9000);
   });
 
   it("centers a linked line in a scrolled read-only file, and again when the viewer is rebuilt", async () => {
@@ -1275,6 +1324,993 @@ describe("source file highlight quoting", () => {
     useComposerDraftStore.getState().removeReviewComment(threadRef, comments!.at(-1)!.id);
   });
 
+  const selectMarkdownTextNode = (element: HTMLElement, expectedText: string) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let textNode: Text | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push(node as Text);
+      if (node.nodeValue?.trim() === expectedText) {
+        textNode = node as Text;
+        break;
+      }
+    }
+    const range = document.createRange();
+    if (textNode !== null) {
+      expect(textNode.nodeType).toBe(Node.TEXT_NODE);
+      const matchStart = textNode.data.indexOf(expectedText);
+      range.setStart(textNode, matchStart >= 0 ? matchStart : 0);
+      range.setEnd(
+        textNode,
+        matchStart >= 0 ? matchStart + expectedText.length : textNode.data.length,
+      );
+    } else {
+      const joined = nodes.map((node) => node.data).join("");
+      const matchStart = joined.indexOf(expectedText);
+      expect(matchStart).toBeGreaterThanOrEqual(0);
+      const matchEnd = matchStart + expectedText.length;
+      let offset = 0;
+      let startNode: Text | null = null;
+      let startOffset = 0;
+      let endNode: Text | null = null;
+      let endOffset = 0;
+      for (const node of nodes) {
+        const next = offset + node.data.length;
+        if (startNode === null && matchStart < next) {
+          startNode = node;
+          startOffset = matchStart - offset;
+        }
+        if (matchEnd <= next) {
+          endNode = node;
+          endOffset = matchEnd - offset;
+          break;
+        }
+        offset = next;
+      }
+      expect(startNode).not.toBeNull();
+      expect(endNode).not.toBeNull();
+      range.setStart(startNode!, startOffset);
+      range.setEnd(endNode!, endOffset);
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  };
+
+  const assertMarkdownCommentCases = async (
+    cases: ReadonlyArray<{
+      readonly contents: string;
+      readonly selector: string;
+      readonly matchIndex: number;
+      readonly text: string;
+      readonly expectedLineLabel: string;
+    }>,
+  ) => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+
+    for (const testCase of cases) {
+      await using screen = await render(
+        <div className="flex h-96 flex-col">
+          {markdownPreview(false, { contents: testCase.contents })}
+        </div>,
+      );
+      const target = await vi.waitFor(() => {
+        const matches = Array.from(
+          screen.container.querySelectorAll<HTMLElement>(testCase.selector),
+        ).filter((el) => el.textContent?.includes(testCase.text));
+        expect(matches.length).toBeGreaterThanOrEqual(1);
+        const picked = matches.at(testCase.matchIndex);
+        expect(picked).toBeDefined();
+        return picked!;
+      });
+      selectMarkdownTextNode(target, testCase.text);
+      const commentButton = await vi.waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>(
+          '[aria-label="Comment on selection"]',
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      await userEvent.click(commentButton);
+      await expect
+        .element(screen.getByRole("textbox", { name: testCase.expectedLineLabel }))
+        .toBeVisible();
+      window.getSelection()?.removeAllRanges();
+    }
+  };
+
+  it("resolves entities and simple footnotes to their true source lines without matching hidden link URLs", async () => {
+    await assertMarkdownCommentCases([
+      {
+        contents: "[Read](https://example.com/ABC)\n\nA&#66;C",
+        selector: "p",
+        matchIndex: -1,
+        text: "ABC",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "A &amp; B\n\nA & B",
+        selector: "p",
+        matchIndex: -1,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^1]\n\n[^1]: hello",
+        selector: "section[data-footnotes] p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 1,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "hello[^1]\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "hello[^1]\n\n[^1]: hello",
+        selector: "p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "arr[0][1]\n\n[1]:",
+        selector: "p",
+        matchIndex: 0,
+        text: "arr[0][1]",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "    A &amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "  \tA &amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "\\` and `A &amp; B`",
+        selector: "code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "Intro[^a]\n\n<!--\n[^a]: hello\n-->\n\n[^a]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L7",
+      },
+      {
+        contents: "Intro[^a]\n\n> [^a]: hello\n\n[^a]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "foo",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: foo[^b]\n\n[^b]: other",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "other",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents:
+          "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "same",
+        expectedLineLabel: "Comment on lines L7",
+      },
+      {
+        contents:
+          "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 1,
+        text: "same",
+        expectedLineLabel: "Comment on lines L9",
+      },
+      {
+        contents: "Intro[^a]\n\n- item\n\n    [^a]: hello\n\n[^a]: second",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L5",
+      },
+    ]);
+  });
+
+  it("resolves fenced blocks, multiline code spans, and nested containers to their true source lines", async () => {
+    await assertMarkdownCommentCases([
+      {
+        contents: ">  \tA &amp; B",
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "Intro[^a]\n\n[^a]: \tA &amp; B",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "\\``A &amp; B`",
+        selector: "code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "- item\n# heading\n\n    [^a]: same\n\n~~~txt [^a]: same\nfoo\n~~~",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "Intro[^a]\n\n- ~~~\n  foo\n  ~~~\n\n- item\n\n    [^a]: hello\n\n[^a]: second",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L9",
+      },
+      {
+        contents: "- ~~~\n  foo\n  ~~~\n\n      A &amp; B\n      A &amp;amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "- - ~~~txt A &amp;amp; B\n    A &amp; B\n    ~~~",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "- item\n* * *\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- item\n<!-- end -->\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- item\n> quote\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "[a `b\nc` **target**](https://example.com)\n\nb c target",
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "[a `b\nc` **target**](https://example.com)\n\nb c target",
+        selector: "a code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L1 to L2",
+      },
+      {
+        contents: "> `b\n>   c` **target**\n\nb c target",
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "> [a `b\n> ]c` **target**](https://example.com)\n\nb ]c target",
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "- > `b\n  > c` **target**\n\nb c target",
+        selector: "li strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "- > `b\n  > c` **target**\n\nb c target",
+        selector: "li code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L1 to L2",
+      },
+      {
+        contents: "> a\n[x](url) `b\n> c` **target**\n\nb c target",
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '[1 <em\fx="]"> **target**</em>](url)',
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: '> [a <span\n> title="]"> **target**</span>](url)',
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '1. a\n2. > `b\n   > c` **target**\n\n> [r]: u "b c target"',
+        selector: "li strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '1. a\n2. > `b\n   > c` **target**\n\n> [r]: u "b c target"',
+        selector: "li code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L2 to L3",
+      },
+      {
+        contents: "- > - - > `b\n  >     > c`",
+        selector: "li code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L1 to L2",
+      },
+      {
+        contents: '1. a\n2. > [a <span\n   > title="]"> **target**</span>](url)',
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L3",
+      },
+    ]);
+  });
+
+  it("resolves hidden link definitions and interrupted list containers to their true source lines", async () => {
+    await assertMarkdownCommentCases([
+      {
+        contents: "**target**\n\n> [a]: target",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: '**target**\n\n[a]: url "foo\ntarget"',
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "**target**\n\n[^a b]: target",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: '> - > `b\n>\t  > c` **target**\n\n> [r]: u "foo\nb c target"',
+        selector: "li strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '> - > `b\n>\t  > c` **target**\n\n> [r]: u "foo\nb c target"',
+        selector: "li code",
+        matchIndex: 0,
+        text: "b c",
+        expectedLineLabel: "Comment on lines L1 to L2",
+      },
+      {
+        contents: '**target**\n\n> [a]: url "foo\ntarget"',
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "**target**\n\n> [a\nb]: target",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "**target**\n\n> [a]:\ntarget",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: '**target**\n\n[a]: url\n    "target"',
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: '- > > [a]: u\n> "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '- > > [a]: u\n> "**target**"',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '- - > [a]: u\n  > "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '-\n  > [a]: u\n> "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '- x\n\n  > [a]: u\n> "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '> -\n>   > [a]: u\n> > "**1**"\n1. item',
+        selector: "blockquote blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '> - x\n>\n>   > [a]: u\n> > "**1**"\n1. item',
+        selector: "blockquote blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '- x\n# h\n  > [a]: u\n> "1"\n1',
+        selector: "p",
+        matchIndex: -1,
+        text: "1",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '- - > - ~~~\n    >   ~~~\n    >   > [a]: u\n    > > "**1**"\n1. item',
+        selector: "blockquote blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '- x\n-  # h\n   > [a]: u\n  > "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '- x\n>\n  > [a]: u\n> "1"\n1',
+        selector: "p",
+        matchIndex: -1,
+        text: "1",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '- > - x\n>\n>   > [a]: u\n> > "1"\n1',
+        selector: "p",
+        matchIndex: -1,
+        text: "1",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '- > - x\n> -   y\n>     > [a]: u\n>   > "**1**"\n1. item',
+        selector: "blockquote blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L4",
+      },
+    ]);
+  });
+
+  it("resolves setext headings and HTML blocks followed by definitions or comments to their true source lines", async () => {
+    await assertMarkdownCommentCases([
+      {
+        contents: 'Title\n===\n[a]: x "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: 'Title\n=\n[a]: x "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: 'Title\n--\n[a]: x "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '> Title\n> ===\n> [a]: x "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n> [b]: v "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n- [b]: v "A &amp; B"\n  A & B',
+        selector: "li",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n===\n[b]: v "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '> [a]: u\n> ===\n> ===\n> [b]: v "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '- [a]: u\n  ===\n  ===\n  [b]: v "A &amp; B"\n  A & B',
+        selector: "li",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '[a]: u\n===\n<pre>\nx\n</pre>\n[b]: v "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: -1,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L7",
+      },
+      {
+        contents: '<?php\nx\n?>\n[b]: v "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '<![CDATA[\nx\n]]>\n[b]: v "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '> <pre>\n> x\n> </pre>\n> [b]: v "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "> <!--\n> x\nvisible",
+        selector: "p",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '<script>\nconst s = "<!--";\n</script>\nvisible',
+        selector: "p",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "<pre>\n[^a]: visible\n</pre>\nnext",
+        selector: "pre",
+        matchIndex: 0,
+        text: "[^a]: visible",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "[^a]: note\n<pre>\nx\n</pre>\nnext",
+        selector: "p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "words <script>hi</script> end",
+        selector: "p",
+        matchIndex: 0,
+        text: "words <script>hi</script> end",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "words <style>hi</style> and <textarea>yo</textarea> end",
+        selector: "p",
+        matchIndex: 0,
+        text: "words <style>hi</style> and <textarea>yo</textarea> end",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: note\n    <pre>example</pre>\nnext",
+        selector: "p",
+        matchIndex: -1,
+        text: "next",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "> <!--\n> <b>visible</b>\nnext",
+        selector: "blockquote b",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '<script>\nconst s = "<!--";\nconst ok = a > b;\n</script>\nvisible',
+        selector: "[data-markdown-find-row]",
+        matchIndex: 0,
+        text: "b;",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '<script>\nconst s = "<!--";\nconst ok = a > b;\n</script>\nvisible',
+        selector: "p",
+        matchIndex: -1,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: 'words <script data-pattern="\\d+\\.\\d+">hi</script> end',
+        selector: "p",
+        matchIndex: 0,
+        text: 'words <script data-pattern="\\d+\\.\\d+">hi</script> end',
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "<script>\nconst a = /\\./;\n</script>\nend",
+        selector: "[data-markdown-find-row]",
+        matchIndex: 0,
+        text: "const a = /\\./;",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: note\n        extra\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: note\n    ~~~\n    log\nnext",
+        selector: "p",
+        matchIndex: -1,
+        text: "next",
+        expectedLineLabel: "Comment on lines L6",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: note\n    > # h\nnext",
+        selector: "p",
+        matchIndex: -1,
+        text: "next",
+        expectedLineLabel: "Comment on lines L5",
+      },
+    ]);
+  });
+
+  it("resolves nested footnotes, tabs, and inline HTML edge cases to their true source lines", async () => {
+    await assertMarkdownCommentCases([
+      {
+        contents: "> <!--\n> x\nvisible\n\n~~~\n-->\n~~~",
+        selector: "p",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: foo\tbar",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "foo\tbar",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "> <!--\nvisible -->",
+        selector: "p",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: [x]: url\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "ref[^a]\n\n- > [^a]: [x]: url\n  > next",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- ref[^a]\n\n  > [^a]: [x]: url\n  > next\n> outside",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- ref[^a]\n\n  > [^a]: [x]: url\n  > next\n> outside",
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "outside",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "- x\n  > 10. ref[^a]\n  >\n  >     [^a]: next",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- > 10. ref[^a]\n  >\n  >     [^a]: [x]: url\n  >     next",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- > 111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(17) + "[^a]: first\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- > 1111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(18) + "[^a]: first\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents:
+          "1111. 1111. ref[^a]\n\n" +
+          " ".repeat(12) +
+          "[^a]: **first**\n" +
+          " ".repeat(10) +
+          "- `**`",
+        selector: "section[data-footnotes] > ol > li code",
+        matchIndex: 0,
+        text: "**",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- `b\n    c` **target**\n\nb c target",
+        selector: "li strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "Intro[^a] **target**\n\n1 target\n\n[^a]: footnote",
+        selector: "strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "[1 <n < 10](<https://example.com>)",
+        selector: "a",
+        matchIndex: 0,
+        text: "1 <n < 10",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "[![alt\nmore](image)hello](url)",
+        selector: "a",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '<pre data-sourcepos="36-67"></pre>\n\n    A &amp; B\n    A &amp;amp; B',
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "<!-->\n\n    A &amp; B\n    A &amp;amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '- item\n\n    [^a]: same\n\ntext[^a]\n\n<li data-sourcepos="0-22">text</li>',
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "same",
+        expectedLineLabel: "Comment on lines L3",
+      },
+    ]);
+  });
+
+  it("refuses cross-piece prose matches and ambiguous wide nested footnote selections", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+
+    // Multi-piece unpositioned prose must still refuse instead of matching an earlier piece.
+    const filler = Array.from(
+      { length: 24 },
+      (_, index) => `Filler paragraph ${index} ${"lorem ipsum dolor sit amet ".repeat(16)}`,
+    ).join("\n\n");
+    const multiPieceContents = `A & B\n\n- **Anchor**\n\n${filler}\n\nA &amp; B`;
+    await using screen = await render(
+      <div className="flex h-96 flex-col">
+        {markdownPreview(false, { contents: multiPieceContents })}
+      </div>,
+    );
+    const anchor = await vi.waitFor(() => {
+      const strong = screen.container.querySelector("strong");
+      expect(strong).not.toBeNull();
+      return strong!;
+    });
+    await userEvent.dblClick(anchor);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).not.toBeNull();
+    });
+
+    const scrollContainer = screen.container.querySelector<HTMLElement>(".scrollbar-gutter-both");
+    expect(scrollContainer).not.toBeNull();
+    scrollContainer!.scrollTop = scrollContainer!.scrollHeight;
+    scrollContainer!.dispatchEvent(new Event("scroll"));
+    const lastParagraph = await vi.waitFor(() => {
+      const paragraphs = Array.from(screen.container.querySelectorAll<HTMLElement>("p")).filter(
+        (paragraph) => paragraph.textContent?.trim() === "A & B",
+      );
+      expect(paragraphs.length).toBeGreaterThanOrEqual(1);
+      const last = paragraphs.at(-1)!;
+      const rowIndex = Number(
+        last.closest<HTMLElement>("[data-markdown-find-row]")?.dataset.markdownFindRow ?? "-1",
+      );
+      expect(rowIndex).toBeGreaterThan(0);
+      return last;
+    });
+    selectMarkdownTextNode(lastParagraph, "A & B");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
+    });
+    window.getSelection()?.removeAllRanges();
+
+    // Selecting `**` in a cumulative 18-column nested footnote refuses ambiguity rather than mislocating to L3.
+    // Open the toolbar on an unambiguous token first so `toBeNull()` can only pass after `**` finishes resolving.
+    const wideAmbiguousContents =
+      "- > 1111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(18) + "[^a]: **first**\n`**`";
+    await using wideScreen = await render(
+      <div className="flex h-96 flex-col">
+        {markdownPreview(false, { contents: wideAmbiguousContents })}
+      </div>,
+    );
+    const strongTarget = await vi.waitFor(() => {
+      const strong = wideScreen.container.querySelector<HTMLElement>(
+        "section[data-footnotes] > ol > li strong",
+      );
+      expect(strong?.textContent).toBe("first");
+      return strong!;
+    });
+    selectMarkdownTextNode(strongTarget, "first");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).not.toBeNull();
+    });
+    const codeTarget = await vi.waitFor(() => {
+      const code = wideScreen.container.querySelector<HTMLElement>(
+        "section[data-footnotes] > ol > li code",
+      );
+      expect(code?.textContent).toBe("**");
+      return code!;
+    });
+    selectMarkdownTextNode(codeTarget, "**");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
+    });
+    window.getSelection()?.removeAllRanges();
+  });
+
   it("quotes a multi-line highlighted selection into the composer and opens comment form from the floating toolbar", async () => {
     using _settings = setup();
     const style = document.createElement("style");
@@ -1493,4 +2529,32 @@ describe("source file highlight quoting", () => {
       __resetClientSettingsPersistenceForTests();
     }
   });
+});
+
+it("saves every file selected in the explorer and carries on past one that fails", async () => {
+  using _settings = setup();
+  localStorage.setItem("t3code.fileExplorerOpen", "true");
+  state.file = { relativePath: "a.txt", contents: "a\n", byteLength: 2, truncated: false };
+  await using screen = await render(filePreview("a.txt"));
+  const realFetch = globalThis.fetch;
+  using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith("http://environment.test/api/assets/")) return realFetch(input, init);
+    return url.endsWith("/a.txt") ? new Response(null, { status: 404 }) : new Response("x");
+  });
+  const saved: string[] = [];
+  using _click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(this.download);
+  });
+
+  await expect.element(screen.getByRole("button", { name: "Download saved file" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Select three files" }));
+  const save = screen.getByRole("button", { name: "Save 3 files" });
+  await userEvent.dblClick(save);
+  await vi.waitFor(() => expect(saved).toContain("c.txt"));
+  await expect.element(save).not.toHaveAttribute("aria-disabled");
+  // The second click lands while the first batch is still saving.
+  expect(saved).toEqual(["b.txt", "c.txt"]);
 });

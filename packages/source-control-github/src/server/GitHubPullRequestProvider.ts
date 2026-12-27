@@ -93,8 +93,6 @@ const CAPABILITIES: PullRequestCapabilities = {
 const UNAVAILABLE_REQUIREMENT = {
   missing:
     "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
-  unauthenticated:
-    "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues.",
 };
 
 /**
@@ -432,6 +430,52 @@ export const make = Effect.gen(function* () {
   const shouldSpeculateHeadRuns = (input: NumberedRef) =>
     input.host.toLowerCase() !== "github.com" || restWorkflowRunsKeys.has(prHeadKey(input));
 
+  const readApprovalsFor = (
+    input: NumberedRef,
+    pullRequest: {
+      readonly headSha: string;
+      readonly headBranch: string;
+      readonly headRepositoryOwner: string | null;
+      readonly isCrossRepository?: boolean;
+    },
+    knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null,
+  ) => {
+    if (pullRequest.headRepositoryOwner == null) {
+      return Effect.succeed({
+        runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+        unavailable: true,
+      });
+    }
+    const approvalRead = cli.listWorkflowRunsRequiringApproval({
+      ...input,
+      headSha: pullRequest.headSha,
+      headBranch: pullRequest.headBranch,
+      headRepositoryOwner: pullRequest.headRepositoryOwner,
+      isCrossRepository: pullRequest.isCrossRepository === true,
+    });
+    return (
+      knownPullRequestRuns === null
+        ? approvalRead
+        : approvalRead.pipe(
+            Effect.provideService(KnownWorkflowRuns, {
+              headSha: pullRequest.headSha,
+              runs: knownPullRequestRuns,
+            }),
+          )
+    ).pipe(
+      Effect.matchEffect({
+        onFailure: (error) =>
+          isRateLimited(error)
+            ? Effect.fail(error)
+            : Effect.succeed({
+                runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+                unavailable: true,
+              }),
+        onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
+      }),
+    );
+  };
+
   // Shares the enclosing getChangeRequest / getChangeRequestChecks span.
   const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
     input: NumberedRef,
@@ -497,42 +541,8 @@ export const make = Effect.gen(function* () {
           if (speculativeHeadRuns !== null) yield* Fiber.interrupt(speculativeHeadRuns);
           return format({ runs: [], unavailable: true }, []);
         }
-        const readApprovals = (knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null) => {
-          if (pullRequest.headRepositoryOwner == null) {
-            return Effect.succeed({
-              runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-              unavailable: true,
-            });
-          }
-          const approvalRead = cli.listWorkflowRunsRequiringApproval({
-            ...input,
-            headSha,
-            headBranch: pullRequest.headBranch,
-            headRepositoryOwner: pullRequest.headRepositoryOwner,
-            isCrossRepository: pullRequest.isCrossRepository === true,
-          });
-          return (
-            knownPullRequestRuns === null
-              ? approvalRead
-              : approvalRead.pipe(
-                  Effect.provideService(KnownWorkflowRuns, {
-                    headSha,
-                    runs: knownPullRequestRuns,
-                  }),
-                )
-          ).pipe(
-            Effect.matchEffect({
-              onFailure: (error) =>
-                isRateLimited(error)
-                  ? Effect.fail(error)
-                  : Effect.succeed({
-                      runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                      unavailable: true,
-                    }),
-              onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
-            }),
-          );
-        };
+        const readApprovals = (knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null) =>
+          readApprovalsFor(input, { ...pullRequest, headSha }, knownPullRequestRuns);
         if (pullRequest.workflowRuns !== undefined) {
           if (speculativeHeadRuns !== null) yield* Fiber.interrupt(speculativeHeadRuns);
           const workflowApprovals = pullRequest.workflowRuns.awaitingApproval
@@ -572,11 +582,21 @@ export const make = Effect.gen(function* () {
     if (read === null) return yield* readDetail(input);
     rememberOpenHeadSha(input, read.state === "open" ? read.headSha : null);
     rememberRestWorkflowRuns(input, false);
+    const workflowApprovals =
+      read.state === "open" && read.workflowRuns.awaitingApproval
+        ? yield* readApprovalsFor(input, read, null)
+        : { runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>, unavailable: false };
     return {
       state: read.state,
       headSha: read.headSha,
-      checks: withUnfinishedWorkflowRuns(read.checks, read.workflowRuns.unfinished),
-      workflowApprovalsRequired: 0,
+      checks: withWorkflowApprovals(
+        withUnfinishedWorkflowRuns(read.checks, read.workflowRuns.unfinished),
+        workflowApprovals.runs,
+        workflowApprovals.unavailable,
+      ),
+      ...(workflowApprovals.unavailable
+        ? {}
+        : { workflowApprovalsRequired: workflowApprovals.runs.length }),
     };
   });
 

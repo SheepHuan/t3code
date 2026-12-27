@@ -358,7 +358,14 @@ function makeServiceLayer(input: MakeServiceInput) {
   );
   const managedFoldersLayer = ManagedProjectFolders.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(configLayer, gitWorkflowLayer, gitDriverLayer, projectLayer, nodeLayer),
+      Layer.mergeAll(
+        configLayer,
+        gitWorkflowLayer,
+        gitDriverLayer,
+        projectLayer,
+        SqlitePersistence.layerMemory,
+        nodeLayer,
+      ),
     ),
   );
   const requirementIssuesLayer = Layer.effect(

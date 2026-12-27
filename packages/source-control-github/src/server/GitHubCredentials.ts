@@ -96,7 +96,12 @@ export class GitHubCliMissingError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("GitHubCliMissingError", { host: Schema.String }) {
   override get message(): string {
-    return `No GitHub credential for ${this.host}: set GH_TOKEN, or install the GitHub CLI and run \`gh auth login\`.`;
+    const variables = isGitHubDotCom(this.host) ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN and GH_HOST";
+    return `No GitHub credential for ${this.host}: set ${variables}, or install the GitHub CLI and run \`gh auth login --hostname ${this.host}\`.`;
+  }
+
+  get userFacingDetail(): string {
+    return this.message;
   }
 }
 
@@ -109,6 +114,10 @@ export class GitHubNotSignedInError extends Schema.TaggedError<
       ? `No GitHub credential for ${this.host}: run \`gh auth login --hostname ${this.host}\`.`
       : `No GitHub credential for ${this.account} on ${this.host}: run \`gh auth login --hostname ${this.host}\` for that account or pick another in Settings → Source control & issues.`;
   }
+
+  get userFacingDetail(): string {
+    return this.message;
+  }
 }
 
 export class GitHubHostDisabledError extends Schema.TaggedError<
@@ -117,6 +126,10 @@ export class GitHubHostDisabledError extends Schema.TaggedError<
 >()("GitHubHostDisabledError", { host: Schema.String }) {
   override get message(): string {
     return `GitHub host ${this.host} is turned off in Settings → Source control & issues.`;
+  }
+
+  get userFacingDetail(): string {
+    return this.message;
   }
 }
 

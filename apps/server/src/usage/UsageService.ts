@@ -80,8 +80,10 @@ import {
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
   makeScanCacheWriter,
+  ownRecords,
   SCAN_CACHE_FILE_NAME,
   scanCacheBase,
+  shareClaudeRecords,
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
@@ -101,8 +103,8 @@ const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
 
-const TRANSCRIPT_READ_CONCURRENCY = 4;
-const TRANSCRIPT_DIR_CONCURRENCY = 4;
+// Other file operations of the server queue behind these reads for libuv's four threads.
+const TRANSCRIPT_READ_CONCURRENCY = 2;
 const PERSIST_DEBOUNCE_MS = 2_000;
 const SUMMARY_CACHE_CAPACITY = 16;
 const PERSISTED_SUMMARY_LIMIT = 6;
@@ -165,16 +167,21 @@ const encodePersistedSummaryCache = Schema.encodeEffect(
 const ScanCacheJson = Schema.fromJsonString(Schema.Unknown);
 const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 
-function decodeSnapshot(document: unknown) {
-  const files = decodeScanCache(document, transcriptFormats);
-  const saved = document as { readonly baseId?: unknown; readonly files?: unknown } | null;
+function decodeSnapshot(document: unknown, pool: Map<string, UsageRecord>) {
+  const files = decodeScanCache(document, transcriptFormats, pool);
+  const saved = document as {
+    readonly baseId?: unknown;
+    readonly files?: unknown;
+    readonly order?: unknown;
+  } | null;
+  const paths =
+    typeof saved?.files === "object" && saved.files !== null ? Object.keys(saved.files) : undefined;
   return {
     files,
+    paths: paths ?? [],
+    order: saved?.order,
     id: typeof saved?.baseId === "string" ? saved.baseId : undefined,
-    complete:
-      typeof saved?.files === "object" &&
-      saved.files !== null &&
-      Object.keys(saved.files).length === files.size,
+    complete: paths?.length === files.size,
   };
 }
 
@@ -248,6 +255,7 @@ function getFileMeta(entry: CachedFile): FileMeta {
       }
       if (record.unresolvedServiceTierTurnId !== undefined) hasUnresolvedTier = true;
       if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
+      if (entry.sessionId !== undefined) sessionIds.add(entry.sessionId);
       const modelKey =
         record.rateModel === undefined ? record.model : `${record.model}\0${record.rateModel}`;
       if (!modelSeen.has(modelKey)) {
@@ -342,8 +350,12 @@ export const make = Effect.gen(function* () {
   let fileCacheVersion = 0;
   let persistedFileCacheVersion = -1;
   let dedupeCollisionVersion = 0;
+  const claudeRecords = new Map<string, UsageRecord>();
   const dedupeKeyCounts = new Map<string, number>();
   const fileRollupCache = new WeakMap<CachedFile, Map<string, PreAggregatedFileRollup>>();
+  // Each window, time zone and filter has its own scan, and every one of them would reopen the
+  // transcripts that agents are still writing. Scans take turns reading a directory instead.
+  const scanLock = yield* Semaphore.make(1);
 
   const removeDedupeCounts = (entry: CachedFile) => {
     for (const key of getFileMeta(entry).uniqueDedupeKeys) {
@@ -382,6 +394,11 @@ export const make = Effect.gen(function* () {
             lastFullScans.delete(key);
           }
         }
+      }
+    }
+    if (entry.provider === "claude") {
+      for (const record of entry.records) {
+        if (record.dedupeKey !== null) claudeRecords.set(record.dedupeKey, record);
       }
     }
     addDedupeCounts(entry);
@@ -937,14 +954,15 @@ export const make = Effect.gen(function* () {
         scanCacheLoaded = true;
         return;
       }
-      const snapshot = decodeSnapshot(document);
+      const snapshotPool = new Map<string, UsageRecord>();
+      const snapshot = decodeSnapshot(document, snapshotPool);
       const decoded = snapshot.files;
       let complete = snapshot.complete;
       if (current && snapshot.id !== undefined) {
         if (complete) base = scanCacheBase(snapshot.id, decoded);
         const changes = yield* readDocument(changesPath);
         if (changes !== null) {
-          const patch = decodeSnapshot(changes);
+          const patch = decodeSnapshot(changes, snapshotPool);
           if (patch.id === snapshot.id) {
             complete = complete && patch.complete;
             for (const [path, entry] of patch.files) decoded.set(path, entry);
@@ -1298,6 +1316,11 @@ export const make = Effect.gen(function* () {
     mtimeMs: number,
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
+    scan: {
+      readonly reads: Set<Promise<unknown>>;
+      readonly signal: AbortSignal;
+      readonly claude: Map<string, UsageRecord>;
+    },
   ): Effect.fn.Return<{
     readonly records: readonly UsageRecord[];
     readonly malformedRecords: readonly number[];
@@ -1331,20 +1354,40 @@ export const make = Effect.gen(function* () {
         ? cached.position
         : undefined;
 
-    const parsed = yield* Effect.promise(() => readTranscriptRecords(filePath, format, resumeFrom));
+    const read = async () => {
+      const reading = readTranscriptRecords(filePath, format, resumeFrom, { signal: scan.signal });
+      scan.reads.add(reading);
+      const result = await reading;
+      scan.reads.delete(reading);
+      if (result === null || provider !== "claude") return result;
+      const records = dedupeWithinFile(
+        result.resumed && cached ? [...ownRecords(cached), ...result.records] : result.records,
+      );
+      return {
+        ...result,
+        ...shareClaudeRecords(records, result.tailRecords, {
+          get: (key) => scan.claude.get(key) ?? claudeRecords.get(key),
+          set: (key, record) => scan.claude.set(key, record),
+        }),
+      };
+    };
+    const parsed = yield* Effect.promise(() => read());
     // A read failure is not an empty transcript: caching it under this
     // (size, mtime) would silently drop the file's usage until it changes.
     if (parsed === null)
       return {
-        records: cached?.provider === provider ? [...cached.records, ...cached.tailRecords] : [],
+        records:
+          cached?.provider === provider ? [...ownRecords(cached), ...cached.tailRecords] : [],
         malformedRecords: cached?.provider === provider ? cached.malformedRecords : [],
         failed: true,
       };
 
+    const sessionId: string | undefined =
+      "sessionId" in parsed && typeof parsed.sessionId === "string" ? parsed.sessionId : undefined;
     const identity = (record: UsageRecord) =>
       encodeUsageRecordKey([
         record.provider,
-        record.sessionId,
+        sessionId ?? record.sessionId,
         record.timestampMs,
         record.model,
         record.rateModel,
@@ -1352,19 +1395,30 @@ export const make = Effect.gen(function* () {
         record.reportedCostUsd,
         record.dedupeKey,
       ]);
+    const rawCachedRecords =
+      cached !== undefined && cached.provider === provider
+        ? [...ownRecords(cached), ...cached.tailRecords]
+        : [];
+    const rawParsedRecords =
+      sessionId === undefined
+        ? [...parsed.records, ...parsed.tailRecords]
+        : [
+            ...parsed.records.map((r) => (r.sessionId === sessionId ? r : { ...r, sessionId })),
+            ...parsed.tailRecords,
+          ];
     if (!parsed.resumed && cached !== undefined && cached.provider === provider) {
       // A whole-file re-parse re-emits saved requests unresolved. Keep their saved tier
       // corrections, since the history that resolved them may no longer be available.
       // Equal requests keep their own corrections by matching occurrences in order.
       const saved = new Map<string, UsageRecord[]>();
-      for (const previous of [...cached.records, ...cached.tailRecords]) {
+      for (const previous of rawCachedRecords) {
         const corrected = correctedRecord(previous);
         const key = identity(corrected);
         const occurrences = saved.get(key);
         if (occurrences === undefined) saved.set(key, [corrected]);
         else occurrences.push(corrected);
       }
-      for (const record of [...parsed.records, ...parsed.tailRecords]) {
+      for (const record of rawParsedRecords) {
         const corrected = saved.get(identity(record))?.shift();
         if (
           record.unresolvedServiceTierTurnId !== undefined &&
@@ -1378,7 +1432,7 @@ export const make = Effect.gen(function* () {
     if (parsed.resumed && cached !== undefined && cached.tailRecords.length > 0) {
       // Completing a tentative line reparses it. Reuse its saved correction only when the
       // same usage is emitted again, without putting inferred tiers in the parser state.
-      const reparsed = [...parsed.records, ...parsed.tailRecords];
+      const reparsed = rawParsedRecords;
       for (const [index, previous] of cached.tailRecords.entries()) {
         const record = reparsed[index];
         const corrected = correctedRecord(previous);
@@ -1391,8 +1445,10 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const base = parsed.resumed && cached !== undefined ? cached.records : [];
-    const records = dedupeWithinFile([...base, ...parsed.records]);
+    const base =
+      parsed.resumed && cached !== undefined && sessionId === undefined ? cached.records : [];
+    const records =
+      sessionId === undefined ? dedupeWithinFile([...base, ...parsed.records]) : parsed.records;
     const tailRecords = parsed.tailRecords;
 
     return {
@@ -1403,6 +1459,7 @@ export const make = Effect.gen(function* () {
           size,
           mtimeMs,
           provider,
+          ...(sessionId === undefined ? {} : { sessionId }),
           records,
           tailRecords,
           malformedRecords: parsed.malformedRecords,
@@ -1472,10 +1529,23 @@ export const make = Effect.gen(function* () {
     const files = listings.flatMap((listing) => listing.files);
     const walked = listings.flatMap((listing) => listing.walked);
     const failedPaths = listings.reduce((sum, listing) => sum + listing.failedPaths, 0);
+    yield* scanLock.takeScoped(1);
+    // Interrupting a fiber leaves its promise running, so an interrupted scan aborts its reads and
+    // waits for their files to close before the next scan's turn.
+    const reads = new Set<Promise<unknown>>();
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(reads, (read) => Effect.promise(() => read), { discard: true }),
+    );
+    const signal = yield* Effect.abortSignal;
+    const scan = {
+      reads,
+      signal,
+      claude: new Map<string, UsageRecord>(),
+    };
     const read = yield* Effect.forEach(
       files,
       (file) =>
-        readFileRecords(file.path, file.size, file.mtimeMs, provider, format).pipe(
+        readFileRecords(file.path, file.size, file.mtimeMs, provider, format, scan).pipe(
           Effect.map((result) => ({ path: file.path, ...result })),
         ),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
@@ -1505,7 +1575,14 @@ export const make = Effect.gen(function* () {
           cacheDirty = true;
           return { path, records, malformedRecords, cached: stored };
         }
-        return { path, records, malformedRecords };
+        return {
+          path,
+          records:
+            update.entry.sessionId === undefined
+              ? records
+              : [...ownRecords(update.entry), ...update.entry.tailRecords],
+          malformedRecords,
+        };
       },
     );
     const livePaths = new Set(files.map((file) => file.path));
@@ -1514,6 +1591,37 @@ export const make = Effect.gen(function* () {
       const originalPath = file.path.slice(0, -4);
       // A successfully read archive replaces the original's saved records and diagnostics.
       if (!livePaths.has(originalPath) && deleteFileCache(originalPath)) cacheDirty = true;
+    }
+    if (sharedSessionProviders.has(provider)) {
+      // Archiving moves a rollout to another folder under the same name. Its saved legacy records
+      // have no key and other timestamps than the keyed ones read now, so they cannot deduplicate.
+      const walkedPaths = new Set(walked);
+      const rolloutName = (filePath: string) => path.basename(filePath, ".zst");
+      let liveRecords: Map<string, readonly UsageRecord[]> | undefined;
+      for (const [filePath, entry] of fileCache) {
+        if (
+          entry.provider !== provider ||
+          walkedPaths.has(filePath) ||
+          getFileMeta(entry).allHaveDedupeKey
+        )
+          continue;
+        liveRecords ??= new Map(
+          read.flatMap((file) =>
+            file.failed ? [] : [[rolloutName(file.path), file.records] as const],
+          ),
+        );
+        const moved = liveRecords.get(rolloutName(filePath));
+        const saved = entry.records[0] ?? entry.tailRecords[0];
+        if (
+          moved !== undefined &&
+          moved[0]?.sessionId === saved?.sessionId &&
+          // A cut-off copy must not discard usage only the cache still has.
+          moved.length >= entry.records.length + entry.tailRecords.length &&
+          transcriptDirs.some((root) => isWithinDirectory(filePath, root)) &&
+          deleteFileCache(filePath)
+        )
+          cacheDirty = true;
+      }
     }
     const unread = failedPaths + read.filter((file) => file.failed).length;
     // The first root holds active transcripts; without it, other roots alone are not complete.
@@ -1542,7 +1650,7 @@ export const make = Effect.gen(function* () {
             }
           : {}),
     } satisfies ScannedDir;
-  });
+  }, Effect.scoped);
 
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
@@ -1606,36 +1714,32 @@ export const make = Effect.gen(function* () {
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
     const [transcripts, scanDirs] = yield* Effect.all(
       [
-        Effect.forEach(
-          dirs,
-          (dir) => {
-            const freshAt =
-              !transcriptsFromMemory &&
-              maxStaleMs !== undefined &&
-              maxStaleMs > 0 &&
-              !dirs.some(
-                (other) =>
-                  other.provider !== dir.provider &&
-                  other.transcriptDirs.some((otherRoot) =>
-                    dir.transcriptDirs.some(
-                      (root) =>
-                        isWithinDirectory(otherRoot, root) || isWithinDirectory(root, otherRoot),
-                    ),
+        Effect.forEach(dirs, (dir) => {
+          const freshAt =
+            !transcriptsFromMemory &&
+            maxStaleMs !== undefined &&
+            maxStaleMs > 0 &&
+            !dirs.some(
+              (other) =>
+                other.provider !== dir.provider &&
+                other.transcriptDirs.some((otherRoot) =>
+                  dir.transcriptDirs.some(
+                    (root) =>
+                      isWithinDirectory(otherRoot, root) || isWithinDirectory(root, otherRoot),
                   ),
-              )
-                ? freshFullScanAtMs(dir, windowStartMs, startedAtMs, maxStaleMs)
-                : undefined;
-            if (freshAt !== undefined && freshAt < oldestReusedScanAtMs) {
-              oldestReusedScanAtMs = freshAt;
-            }
-            return scanTranscriptDir(
-              dir,
-              windowStartMs,
-              transcriptsFromMemory || freshAt !== undefined,
-            );
-          },
-          { concurrency: TRANSCRIPT_DIR_CONCURRENCY },
-        ),
+                ),
+            )
+              ? freshFullScanAtMs(dir, windowStartMs, startedAtMs, maxStaleMs)
+              : undefined;
+          if (freshAt !== undefined && freshAt < oldestReusedScanAtMs) {
+            oldestReusedScanAtMs = freshAt;
+          }
+          return scanTranscriptDir(
+            dir,
+            windowStartMs,
+            transcriptsFromMemory || freshAt !== undefined,
+          );
+        }),
         scans,
       ],
       { concurrency: "unbounded" },
@@ -1989,7 +2093,7 @@ export const make = Effect.gen(function* () {
       for (const file of files) {
         if (
           file.cached !== undefined &&
-          !file.preFiltered &&
+          (!file.preFiltered || file.records === file.cached.records) &&
           !getFileMeta(file.cached).hasUnresolvedTier
         ) {
           const meta = getFileMeta(file.cached);
@@ -2152,6 +2256,7 @@ export const make = Effect.gen(function* () {
           ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
         },
         rollupDayFormatter,
+        entry.sessionId,
       );
       if (byContext === undefined) {
         byContext = new Map();
@@ -2175,6 +2280,7 @@ export const make = Effect.gen(function* () {
       // session spans days and models, so clients total this figure instead.
       const sessionIds = new Set<string>();
       let counted = false;
+      let previousClaude: readonly UsageRecord[] = [];
 
       for (const file of filesByDir[index] ?? []) {
         const cached = activeCachedFiles.get(file);
@@ -2235,7 +2341,11 @@ export const make = Effect.gen(function* () {
         }
         scannedFiles += 1;
         const eventOccurrences = new Map<string, number>();
-        for (const rawRecord of records) {
+        for (let i = 0; i < records.length; i++) {
+          const rawRecord = records[i]!;
+          // A shared request at the same position in the previous fork has
+          // already been merged. A partial or different copy has its own object.
+          if (rawRecord === previousClaude[i] && rawRecord.dedupeKey !== null) continue;
           const record = correctedRecord(rawRecord);
           let usageRecord = record;
           if (
@@ -2254,11 +2364,13 @@ export const make = Effect.gen(function* () {
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir)) {
+          const sessionId = file.cached?.sessionId ?? record.sessionId;
+          if (aggregator.add(usageRecord, dir, sessionId)) {
             counted = true;
-            if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
+            if (sessionId.length > 0) sessionIds.add(sessionId);
           }
         }
+        if (provider === "claude") previousClaude = records;
       }
 
       const sourceMessage =

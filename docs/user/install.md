@@ -19,7 +19,8 @@ This installs the `t3` command to `~/.local/bin`. If that folder is not on your
 a command to add it. If a `t3` that the installer or the desktop app did not
 create is already there, it leaves that one alone and stops. Set `T3CODE_VERSION`
 to pin an exact published version. The fork's release workflow publishes stable
-builds only.
+builds only. On macOS and Linux, if the desktop app already set up a newer `t3`,
+the script keeps it unless you set `T3CODE_VERSION` or `T3CODE_CHANNEL`.
 
 | Task                          | Command                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------- |

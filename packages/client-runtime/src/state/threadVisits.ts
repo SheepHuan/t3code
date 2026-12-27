@@ -1,5 +1,10 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- The tracker runs in atom subscriptions, outside an Effect runtime.
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import {
+  latestResultCompletedAt,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -24,6 +29,7 @@ interface VisitedShell {
   readonly lastVisitedAt?: string | null | undefined;
   readonly opens?: { readonly openedAt: number } | null | undefined;
   readonly latestRun: { readonly completedAt: string | null } | null;
+  readonly source?: Parameters<typeof latestResultCompletedAt>[0] | undefined;
   /**
    * When a wake the user is looking at took effect. Any wake newer than
    * `lastVisitedAt` bypasses the streaming throttle (and advances the watermark
@@ -108,14 +114,14 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
       };
 
       // A lost-ack open followed by a mark-unread looks like another device's open of an
-      // older shell; only the server's rewind to 1ms before the latest completion tells them apart.
+      // older shell; only the server's rewind to 1ms before the latest result tells them apart.
       const markedUnread = (currentShell: VisitedShell | null) => {
-        const completedAt = currentShell?.latestRun?.completedAt;
+        const resultAt = currentShell?.source ? latestResultCompletedAt(currentShell.source) : null;
         const lastVisitedAt = currentShell?.lastVisitedAt;
         return (
-          completedAt != null &&
+          resultAt !== null &&
           lastVisitedAt != null &&
-          Date.parse(lastVisitedAt) === Date.parse(completedAt) - 1
+          Date.parse(lastVisitedAt) === resultAt.epochMilliseconds - 1
         );
       };
 

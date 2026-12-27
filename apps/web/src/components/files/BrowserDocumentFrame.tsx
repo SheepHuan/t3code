@@ -24,6 +24,7 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   htmlRenderResult,
+  htmlRenderHeightFollower,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
   readHtmlRenderSelection,
@@ -512,11 +513,15 @@ export function HtmlRenderDocument(props: {
   // Links, keys and images require frame focus and recent reader activity: a page can take
   // focus by script, so this blocks opens on load, though not a page that waits for the
   // reader's next input.
+  const [followHeight] = useState(htmlRenderHeightFollower);
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
       report("hasHeight");
-      props.onContentHeight?.(height);
+      followHeight(height, frame.clientWidth, (nextHeight) => {
+        // A paused height can land after the frame is gone, and must not be saved for its next mount.
+        if (frame.isConnected) props.onContentHeight?.(nextHeight);
+      });
       return;
     }
     const active = frame.ownerDocument.activeElement;

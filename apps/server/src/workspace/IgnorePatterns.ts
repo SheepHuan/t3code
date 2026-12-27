@@ -43,6 +43,13 @@ const utf8 = new TextEncoder();
 const globBytes = (value: string) =>
   Array.from(utf8.encode(value), (byte) => String.fromCharCode(byte));
 
+export function globByteString(value: string) {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) > 0x7f) return Buffer.from(value).toString("latin1");
+  }
+  return value;
+}
+
 function parseClass(chars: ReadonlyArray<string>, start: number) {
   let index = start + 1;
   const negated = chars[index] === "!" || chars[index] === "^";

@@ -6,6 +6,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
+  atomCommandFailureMessage,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -23,7 +24,6 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 
@@ -254,7 +254,7 @@ export function ThreadHeader(props: {
           input: { cwd: props.cwd, editor: "devin" },
         });
         if (AsyncResult.isFailure(result)) {
-          Dialog.alert(gt`Open in ${{ editor: "Devin" }}`, String(Cause.squash(result.cause)));
+          Dialog.alert(gt`Open in ${{ editor: "Devin" }}`, atomCommandFailureMessage(result, m));
         }
       },
     });
@@ -281,7 +281,7 @@ export function ThreadHeader(props: {
       if (result !== null && AsyncResult.isFailure(result)) {
         Dialog.alert(
           gt`Failed to update ${{ name: botName }} supervision`,
-          String(Cause.squash(result.cause)),
+          atomCommandFailureMessage(result, m),
         );
       }
     };

@@ -55,6 +55,9 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsSharingAccess: ["sharing", "access", "wechat", "微信", "配对", "推送"],
   SettingsAppearance: [
+    msg({
+      context: "settings row for the typeface of code, diffs, and the terminal",
+    })`Monospace font`,
     msg({ context: "settings search keyword" })`show usage consumed`,
     msg({ context: "settings search keyword" })`usage limits`,
     msg({ context: "settings search keyword" })`usage bars`,
@@ -126,6 +129,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`hardware keyboard`,
   ],
   SettingsVoice: [
+    msg("Model memory"),
+    msg("Unload now"),
     msg({ context: "settings search keyword" })`microphone`,
     msg({ context: "settings search keyword" })`dictation`,
     msg({ context: "settings search keyword" })`transcription`,
@@ -140,6 +145,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`bluetooth`,
   ],
   SettingsTools: [
+    msg("Found in your agents"),
     "mcp",
     msg({ context: "settings search keyword" })`mcp gateway`,
     msg({ context: "settings search keyword" })`mcp servers`,
@@ -204,12 +210,14 @@ const SETTINGS_SEARCH_TERMS = {
     ".t3",
   ],
   SettingsThreads: [
+    msg("Auto-settle"),
     msg({ context: "settings search keyword" })`new threads`,
     msg({ context: "settings search keyword" })`default workspace`,
     msg({ context: "settings search keyword" })`default permissions`,
     msg({ context: "settings search keyword" })`access`,
     msg({ context: "settings search keyword" })`response streaming`,
     msg({ context: "settings search keyword" })`preview browser`,
+    msg("Agent browser access"),
     msg({ context: "settings search keyword" })`browser access`,
     msg({ context: "settings search keyword" })`suggest next prompt`,
     msg({ context: "settings search keyword" })`tab complete`,
@@ -269,6 +277,14 @@ const SETTINGS_SEARCH_TERMS = {
     "冲突",
   ],
   SettingsProviderAccounts: [
+    msg("Show in Usage"),
+    msg("Native sessions"),
+    msg({ context: "settings field, the program a provider runs" })`Command`,
+    msg("Display name"),
+    msg("Name"),
+    msg("Automatic updates"),
+    msg("Status checks"),
+    msg("Compact idle threads"),
     msg({ context: "settings search keyword" })`provider accounts`,
     "codex",
     "claude",
@@ -298,6 +314,8 @@ const SETTINGS_SEARCH_TERMS = {
     "ghq",
   ],
   SettingsWorktrees: [
+    msg("Worktree branch naming"),
+    msg("Branch naming instructions"),
     msg({ context: "settings search keyword" })`fast worktree checkout`,
     msg({ context: "settings search keyword" })`clone cache`,
     "remote branch display days",

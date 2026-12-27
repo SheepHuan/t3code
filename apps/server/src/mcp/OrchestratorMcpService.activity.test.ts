@@ -9,7 +9,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
-  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadReadPage,
   ProjectId,
   ProviderInstanceId,
   RunAttemptId,
@@ -354,7 +354,12 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         let callerUnavailable = false;
         let shellState: Pick<
           OrchestrationV2ThreadShell,
-          "status" | "latestRunId" | "activeRunId" | "activityRunStatus"
+          | "status"
+          | "latestRunId"
+          | "activeRunId"
+          | "activityRunStatus"
+          | "lastErrorClass"
+          | "usageLimitResetAt"
         > = {
           status: "running",
           latestRunId: activeRunId,
@@ -525,12 +530,18 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           currentRuns = [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })];
           shellState = {
             status: "failed",
+            lastErrorClass: "usage_limit",
+            usageLimitResetAt: "2099-01-01T00:00:00.000Z",
             latestRunId: activeRunId,
             activeRunId: null,
             activityRunStatus: null,
           };
           const failed = yield* service.readThread(makeScope(), { threadId: parentThreadId });
-          expect(failed.thread.status).toBe("failed");
+          expect(failed.thread).toMatchObject({
+            status: "failed",
+            lastErrorClass: "usage_limit",
+            usageLimitResetAt: "2099-01-01T00:00:00.000Z",
+          });
 
           currentRuns = [makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" })];
           shellState = {
@@ -671,10 +682,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               maxCharsPerItem,
             });
             textOffset += text.length;
-            expect(result.items[0]).toMatchObject({
-              text,
-              textTruncated: index < expected.length - 1,
-            });
+            expect(result.items[0]?.text).toBe(text);
+            expect(result.items[0]?.textTruncated ?? false).toBe(index < expected.length - 1);
             expect(result.items[0]?.nextTextOffset).toBe(
               index < expected.length - 1 ? textOffset : undefined,
             );
@@ -682,7 +691,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         }
         for (const [maxCharsPerItem, expected] of [
           [1, { text: "😀", textTruncated: true, nextTextOffset: 3 }],
-          [5, { text: "😀bc", textTruncated: false }],
+          [5, { text: "😀bc", textTruncated: undefined }],
         ] as const) {
           const midPair = yield* service.readThread(makeScope(), {
             threadId: parentThreadId,
@@ -691,7 +700,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             textOffset: 2,
             maxCharsPerItem,
           });
-          expect(midPair.items[0]).toMatchObject(expected);
+          expect(midPair.items[0]?.text).toBe(expected.text);
+          expect(midPair.items[0]?.textTruncated).toBe(expected.textTruncated);
           if (!expected.textTruncated) {
             expect(midPair.items[0]?.nextTextOffset).toBeUndefined();
           }
@@ -929,7 +939,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           const pages: Array<string> = [];
           let textOffset: number | null = 0;
           while (textOffset !== null) {
-            const result: OrchestratorMcpThreadReadResult = yield* service.readThread(makeScope(), {
+            const result: OrchestratorMcpThreadReadPage = yield* service.readThread(makeScope(), {
               threadId: parentThreadId,
               view: "activity",
               itemId: rows[0]!.sourceItemId,

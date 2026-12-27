@@ -15,26 +15,69 @@ const loadPlaywright = () =>
   requirePlaywright("playwright-core") as typeof import("playwright-core");
 
 const BADGE_STUB = `if (typeof WorkerNavigator === "function") for (const name of ["setAppBadge", "clearAppBadge"]) WorkerNavigator.prototype[name] = () => Promise.resolve();`;
+const PASSKEYS_SCRIPT = String.raw`(() => {
+  if (typeof PublicKeyCredential !== "function") return;
+  const container = CredentialsContainer.prototype;
+  for (const name of ["create", "get"]) {
+    const native = container[name];
+    const replacement = {
+      async [name](options) {
+        if (!options?.publicKey || options.mediation === "conditional") {
+          return native.call(this, options);
+        }
+        // Headless Chromium has no prompt and can leave a request pending for hours. A page can't tell
+        // whether a security key is plugged into the host, hence a deadline and not a refusal.
+        const deadline = new AbortController();
+        const timer = setTimeout(() => {
+          const message =
+            "No passkey or security key answered in this T3 Code browser tab. Choose another sign-in method, or use your own browser.";
+          console.warn(message);
+          deadline.abort(new DOMException(message, "NotAllowedError"));
+        }, 30_000);
+        try {
+          const signal = AbortSignal.any(
+            options.signal !== undefined ? [options.signal, deadline.signal] : [deadline.signal],
+          );
+          // A copy would drop inherited and non-enumerable options, which Chromium reads.
+          const bounded = new Proxy(
+            {},
+            {
+              get: (_, key) => (key === "signal" ? signal : options[key]),
+            },
+          );
+          return await native.call(this, bounded);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    };
+    container[name] = replacement[name];
+  }
+})();`;
 
 interface CdpSession {
   send(method: string, params?: object): Promise<unknown>;
   createChildSession(...args: ReadonlyArray<unknown>): CdpSession;
 }
 
+type Launcher = Pick<BrowserType, "launch" | "launchPersistentContext">;
+
+/** Playwright's in-process object behind a client one. A Playwright update may move what it holds. */
+const implOf = <Impl>(client: Browser | BrowserContext | Launcher) => {
+  const { _connection: connection } = client as unknown as {
+    readonly _connection?: { readonly toImpl?: (client: unknown) => Impl | undefined };
+  };
+  return connection?.toImpl?.(client);
+};
+
 // The headless shell binds no BadgeService for service workers and kills the renderer of a
 // worker that calls navigator.setAppBadge. Playwright resumes each worker itself, so the stub
 // can only go in ahead of that resume through its in-process session; without it nothing is stubbed.
 const stubWorkerBadges = (client: Browser | BrowserContext) => {
-  const { _connection: connection } = client as unknown as {
-    readonly _connection?: {
-      readonly toImpl?: (
-        client: unknown,
-      ) =>
-        | { readonly _session?: CdpSession; readonly _browser?: { readonly _session?: CdpSession } }
-        | undefined;
-    };
-  };
-  const impl = connection?.toImpl?.(client);
+  const impl = implOf<{
+    readonly _session?: CdpSession;
+    readonly _browser?: { readonly _session?: CdpSession };
+  }>(client);
   const root = impl?._browser?._session ?? impl?._session;
   if (!root) return;
   const createChildSession = root.createChildSession.bind(root);
@@ -49,6 +92,16 @@ const stubWorkerBadges = (client: Browser | BrowserContext) => {
     };
     return session;
   };
+};
+
+// On Linux the headless shell dies on any WebAssembly trap unless V8 checks bounds itself.
+// Chromium keeps only the last --disable-features, so this replaces Playwright's list with a longer one.
+const wasmTrapArgs = async (chromium: Launcher) => {
+  const defaults = await implOf<{
+    defaultArgs?(options: object, isPersistent: boolean, userDataDir: string): Promise<string[]>;
+  }>(chromium)?.defaultArgs?.({}, false, "");
+  const disabled = defaults?.find((arg) => arg.startsWith("--disable-features="));
+  return disabled ? { disabled, args: [`${disabled},WebAssemblyTrapHandler`] } : undefined;
 };
 
 interface Options {
@@ -69,7 +122,7 @@ interface Options {
   readonly idleBrowserMs?: number;
   readonly idleContextMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
-  readonly browserType?: Pick<BrowserType, "launch" | "launchPersistentContext">;
+  readonly browserType?: Launcher;
   readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm">;
 }
 
@@ -170,6 +223,8 @@ export class ServerBrowserContexts {
     const env = this.options.env ?? process.env;
     // A page's override never reaches its workers, so the browser itself must name Chrome.
     const userAgent = chromeUserAgent(this.options.chrome);
+    const wasm =
+      this.options.chrome.platform === "linux" ? await wasmTrapArgs(this.chromium()) : undefined;
     return {
       executable,
       env,
@@ -178,8 +233,9 @@ export class ServerBrowserContexts {
         "--force-device-scale-factor=2",
         "--disable-blink-features=AutomationControlled",
         ...(userAgent ? [`--user-agent=${userAgent}`] : []),
+        ...(wasm?.args ?? []),
       ],
-      ignoreDefaultArgs: ["--enable-automation"],
+      ignoreDefaultArgs: ["--enable-automation", ...(wasm ? [wasm.disabled] : [])],
       headless: true,
       // Only an explicit operator opt-out disables sandboxing. Launch errors never do.
       chromiumSandbox: !sandboxDisabled(env),
@@ -377,6 +433,7 @@ export class ServerBrowserContexts {
         try {
           if (cookies?.length && !this.closing) await context.addCookies(cookies);
           if (this.closing) throw new Error("The preview browser is closed.");
+          await context.addInitScript(PASSKEYS_SCRIPT);
         } catch (cause) {
           await this.retireContext(key, context, () => context.close()).catch(constVoid);
           throw cause;

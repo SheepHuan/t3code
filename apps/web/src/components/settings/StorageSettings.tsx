@@ -1,8 +1,11 @@
 import type {
+  EnvironmentId,
   StorageCleanupReport,
   StorageCleanupSettings,
+  ThreadId,
   WorktreeCleanupRules,
 } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import {
@@ -11,14 +14,22 @@ import {
 } from "@t3tools/shared/projectSettings";
 import { useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { formatBytes } from "../../lib/formatBytes";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
+import { useAnyEnvironmentHiding, useEnvironmentThreadRefs } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
+import { useThreadTitle } from "../../state/threadTitles";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeElapsed, relativeTimeElapsedMs } from "../../timestampFormat";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -128,8 +139,8 @@ function RetentionControl({
   const gt = useGT();
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
-  // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft.
-  // While its first save is in flight this holds that submission.
+  // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft, saved by
+  // Enter or by focus leaving the row. While its first save is in flight this holds that submission.
   const [enabling, setEnabling] = useState<"draft" | "edited" | { days: number } | null>(null);
   // Holds an age until Enter or focus leaves the row: one edited before focus moved to the
   // switch, so switching off never saves it first, or one stepped toward a rule's first age,
@@ -182,7 +193,10 @@ function RetentionControl({
       className="flex items-center gap-3"
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
-        if (held && draft !== null) commit(draft);
+        const untouched = enabling === "draft";
+        // Another window taking focus leaves the field active, and is not a choice of the shown age.
+        if (untouched && event.target === event.target.ownerDocument.activeElement) return;
+        if ((held || untouched) && draft !== null) commit(draft);
         else setEnabling((current) => (typeof current === "string" ? null : current));
       }}
       onKeyDown={(event) => {
@@ -245,10 +259,11 @@ function RetentionControl({
               setHeld(true);
             } else commit(next);
           }}
-          // Any typed or pasted edit replaces a held age: NumberField commits it on blur itself,
-          // and text it cannot parse yet must not leave the held age to be saved.
+          // Any typed or pasted edit replaces a held or untouched age: NumberField commits it on
+          // blur itself, and text it cannot parse yet must not leave that age to be saved.
           onInputChange={() => {
             setHeld(false);
+            setEnabling((current) => (current === "draft" ? "edited" : current));
             setEdited(true);
           }}
           onInputPaste={() => setHeld(false)}
@@ -259,14 +274,9 @@ function RetentionControl({
               if (event.key === "Escape") event.stopPropagation();
               return;
             }
-            if (event.key === "Enter") {
-              // Blurring lets NumberField parse the visible text and commit it once. It
-              // skips an unedited value, so an untouched draft is committed here.
-              const input = event.currentTarget;
-              const shown = draft !== null && input.value === new Intl.NumberFormat().format(draft);
-              if (enabling === "draft" && shown) commit(draft);
-              commitNumberFieldOnEnter(event);
-            }
+            // Blurring lets NumberField parse the visible text and commit it once. It skips an
+            // unedited value, so the row's blur saves an untouched draft.
+            commitNumberFieldOnEnter(event);
           }}
         />
       ) : (
@@ -310,16 +320,55 @@ function lastRunSummary(
   return entries.map((entry) => `${entry.label}: ${entry.counts}`).join(" · ");
 }
 
+function CleanupThread({
+  environmentId,
+  threadId,
+  title,
+}: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId | null;
+  title: string;
+}) {
+  const ref = threadId === null ? null : scopeThreadRef(environmentId, threadId);
+  // Null for a thread deleted since, which has no page to open.
+  const known = useThreadTitle(ref, environmentId);
+  if (ref === null || known === null) return title;
+  return (
+    <Link
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(ref)}
+      className="underline underline-offset-2 hover:text-foreground"
+    >
+      {title}
+    </Link>
+  );
+}
+
 export function CleanupResults({
   report,
+  environmentId,
   environmentLabel,
 }: {
   report: StorageCleanupReport;
+  environmentId: EnvironmentId;
   environmentLabel: string;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
   const locale = useFormattingLocale();
+  const archived = useEnvironmentQuery(
+    orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
+  ).data?.threads;
+  const loadedThreadRefs = useEnvironmentThreadRefs(environmentId);
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const hidingAnywhere = useAnyEnvironmentHiding();
+  const loadedIds = new Set(loadedThreadRefs.map((ref) => ref.threadId));
+  const archivedIds = archived && new Set(archived.map((thread) => thread.id));
+  // The page of an archived or tag-hidden thread only redirects home, so its name is not a link.
+  const opens = (id: ThreadId) =>
+    (loadedIds.has(id) || archivedIds?.has(id) === false) &&
+    visibleLinkedThreads([{ id }], environmentId, loadedThreadRefs, hiddenKeys, hidingAnywhere)
+      .length > 0;
   return (
     <>
       {report.entries.map((entry, index) => {
@@ -360,7 +409,15 @@ export function CleanupResults({
                   {entry.threadTitle && (
                     <>
                       <span>{t("Thread")}</span>
-                      <span>{entry.threadTitle}</span>
+                      <span>
+                        <CleanupThread
+                          environmentId={environmentId}
+                          threadId={
+                            entry.threadId !== null && opens(entry.threadId) ? entry.threadId : null
+                          }
+                          title={entry.threadTitle}
+                        />
+                      </span>
                     </>
                   )}
                 </span>
@@ -571,6 +628,7 @@ function CleanupSection() {
                 <CleanupResults
                   key={environment.environmentId}
                   report={report}
+                  environmentId={environment.environmentId}
                   environmentLabel={label}
                 />
               ),

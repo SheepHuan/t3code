@@ -298,7 +298,7 @@ it("moves an automatic draft off the preferred machine when it goes offline", as
 
 interface HarnessProps {
   input: Parameters<typeof useDraftEnvironmentRouting>[0];
-  onPrepared?: (ready: boolean | null) => void;
+  onPrepared?: (ready: "changed" | boolean | null) => void;
 }
 
 function Harness(props: HarnessProps) {
@@ -411,7 +411,7 @@ it("routes to a machine that reads the other attached threads through a link", a
   const { a, b, draftId, input, store } = setup();
   resources.links.set(a, new Map([[b, "machine-b"]]));
   resources.refreshSelection.mockImplementation(async (ids) => ids[0] ?? null);
-  const onPrepared = vi.fn<(ready: boolean | null) => void>();
+  const onPrepared = vi.fn<(ready: "changed" | boolean | null) => void>();
   const attached = {
     ...input,
     referencedThreadContexts: [

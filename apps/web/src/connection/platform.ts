@@ -37,6 +37,7 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -49,8 +50,12 @@ import { FetchHttpClient } from "effect/http";
 
 import * as Runtime from "../lib/runtime";
 import { APP_VERSION } from "../branding";
+import { readRunningAppVersion } from "../state/desktopUpdate";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
-import { readPrimaryBrowserSessionAuthenticated } from "../environments/primary/auth";
+import {
+  readPrimaryBrowserSessionAuthenticated,
+  requestSessionStateEffect,
+} from "../environments/primary/auth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import {
   readPrimaryEnvironmentTarget,
@@ -375,25 +380,26 @@ const authenticateDesktopSshEnvironment = Effect.fn(
   }
   const access = yield* Effect.tryPromise({
     try: () => bridge.bootstrapSshBearerSession(bootstrap.httpBaseUrl, pairingToken),
-    catch: (cause) => {
-      const error = sshPreparationError(cause);
-      // A reused remote server on another build can fail to decode the grant
-      // the desktop's runner just minted, and answers 500 on every retry.
-      if (
-        error._tag === "ConnectionBlockedError" ||
-        descriptor.serverVersion === APP_VERSION ||
-        !error.detail.includes("[ssh_http:500]")
-      ) {
-        return error;
-      }
-      return new ConnectionBlockedError({
-        reason: "configuration",
-        detail: m(
-          msg`${{ label: descriptor.label }} runs T3 Code ${{ serverVersion: descriptor.serverVersion }}, but this desktop is ${{ appVersion: APP_VERSION }}, and that server could not accept its pairing. Restart the T3 server on ${{ label: descriptor.label }} so it runs ${{ appVersion: APP_VERSION }}, then retry.`,
-        ),
-      });
-    },
-  });
+    catch: sshPreparationError,
+  }).pipe(
+    Effect.catch(
+      Effect.fnUntraced(function* (error) {
+        // A reused remote server on another build can fail to decode the grant
+        // the desktop's runner just minted, and answers 500 on every retry.
+        if (error._tag === "ConnectionBlockedError" || !error.detail.includes("[ssh_http:500]")) {
+          return yield* error;
+        }
+        const appVersion = yield* Effect.promise(() => readRunningAppVersion(bridge));
+        if (descriptor.serverVersion === appVersion) return yield* error;
+        return yield* new ConnectionBlockedError({
+          reason: "configuration",
+          detail: m(
+            msg`${{ label: descriptor.label }} runs T3 Code ${{ serverVersion: descriptor.serverVersion }}, but this desktop is ${{ appVersion }}, and that server could not accept its pairing. Restart the T3 server on ${{ label: descriptor.label }} so it runs ${{ appVersion }}, then retry.`,
+          ),
+        });
+      }),
+    ),
+  );
   return {
     environmentId: descriptor.environmentId,
     label: descriptor.label,
@@ -463,14 +469,22 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
   },
 );
 
-export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
-  "web.connectionPlatform.resolvePrimaryEnvironmentAuthBearerToken",
-)(function* (
-  readDesktopBearerToken: () => Promise<string | null> = readDesktopPrimaryBearerToken,
-  readBrowserSessionAuthenticated: () => Promise<boolean> = readPrimaryBrowserSessionAuthenticated,
-): Effect.fn.Return<Option.Option<string>, ConnectionAttemptError> {
-  const bearerToken = yield* Effect.tryPromise({
-    try: readDesktopBearerToken,
+const PRIMARY_SESSION_CHECK_TIMEOUT = Duration.seconds(3);
+
+export const resolveDesktopPrimaryBearerToken = Effect.fn(
+  "web.connectionPlatform.primaryAuth.bearerToken",
+)(function* () {
+  // Replaces a token the server no longer accepts. The attempt itself reports a server that is down,
+  // and building the client dies when the desktop app has no address for its server yet.
+  if (typeof window !== "undefined" && window.desktopBridge !== undefined) {
+    yield* requestSessionStateEffect.pipe(
+      Effect.provide(Runtime.primaryHttpLayer),
+      Effect.timeoutOption(PRIMARY_SESSION_CHECK_TIMEOUT),
+      Effect.catchCause(() => Effect.void),
+    );
+  }
+  const token = yield* Effect.tryPromise({
+    try: () => readDesktopPrimaryBearerToken(),
     catch: (cause) =>
       new ConnectionTransientError({
         reason: "remote-unavailable",
@@ -479,8 +493,34 @@ export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
         ),
       }),
   });
-  if (bearerToken !== null) {
-    return Option.some(bearerToken);
+  return Option.fromNullishOr(token);
+});
+
+export const resolvePrimaryEnvironmentAuthBearerToken = Effect.fn(
+  "web.connectionPlatform.resolvePrimaryEnvironmentAuthBearerToken",
+)(function* (
+  readDesktopBearerToken: () => Promise<string | null> = readDesktopPrimaryBearerToken,
+  readBrowserSessionAuthenticated: () => Promise<boolean> = readPrimaryBrowserSessionAuthenticated,
+): Effect.fn.Return<Option.Option<string>, ConnectionAttemptError> {
+  if (readDesktopBearerToken === readDesktopPrimaryBearerToken) {
+    const desktopToken = yield* resolveDesktopPrimaryBearerToken();
+    if (Option.isSome(desktopToken)) {
+      return desktopToken;
+    }
+  } else {
+    const bearerToken = yield* Effect.tryPromise({
+      try: readDesktopBearerToken,
+      catch: (cause) =>
+        new ConnectionTransientError({
+          reason: "remote-unavailable",
+          ...translatableDetail(
+            msg`Could not load the desktop primary credential: ${{ cause: String(cause) }}`,
+          ),
+        }),
+    });
+    if (bearerToken !== null) {
+      return Option.some(bearerToken);
+    }
   }
   const authenticated = yield* Effect.tryPromise({
     try: readBrowserSessionAuthenticated,

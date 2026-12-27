@@ -9,6 +9,7 @@ import type {
   SkillId,
   TagId,
   ThreadId,
+  ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
@@ -139,7 +140,11 @@ export interface McpProviderSessionConfig {
       }) => Effect.Effect<{ readonly text: string; readonly directory: string } | undefined>)
     | undefined;
   readonly mcpProject?:
-    | { readonly id: ProjectId; readonly servers: ReadonlySet<string> }
+    | {
+        readonly id: ProjectId;
+        readonly servers: ReadonlySet<string>;
+        readonly toolOverrides?: ThreadToolOverrides | undefined;
+      }
     | undefined;
   /**
    * MCP gateway: whether T3 must sign this routed server in again before it can serve it.
