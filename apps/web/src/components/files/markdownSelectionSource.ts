@@ -229,6 +229,8 @@ interface LineContainers {
   readonly blanks: readonly boolean[];
   /** Hidden link reference definitions stripped from finalized paragraphs during container scanning. */
   readonly refDefSpans: readonly VerbatimSpan[];
+  /** Sorted, non-overlapping CommonMark §4.6 HTML block ranges (Types 1–7). */
+  readonly htmlBlockSpans: readonly SelectionOffsetRange[];
 }
 
 interface HtmlScanState {
@@ -291,6 +293,7 @@ function findInlineHtmlEnd(
   openAngleLine: number,
   lineContainers: LineContainers,
   state: HtmlScanState,
+  keepTagfiltered = false,
 ): number {
   const next = text.charCodeAt(openAngle + 1);
   if (next === 63) {
@@ -324,7 +327,7 @@ function findInlineHtmlEnd(
   }
   HTML_TAG_START.lastIndex = openAngle;
   if (!HTML_TAG_START.test(text)) return -1;
-  return findHtmlTagEnd(text, openAngle, openAngleLine, lineContainers, state);
+  return findHtmlTagEnd(text, openAngle, openAngleLine, lineContainers, state, keepTagfiltered);
 }
 
 /**
@@ -489,6 +492,7 @@ function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
     }
   }
   if (matchFenceDelimiter(line.slice(i)) !== null) return true;
+  if (matchHtmlBlockStart(line, i, false) > 0) return true;
   if (scanFootnoteDefCandidate(line) !== null) return true;
   return false;
 }
@@ -682,6 +686,19 @@ function consumeLinkRefDef(
   return 0;
 }
 
+// GFM §6.11 disallowed raw HTML tags: Words escapes their `<` to `&lt;`, so they render verbatim.
+const GFM_TAGFILTER_TAGS = new Set([
+  "iframe",
+  "noembed",
+  "noframes",
+  "plaintext",
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp",
+]);
+
 const HTML_BLOCK_TYPE1_TAGS = new Set(["pre", "script", "style", "textarea"]);
 const HTML_BLOCK_TYPE1_END = /<\/(?:pre|script|style|textarea)>/i;
 const HTML_BLOCK_TYPE6_TAGS = new Set([
@@ -870,6 +887,8 @@ interface OpenHtmlBlock {
   readonly type: number;
   readonly path: readonly ContainerSegment[];
   readonly lastQuoteIndex: number;
+  readonly startOffset: number;
+  lastLineEnd: number;
 }
 
 interface OpenListItem {
@@ -895,6 +914,7 @@ function computeLineContainers(
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
   const refDefSpans: VerbatimSpan[] = [];
+  const htmlBlockSpans: SelectionOffsetRange[] = [];
   const unclosedTitleLimits = new Map<string, number>();
 
   const activeListsByQuote: OpenListItem[][] = [];
@@ -1057,7 +1077,9 @@ function computeLineContainers(
       const htmlWs = matched ? advanceWs() : null;
       const isHtmlBlank = htmlWs !== null && htmlWs.wsPos >= line.length;
       if (matched && !(openHtmlBlock.type >= 6 && isHtmlBlank)) {
+        openHtmlBlock.lastLineEnd = lineEnd;
         if (openHtmlBlock.type <= 5 && htmlBlockLineCloses(openHtmlBlock.type, line.slice(pos))) {
+          htmlBlockSpans.push({ start: openHtmlBlock.startOffset, end: lineEnd });
           openHtmlBlock = null;
         }
         while (liIdx < listItems.length && listItems[liIdx]!.start <= lineEnd) liIdx += 1;
@@ -1069,6 +1091,10 @@ function computeLineContainers(
         pendingEmptyDepths = [];
         continue;
       }
+      htmlBlockSpans.push({
+        start: openHtmlBlock.startOffset,
+        end: openHtmlBlock.lastLineEnd,
+      });
       openHtmlBlock = null;
       pos = 0;
       col = 0;
@@ -1447,31 +1473,45 @@ function computeLineContainers(
       prevPath = curPath;
       prevWasBreak = isLeafBreak;
       if (!isLeafBreak) paraStart = idx;
-      if (
-        startedHtmlBlockType > 0 &&
-        !(
+      if (startedHtmlBlockType > 0) {
+        const htmlStartOffset = lineStart + prefixEnds[idx]!;
+        if (
           startedHtmlBlockType <= 5 &&
           htmlBlockLineCloses(startedHtmlBlockType, line.slice(startedHtmlCp))
-        )
-      ) {
-        let lastQuoteIndex = -1;
-        for (let si = curPath.length - 1; si >= 0; si--) {
-          if (curPath[si]!.kind === "q") {
-            lastQuoteIndex = si;
-            break;
+        ) {
+          htmlBlockSpans.push({ start: htmlStartOffset, end: lineEnd });
+        } else {
+          let lastQuoteIndex = -1;
+          for (let si = curPath.length - 1; si >= 0; si--) {
+            if (curPath[si]!.kind === "q") {
+              lastQuoteIndex = si;
+              break;
+            }
           }
+          openHtmlBlock = {
+            type: startedHtmlBlockType,
+            path: curPath,
+            lastQuoteIndex,
+            startOffset: htmlStartOffset,
+            lastLineEnd: lineEnd,
+          };
+          prevPath = [];
         }
-        openHtmlBlock = { type: startedHtmlBlockType, path: curPath, lastQuoteIndex };
-        prevPath = [];
       }
     } else {
       prevWasBreak = false;
     }
     pendingEmptyDepths = newEmptyDepths;
   }
+  if (openHtmlBlock !== null) {
+    htmlBlockSpans.push({
+      start: openHtmlBlock.startOffset,
+      end: openHtmlBlock.lastLineEnd,
+    });
+  }
   flushParagraph(n - 1);
 
-  return { prefixEnds, paragraphBreaks, blanks, refDefSpans };
+  return { prefixEnds, paragraphBreaks, blanks, refDefSpans, htmlBlockSpans };
 }
 
 function stripLeadingSpacesAndTabs(text: string): string {
@@ -1569,6 +1609,7 @@ function findHtmlTagEnd(
   openAngleLine: number,
   lineContainers: LineContainers,
   state: HtmlScanState,
+  keepTagfiltered = false,
 ): number {
   const len = text.length;
   let i = openAngle + 1;
@@ -1577,11 +1618,15 @@ function findHtmlTagEnd(
   const closing = text.charCodeAt(i) === 47;
   if (closing) i += 1;
   if (i >= len || !isAsciiLetter(text.charCodeAt(i))) return -1;
+  const tagNameStart = i;
   i += 1;
   while (i < len) {
     const code = text.charCodeAt(i);
     if (isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45) i += 1;
     else break;
+  }
+  if (keepTagfiltered && GFM_TAGFILTER_TAGS.has(text.slice(tagNameStart, i).toLowerCase())) {
+    return -1;
   }
 
   const skipTagWs = (): boolean => {
@@ -1766,7 +1811,7 @@ function appendInlineProse(
     }
 
     if (ch === "<") {
-      const end = findInlineHtmlEnd(chunk, i, curLine, lineContainers, htmlState);
+      const end = findInlineHtmlEnd(chunk, i, curLine, lineContainers, htmlState, true);
       if (end >= 0) {
         const nlCount = countNewlines(chunk, i, end + 1);
         if (nlCount > 0) {
@@ -1872,6 +1917,70 @@ function collectFootnoteDefSpans(
   return spans;
 }
 
+function mergeOffsetRanges(
+  ranges: readonly SelectionOffsetRange[],
+): readonly SelectionOffsetRange[] {
+  if (ranges.length <= 1) return ranges;
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: { start: number; end: number }[] = [];
+  for (const range of sorted) {
+    const prev = merged.at(-1);
+    if (prev !== undefined && range.start <= prev.end) {
+      if (range.end > prev.end) prev.end = range.end;
+    } else {
+      merged.push({ start: range.start, end: range.end });
+    }
+  }
+  return merged;
+}
+
+function clampCommentsToHtmlBlocks(
+  normalized: string,
+  comments: readonly SelectionOffsetRange[],
+  htmlBlocks: readonly SelectionOffsetRange[],
+): readonly SelectionOffsetRange[] {
+  if (comments.length === 0 || htmlBlocks.length === 0) return comments;
+  const clamped: SelectionOffsetRange[] = [];
+  let hitUnclosed = false;
+  let lastCommentEnd = 0;
+  let hbIdx = 0;
+  for (const comment of comments) {
+    const isUnclosed = comment.end === normalized.length && !normalized.endsWith("-->");
+    let end = comment.end;
+    if (isUnclosed) {
+      hitUnclosed = true;
+      while (hbIdx < htmlBlocks.length && htmlBlocks[hbIdx]!.end <= comment.start) hbIdx += 1;
+      const hb = htmlBlocks[hbIdx];
+      if (hb !== undefined && hb.start <= comment.start && hb.end > comment.start) {
+        end = Math.min(end, hb.end);
+      }
+    }
+    clamped.push({ start: comment.start, end });
+    lastCommentEnd = end;
+  }
+  if (hitUnclosed) {
+    let nextOpener = normalized.indexOf("<!--", lastCommentEnd);
+    for (let k = hbIdx; k < htmlBlocks.length && nextOpener >= 0; k++) {
+      const hb = htmlBlocks[k]!;
+      if (hb.start < lastCommentEnd) continue;
+      while (
+        nextOpener >= 0 &&
+        (nextOpener < hb.start ||
+          normalized.startsWith("<!-->", nextOpener) ||
+          normalized.startsWith("<!--->", nextOpener))
+      ) {
+        nextOpener = normalized.indexOf("<!--", nextOpener + 4);
+      }
+      if (nextOpener >= 0 && nextOpener < hb.end) {
+        clamped.push({ start: nextOpener, end: hb.end });
+        lastCommentEnd = hb.end;
+        nextOpener = normalized.indexOf("<!--", hb.end);
+      }
+    }
+  }
+  return clamped;
+}
+
 function projectWithWords(
   normalized: string,
   options: {
@@ -1894,9 +2003,8 @@ function projectWithWords(
           extraDefinitions: options.extraDefinitionsForWords,
         })
       : markdownSelectionStructure(normalized);
-  const comments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
+  const rawComments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
 
-  const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
   const definedRefLabels = new Set<string>();
   if (options.referenceDefinitions.length > 0 && normalized.includes("]:")) {
     for (const def of options.referenceDefinitions) {
@@ -1913,6 +2021,16 @@ function projectWithWords(
     structure.codeBlocks,
     definedRefLabels,
   );
+  const comments = clampCommentsToHtmlBlocks(
+    normalized,
+    rawComments,
+    lineContainers.htmlBlockSpans,
+  );
+  const footnoteBlocked = mergeOffsetRanges([
+    ...structure.codeBlocks,
+    ...comments,
+    ...lineContainers.htmlBlockSpans,
+  ]);
 
   const spans: VerbatimSpan[] = [];
   for (const block of structure.codeBlocks) {
@@ -1969,7 +2087,12 @@ function projectWithWords(
   }
 
   if (options.stripFootnoteDefs && normalized.includes("[^")) {
-    for (const span of collectFootnoteDefSpans(lines, lineStarts, structure.listIndents, blocked)) {
+    for (const span of collectFootnoteDefSpans(
+      lines,
+      lineStarts,
+      structure.listIndents,
+      footnoteBlocked,
+    )) {
       spans.push(span);
     }
   }

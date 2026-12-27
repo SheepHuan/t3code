@@ -359,7 +359,7 @@ describe("visibleMarkdownSource", () => {
       "\n===\n\nx\n\n\nA & B",
     );
     expect(visibleMarkdownSource('<script>\nx\n</script>\n[b]: v "A &amp; B"\nA & B')).toBe(
-      "\nx\n\n\nA & B",
+      "<script>\nx\n</script>\n\nA & B",
     );
     expect(visibleMarkdownSource('<?php\nx\n?>\n[b]: v "A &amp; B"\nA & B')).toBe("\n\n\n\nA & B");
     expect(visibleMarkdownSource('<![CDATA[\nx\n]]>\n[b]: v "A &amp; B"\nA & B')).toBe(
@@ -388,6 +388,34 @@ describe("visibleMarkdownSource", () => {
     );
     expect(visibleMarkdownSource('> <!--\n> x\n> -->\n> [b]: v "A &amp; B"\n> A & B')).toBe(
       "> \n\n\n\n> A & B",
+    );
+    // Unclosed HTML comments stop at their enclosing HTML block / container exit, footnotes respect
+    // HTML block boundaries, and GFM tagfiltered tags (`script`, `style`, `textarea`, etc.) stay verbatim.
+    expect(visibleMarkdownSource("> <!--\n> x\nvisible")).toBe("> \n\nvisible");
+    expect(visibleMarkdownSource("> <!--\n> x\nvisible\n> <!--\n> y\nafter")).toBe(
+      "> \n\nvisible\n> \n\nafter",
+    );
+    expect(visibleMarkdownSource('<script>\nconst s = "<!--";\n</script>\nvisible')).toBe(
+      '<script>\nconst s = "\n\nvisible',
+    );
+    expect(visibleMarkdownSource("<div>\n<!--\nvisible\n</div>\n\nnext")).toBe("\n\n\n\n\nnext");
+    expect(visibleMarkdownSource("<pre>\n[^a]: visible\n</pre>\nnext")).toBe(
+      "\n[^a]: visible\n\nnext",
+    );
+    expect(visibleMarkdownSource("[^a]: note\n<pre>\nx\n</pre>\nnext")).toBe("\n\nx\n\nnext");
+    expect(visibleMarkdownSource("[^a]: note\n<div>\nx\n</div>\n\nnext")).toBe("\n\nx\n\n\nnext");
+    expect(visibleMarkdownSource("[^a]: note\n<span>\nx\n</span>\n\nnext")).toBe("\n\n\n\n\nnext");
+    expect(visibleMarkdownSource("words <script>hi</script> end")).toBe(
+      "words <script>hi</script> end",
+    );
+    expect(visibleMarkdownSource("words <style>hi</style> end")).toBe(
+      "words <style>hi</style> end",
+    );
+    expect(visibleMarkdownSource("words <textarea>hi</textarea> end")).toBe(
+      "words <textarea>hi</textarea> end",
+    );
+    expect(visibleMarkdownSource('[a <script title="]">hi</script>](https://example.com)')).toBe(
+      '[a <script title="]">hi</script>]',
     );
     // Large definition/footnote batches must not overflow the JS argument stack when merging spans.
     const manyRefs = "[a]: u\n".repeat(150_000) + "A & B";
