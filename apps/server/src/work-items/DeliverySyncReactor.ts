@@ -501,6 +501,7 @@ export const layer = Layer.effect(
     const STEADY_SETTLED_POLL_INTERVAL_MS = 15 * 60_000;
     const STEADY_SETTLED_MAX_POLL_INTERVAL_MS = 60 * 60_000;
     const STEADY_AWAITING_MERGE_POLL_INTERVAL_MS = 5 * 60_000;
+    const STEADY_AWAITING_MERGE_MAX_POLL_INTERVAL_MS = 15 * 60_000;
     const STEADY_AWAITING_RELEASE_POLL_INTERVAL_MS = 5 * 60_000;
     const STEADY_AWAITING_RELEASE_MAX_POLL_INTERVAL_MS = 15 * 60_000;
     type SyncFailureBackoff = {
@@ -604,24 +605,27 @@ export const layer = Layer.effect(
       }
       const scope = delivery.scope;
       const now = yield* Clock.currentTimeMillis;
-      // Consecutive unchanged polls back off (settled 15m -> 30m -> 60m; awaiting_release
-      // 5m -> 10m -> 15m) so idle items do not spawn CLI reads indefinitely; edits reset it.
+      // Consecutive unchanged polls back off (settled 15m -> 30m -> 60m; awaiting_merge and
+      // awaiting_release 5m -> 10m -> 15m) so idle items do not spawn CLI reads indefinitely;
+      // edits, PR merge progress, or manual refresh reset the cadence.
       const nextBackoffEntry = (
-        kind: "settled" | "awaiting_release",
+        kind: SteadyPollEntry["kind"],
         baseIntervalMs: number,
         maxIntervalMs: number,
+        prKey = "",
       ): SteadyPollEntry => {
         const unchangedPolls =
           previousSteady !== undefined &&
           previousSteady.kind === kind &&
-          previousSteady.version === latest.version
+          previousSteady.version === latest.version &&
+          previousSteady.prKey === prKey
             ? Math.min(previousSteady.unchangedPolls + 1, 8)
             : 0;
         const intervalMs = Math.min(maxIntervalMs, baseIntervalMs * Math.pow(2, unchangedPolls));
         return {
           version: latest.version,
           kind,
-          prKey: "",
+          prKey,
           unchangedPolls,
           nextPollAtMs: now + intervalMs,
         };
@@ -642,13 +646,16 @@ export const layer = Layer.effect(
       }
       if (scope.confirmedRevision !== scope.revision) {
         if (scope.requiredPullRequests.length === 0) return;
-        steadyPollByItemId.set(latest.id, {
-          version: latest.version,
-          kind: "awaiting_merge",
-          prKey: yield* loadMergedPullRequestKey(latest),
-          unchangedPolls: 0,
-          nextPollAtMs: now + STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
-        });
+        const prKey = yield* loadMergedPullRequestKey(latest);
+        steadyPollByItemId.set(
+          latest.id,
+          nextBackoffEntry(
+            "awaiting_merge",
+            STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
+            STEADY_AWAITING_MERGE_MAX_POLL_INTERVAL_MS,
+            prKey,
+          ),
+        );
         return;
       }
       const allPullRequestsMerged = scope.requiredPullRequests.every((url) =>
@@ -671,13 +678,15 @@ export const layer = Layer.effect(
         return;
       }
       if (!allPullRequestsMerged) {
-        steadyPollByItemId.set(latest.id, {
-          version: latest.version,
-          kind: "awaiting_merge",
-          prKey: evidencePrKey(delivery),
-          unchangedPolls: 0,
-          nextPollAtMs: now + STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
-        });
+        steadyPollByItemId.set(
+          latest.id,
+          nextBackoffEntry(
+            "awaiting_merge",
+            STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
+            STEADY_AWAITING_MERGE_MAX_POLL_INTERVAL_MS,
+            evidencePrKey(delivery),
+          ),
+        );
       } else {
         steadyPollByItemId.set(
           latest.id,

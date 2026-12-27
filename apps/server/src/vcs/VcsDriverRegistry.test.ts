@@ -75,6 +75,7 @@ describe("VcsDriverRegistry", () => {
         const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
         assert.equal(yield* registry.detect({ cwd }), null);
         assert.equal(yield* registry.detect({ cwd }), null);
+        assert.equal(yield* registry.detect({ cwd, requestedKind: "git", strict: true }), null);
         assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 1);
 
         yield* fs.makeDirectory(path.join(repoDir, ".git"));
@@ -87,5 +88,48 @@ describe("VcsDriverRegistry", () => {
         assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "propagates unreadable probe failures for strict detection without caching absent",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vcs-unreadable-" });
+        const calls: string[] = [];
+        const failingLayer = VcsDriverRegistry.layer.pipe(
+          Layer.provide(
+            Layer.succeed(
+              VcsProcess.VcsProcess,
+              VcsProcess.VcsProcess.of({
+                run: (input) =>
+                  Effect.sync(() => {
+                    calls.push(normalizeGitArgs(input.args).join(" "));
+                    return {
+                      ...processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(128),
+                      stderr: "fatal: detected dubious ownership in repository",
+                    };
+                  }),
+              }),
+            ),
+          ),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
+          assert.equal(yield* registry.detect({ cwd, requestedKind: "git" }), null);
+          const strictResult = yield* registry
+            .detect({ cwd, requestedKind: "git", strict: true })
+            .pipe(Effect.result);
+          assert.equal(strictResult._tag, "Failure");
+          if (strictResult._tag === "Failure") {
+            assert.equal(strictResult.failure._tag, "VcsProcessExitError");
+          }
+          // Non-strict call must not cache the probe failure as absent.
+          assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
+        }).pipe(Effect.provide(failingLayer));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
