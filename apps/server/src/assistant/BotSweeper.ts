@@ -64,6 +64,8 @@ import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
 import { isAutoWatchableOpenPullRequest, isSettledThreadShell } from "./botSupervisionReconcile.ts";
 
 const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
+const PR_SWEEP_INTERVAL_MS = 10 * 60_000;
+const PR_DISCOVERY_MAX_BACKOFF_MS = 60 * 60_000;
 const STALE_RUN_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const ISSUE_TRIAGE_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const MEMORY_EMBEDDING_BACKFILL_INTERVAL: Duration.Input = "5 minutes";
@@ -72,6 +74,7 @@ const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
 const PR_DISCOVERY_PROJECT_CONCURRENCY = 4;
 const MAX_AUTO_ATTACHED_WATCHES = 500;
+const MAX_EMPTY_DISCOVERY_BACKOFF_ENTRIES = 1_000;
 /** Every run status for which `!isTerminalRunStatus(status)` holds, so the status index answers the read. */
 const NON_TERMINAL_RUN_STATUSES = [
   "preparing",
@@ -88,10 +91,18 @@ type MonitorNotificationSource = Extract<
 
 interface SettingsSnapshot {
   readonly botEnabled: boolean;
+  readonly botGlobalSupervision: boolean;
   readonly botThreadId: ThreadId | null;
   readonly botName: string;
   readonly botModelSelection: ModelSelection | null;
   readonly botLaneModelSelection: ModelSelection | null;
+}
+
+interface EmptyDiscoveryBackoffEntry {
+  readonly emptySweeps: number;
+  readonly recordedAtMs: number;
+  readonly nextSweepAtMs: number;
+  readonly activitySignature: string;
 }
 
 interface ActionableOrphanPullRequest {
@@ -289,6 +300,15 @@ const make = Effect.gen(function* () {
   );
   const alertedStaleRuns = new Set<string>();
   const unlinkingPullRequests = new Set<string>();
+  const emptyDiscoveryBackoff = new Map<string, EmptyDiscoveryBackoffEntry>();
+  const rememberEmptyDiscoveryBackoff = (targetKey: string, entry: EmptyDiscoveryBackoffEntry) => {
+    emptyDiscoveryBackoff.delete(targetKey);
+    if (emptyDiscoveryBackoff.size >= MAX_EMPTY_DISCOVERY_BACKOFF_ENTRIES) {
+      const oldest = emptyDiscoveryBackoff.keys().next().value;
+      if (oldest !== undefined) emptyDiscoveryBackoff.delete(oldest);
+    }
+    emptyDiscoveryBackoff.set(targetKey, entry);
+  };
   const charterSyncMutex = yield* Semaphore.make(1);
   let latestCharterSettings: ServerSettings | null = null;
   let lastSnapshot: SettingsSnapshot | null = null;
@@ -502,11 +522,18 @@ const make = Effect.gen(function* () {
     const nextBotName = effectiveBotName(settings.botName);
     lastSnapshot = {
       botEnabled: settings.botEnabled,
+      botGlobalSupervision: settings.botGlobalSupervision,
       botThreadId: settings.botThreadId,
       botName: nextBotName,
       botModelSelection: settings.botModelSelection,
       botLaneModelSelection: settings.botLaneModelSelection,
     };
+    if (
+      !settings.botEnabled ||
+      (prevSnapshot !== null && prevSnapshot.botGlobalSupervision !== settings.botGlobalSupervision)
+    ) {
+      emptyDiscoveryBackoff.clear();
+    }
 
     if (Option.isSome(issueTriage)) {
       yield* issueTriage.value.syncSettings(settings).pipe(Effect.ignore);
@@ -761,11 +788,15 @@ const make = Effect.gen(function* () {
             (project) => project.archivedAt == null || projectsWithBranchThreads.has(project.id),
           )
         : candidateProjects.filter((project) => projectsWithBranchThreads.has(project.id));
-      if (scopedProjects.length === 0) return;
+      if (scopedProjects.length === 0) {
+        emptyDiscoveryBackoff.clear();
+        return;
+      }
 
       // Single-repository projects sharing a canonical repository need only one PR listing;
       // multi-root projects stay distinct so every tracked or configured root is still listed.
       type DiscoveryTarget = {
+        readonly targetKey: string;
         project: OrchestrationProjectShell;
         readonly projectIds: Set<ProjectId>;
       };
@@ -790,13 +821,78 @@ const make = Effect.gen(function* () {
             }
             continue;
           }
-          const created: DiscoveryTarget = { project, projectIds: new Set([project.id]) };
+          const created: DiscoveryTarget = {
+            targetKey: `repo:${canonicalKey}`,
+            project,
+            projectIds: new Set([project.id]),
+          };
           singleRepoTargetsByKey.set(canonicalKey, created);
           discoveryTargets.push(created);
         } else {
-          discoveryTargets.push({ project, projectIds: new Set([project.id]) });
+          discoveryTargets.push({
+            targetKey: `project:${project.id}`,
+            project,
+            projectIds: new Set([project.id]),
+          });
         }
       }
+
+      const sweepStartedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const supervisedThreadsByProject = new Map<ProjectId, Array<OrchestrationV2ThreadShell>>();
+      for (const thread of activeThreads) {
+        if (!isSupervisedTopLevelThread(thread, settings)) continue;
+        const bucket = supervisedThreadsByProject.get(thread.projectId);
+        if (bucket !== undefined) {
+          bucket.push(thread);
+        } else {
+          supervisedThreadsByProject.set(thread.projectId, [thread]);
+        }
+      }
+      const activitySignatureOf = (target: DiscoveryTarget): string => {
+        const threadParts: Array<string> = [];
+        for (const projectId of target.projectIds) {
+          const threads = supervisedThreadsByProject.get(projectId);
+          if (threads === undefined) continue;
+          for (const thread of threads) {
+            threadParts.push(
+              `${thread.id}:${toEpochMillis(thread.updatedAt) ?? 0}:${thread.branch ?? ""}:${thread.status}`,
+            );
+          }
+        }
+        threadParts.sort();
+        const rootParts = target.targetKey.startsWith("project:")
+          ? [
+              target.project.workspaceRoot,
+              ...(target.project.trackedFolders ?? []).map((folder) => folder.path).toSorted(),
+              ...(target.project.workspaceConfig?.roots ?? [])
+                .map((root) => root.sourcePath)
+                .toSorted(),
+            ]
+          : [];
+        return JSON.stringify([threadParts, rootParts]);
+      };
+
+      const activeTargetKeys = new Set<string>();
+      const dueDiscoveryTargets: Array<DiscoveryTarget & { readonly activitySignature: string }> =
+        [];
+      for (const target of discoveryTargets) {
+        activeTargetKeys.add(target.targetKey);
+        const activitySignature = activitySignatureOf(target);
+        const backoff = emptyDiscoveryBackoff.get(target.targetKey);
+        if (
+          backoff !== undefined &&
+          backoff.activitySignature === activitySignature &&
+          sweepStartedAtMs >= backoff.recordedAtMs &&
+          sweepStartedAtMs < backoff.nextSweepAtMs
+        ) {
+          continue;
+        }
+        dueDiscoveryTargets.push({ ...target, activitySignature });
+      }
+      for (const key of emptyDiscoveryBackoff.keys()) {
+        if (!activeTargetKeys.has(key)) emptyDiscoveryBackoff.delete(key);
+      }
+      if (dueDiscoveryTargets.length === 0) return;
 
       const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
 
@@ -804,7 +900,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           // Non-batched providers (e.g. CLI-backed repos) otherwise block the sweep serially per project.
           const listedByTarget = yield* Effect.forEach(
-            discoveryTargets,
+            dueDiscoveryTargets,
             (target) =>
               pullRequests
                 .list(
@@ -823,8 +919,39 @@ const make = Effect.gen(function* () {
             { concurrency: PR_DISCOVERY_PROJECT_CONCURRENCY },
           );
 
-          for (const { project, projectIds, listed } of listedByTarget) {
-            if (listed === null) continue;
+          for (const {
+            targetKey,
+            activitySignature,
+            project,
+            projectIds,
+            listed,
+          } of listedByTarget) {
+            if (listed === null) {
+              emptyDiscoveryBackoff.delete(targetKey);
+              continue;
+            }
+            if (
+              listed.errors.length > 0 ||
+              listed.entries.some((entry) => entry.state === "open")
+            ) {
+              emptyDiscoveryBackoff.delete(targetKey);
+            } else {
+              const previous = emptyDiscoveryBackoff.get(targetKey);
+              const emptySweeps =
+                previous !== undefined && previous.activitySignature === activitySignature
+                  ? previous.emptySweeps + 1
+                  : 1;
+              const delayMs = Math.min(
+                PR_SWEEP_INTERVAL_MS * 2 ** Math.min(emptySweeps, 3),
+                PR_DISCOVERY_MAX_BACKOFF_MS,
+              );
+              rememberEmptyDiscoveryBackoff(targetKey, {
+                emptySweeps,
+                recordedAtMs: sweepStartedAtMs,
+                nextSweepAtMs: sweepStartedAtMs + delayMs,
+                activitySignature,
+              });
+            }
 
             for (const pr of listed.entries) {
               if (pr.state !== "open" || pr.isDraft === true) continue;
@@ -1087,6 +1214,7 @@ const make = Effect.gen(function* () {
       const initialName = effectiveBotName(initial.botName);
       lastSnapshot = {
         botEnabled: initial.botEnabled,
+        botGlobalSupervision: initial.botGlobalSupervision,
         botThreadId: initial.botThreadId,
         botName: initialName,
         botModelSelection: initial.botModelSelection,

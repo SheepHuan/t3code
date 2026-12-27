@@ -25899,6 +25899,277 @@ describe("Bot Wave 3 supervision regressions", () => {
   );
 
   it.effect(
+    "backs off empty quiet repositories (20m→40m→60m) while keeping open-PR, erroring, and newly active targets on 10m cadence",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweeper-backoff-",
+        });
+        const botThreadId = ThreadId.make("thread:bot-sweep-backoff");
+        const activeThreadId = ThreadId.make("thread:sweep-backoff-active");
+        const quietProjectId = ProjectId.make("project:quiet-mcode");
+        const openPrProjectId = ProjectId.make("project:open-draft");
+        const errorProjectId = ProjectId.make("project:transient-error");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([[botThreadId, botShell]]);
+        const projectList: ReadonlyArray<OrchestrationProjectShell> = [
+          {
+            id: quietProjectId,
+            title: "Quiet MCode",
+            workspaceRoot: "/tmp/quiet-mcode",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "git.sankuai.com/team/quiet-mcode",
+              provider: "meituan-code",
+              owner: "team",
+              name: "quiet-mcode",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: openPrProjectId,
+            title: "Open Draft",
+            workspaceRoot: "/tmp/open-draft",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "git.sankuai.com/team/open-draft",
+              provider: "meituan-code",
+              owner: "team",
+              name: "open-draft",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: errorProjectId,
+            title: "Transient Error",
+            workspaceRoot: "/tmp/transient-error",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "git.sankuai.com/team/transient-error",
+              provider: "meituan-code",
+              owner: "team",
+              name: "transient-error",
+            },
+          } as unknown as OrchestrationProjectShell,
+        ];
+        const listedCounts = new Map<ProjectId, number>();
+        const draftPr: PullRequestListEntry = {
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("git.sankuai.com"),
+          projectId: openPrProjectId,
+          projectTitle: TrimmedNonEmptyString.make("Open Draft"),
+          repository: TrimmedNonEmptyString.make("team/open-draft"),
+          number: PositiveInt.make(901),
+          title: TrimmedNonEmptyString.make("Draft PR 901"),
+          url: TrimmedNonEmptyString.make("https://git.sankuai.com/team/open-draft/pull/901"),
+          author: null,
+          headBranch: GitRefName.make("feat/draft-901"),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: true,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        };
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 2,
+                    snapshotSequence: 1,
+                    threads: [...shells.values()],
+                    archivedThreads: [],
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed(projectList),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: (input: { readonly projectId?: ProjectId }) =>
+                  Effect.sync(() => {
+                    if (input.projectId !== undefined) {
+                      listedCounts.set(
+                        input.projectId,
+                        (listedCounts.get(input.projectId) ?? 0) + 1,
+                      );
+                    }
+                    if (input.projectId === openPrProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [draftPr],
+                        errors: [],
+                        truncated: false,
+                        nextCursors: {},
+                      };
+                    }
+                    if (input.projectId === errorProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [],
+                        errors: [
+                          {
+                            projectId: errorProjectId,
+                            projectTitle: "Transient Error",
+                            message: "temporary failure",
+                          },
+                        ],
+                        truncated: false,
+                        nextCursors: {},
+                      };
+                    }
+                    return {
+                      viewers: {},
+                      providers: [],
+                      entries: [],
+                      errors: [],
+                      truncated: false,
+                      nextCursors: {},
+                    };
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: () => Effect.succeed({ watching: false, wasWatching: false } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          // t=10m: initial sweep lists all three projects.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 1);
+          assert.equal(listedCounts.get(openPrProjectId), 1);
+          assert.equal(listedCounts.get(errorProjectId), 1);
+
+          // t=20m: quiet project is in 20m backoff; open-draft and erroring projects keep 10m cadence.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 1);
+          assert.equal(listedCounts.get(openPrProjectId), 2);
+          assert.equal(listedCounts.get(errorProjectId), 2);
+
+          // t=30m: quiet project becomes due (after 20m) and advances to 40m backoff.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 2);
+          assert.equal(listedCounts.get(openPrProjectId), 3);
+          assert.equal(listedCounts.get(errorProjectId), 3);
+
+          // t=40m, 50m, 60m: quiet project stays backed off during the 40m window.
+          yield* TestClock.adjust("10 minutes");
+          yield* TestClock.adjust("10 minutes");
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 2);
+
+          // t=70m: quiet project becomes due (after 40m) and advances to 60m cap.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 3);
+
+          // t=80m..120m: quiet project stays backed off for 50m of the 60m cap.
+          for (let index = 0; index < 5; index++) {
+            yield* TestClock.adjust("10 minutes");
+          }
+          assert.equal(listedCounts.get(quietProjectId), 3);
+
+          // t=130m: quiet project becomes due at the 60m cap.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 4);
+
+          // New supervised thread activity in the quiet project immediately bypasses backoff at t=140m.
+          shells.set(
+            activeThreadId,
+            makeThreadShell({
+              id: activeThreadId,
+              projectId: quietProjectId,
+              title: "New work",
+              branch: "feat/new-pr",
+            }),
+          );
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(quietProjectId), 5);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "keeps persisted PR fault count and blocker when checks or mergeability fields go missing mid-transition",
     () =>
       Effect.gen(function* () {
