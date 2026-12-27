@@ -267,7 +267,7 @@ const make = Effect.gen(function* () {
         : sql`(updated_at < ${input.cursor.updatedAt} OR (updated_at = ${input.cursor.updatedAt} AND id < ${input.cursor.id}))`;
     const rows = yield* sql<{
       item_json: string;
-    }>`SELECT item_json FROM work_items WHERE ${projectFilter} AND ${issueFilter} AND ${attentionFilter} AND ${cursorFilter} AND ${input.id === undefined ? sql`1 = 1` : sql`id = ${input.id}`} AND ${input.threadId === undefined ? sql`1 = 1` : sql`EXISTS (SELECT 1 FROM json_each(item_json, '$.sources') WHERE json_extract(value, '$.threadId') = ${input.threadId})`} ORDER BY updated_at DESC, id DESC LIMIT ${limit}`;
+    }>`SELECT item_json FROM work_items WHERE ${projectFilter} AND ${issueFilter} AND ${attentionFilter} AND ${cursorFilter} AND ${input.id === undefined ? sql`1 = 1` : sql`id = ${input.id}`} AND ${input.threadId === undefined ? sql`1 = 1` : sql`id IN (SELECT work_item_id FROM work_item_threads WHERE role = 'source' AND thread_id = ${input.threadId})`} ORDER BY updated_at DESC, id DESC LIMIT ${limit}`;
     return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
   }, Effect.mapError(persistenceError));
   const list = Effect.fn("WorkItemService.list")(function* (input: WorkItemListInput) {
@@ -478,12 +478,12 @@ const make = Effect.gen(function* () {
     const evidenceFilter =
       checkpointThreadIds.size === 0
         ? sql`0 = 1`
-        : sql`EXISTS (SELECT 1 FROM json_each(item_json, '$.executions') AS execution WHERE json_extract(execution.value, '$.threadId') IN ${sql.in([...checkpointThreadIds])})`;
+        : sql`id IN (SELECT work_item_id FROM work_item_threads WHERE role = 'execution' AND thread_id IN ${sql.in([...checkpointThreadIds])})`;
     const issueFilter = sql`json_extract(item_json, '$.archived') = 0 AND json_extract(item_json, '$.status') <> 'done' AND id IN (SELECT work_item_id FROM work_item_delivery_actions WHERE kind = 'create_issue')`;
     const changedIssueFilter =
       threadIds.size === 0
         ? issueFilter
-        : sql`${issueFilter} AND EXISTS (SELECT 1 FROM json_each(item_json, '$.executions') AS execution WHERE json_extract(execution.value, '$.threadId') IN ${sql.in([...threadIds])})`;
+        : sql`${issueFilter} AND id IN (SELECT work_item_id FROM work_item_threads WHERE role = 'execution' AND thread_id IN ${sql.in([...threadIds])})`;
     const rows = yield* sql<{
       item_json: string;
       issue_creation: number;

@@ -128,6 +128,7 @@ describe("V2 preview upgrade", () => {
           [219, "ResumingMessageIndex"],
           [220, "RunningNativeSubagentIndex"],
           [221, "RefreshMultilineInlineCodeSearchText"],
+          [222, "WorkItemThreadIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -227,6 +228,7 @@ describe("V2 preview upgrade", () => {
             { name: "ResumingMessageIndex" },
             { name: "RunningNativeSubagentIndex" },
             { name: "RefreshMultilineInlineCodeSearchText" },
+            { name: "WorkItemThreadIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -342,6 +344,7 @@ describe("V2 preview upgrade", () => {
                 [219, "ResumingMessageIndex"],
                 [220, "RunningNativeSubagentIndex"],
                 [221, "RefreshMultilineInlineCodeSearchText"],
+                [222, "WorkItemThreadIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -425,6 +428,7 @@ describe("V2 preview upgrade", () => {
                 [219, "ResumingMessageIndex"],
                 [220, "RunningNativeSubagentIndex"],
                 [221, "RefreshMultilineInlineCodeSearchText"],
+                [222, "WorkItemThreadIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -512,6 +516,7 @@ describe("V2 preview upgrade", () => {
             { name: "ResumingMessageIndex" },
             { name: "RunningNativeSubagentIndex" },
             { name: "RefreshMultilineInlineCodeSearchText" },
+            { name: "WorkItemThreadIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -700,6 +705,7 @@ describe("V2 preview upgrade", () => {
         [219, "ResumingMessageIndex"],
         [220, "RunningNativeSubagentIndex"],
         [221, "RefreshMultilineInlineCodeSearchText"],
+        [222, "WorkItemThreadIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -949,6 +955,7 @@ describe("V2 preview upgrade", () => {
         [219, "ResumingMessageIndex"],
         [220, "RunningNativeSubagentIndex"],
         [221, "RefreshMultilineInlineCodeSearchText"],
+        [222, "WorkItemThreadIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

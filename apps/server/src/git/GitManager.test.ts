@@ -8964,4 +8964,407 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(listed(providerCalls)).toHaveLength(2);
       }),
   );
+
+  it.effect(
+    "shares GitHub branch pull request lookups across linked worktrees and bypasses on refresh",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/shared-github-pr";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktreeDir = `${yield* makeTempDir("t3code-git-worktree-")}/wt`;
+        yield* runGit(repoDir, ["worktree", "add", worktreeDir, branch]);
+        const aliasWorktreeDir = `${yield* makeTempDir("t3code-git-worktree-alias-")}/wt`;
+        yield* runGit(repoDir, [
+          "worktree",
+          "add",
+          "-b",
+          "review-local",
+          aliasWorktreeDir,
+          `origin/${branch}`,
+        ]);
+        yield* runGit(aliasWorktreeDir, [
+          "branch",
+          "--set-upstream-to",
+          `origin/${branch}`,
+          "review-local",
+        ]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+        const openPr: FakeChangeRequest = {
+          number: 701,
+          title: "Initial open PR",
+          url: "https://github.com/owner/repo/pull/701",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "open",
+          updatedAt: "2026-04-03T15:00:00Z",
+        };
+        const refreshedPr: FakeChangeRequest = {
+          ...openPr,
+          title: "Refreshed PR",
+          updatedAt: "2026-04-03T16:00:00Z",
+        };
+        const afterExpiryPr: FakeChangeRequest = {
+          ...openPr,
+          title: "After expiry PR",
+          updatedAt: "2026-04-03T17:00:00Z",
+        };
+        const { manager, providerCalls } = yield* makeManager({
+          providerScenario: {
+            kind: "github",
+            prListSequence: [[], [openPr], [refreshedPr], [afterExpiryPr]],
+          },
+        });
+
+        // Negative lookup on main checkout is bypassed by refreshMissingPullRequest even from a
+        // cold worktree whose local branch name aliases the upstream head branch.
+        expect(
+          yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
+        ).toBeNull();
+        expect(listed(providerCalls)).toHaveLength(1);
+        const refreshedRemote = yield* manager.remoteStatus(
+          { cwd: aliasWorktreeDir },
+          { refreshUpstream: false, refreshMissingPullRequest: true },
+        );
+        expect(refreshedRemote?.pr?.number).toBe(701);
+        expect(listed(providerCalls)).toHaveLength(2);
+
+        // Shared result carries remaining TTL (10s left at t+50s) instead of extending another 60s.
+        yield* TestClock.adjust("50 seconds");
+        expect(
+          yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
+        ).toMatchObject({ number: 701, title: "Initial open PR" });
+        expect(listed(providerCalls)).toHaveLength(2);
+
+        // Explicit refresh on an aliased branch invalidates sibling checkouts' outer cache on the
+        // real head branch too, while keeping the freshly stored shared result.
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: aliasWorktreeDir, branch: "review-local" },
+            { refresh: true, confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 701, title: "Refreshed PR" });
+        expect(listed(providerCalls)).toHaveLength(3);
+        expect(
+          yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
+        ).toMatchObject({ number: 701, title: "Refreshed PR" });
+        expect(listed(providerCalls)).toHaveLength(3);
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: worktreeDir, branch },
+            { confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 701, title: "Refreshed PR" });
+        expect(listed(providerCalls)).toHaveLength(3);
+
+        // Remaining TTL expires on time at t+60s from the refresh rather than extending on sibling hit.
+        yield* TestClock.adjust("60 seconds");
+        expect(
+          yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
+        ).toMatchObject({ number: 701, title: "After expiry PR" });
+        expect(listed(providerCalls)).toHaveLength(4);
+      }),
+  );
+
+  it.effect(
+    "stale background branch pull request lookup does not overwrite a newer foreground shared result",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/ordered-shared-pr";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktreeB = `${yield* makeTempDir("t3code-git-worktree-b-")}/wt`;
+        const worktreeC = `${yield* makeTempDir("t3code-git-worktree-c-")}/wt`;
+        yield* runGit(repoDir, ["worktree", "add", worktreeB, branch]);
+        yield* runGit(repoDir, ["worktree", "add", "--detach", worktreeC, branch]);
+        yield* runGit(worktreeC, ["checkout", "-b", "alias-c", `origin/${branch}`]);
+        yield* runGit(worktreeC, ["branch", "--set-upstream-to", `origin/${branch}`, "alias-c"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const staleMergedPr: FakeChangeRequest = {
+          number: 901,
+          title: "Previous merged PR",
+          url: "https://github.com/owner/repo/pull/901",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "merged",
+          mergedAt: "2026-04-06T11:00:00Z",
+          updatedAt: "2026-04-06T11:00:00Z",
+        };
+        const openPr: FakeChangeRequest = {
+          number: 902,
+          title: "Freshly opened PR",
+          url: "https://github.com/owner/repo/pull/902",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "open",
+          updatedAt: "2026-04-06T12:05:00Z",
+        };
+        const bgEntered = yield* Deferred.make<void>();
+        const releaseBg = yield* Deferred.make<void>();
+        let callIndex = 0;
+        const { manager, providerCalls } = yield* makeManager({
+          providerScenario: {
+            kind: "github",
+            prListGate: () => {
+              callIndex += 1;
+              if (callIndex === 1) {
+                return Deferred.succeed(bgEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseBg)),
+                );
+              }
+              return Effect.void;
+            },
+            prListSequence: [[staleMergedPr], [openPr]],
+          },
+        });
+
+        // 1. Background lookup from repoDir starts first and stalls with a stale merged PR.
+        const bgFiber = yield* manager
+          .branchPullRequest({ cwd: repoDir, branch }, { refresh: true, confirmTerminal: false })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        yield* Deferred.await(bgEntered);
+
+        // 2. Foreground lookup from worktreeB runs second and stores the newly created open PR.
+        expect(
+          yield* manager.branchPullRequest({ cwd: worktreeB, branch }, { confirmTerminal: false }),
+        ).toMatchObject({ number: 902, state: "open" });
+        expect(listed(providerCalls)).toHaveLength(2);
+
+        // 3. Stale background response finishes afterward; neither its caller nor the shared cache
+        // may observe the superseded merged PR.
+        yield* Deferred.succeed(releaseBg, undefined);
+        expect(yield* Fiber.join(bgFiber)).toMatchObject({ number: 902, state: "open" });
+
+        // 4. Third worktree still reads the newer open PR from shared cache with zero extra calls.
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: worktreeC, branch: "alias-c" },
+            { confirmTerminal: false },
+          ),
+        ).toMatchObject({ number: 902, state: "open" });
+        expect(listed(providerCalls)).toHaveLength(2);
+      }),
+  );
+
+  it.effect(
+    "foreground worktree lookup does not deadlock on an in-flight background lookup for the same branch",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const sharedBranch = "feature/shared-unbatched";
+        yield* runGit(repoDir, ["checkout", "-b", sharedBranch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", sharedBranch]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktreeDir = `${yield* makeTempDir("t3code-git-worktree-")}/wt`;
+        yield* runGit(repoDir, ["worktree", "add", worktreeDir, sharedBranch]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@gitlab.com:owner/repo.git",
+          remoteDir,
+        );
+        const blockerBranches = ["fg-hold-1", "fg-hold-2", "fg-hold-3"] as const;
+        for (const branch of blockerBranches) {
+          yield* runGit(repoDir, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"]);
+        }
+
+        const started = yield* Queue.unbounded<string>();
+        const releaseBlockers = yield* Deferred.make<void>();
+        const bgSharedEntered = yield* Deferred.make<void>();
+        const releaseBgShared = yield* Deferred.make<void>();
+        let sharedCalls = 0;
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            kind: "gitlab",
+            prListGate: (head) => {
+              if (head === sharedBranch) {
+                sharedCalls += 1;
+                if (sharedCalls === 1) {
+                  return Deferred.succeed(bgSharedEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseBgShared)),
+                  );
+                }
+                return Effect.void;
+              }
+              return Queue.offer(started, head).pipe(
+                Effect.andThen(Deferred.await(releaseBlockers)),
+              );
+            },
+            prListByHeadSelector: {
+              [sharedBranch]: [
+                {
+                  number: 801,
+                  title: "Shared GitLab MR",
+                  url: "https://gitlab.com/owner/repo/-/merge_requests/801",
+                  baseRefName: "main",
+                  headRefName: sharedBranch,
+                  state: "open",
+                  updatedAt: "2026-04-06T12:00:00Z",
+                },
+              ],
+              ...Object.fromEntries(
+                blockerBranches.map((branch, index) => [
+                  branch,
+                  [
+                    {
+                      number: 810 + index,
+                      title: `MR ${branch}`,
+                      url: `https://gitlab.com/owner/repo/-/merge_requests/${810 + index}`,
+                      baseRefName: "main",
+                      headRefName: branch,
+                      state: "open" as const,
+                      updatedAt: "2026-04-06T12:00:00Z",
+                    },
+                  ],
+                ]),
+              ),
+            },
+          },
+        });
+
+        // Hold 3 of 4 foreground permits; the 4th foreground lookup takes the last permit.
+        const holders = yield* Effect.forEach(blockerBranches, (branch) =>
+          manager
+            .branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false })
+            .pipe(Effect.forkChild),
+        );
+        expect((yield* Queue.takeN(started, blockerBranches.length)).toSorted()).toEqual([
+          ...blockerBranches,
+        ]);
+
+        // Hold a background lookup in flight on repoDir, then verify the foreground worktree
+        // lookup on the same branch completes immediately without awaiting the background flight.
+        const bgFiber = yield* manager
+          .branchPullRequest({ cwd: repoDir, branch: sharedBranch }, { confirmTerminal: false })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        yield* Deferred.await(bgSharedEntered);
+        const fgResult = yield* manager.branchPullRequest(
+          { cwd: worktreeDir, branch: sharedBranch },
+          { confirmTerminal: false },
+        );
+        expect(fgResult).toMatchObject({ number: 801 });
+
+        yield* Deferred.succeed(releaseBgShared, undefined);
+        yield* Deferred.succeed(releaseBlockers, undefined);
+        yield* Effect.forEach(holders, Fiber.join, { discard: true });
+        expect(yield* Fiber.join(bgFiber)).toMatchObject({ number: 801 });
+      }),
+  );
+
+  it.effect(
+    "remoteStatus drops a stale pull request when both initial lookup and retry are invalidated",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/double-stale-status";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* runGit(repoDir, ["branch", "local-unpublished"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const staleMergedPr: FakeChangeRequest = {
+          number: 950,
+          title: "Stale merged PR",
+          url: "https://github.com/owner/repo/pull/950",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "merged",
+          mergedAt: "2026-04-06T11:00:00Z",
+          updatedAt: "2026-04-06T11:00:00Z",
+        };
+        const call1Entered = yield* Deferred.make<void>();
+        const releaseCall1 = yield* Deferred.make<void>();
+        const call2Entered = yield* Deferred.make<void>();
+        const releaseCall2 = yield* Deferred.make<void>();
+        let callIndex = 0;
+        const { manager, providerCalls } = yield* makeManager({
+          providerScenario: {
+            kind: "github",
+            prListGate: () => {
+              callIndex += 1;
+              if (callIndex === 1) {
+                return Deferred.succeed(call1Entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseCall1)),
+                );
+              }
+              if (callIndex === 2) {
+                return Deferred.succeed(call2Entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseCall2)),
+                );
+              }
+              return Effect.void;
+            },
+            prListSequence: [[staleMergedPr], [staleMergedPr]],
+          },
+        });
+
+        // Warm localBranchRefs at epoch 0 without hitting the provider.
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: repoDir, branch: "local-unpublished" },
+            { confirmTerminal: false },
+          ),
+        ).toBeNull();
+
+        const remoteFiber = yield* manager
+          .remoteStatus({ cwd: repoDir }, { refreshUpstream: false })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(call1Entered);
+
+        // Invalidate epoch 0 -> 1 and re-warm localBranchRefs at epoch 1 so retry enters shared cache.
+        yield* manager.invalidateStatus(repoDir);
+        expect(
+          yield* manager.branchPullRequest(
+            { cwd: repoDir, branch: "local-unpublished" },
+            { confirmTerminal: false },
+          ),
+        ).toBeNull();
+        yield* Deferred.succeed(releaseCall1, undefined);
+
+        // Retry enters call 2 at epoch 1; invalidate epoch 1 -> 2 before releasing it.
+        yield* Deferred.await(call2Entered);
+        yield* manager.invalidateStatus(repoDir);
+        yield* Deferred.succeed(releaseCall2, undefined);
+
+        const result = yield* Fiber.join(remoteFiber);
+        expect(result?.pr).toBeNull();
+        expect(listed(providerCalls)).toHaveLength(2);
+      }),
+  );
 });

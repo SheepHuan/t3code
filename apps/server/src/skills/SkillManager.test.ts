@@ -3585,6 +3585,37 @@ if (selected === "*" || !selected) {
         const reinspected = yield* packages.inspect(versionDir);
         expect(reinspected.digest).toBe(def.desiredRelease.value.digest);
         expect(reinspected.files.some((file) => file.path === ".t3-release.json")).toBe(false);
+
+        // Repeated listSyncedState calls serve immutable releases from memory without re-reading disk.
+        yield* fs.remove(`${versionDir}/.t3-release.json`);
+        const cachedSynced = yield* manager.listSyncedState;
+        expect(cachedSynced.releases).toEqual(synced.releases);
+        expect(yield* fs.exists(`${versionDir}/.t3-release.json`)).toBe(false);
+
+        // Removing and reinstalling the same digest invalidates cached metadata and keeps fresh
+        // disk/memory metadata.
+        const installedSkillId = (yield* manager.snapshot).skills[0]!.id;
+        yield* manager.mutate({ type: "remove", id: installedSkillId });
+        yield* manager.drain;
+        yield* TestClock.adjust("1 hour");
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+        const reinstalledSynced = yield* manager.listSyncedState;
+        expect(reinstalledSynced.releases).toHaveLength(1);
+        const reinstalledRelease = reinstalledSynced.releases[0]!;
+        expect(reinstalledRelease.createdAt).not.toBe(release.createdAt);
+        expect(yield* fs.exists(versionDir)).toBe(false);
+        const reinstalledVersionDir = `${stateDir}/skills/versions/${reinstalledRelease.skillId}/${reinstalledRelease.digest}`;
+        const reinstalledCacheJson = yield* fs.readFileString(
+          `${reinstalledVersionDir}/.t3-release.json`,
+        );
+        expect(JSON.parse(reinstalledCacheJson).createdAt).toBe(reinstalledRelease.createdAt);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

@@ -622,6 +622,79 @@ describe("runMigrations", () => {
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("migration 222 backfills and maintains work_item_threads across writes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA foreign_keys = ON`;
+      yield* runMigrations({ toMigrationInclusive: 221 });
+      const initialJson = JSON.stringify({
+        id: "wi-1",
+        sources: [{ threadId: "thread-src-1" }, { threadId: "thread-src-1" }],
+        executions: [{ threadId: "thread-exec-1" }],
+      });
+      yield* sql`
+        INSERT INTO work_items (id, project_id, updated_at, active_count, item_json)
+        VALUES ('wi-1', 'proj-1', '2026-12-27T00:00:00.000Z', 1, ${initialJson})
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 222 });
+
+      const readIndex = sql`
+        SELECT role, thread_id, work_item_id
+        FROM work_item_threads
+        ORDER BY role, thread_id, work_item_id
+      `;
+      assert.deepStrictEqual(yield* readIndex, [
+        { role: "execution", thread_id: "thread-exec-1", work_item_id: "wi-1" },
+        { role: "source", thread_id: "thread-src-1", work_item_id: "wi-1" },
+      ]);
+
+      const updatedJson = JSON.stringify({
+        id: "wi-1",
+        sources: [{ threadId: "thread-src-2" }],
+        executions: [{ threadId: "thread-exec-2" }],
+      });
+      yield* sql`UPDATE work_items SET item_json = ${updatedJson} WHERE id = 'wi-1'`;
+      assert.deepStrictEqual(yield* readIndex, [
+        { role: "execution", thread_id: "thread-exec-2", work_item_id: "wi-1" },
+        { role: "source", thread_id: "thread-src-2", work_item_id: "wi-1" },
+      ]);
+
+      const replacedJson = JSON.stringify({
+        id: "wi-1",
+        sources: [{ threadId: "thread-src-3" }],
+        executions: [],
+        delivery: { issue: { url: "https://github.com/org/repo/issues/1" } },
+      });
+      yield* sql`
+        INSERT OR REPLACE INTO work_items (id, project_id, updated_at, active_count, item_json)
+        VALUES ('wi-1', 'proj-1', '2026-12-27T00:01:00.000Z', 0, ${replacedJson})
+      `;
+      assert.deepStrictEqual(yield* readIndex, [
+        { role: "source", thread_id: "thread-src-3", work_item_id: "wi-1" },
+      ]);
+
+      // Cross-ID INSERT OR REPLACE on unique issue URL cascades deletion of the replaced id.
+      const crossIdReplacedJson = JSON.stringify({
+        id: "wi-2",
+        sources: [{ threadId: "thread-src-4" }],
+        executions: [{ threadId: "thread-exec-4" }],
+        delivery: { issue: { url: "https://github.com/org/repo/issues/1" } },
+      });
+      yield* sql`
+        INSERT OR REPLACE INTO work_items (id, project_id, updated_at, active_count, item_json)
+        VALUES ('wi-2', 'proj-1', '2026-12-27T00:02:00.000Z', 1, ${crossIdReplacedJson})
+      `;
+      assert.deepStrictEqual(yield* readIndex, [
+        { role: "execution", thread_id: "thread-exec-4", work_item_id: "wi-2" },
+        { role: "source", thread_id: "thread-src-4", work_item_id: "wi-2" },
+      ]);
+
+      yield* sql`DELETE FROM work_items WHERE id = 'wi-2'`;
+      assert.deepStrictEqual(yield* readIndex, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

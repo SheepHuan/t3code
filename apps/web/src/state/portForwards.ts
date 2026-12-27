@@ -101,9 +101,20 @@ const localityResultAtom = Atom.family((environmentId: EnvironmentId) =>
     );
     const bridge = previewBridge();
     if (Option.isNone(connection) || bridge === undefined) return Effect.never;
-    return Effect.tryPromise({
-      try: () => bridge.sharesLoopback(environmentId),
-      catch: (cause) => new PortForwardLocalityError({ environmentId, cause }),
+    // The first probe on a newly established connection bypasses any stale desktop failure backoff;
+    // subsequent retries reuse backoff so persistent offline failures do not churn IPC.
+    let firstAttempt = true;
+    return Effect.suspend(() => {
+      const bypassFailureCache = firstAttempt;
+      firstAttempt = false;
+      return Effect.tryPromise({
+        try: () =>
+          bridge.sharesLoopback(
+            environmentId,
+            bypassFailureCache ? { bypassFailureCache: true } : undefined,
+          ),
+        catch: (cause) => new PortForwardLocalityError({ environmentId, cause }),
+      });
     }).pipe(
       Effect.retry({ schedule: LOCALITY_RETRY_SCHEDULE, times: LOCALITY_RETRY_TIMES }),
       Effect.map((shares): ForwardLocality => (shares ? "local" : "remote")),

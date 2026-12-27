@@ -136,6 +136,7 @@ const PORT_DISCOVERY_ENV = "T3CODE_PORT_DISCOVERY";
 
 const POLL_INTERVAL_MS = 3_000;
 const IDLE_POLL_MAX_INTERVAL_MS = 15_000;
+const BACKOFF_AGENT_SCAN_REUSE_MS = 5_000;
 const AGENT_RECOVERY_BASE_INTERVAL_MS = 60_000;
 const AGENT_RECOVERY_MAX_INTERVAL_MS = 15 * 60_000;
 const LSOF_TIMEOUT_MS = 5_000;
@@ -335,6 +336,21 @@ const parsePortFromLsofName = (name: string): number | null => {
 
 const exitedWithError = (result: ProcessRunner.ProcessRunOutput): boolean =>
   result.code !== null && result.code !== 0;
+
+const isLsofCleanSuccess = (result: ProcessRunner.ProcessRunOutput): boolean =>
+  !exitedWithError(result) &&
+  !result.timedOut &&
+  !result.stdoutTruncated &&
+  !result.stdoutInvalidUtf8;
+
+// lsof exits 1 with empty stdout/stderr when no matching TCP LISTEN sockets exist.
+const isLsofNoMatches = (result: ProcessRunner.ProcessRunOutput): boolean =>
+  result.code === 1 &&
+  result.stdout.trim().length === 0 &&
+  result.stderr.trim().length === 0 &&
+  !result.timedOut &&
+  !result.stdoutTruncated &&
+  !result.stdoutInvalidUtf8;
 
 const PROC_TCP_LISTEN = "0A";
 
@@ -1042,13 +1058,19 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     readonly owners: ReadonlyMap<number, ServerOwner>;
   } => ({ listeners: [], owners: new Map() });
 
-  const scanUnixListeners = Effect.fnUntraced(function* (
+  type LsofListenerScanResult =
+    | {
+        readonly status: "ok" | "no_matches";
+        readonly listeners: ReadonlyArray<DiscoveredLocalServer>;
+        readonly owners: ReadonlyMap<number, ServerOwner>;
+      }
+    | { readonly status: "failed" };
+
+  const runLsofListeners = Effect.fnUntraced(function* (
     resolveOwners: (pids: ReadonlyArray<number>) => Effect.Effect<ReadonlyMap<number, ServerOwner>>,
   ) {
-    const fromProc = yield* scanProcListeners(resolveOwners);
-    if (fromProc !== null) return fromProc;
-    if (yield* Ref.get(lsofMissingRef)) return emptyUnixScanResult();
-    const lsofResult = yield* processRunner
+    const failedLsof: LsofListenerScanResult = { status: "failed" };
+    const result = yield* processRunner
       .run({
         command: "lsof",
         args: ["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"],
@@ -1058,14 +1080,6 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
         routine: true,
       })
       .pipe(
-        Effect.flatMap((result) =>
-          resolveOwners(lsofProcessIds(result.stdout)).pipe(
-            Effect.map((owners) => ({
-              listeners: parseLsofOutput(result.stdout, owners),
-              owners,
-            })),
-          ),
-        ),
         Effect.catchTags({
           ProcessSpawnError: (error) =>
             (isCommandNotFound(error) ? Ref.set(lsofMissingRef, true) : Effect.void).pipe(
@@ -1077,7 +1091,47 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
           ProcessTimeoutError: recoverLsofProbeFailure,
         }),
       );
-    if (lsofResult !== null) return lsofResult;
+    if (result === null) return failedLsof;
+    if (isLsofCleanSuccess(result)) {
+      const owners = yield* resolveOwners(lsofProcessIds(result.stdout));
+      return {
+        status: "ok",
+        listeners: parseLsofOutput(result.stdout, owners),
+        owners,
+      } satisfies LsofListenerScanResult;
+    }
+    if (isLsofNoMatches(result)) {
+      const owners = yield* resolveOwners([]);
+      return {
+        status: "no_matches",
+        listeners: [],
+        owners,
+      } satisfies LsofListenerScanResult;
+    }
+    yield* Effect.logDebug(
+      "preview port process probe exited with error; skipping listener snapshot cache",
+      {
+        code: result.code,
+        stderr: result.stderr,
+        timedOut: result.timedOut,
+        stdoutTruncated: result.stdoutTruncated,
+        probe: "lsof",
+        platform: hostPlatform,
+      },
+    );
+    return failedLsof;
+  });
+
+  const scanUnixListeners = Effect.fnUntraced(function* (
+    resolveOwners: (pids: ReadonlyArray<number>) => Effect.Effect<ReadonlyMap<number, ServerOwner>>,
+  ) {
+    const fromProc = yield* scanProcListeners(resolveOwners);
+    if (fromProc !== null) return fromProc;
+    if (yield* Ref.get(lsofMissingRef)) return emptyUnixScanResult();
+    const lsofResult = yield* runLsofListeners(resolveOwners);
+    if (lsofResult.status !== "failed") {
+      return { listeners: lsofResult.listeners, owners: lsofResult.owners };
+    }
     // A missing lsof makes a bounded, partial /proc owner walk the only available discovery.
     const withoutLsof = (yield* Ref.get(lsofMissingRef))
       ? yield* scanProcListeners(resolveOwners)
@@ -1098,12 +1152,15 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     return yield* hasKnownAgentListener;
   });
 
+  let lastUnlockedScanSucceeded = false;
+
   // Routine polling helpers share operation/probe spans instead of tracing every tick.
   const scanUnlocked = Effect.fnUntraced(function* (
     configuredUrls: ReadonlyArray<string>,
     includeTerminals = true,
     scanAgentsOverride?: boolean,
   ) {
+    lastUnlockedScanSucceeded = false;
     if (!listenerDiscovery) return yield* probeWebServers([], configuredUrls);
     const state = yield* Ref.get(stateRef);
     const terminalOwners = terminalOwnersOf(state);
@@ -1121,43 +1178,42 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
         ? withAgentOwners(terminalOwners, pids, request)
         : Effect.succeed(terminalOwners);
     const fromProc = yield* scanProcListeners(resolveOwners);
-    if (fromProc !== null) return yield* probeWebServers(fromProc.listeners, configuredUrls);
+    if (fromProc !== null) {
+      lastUnlockedScanSucceeded = true;
+      return yield* probeWebServers(fromProc.listeners, configuredUrls);
+    }
     if (yield* Ref.get(lsofMissingRef)) return yield* probeWebServers([], configuredUrls);
-    const lsofResult = yield* processRunner
-      .run({
-        command: "lsof",
-        args: ["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"],
-        timeout: Duration.millis(LSOF_TIMEOUT_MS),
-        // Partial output could hide another app's listener on an owned port.
-        maxOutputBytes: 1024 * 1024,
-        routine: true,
-      })
-      .pipe(
-        Effect.flatMap((result) =>
-          resolveOwners(lsofProcessIds(result.stdout)).pipe(
-            Effect.map((owners) => parseLsofOutput(result.stdout, owners)),
-          ),
-        ),
-        Effect.catchTags({
-          ProcessSpawnError: (error) =>
-            (isCommandNotFound(error) ? Ref.set(lsofMissingRef, true) : Effect.void).pipe(
-              Effect.andThen(recoverLsofProbeFailure(error)),
-            ),
-          ProcessStdinError: recoverLsofProbeFailure,
-          ProcessOutputLimitError: recoverLsofProbeFailure,
-          ProcessReadError: recoverLsofProbeFailure,
-          ProcessTimeoutError: recoverLsofProbeFailure,
-        }),
-      );
-    if (lsofResult !== null) return yield* probeWebServers(lsofResult, configuredUrls);
+    const lsofResult = yield* runLsofListeners(resolveOwners);
+    if (lsofResult.status === "ok") {
+      lastUnlockedScanSucceeded = true;
+      return yield* probeWebServers(lsofResult.listeners, configuredUrls);
+    }
+    if (lsofResult.status === "no_matches") {
+      // Clear any previous non-empty reuse snapshot so an explicit empty result is observed immediately.
+      invalidateAgentScanSnapshot();
+      return yield* probeWebServers([], configuredUrls);
+    }
     // A missing lsof makes a bounded, partial /proc owner walk the only available discovery.
     const withoutLsof = (yield* Ref.get(lsofMissingRef))
       ? yield* scanProcListeners(resolveOwners)
       : null;
+    if (withoutLsof !== null) lastUnlockedScanSucceeded = true;
     return yield* probeWebServers(withoutLsof?.listeners ?? [], configuredUrls);
   });
 
+  let agentScanCacheGeneration = 0;
+  let lastAgentScanSnapshot: {
+    readonly snapshot: WebProbeSnapshot;
+    readonly completedAtMs: number;
+    readonly requestedAgentScan: number;
+  } | null = null;
+  const invalidateAgentScanSnapshot = () => {
+    agentScanCacheGeneration += 1;
+    lastAgentScanSnapshot = null;
+  };
+
   const clearOwnerCaches = Effect.gen(function* () {
+    invalidateAgentScanSnapshot();
     yield* Ref.set(socketOwnersRef, new Map());
     yield* Ref.set(socketOwnerMissesRef, new Map());
     const threads = yield* Ref.getAndSet(agentThreadsRef, new Map());
@@ -1271,6 +1327,19 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
       Effect.gen(function* () {
         const nowMs = yield* Clock.currentTimeMillis;
         const backoffOnly = options?.refreshAgents === "backoff";
+        // Reuse a very recent listener snapshot for background agent-only sweeps so bursts of
+        // settlement events do not spawn repeated global lsof scans back to back.
+        if (
+          backoffOnly &&
+          options?.includeTerminals === false &&
+          configuredUrls.length === 0 &&
+          !hasPendingAgentScan() &&
+          lastAgentScanSnapshot !== null &&
+          lastAgentScanSnapshot.requestedAgentScan === requestedAgentScan &&
+          nowMs - lastAgentScanSnapshot.completedAtMs < BACKOFF_AGENT_SCAN_REUSE_MS
+        ) {
+          return lastAgentScanSnapshot.snapshot;
+        }
         // Periodic recovery sweeps (`backoff`) should still back off while open sessions have no
         // discovered listeners; active retirement and idle-session checks force fresh scans.
         const alreadyPossible = backoffOnly
@@ -1285,11 +1354,24 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
           forcedRecovery = true;
         }
         const scannedAgents = alreadyPossible || options?.refreshAgents === true || forcedRecovery;
+        const scanGeneration = agentScanCacheGeneration;
         const snapshot = yield* scanUnlocked(
           configuredUrls,
           options?.includeTerminals !== false,
           backoffOnly ? scannedAgents : undefined,
         );
+        if (
+          listenerDiscovery &&
+          scannedAgents &&
+          lastUnlockedScanSucceeded &&
+          agentScanCacheGeneration === scanGeneration
+        ) {
+          lastAgentScanSnapshot = {
+            snapshot: { discovered: snapshot.discovered, configured: new Map() },
+            completedAtMs: yield* Clock.currentTimeMillis,
+            requestedAgentScan,
+          };
+        }
         const stillPossible = backoffOnly
           ? hasPendingAgentScan() || (yield* hasKnownAgentListener)
           : yield* hasPossibleAgents;
@@ -1680,7 +1762,10 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
 
   const stopServer: PortDiscovery["Service"]["stopServer"] = (input) =>
     // Subscribers see the server leave now rather than on the next poll.
-    signalUntilStopped(input).pipe(Effect.andThen(pollIfRetained));
+    signalUntilStopped(input).pipe(
+      Effect.tap(() => Effect.sync(invalidateAgentScanSnapshot)),
+      Effect.andThen(pollIfRetained),
+    );
 
   const stopThreadServers = Effect.fn("PortDiscovery.stopThreadServers")(function* ({
     threadId,
