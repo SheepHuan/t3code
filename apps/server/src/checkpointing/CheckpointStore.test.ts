@@ -777,4 +777,33 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
         expect(captureSpan?.attributes.get("t3.trace.routine")).toBeUndefined();
       }),
   );
+
+  it.effect(
+    "isGitRepository reuses negative detection cache on non-git folders and still fails on unreadable .git",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          expect(yield* checkpointStore.isGitRepository(tmp)).toBe(false);
+          expect(yield* checkpointStore.isGitRepository(tmp)).toBe(false);
+        }).pipe(Effect.withTracer(tracer));
+
+        expect(spans.filter((span) => span.name === "VcsProcess.spawn")).toHaveLength(1);
+
+        // Creating an unreadable .git pointer invalidates the negative cache and surfaces the error.
+        yield* writeTextFile(NodePath.join(tmp, ".git"), "gitdir: ./missing-git-dir\n");
+        const broken = yield* checkpointStore.isGitRepository(tmp).pipe(Effect.result);
+        expect(broken._tag).toBe("Failure");
+      }),
+  );
 });

@@ -21,6 +21,8 @@ const DETECTION_CACHE_TTL = Duration.minutes(5);
 export interface VcsDriverResolveInput {
   readonly cwd: string;
   readonly requestedKind?: VcsDriverKind | "auto";
+  /** Propagate probe failures such as unreadable repositories instead of reading them as none. */
+  readonly strict?: boolean;
 }
 
 export interface VcsDriverHandle {
@@ -82,27 +84,41 @@ const make = Effect.gen(function* () {
     return Effect.succeed(driver);
   };
 
+  type DetectionCacheEntry =
+    | {
+        readonly kind: "found";
+        readonly handle: VcsDriverHandle;
+        readonly gitEntries: ReadonlyArray<boolean>;
+      }
+    | { readonly kind: "absent" }
+    | { readonly kind: "unreadable"; readonly error: VcsError }
+    | null;
+
   const detectWithDriver = Effect.fn("VcsDriverRegistry.detectWithDriver", {
     attributes: routineSpan,
   })(function* (kind: VcsDriverKind, driver: VcsDriver.VcsDriver["Service"], cwd: string) {
     // Status, review and source control show a repository Git cannot read as none at all.
-    // Checkpoints need the failure, so CheckpointStore asks the driver directly.
-    const repository = yield* driver.detectRepository(cwd).pipe(
+    // Strict callers (such as checkpoints) propagate the probe failure instead of skipping silently.
+    return yield* driver.detectRepository(cwd).pipe(
+      Effect.map((repository) =>
+        repository
+          ? ({
+              kind: "found",
+              handle: {
+                kind,
+                repository,
+                driver,
+              } satisfies VcsDriverHandle,
+            } as const)
+          : ({ kind: "absent" } as const),
+      ),
       Effect.catchTags({
         VcsProcessExitError: (error) =>
           error.operation === GitVcsDriver.WORK_TREE_PROBE_OPERATION
-            ? Effect.succeed(null)
+            ? Effect.succeed({ kind: "unreadable", error } as const)
             : Effect.fail(error),
       }),
     );
-    if (!repository) {
-      return null;
-    }
-    return {
-      kind,
-      repository,
-      driver,
-    } satisfies VcsDriverHandle;
   });
 
   // Symlinks can put cwd outside root; then inspect cwd alone.
@@ -144,41 +160,51 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
-  // A null handle is a cached "not a repository"; a null entry is one that must not be cached.
-  const detectionCache = yield* Cache.makeWith<
-    string,
-    | { readonly handle: VcsDriverHandle; readonly gitEntries: ReadonlyArray<boolean> }
-    | { readonly handle: null }
-    | null,
-    VcsError
-  >(
+  // An `absent` entry is a cached "not a repository"; `unreadable` and `null` are never cached.
+  const detectionCache = yield* Cache.makeWith<string, DetectionCacheEntry, VcsError>(
     (key) =>
       Effect.gen(function* () {
         const { cwd, kind } = parseDetectionCacheKey(key);
         const driver = yield* get(kind);
-        const handle = yield* detectWithDriver(kind, driver, cwd);
-        if (handle === null) return (yield* hasNoGitEntry(cwd)) ? { handle } : null;
-        const disk = yield* readDiskState(cwd, handle.repository);
-        return { handle, gitEntries: disk?.gitEntries ?? [] };
+        const result = yield* detectWithDriver(kind, driver, cwd);
+        if (result.kind === "unreadable") return result;
+        if (result.kind === "absent") return (yield* hasNoGitEntry(cwd)) ? result : null;
+        const disk = yield* readDiskState(cwd, result.handle.repository);
+        return { kind: "found", handle: result.handle, gitEntries: disk?.gitEntries ?? [] };
       }),
     {
       capacity: DETECTION_CACHE_CAPACITY,
       timeToLive: Exit.match({
-        onSuccess: (detected) => (detected === null ? Duration.zero : DETECTION_CACHE_TTL),
+        onSuccess: (detected) =>
+          detected === null || detected.kind === "unreadable" ? Duration.zero : DETECTION_CACHE_TTL,
         onFailure: () => Duration.zero,
       }),
     },
   );
 
+  const unwrapDetectionEntry = (
+    entry: DetectionCacheEntry,
+    strict: boolean,
+  ): Effect.Effect<VcsDriverHandle | null, VcsError> => {
+    if (entry === null || entry.kind === "absent") return Effect.succeed(null);
+    if (entry.kind === "unreadable") {
+      return strict ? Effect.fail(entry.error) : Effect.succeed(null);
+    }
+    return Effect.succeed(entry.handle);
+  };
+
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect", {
     attributes: routineSpan,
   })(function* (input) {
+    const strict = input.strict === true;
     const requestedKind = yield* projectConfig.resolveKind(input);
     // Share cached Git probes across explicit checkpoint checks ("git") and project auto-detection.
     const key = detectionCacheKey(input.cwd, normalizeDetectionKind(requestedKind));
     const cached = yield* Cache.get(detectionCache, key);
-    if (cached === null) return null;
-    if (cached.handle === null) {
+    if (cached === null || cached.kind === "unreadable") {
+      return yield* unwrapDetectionEntry(cached, strict);
+    }
+    if (cached.kind === "absent") {
       if (yield* hasNoGitEntry(input.cwd)) return null;
     } else {
       const disk = yield* readDiskState(input.cwd, cached.handle.repository);
@@ -191,14 +217,16 @@ const make = Effect.gen(function* () {
       }
     }
     yield* Cache.invalidate(detectionCache, key);
-    return (yield* Cache.get(detectionCache, key))?.handle ?? null;
+    return yield* unwrapDetectionEntry(yield* Cache.get(detectionCache, key), strict);
   });
 
-  // Like an unreadable one, a work tree Git redirects elsewhere reads as none; resolve says why.
+  // Like an unreadable one, a work tree Git redirects elsewhere reads as none; strict callers and resolve say why.
   const detectOrNone: VcsDriverRegistry["Service"]["detect"] = (input) =>
-    detect(input).pipe(
-      Effect.catchTags({ VcsRepositoryDetectionError: () => Effect.succeed(null) }),
-    );
+    input.strict === true
+      ? detect(input)
+      : detect(input).pipe(
+          Effect.catchTags({ VcsRepositoryDetectionError: () => Effect.succeed(null) }),
+        );
 
   const resolve: VcsDriverRegistry["Service"]["resolve"] = Effect.fn("VcsDriverRegistry.resolve", {
     attributes: routineSpan,
