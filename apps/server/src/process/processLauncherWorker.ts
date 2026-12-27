@@ -74,13 +74,23 @@ export function runProcessLauncher(): void {
 
   const shutdown = (retain?: ReadonlyArray<number>) => {
     const retained = retain === undefined ? undefined : new Set(retain);
+    let retainOwnGroup = false;
     for (const [id, entry] of children) {
-      if (retained === undefined ? !entry.referenced : retained.has(id)) continue;
+      if (retained === undefined ? !entry.referenced : retained.has(id)) {
+        if (!entry.detached) retainOwnGroup = true;
+        continue;
+      }
       try {
         process.kill(entry.detached ? -entry.child.pid! : entry.child.pid!, "SIGKILL");
       } catch {
         entry.child.kill("SIGKILL");
       }
+    }
+    if (!retainOwnGroup) {
+      // Non-detached commands and their grandchildren inherit the worker's process group.
+      try {
+        process.kill(-process.pid, "SIGKILL");
+      } catch {}
     }
     process.exit(0);
   };
