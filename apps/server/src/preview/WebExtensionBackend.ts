@@ -868,13 +868,17 @@ const make = Effect.gen(function* () {
           return;
         }
         Effect.runPromise(
-          sendRequest(tab.connection, {
-            threadId: tab.threadId,
-            tabId: tab.tabId,
-            operation,
-            input,
-            timeoutMs,
-          }),
+          requireOperation(tab, operation).pipe(
+            Effect.andThen(
+              sendRequest(tab.connection, {
+                threadId: tab.threadId,
+                tabId: tab.tabId,
+                operation,
+                input,
+                timeoutMs,
+              }),
+            ),
+          ),
           { signal },
         ).then(resolve, reject);
       });

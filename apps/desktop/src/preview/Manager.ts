@@ -298,9 +298,12 @@ const flattenOntoWhite = (image: Electron.NativeImage) => {
   return nativeImage.createFromBitmap(bitmap, { ...image.getSize(), scaleFactor: 1 });
 };
 
+const isOpaquePng = (bytes: Buffer) =>
+  bytes.length > 25 && bytes[0] === 0x89 && (bytes[25] === 0 || bytes[25] === 2);
+
 const flattenScreenshotOntoWhite = (pngBase64: string) => {
   const bytes = Buffer.from(pngBase64, "base64");
-  if (bytes[25] === 0 || bytes[25] === 2) return pngBase64;
+  if (isOpaquePng(bytes)) return pngBase64;
   const image = nativeImage.createFromBuffer(bytes);
   const flattened = flattenOntoWhite(image);
   return flattened === image ? pngBase64 : flattened.toPNG().toString("base64");
@@ -319,8 +322,7 @@ const resizeScreenshotWithNativeImage = (
 ) => {
   const bytes = Buffer.from(base64, "base64");
   const raw = nativeImage.createFromBuffer(bytes);
-  const flattened =
-    options.format === "png" && bytes[25] !== 0 && bytes[25] !== 2 ? flattenOntoWhite(raw) : raw;
+  const flattened = options.format === "png" && !isOpaquePng(bytes) ? flattenOntoWhite(raw) : raw;
   const inlineFormat = options.inlineFormat ?? options.format;
   const fullSize = flattened.getSize();
   const maxW = options.maxWidth ?? fullSize.width;

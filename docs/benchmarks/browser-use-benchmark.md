@@ -2,7 +2,7 @@
 
 > **测试日期**：2026-12-27  
 > **测试宿主机**：Apple M5 Pro（15 核 CPU / 48 GB 内存，macOS 27.3 Build 26C62，arm64）  
-> **优化分支**：`lg/browser-use-optimization-benchmark`（`v0.2.9-nightly` 系列，基于 `v0.2.9-nightly.20261226.548` / `origin/main` `ed0e1d2297a`，代码提交 `35018f27aa9`）
+> **优化分支**：`lg/browser-use-optimization-benchmark`（`v0.2.9-nightly` 系列，基于 `v0.2.9-nightly.20261226.548` / `origin/main` `ed0e1d2297a`，含复审修复）
 
 本报告记录了基于 GM5Pro / GM3Pro 双机真实生产日志（28 个会话、1,211 次 `preview_*` 调用）完成的 **O1–O8 高 ROI 浏览器自动化优化**验收结果，并在同一宿主机、同一确定性本地测试集（`M1–M6` / `T1–T6`）下，对 **T3 Code 三代演进版本**与当前主流 **9 款开源 Browser Use 工具/引擎**进行了完整实测横向对比。
 
@@ -25,21 +25,21 @@
 
 ### 1.2 参测项目与版本清单（共 12 组实测 + 1 项跳过说明）
 
-| 组别      | 项目 / 方案                           | 精确版本 / Commit                                                                                 | 架构与协议特征                                                         | 评测层级                              |
-| --------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------- |
-| **G0**    | `t3code` Baseline（PR #647 之前）     | `v0.2.9-nightly`（`5804a4a53c6`，2026-12-24，PR #643）                                            | Playwright `1.64.1` + ServerBrowser + 录屏光标等待                     | Layer 1 + Layer 2                     |
-| **G1-v1** | `t3code` PR #647（Stage 1+2+3A）      | `v0.2.9-nightly.20261224.515`（`39596721913`）                                                    | 热路径优化 + `steps[]` 批处理 + `preview_run` 暖池 + Desktop Pipe 直通 | Layer 1 + Layer 2                     |
-| **G1-v2** | **`t3code` O1–O8 优化版（本次交付）** | `v0.2.9-nightly` 研发版（基于 `v0.2.9-nightly.20261226.548` / `ed0e1d2297a`，提交 `35018f27aa9`） | O1–O8 全部落地 + Desktop/Server 边界修复                               | Layer 1 + Desktop-Relay A/B + Layer 2 |
-| **G2**    | `@playwright/mcp`                     | `0.0.88`                                                                                          | 官方 stdio JSON-RPC MCP Server（Playwright）                           | Layer 1 + Layer 2                     |
-| **G3**    | `@playwright/cli`                     | `0.1.27`                                                                                          | 官方 CLI 常驻守护进程（Playwright）                                    | Layer 1 + Layer 2                     |
-| **G4**    | `vercel-labs/agent-browser`           | `0.45.1`                                                                                          | 原生 Rust CLI + 守护进程 + 直连 CDP                                    | Layer 1 + Layer 2                     |
-| **G5a**   | `cdp-use`                             | `1.4.5`（Python `3.12.16`）                                                                       | browser-use 底层裸 CDP Python SDK（传输上限参考）                      | Layer 1                               |
-| **G5b**   | `browser-use`                         | `1.0.12`（`browser-harness 0.1.16`）                                                              | 单工具 `browser_exec` Python Code-Mode MCP + CDP                       | Layer 1 + Layer 2                     |
-| **G6**    | `PinchTab`                            | `0.15.2`                                                                                          | Go HTTP Bridge + CDP 附着 + 紧凑/Diff/Text 端点                        | Layer 1 + Layer 2                     |
-| **G7**    | `@browserbasehq/stagehand`            | `4.5.0`                                                                                           | 浏览器扩展 + RPC SDK（需完整 Chrome for Testing）                      | Layer 1                               |
-| **G8**    | `Lightpanda`                          | `1.0.11`                                                                                          | 原生 Zig 无头浏览器引擎 + 内置 stdio MCP                               | Layer 1 + Layer 2                     |
-| **G9**    | `zcode-cdp`                           | `0.2.0`（`Lumos-789/zcode-cdp@96d54c0`，内置 `@playwright/mcp 0.0.30`）                           | 本地 TCP 中继 + 端口租约 + 接管 Chromium + 外部代理                    | Layer 1 + Layer 2                     |
-| —         | `Tabbit CLI`（`dsh-tabbit`）          | 未安装跳过                                                                                        | 闭源商业桌面浏览器，当前宿主机未安装，按约定标注跳过                   | 跳过                                  |
+| 组别      | 项目 / 方案                           | 精确版本 / Commit                                                                      | 架构与协议特征                                                         | 评测层级                              |
+| --------- | ------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------- |
+| **G0**    | `t3code` Baseline（PR #647 之前）     | `v0.2.9-nightly`（`5804a4a53c6`，2026-12-24，PR #643）                                 | Playwright `1.64.1` + ServerBrowser + 录屏光标等待                     | Layer 1 + Layer 2                     |
+| **G1-v1** | `t3code` PR #647（Stage 1+2+3A）      | `v0.2.9-nightly.20261224.515`（`39596721913`）                                         | 热路径优化 + `steps[]` 批处理 + `preview_run` 暖池 + Desktop Pipe 直通 | Layer 1 + Layer 2                     |
+| **G1-v2** | **`t3code` O1–O8 优化版（本次交付）** | `v0.2.9-nightly` 研发版（基于 `v0.2.9-nightly.20261226.548` / `ed0e1d2297a`，PR #715） | O1–O8 全部落地 + Desktop/Extension/Server 复审加固                     | Layer 1 + Desktop-Relay A/B + Layer 2 |
+| **G2**    | `@playwright/mcp`                     | `0.0.88`                                                                               | 官方 stdio JSON-RPC MCP Server（Playwright）                           | Layer 1 + Layer 2                     |
+| **G3**    | `@playwright/cli`                     | `0.1.27`                                                                               | 官方 CLI 常驻守护进程（Playwright）                                    | Layer 1 + Layer 2                     |
+| **G4**    | `vercel-labs/agent-browser`           | `0.45.1`                                                                               | 原生 Rust CLI + 守护进程 + 直连 CDP                                    | Layer 1 + Layer 2                     |
+| **G5a**   | `cdp-use`                             | `1.4.5`（Python `3.12.16`）                                                            | browser-use 底层裸 CDP Python SDK（传输上限参考）                      | Layer 1                               |
+| **G5b**   | `browser-use`                         | `1.0.12`（`browser-harness 0.1.16`）                                                   | 单工具 `browser_exec` Python Code-Mode MCP + CDP                       | Layer 1 + Layer 2                     |
+| **G6**    | `PinchTab`                            | `0.15.2`                                                                               | Go HTTP Bridge + CDP 附着 + 紧凑/Diff/Text 端点                        | Layer 1 + Layer 2                     |
+| **G7**    | `@browserbasehq/stagehand`            | `4.5.0`                                                                                | 浏览器扩展 + RPC SDK（需完整 Chrome for Testing）                      | Layer 1                               |
+| **G8**    | `Lightpanda`                          | `1.0.11`                                                                               | 原生 Zig 无头浏览器引擎 + 内置 stdio MCP                               | Layer 1 + Layer 2                     |
+| **G9**    | `zcode-cdp`                           | `0.2.0`（`Lumos-789/zcode-cdp@96d54c0`，内置 `@playwright/mcp 0.0.30`）                | 本地 TCP 中继 + 端口租约 + 接管 Chromium + 外部代理                    | Layer 1 + Layer 2                     |
+| —         | `Tabbit CLI`（`dsh-tabbit`）          | 未安装跳过                                                                             | 闭源商业桌面浏览器，当前宿主机未安装，按约定标注跳过                   | 跳过                                  |
 
 ---
 
@@ -53,25 +53,25 @@
 
 | 截图模式                                              | 适用场景                 | 耗时（ms） |               相对旧版变化 | 内联回传格式与体积                                 | 落盘文件格式与体积                        |
 | ----------------------------------------------------- | ------------------------ | ---------: | -------------------------: | -------------------------------------------------- | ----------------------------------------- |
-| Legacy（`fastPath=false`，1× PNG）                    | 旧版桌面直传对照         |      147.6 |                       基线 | 1× PNG（`1280×800`） / **198.4 KB**                | —                                         |
-| G1-v1（`fastPath=true`，1× PNG）                      | PR #647 桌面直通         |      126.8 |                     -14.1% | 1× PNG（`1280×800`） / **170.1 KB**                | —                                         |
-| **G1-v2 仅内联（`includeImage:true, save:false`）**   | 模型视觉检查（最高频）   |   **74.0** | **-49.9%**（比 v1 -41.6%） | **1× JPEG q=82（`1280×800`） / 32.4 KB（-83.7%）** | 不落盘                                    |
-| **G1-v2 落盘+内联（`includeImage:true, save:true`）** | 高清留档 + 模型查看      |  **126.6** |                     -14.2% | **1× JPEG q=82（`1280×800`） / 31.9 KB**           | **2× PNG 无损（`2560×1600`） / 287.2 KB** |
-| **G1-v2 仅落盘（`includeImage:false, save:true`）**   | `fullOnly:true` 跳过缩放 |  **106.3** | **-28.0%**（比 v1 -16.2%） | 不回传像素                                         | **2× PNG 无损（`2560×1600`） / 287.2 KB** |
+| Legacy（`fastPath=false`，1× PNG）                    | 旧版桌面直传对照         |      147.9 |                       基线 | 1× PNG（`1280×800`） / **198.4 KB**                | —                                         |
+| G1-v1（`fastPath=true`，1× PNG）                      | PR #647 桌面直通         |      127.1 |                     -14.1% | 1× PNG（`1280×800`） / **170.1 KB**                | —                                         |
+| **G1-v2 仅内联（`includeImage:true, save:false`）**   | 模型视觉检查（最高频）   |  **118.8** |  **-19.7%**（比 v1 -6.5%） | **1× JPEG q=82（`1280×800`） / 31.9 KB（-83.9%）** | 不落盘                                    |
+| **G1-v2 落盘+内联（`includeImage:true, save:true`）** | 高清留档 + 模型查看      |  **116.4** |  **-21.3%**（比 v1 -8.4%） | **1× JPEG q=82（`1280×800`） / 31.9 KB**           | **2× PNG 无损（`2560×1600`） / 287.2 KB** |
+| **G1-v2 仅落盘（`includeImage:false, save:true`）**   | `fullOnly:true` 跳过缩放 |  **106.0** | **-28.3%**（比 v1 -16.6%） | 不回传像素                                         | **2× PNG 无损（`2560×1600`） / 287.2 KB** |
 
-> 同步修复了非桌面端 `SHRINK_IMAGE` PNG→JPEG 缩放前画布铺白（防止透明底变黑），并截断 `actionTimeline` 至最近 5 条，消除截图响应中的冗余负载。
+> Electron `<webview>` 默认底板为透明，因此桌面端所有模式（含快路径与回退路径）均以 PNG 抓图并经 `nativeImage` 铺白（不透明 RGB PNG 自动跳过铺白）后再编码 1× JPEG（实测透明页角点像素由直接转 JPEG 的黑底 `[0,0,0,255]` 修正为白底 `[255,255,255,255]`）；无头模式直接走 CDP JPEG 为 **`51.5ms / 30.2 KB`**。同步截断 `actionTimeline` 至最近 5 条，消除截图响应中的冗余负载。
 
 ### 2.2 O1–O4、O6–O8 专项实测结果
 
-| 优化项                        | 核心改动                                                                                                                                                              | 实测指标（修改前 → 修改后）                                                                                                                                                                                           | 验收状态 |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| **O1 增量快照 Ref 存活**      | `diff:true` 保留仍存活旧 Ref、剔除已移除节点；首步 stale 自动返回完整交互树                                                                                           | 连续 `after:"diff"` 后复用旧 Ref：`0%` → **`100%`**；首步过期自动刷新完整树：**通过**                                                                                                                                 | 通过     |
-| **O2 `preview_run` 沙箱增强** | 沙箱 `sleep`/`setTimeout`/`clearTimeout`；补齐 `hover`/`resize`/`setAppearance`/`url`；`DOMRect` 原生序列化；单步默认 10s 超时 + 卡住步骤诊断；`eval` 走 Desktop 直通 | `DOMRect` 返回真实 `width=52.703125`（不再是 `{}`）；`toJSON() => undefined` 安全返回 `null`；超时定位到具体步骤且从 `30s` 降至 **`10.0s`**；`evaluate10x` `8.7ms` → **`6.6ms`**（-24.1%）                            | 通过     |
-| **O3 弹窗空输入框填充**       | `guardTyping.ready` 在 `sent === 0` 时对未聚焦目标先执行 `focus()`，保留输入中失焦阻断                                                                                | 弹窗内未聚焦空 `role="combobox"` + `inputMode:"insert"`：`Lost focus` → **`100%` 成功**                                                                                                                               | 通过     |
-| **O4 智能 `settleMs` 与直通** | 90ms DOM 静默 + 双帧（隐藏标签跳过节流 rAF）+ `readyState`/`load` 检查；批量 `press`/`scroll` 走 Desktop 直通                                                         | `settleMs: 1000` 可见静态页：`1,000ms` → **`174.4ms`**（-82.6%）；隐藏后台标签：`1,000ms` → **`94.7ms`**（-90.5%）；Desktop `press10x` `12.9ms` → **`7.3ms`**（-43.4%）；`scroll10x` `10.1ms` → **`6.3ms`**（-37.6%） | 通过     |
-| **O6 打开延迟与 431 提示**    | 桌面 `awaitShown` 从 `3,000ms` 降至 `300ms`；`preview_open(target)` 单跳完成；仅本地 HTTP 431 提示切 `incognito`                                                      | `open` 单跳直达；localhost 431 命中 `incognito` 引导提示（非 431 与公网域名不触发）                                                                                                                                   | 通过     |
-| **O7 快照落盘阈值与去重**     | 落盘阈值 `6 KB` → **`14 KB`**；归一化去 Ref 后 16 位 SHA-256 去重并覆盖更新最新 Ref                                                                                   | 1,500 节点表内联承载从 `5,999 B` 提至 `13,999 B`；常规 8–14 KB 业务页免落盘零二次读文件                                                                                                                               | 通过     |
-| **O8 环回探测与 Trace 观测**  | `sharesLoopback` 15s 负缓存 + 2s 探测上限；桌面三条直通路径补齐 `Effect.fn` Span                                                                                      | 单测与 `LoopbackTunnel.test.ts` 全绿；Desktop `captureScaledScreenshot` / `collectSnapshotBundle` / `fastPageOp` 均具备完整 Span                                                                                      | 通过     |
+| 优化项                        | 核心改动                                                                                                                                                                     | 实测指标（修改前 → 修改后）                                                                                                                                                                                                   | 验收状态 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| **O1 增量快照 Ref 存活**      | `diff:true` 保留仍存活旧 Ref、剔除已移除节点（ServerBrowser 与 Zen 扩展 `snapshotWalker` 同步支持）；`actBatch` 任意步骤命中 `staleRef` 自动返回完整交互树                   | 连续 `after:"diff"` 后复用旧 Ref：`0%` → **`100%`**；首步与第 2+ 步过期均自动刷新完整树：**通过**                                                                                                                             | 通过     |
+| **O2 `preview_run` 沙箱增强** | 沙箱 `sleep`/`setTimeout`/`clearTimeout`；补齐 `hover`/`resize`/`setAppearance`/`url`（扩展端本地拦截不支持操作）；`DOMRect` 原生序列化；10s 单步超时 + 桌面 `eval` 超时终止 | `DOMRect` 返回真实 `width=52.703125`；`while (true) {}` 在 `354ms` 终止并立刻恢复（后续 `eval` 返回 `42`）；`evaluate10x` `8.2ms` → **`7.4ms`**                                                                               | 通过     |
+| **O3 弹窗空输入框填充**       | `guardTyping.ready` 在 `sent === 0` 时对未聚焦目标先执行 `focus()`，保留输入中失焦阻断                                                                                       | 弹窗内未聚焦空 `role="combobox"` + `inputMode:"insert"`：`Lost focus` → **`100%` 成功**                                                                                                                                       | 通过     |
+| **O4 智能 `settleMs` 与直通** | 90ms DOM 静默 + 双帧（隐藏标签跳过节流 rAF，隐藏切可见补启 rAF）+ `readyState`/`load` 检查；批量 `scroll` 走 Desktop 直通，`press` 保留 Playwright + `GuestInput` 完整键事件 | `settleMs: 1000` 可见静态页：`1,000ms` → **`171.8ms`**（-82.8%）；隐藏后台标签：`1,000ms` → **`96.4ms`**（-90.4%）；Desktop `scroll10x` `9.4ms` → **`5.5ms`**（-41.5%）；`press` 100% 保持 Backspace/Enter/Space/跨帧语义正确 | 通过     |
+| **O6 打开延迟与 431 提示**    | 桌面 `awaitShown` 从 `3,000ms` 降至 `300ms`；`preview_open(target)` 单跳完成；仅本地环回（`isLocalLoopbackHost`，含 `[::1]` 与 `#hash` URL）HTTP 431 提示切 `incognito`      | `open` 单跳直达；`localhost/#settings` 与 `[::1]` 431 均命中 `incognito` 引导提示（HTTP 200 与公网域名不触发）                                                                                                                | 通过     |
+| **O7 快照落盘阈值与去重**     | 落盘阈值 `6 KB` → **`14 KB`**；归一化去 Ref 后 16 位 SHA-256 去重并覆盖更新最新 Ref                                                                                          | 1,500 节点表内联承载从 `5,999 B` 提至 `13,999 B`；常规 8–14 KB 业务页免落盘零二次读文件                                                                                                                                       | 通过     |
+| **O8 环回探测与 Trace 观测**  | `sharesLoopback` 15s 负缓存 + 2s 探测上限；桌面三条直通路径补齐 `Effect.fn` Span                                                                                             | 单测与 `LoopbackTunnel.test.ts` 全绿；Desktop `captureScaledScreenshot` / `collectSnapshotBundle` / `fastPageOp` 均具备完整 Span                                                                                              | 通过     |
 
 ---
 
@@ -83,7 +83,7 @@
 | --------- | ---------------------------------------------------------------- | ---------------: | --------: | --------------------------: | ---------------------------: | --------------------------: | ------------------------------------------- | ----------------------: | ---------------: | ---------------------: | --------: |
 | **G0**    | `t3code` Baseline (`v0.2.9-nightly` @ `5804a4a53c6`)             |            119.5 |     245.9 |                        84.6 |                        120.0 |               55.4 / 9,455¹ | 内联 2,842 / Diff 403                       |    131.2 / 198.4 KB PNG |          1,188.2 |        1,231.3 (`run`) |   **0/5** |
 | **G1-v1** | `t3code` PR #647 (`v0.2.9-nightly.20261224.515` @ `39596721913`) |            117.9 |      55.0 |                        40.5 |                          6.8 |               45.3 / 33,974 | 内联 2,760 / 交互 14,140 / **Diff 300**     |    113.9 / 198.4 KB PNG |            390.8 |    **373.3** (`batch`) |   **0/5** |
-| **G1-v2** | **`t3code` O1–O8 (`v0.2.9-nightly` @ `35018f27aa9`)**            |            120.5 |  **55.3** |                    **41.1** |                      **6.5** |           **45.2 / 33,974** | 内联 **6,440** / 交互 14,140 / **Diff 300** | **47.7 / 30.2 KB JPEG** |        **375.0** |    **376.9** (`batch`) |   **0/5** |
+| **G1-v2** | **`t3code` O1–O8 (`v0.2.9-nightly` PR #715)**                    |            116.8 |  **55.1** |                    **41.4** |                      **6.2** |           **45.8 / 33,974** | 内联 **6,440** / 交互 14,140 / **Diff 300** | **51.5 / 30.2 KB JPEG** |        **388.9** |    **374.5** (`batch`) |   **0/5** |
 | **G2**    | `@playwright/mcp` `0.0.88`                                       |            117.8 |     552.4 |                       566.0 |                          7.3 |               24.8 / 32,297 | 内联 32,297（未落盘）                       |     32.9 / 100.3 KB PNG |          2,162.6 |     721.4 (`run_code`) |       4/5 |
 | **G3**    | `@playwright/cli` `0.1.27`                                       |            371.3 |     673.2 |                       181.3 |                        132.6 |              160.9 / 32,298 | 内联 32,298（未落盘）                       |    165.6 / 100.3 KB PNG |          4,659.6 |     870.4 (`run-code`) |       4/5 |
 | **G4**    | `agent-browser` `0.45.1` (Rust+CDP)                              |            246.3 |      61.3 |                        83.4 |                         49.9 |               37.1 / 36,795 | 交互 26,445 / Delta 27,414                  |     52.9 / 100.3 KB PNG |            524.7 |        443.7 (`batch`) |      0/5² |
@@ -105,10 +105,10 @@
 ### Layer 1 核心亮点
 
 - **T3 Code 三代演进（G0 → G1-v1 → G1-v2）**：
-  - 点击延迟：`245.9ms` → `55.3ms`（**-77.5%**）
-  - 200 字多 iframe 填充：`120.0ms` → `6.5ms`（**-94.6%**）
-  - 10 步工作流：`1,188.2ms` → `375.0ms`（**-68.4%**）
-  - M4 2× HiDPI 截图（G1-v2 O5 核心收益）：`131.2ms / 198.4 KB` → **`47.7ms / 30.2 KB`**（耗时 **-63.6%**，体积 **-84.8%**）
+  - 点击延迟：`245.9ms` → `55.1ms`（**-77.6%**）
+  - 200 字多 iframe 填充：`120.0ms` → `6.2ms`（**-94.8%**）
+  - 10 步工作流：`1,188.2ms` → `374.5ms`（**-68.5%**）
+  - M4 2× HiDPI 截图（G1-v2 O5 核心收益）：无头模式 `131.2ms / 198.4 KB` → **`51.5ms / 30.2 KB`**（耗时 **-60.7%**，体积 **-84.8%**）；桌面端 PNG 铺白转 1× JPEG 为 **`118.8ms / 31.9 KB`**（耗时 **-19.7%**，体积 **-83.9%**）
   - 1,500 节点 `diff` 增量快照：**300 tokens / 603 B**，在全部 12 组方案中 Token 压缩率最高（对比 `agent-browser` Delta `27,414 tok`、`PinchTab` Diff `26,246 tok`、`Lightpanda` Delta `15,942 tok`）
 - **跨项目横向对比**：
   - 相对 `@playwright/mcp 0.0.88`、`@playwright/cli 0.1.27` 与 `zcode-cdp 0.2.0`：`t3code G1-v2` 点击快 **10×–19×**，10 步顺序工作流快 **5.8×–21.8×**，且是唯一内置 0/5 凭据脱敏与 300-token 真 Diff 的完整浏览器方案。
@@ -196,7 +196,7 @@
 
 ### 6.1 核心结论
 
-1. **综合生产力最优（安全 + 可视化 + 全场景 6/6 + 最低 DOM Token）**：**`t3code` G1-v2（O1–O8 优化版）**在守住 0/5 敏感凭据防泄露、沙箱隔离、桌面内嵌实时预览与人类接管的前提下，将桌面端 2× 截图体积压缩 **83.7%**、耗时减半，Layer 2 全量任务仅需 **23 次调用 / 20,701 tokens**（较 `@playwright/mcp 0.0.88` 节省一半以上上下文开销）。
+1. **综合生产力最优（安全 + 可视化 + 全场景 6/6 + 最低 DOM Token）**：**`t3code` G1-v2（O1–O8 优化版）**在守住 0/5 敏感凭据防泄露、沙箱隔离、桌面内嵌实时预览与人类接管的前提下，将桌面端 2× 截图内联体积压缩 **83.9%**（透明 `<webview>` PNG 铺白防黑底，耗时 -19.7%，无头模式耗时 -60.7%），Layer 2 全量任务仅需 **23 次调用 / 20,701 tokens**（较 `@playwright/mcp 0.0.88` 节省一半以上上下文开销）。
 2. **极速纯脚本/数据抓取**：若完全不需要像素渲染、暗色/响应式校验、安全脱敏或 iframe 交互，`Lightpanda 1.0.11`（`0.5ms` 树、`101.3ms` 总执行）与 `cdp-use 1.4.5`（裸 CDP）代表极限速度。
 3. **单工具 Code-Mode 极致低轮次**：`browser-use 1.0.12` 的单工具 `browser_exec` 验证了合并执行对减少 LLM 往返轮次的巨大价值（9 次调用 / 7,812 tokens）；`t3code` 已在 O2 中把核心高频页面操作补齐进沙箱化 `preview_run`，兼顾安全与低轮次。
 4. **登录态接管型代理**：`zcode-cdp 0.2.0` 在多会话端口租约与看门狗工程化上思路清晰，但因绑定旧版 `@playwright/mcp 0.0.30`，吞吐与 Token 效率大幅落后（单次点击 >1s、T2 膨胀至 158K tokens、M6 5/5 泄露）；T3 Code 内置桌面浏览器及外部 Chromium CDP / Zen 桥接已原生覆盖登录态复用。
@@ -205,7 +205,7 @@
 
 ```bash
 # 1. 运行 T3 Code Layer 1 确定性基准（M1–M6，3 轮）
-node apps/server/benchmarks/browserMetricsDriver.ts --rounds 3 --label g1-v2
+cd apps/server && node benchmarks/browserMetricsDriver.ts --rounds 3 --label g1-v2
 
 # 2. 运行受影响文件的单元测试与上下文预算门禁
 ./vp run check:changed

@@ -1053,7 +1053,10 @@ const capture = async (
       ? Promise.resolve(null)
       : track("screenshot", async () => {
           const jpeg = !input.fullOnly && input.inlineFormat === "jpeg";
-          const format = jpeg && !input.fullScreenshot ? "jpeg" : "png";
+          // Desktop <webview> guests have a transparent base; capture PNG on display tabs so
+          // alpha is flattened onto white before encoding inline JPEG (fast path and fallback).
+          const format =
+            jpeg && !input.fullScreenshot && input.renderScale !== "display" ? "jpeg" : "png";
           if (input.desktopFastPath) {
             const fast = await input.desktopFastPath
               .captureScaledScreenshot(

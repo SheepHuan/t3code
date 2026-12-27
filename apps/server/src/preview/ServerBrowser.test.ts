@@ -3502,10 +3502,10 @@ it.effect("offers incognito only for a local HTTP 431 and clears it on a success
     Effect.gen(function* () {
       const { broker, tabId } = yield* ready;
       const page = contexts[0]!.page;
-      const status = (url: string, code: number) => {
-        page.commit(url);
+      const status = (pageUrl: string, code: number, responseUrl = pageUrl) => {
+        page.commit(pageUrl);
         page.emit("response", {
-          url: () => url,
+          url: () => responseUrl,
           status: () => code,
           request: () => ({ method: () => "GET" }),
         });
@@ -3520,6 +3520,11 @@ it.effect("offers incognito only for a local HTTP 431 and clears it on a success
         "incognito",
       );
       expect((yield* status("http://localhost:3000/", 431)).profileWarning).toContain("incognito");
+      expect(
+        (yield* status("http://localhost:3000/#settings", 431, "http://localhost:3000/"))
+          .profileWarning,
+      ).toContain("incognito");
+      expect((yield* status("http://[::1]:3000/", 431)).profileWarning).toContain("incognito");
       expect((yield* status("http://localhost:3000/", 200)).profileWarning ?? "").not.toContain(
         "incognito",
       );
@@ -3567,6 +3572,24 @@ it.live("keeps live refs across batch diffs and refreshes the tree on a stale fi
       const failed = yield* click(drop!);
       expect(failed.failedStepIndex).toBe(0);
       expect(failed.page?.accessibilityTree).toMatch(/button "Keep".*\[ref=g/);
+      const freshKeep =
+        "aria-ref=" +
+        String(failed.page?.accessibilityTree).match(/button "Keep"[^\n]*\[ref=(\w+)\]/)![1];
+      const failedLaterStep = yield* broker.invoke<PreviewAutomationActBatchResult>({
+        scope,
+        tabId,
+        operation: "actBatch",
+        input: {
+          steps: [
+            { action: "click", locator: freshKeep },
+            { action: "click", locator: drop! },
+          ],
+          after: "diff",
+        },
+      });
+      expect(failedLaterStep.failedStepIndex).toBe(1);
+      expect(failedLaterStep.page?.isDiff).toBeUndefined();
+      expect(failedLaterStep.page?.accessibilityTree).toMatch(/button "Keep".*\[ref=g/);
       const run = yield* broker.invoke<PreviewAutomationRunResult>({
         scope,
         tabId,
@@ -3579,7 +3602,13 @@ it.live("keeps live refs across batch diffs and refreshes the tree on a stale fi
       expect(run.value).toBe("Ada");
       yield* Effect.promise(() =>
         page.evaluate(
-          `Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); window.requestAnimationFrame = () => 0;`,
+          `(() => {
+            window.__vis = "hidden";
+            Object.defineProperty(document, "visibilityState", { get: () => window.__vis, configurable: true });
+            const origRaf = window.requestAnimationFrame.bind(window);
+            window.__origRaf = origRaf;
+            window.requestAnimationFrame = () => 0;
+          })()`,
         ),
       );
       const settled = yield* broker.invoke<PreviewAutomationActBatchResult>({
@@ -3590,6 +3619,25 @@ it.live("keeps live refs across batch diffs and refreshes the tree on a stale fi
         input: { steps: [{ action: "press", key: "Escape" }], after: "status", settleMs: 15_000 },
       });
       expect(settled.completedSteps).toBe(1);
+      yield* Effect.promise(() =>
+        page.evaluate(
+          `(() => {
+            window.requestAnimationFrame = window.__origRaf;
+            setTimeout(() => {
+              window.__vis = "visible";
+              document.dispatchEvent(new Event("visibilitychange"));
+            }, 30);
+          })()`,
+        ),
+      );
+      const revealed = yield* broker.invoke<PreviewAutomationActBatchResult>({
+        scope,
+        tabId,
+        operation: "actBatch",
+        timeoutMs: 1500,
+        input: { steps: [{ action: "press", key: "Escape" }], after: "status", settleMs: 15_000 },
+      });
+      expect(revealed.completedSteps).toBe(1);
     }),
   ).pipe(Effect.provide(layer)),
 );

@@ -1818,6 +1818,49 @@ describe("DesktopBrowserHost", () => {
 
         yield* host.handleCommandLine(
           encodeJson({
+            type: "captureScaledScreenshot",
+            requestId: "req-inline-jpeg",
+            ...key,
+            format: "jpeg",
+            quality: 82,
+            maxWidth: 1280,
+          }),
+        );
+        const inlineJpegEvent = yield* Queue.take(events);
+        expect(inlineJpegEvent).toMatchObject({
+          type: "scaledScreenshotResult",
+          requestId: "req-inline-jpeg",
+          ok: true,
+        });
+        expect(resizeScreenshot).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            format: "png",
+            inlineFormat: "jpeg",
+            quality: 82,
+          }),
+        );
+        expect(debuggee.tab.debugger.sendCommand).toHaveBeenCalledWith("Page.captureScreenshot", {
+          format: "png",
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "fastPageOp",
+            requestId: "req-press",
+            ...key,
+            op: "press",
+            key: "Enter",
+          }),
+        );
+        expect(yield* Queue.take(events)).toMatchObject({
+          type: "fastPageOpResult",
+          requestId: "req-press",
+          ok: false,
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
             type: "fastPageOp",
             requestId: "req-eval",
             ...key,
@@ -1833,5 +1876,63 @@ describe("DesktopBrowserHost", () => {
           value: 42,
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.live("terminates page execution when fastPageOp evaluate exceeds timeoutMs", () =>
+    Effect.gen(function* () {
+      const host = yield* DesktopBrowserHost.make;
+      const debuggee = makeDebuggee();
+      const key = { threadId: "t1", tabId: "tab1" };
+      let terminated = false;
+      let resolveHungEval: ((value: unknown) => void) | undefined;
+      const rawSend = debuggee.tab.debugger.sendCommand;
+      debuggee.tab.debugger.sendCommand = vi.fn(
+        async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+          if (method === "Runtime.evaluate") {
+            return await new Promise((resolve) => {
+              resolveHungEval = resolve;
+            });
+          }
+          if (method === "Runtime.terminateExecution") {
+            terminated = true;
+            resolveHungEval?.({
+              result: { type: "undefined" },
+              exceptionDetails: { text: "Execution was terminated" },
+            });
+            return {};
+          }
+          return rawSend(method, params, sessionId);
+        },
+      );
+      host.attach(key, { ...debuggee.tab, fastPath: true });
+      const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) =>
+          Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* Queue.take(events)).toEqual({ type: "attached", ...key, fastPath: true });
+
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "fastPageOp",
+          requestId: "req-hung",
+          ...key,
+          op: "evaluate",
+          expression: "while (true) {}",
+          timeoutMs: 40,
+        }),
+      );
+      const timedOutEvent = yield* Queue.take(events);
+      expect(timedOutEvent).toMatchObject({
+        type: "fastPageOpResult",
+        requestId: "req-hung",
+        ok: false,
+        errorTag: "PreviewAutomationTimeoutError",
+      });
+      expect(terminated).toBe(true);
+    }).pipe(Effect.scoped),
   );
 });

@@ -67,6 +67,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { browserTargetUrl, normalizePreviewUrl } from "@t3tools/shared/preview";
 import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
@@ -218,10 +219,12 @@ const EXTERNAL_CDP_INTERACTION_OPERATIONS: ReadonlySet<string> = new Set([
 
 const NOT_VISIBLE_REASON = "This tab is off screen. Open this thread's browser panel to see it.";
 
+const withoutFragment = (url: string) => url.split("#", 1)[0] ?? url;
+
 const cookieWarning = (url: string, status: number | null) => {
   if (status !== 431) return undefined;
   const host = URL.parse(url)?.hostname;
-  return host === "localhost" || host === "127.0.0.1"
+  return host !== undefined && isLocalLoopbackHost(host)
     ? 'HTTP 431. Local cookies may be too large. Retry with preview_open({ profileId: "incognito", ... }).'
     : undefined;
 };
@@ -263,6 +266,9 @@ const waitForPageSettle = async (tab: ServerTab, maxWaitMs: number) => {
       resolve(true);
     }
     function maybeFinish() {
+      if (document.visibilityState === "visible" && frames < 2 && frame === undefined) {
+        frame = requestAnimationFrame(tick);
+      }
       if (quietReached && ready()) finish();
     }
     function reset() {
@@ -274,6 +280,7 @@ const waitForPageSettle = async (tab: ServerTab, maxWaitMs: number) => {
       }, 90);
     }
     function tick() {
+      frame = undefined;
       if (++frames < 2) frame = requestAnimationFrame(tick);
       else maybeFinish();
     }
@@ -2701,7 +2708,8 @@ const make = Effect.gen(function* () {
   };
 
   const localCookieWarning = (tab: ServerTab, url: string) => {
-    const entry = tab.networkEntries.findLast((event) => event.url === url);
+    const target = withoutFragment(url);
+    const entry = tab.networkEntries.findLast((event) => withoutFragment(event.url) === target);
     return cookieWarning(url, entry?.status ?? null);
   };
 
@@ -3556,26 +3564,6 @@ const make = Effect.gen(function* () {
     return ServerBrowserPage.evaluate(tab.cdp, evalInput, timeoutMs);
   };
 
-  const pressTab = (tab: ServerTab, input: PreviewAutomationPressInput, timeoutMs: number) =>
-    recordAction(tab, "press", async () => {
-      const key = { threadId: tab.threadId, tabId: tab.tabId };
-      if (tab.desktop && desktopChannel.supportsFastPath?.(key) && desktopChannel.fastPageOp) {
-        const reply = await runPromise(
-          desktopChannel.fastPageOp(
-            key,
-            {
-              op: "press",
-              key: input.key,
-              ...(input.modifiers ? { modifiers: input.modifiers } : {}),
-            },
-            timeoutMs,
-          ),
-        );
-        if (reply.ok) return;
-      }
-      await ServerBrowserPage.press(tab.page, input);
-    });
-
   const scrollTab = (tab: ServerTab, input: PreviewAutomationScrollInput, timeoutMs: number) =>
     recordAction(tab, "scroll", async () => {
       const key = { threadId: tab.threadId, tabId: tab.tabId };
@@ -4329,12 +4317,19 @@ const make = Effect.gen(function* () {
         const controller = new AbortController();
         tab.scriptAborts.add(controller);
         try {
+          const scriptTimeoutMs = Math.min(120_000, Math.max(1, runInput.timeoutMs ?? 30_000));
+          const scriptDeadlineMs = Math.min(deadlineMs, performance.now() + scriptTimeoutMs);
           const result = await recordAction(tab, "run", () =>
             ScriptRunner.runScript({
               script: runInput.script,
               timeoutMs: runInput.timeoutMs,
               signal: controller.signal,
-              host: scriptHostFor(tab, deadlineMs, controller.signal, request.agentSessionId!),
+              host: scriptHostFor(
+                tab,
+                scriptDeadlineMs,
+                controller.signal,
+                request.agentSessionId!,
+              ),
             }),
           );
           const { url, title } = await handoffStatus(tab);
@@ -4395,7 +4390,9 @@ const make = Effect.gen(function* () {
         return recordAction(tab, "type", () => ServerBrowserPage.type(tab.page, typeInput));
       }
       case "press":
-        return pressTab(tab, input as PreviewAutomationPressInput, request.timeoutMs);
+        return recordAction(tab, "press", () =>
+          ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
+        );
       case "scroll":
         return scrollTab(tab, input as PreviewAutomationScrollInput, request.timeoutMs);
       case "evaluate":
@@ -4479,7 +4476,9 @@ const make = Effect.gen(function* () {
                 );
                 break;
               case "press":
-                await pressTab(tab, step as PreviewAutomationPressInput, stepTimeoutMs);
+                await recordAction(tab, "press", () =>
+                  ServerBrowserPage.press(tab.page, step as PreviewAutomationPressInput),
+                );
                 break;
               case "scroll":
                 await scrollTab(tab, step as PreviewAutomationScrollInput, stepTimeoutMs);
@@ -4496,7 +4495,6 @@ const make = Effect.gen(function* () {
             if (singleActionCaller && batch.after === undefined) throw cause;
             failedStepIndex = index;
             refreshRefs =
-              index === 0 &&
               isBrowserOperationError(cause) &&
               cause.tag === "PreviewAutomationInvalidSelectorError" &&
               asRecord(cause.detail)?.staleRef === true;

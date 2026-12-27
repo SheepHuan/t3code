@@ -10,6 +10,7 @@ import {
 import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import { PREVIEW_JSON_RESULT } from "@t3tools/shared/preview";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1203,6 +1204,31 @@ export const make = Effect.gen(function* () {
     return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
   };
 
+  const readJpegSize = (base64: string) => {
+    const bytes = Buffer.from(base64, "base64");
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return { width: 0, height: 0 };
+    let offset = 2;
+    while (offset + 9 <= bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      const marker = bytes[offset + 1]!;
+      offset += 2;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (offset + 2 > bytes.length) break;
+      const length = bytes.readUInt16BE(offset);
+      if (length < 2 || offset + length > bytes.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
+      }
+      offset += length;
+    }
+    return { width: 0, height: 0 };
+  };
+
   const getTabIsolatedWorld = async (tab: AttachedTab, frameId: string): Promise<number> => {
     const existing = tab.isolatedWorlds.get(frameId);
     if (existing !== undefined) return existing;
@@ -1220,9 +1246,13 @@ export const make = Effect.gen(function* () {
       command: Extract<DesktopBrowserCommand, { readonly type: "captureScaledScreenshot" }>,
     ) {
       const { debugger: debuggee, flattenScreenshot, resizeScreenshot } = tab.debuggee;
+      // Electron <webview> guests have a transparent base; capture PNG whenever nativeImage
+      // will resize/encode so alpha is flattened onto white instead of turning black in JPEG.
+      const captureFormat: "png" | "jpeg" =
+        command.format === "jpeg" && resizeScreenshot && !command.fullOnly ? "png" : command.format;
       const params: Record<string, unknown> = {
-        format: command.format,
-        ...(command.format !== "jpeg" || command.quality === undefined
+        format: captureFormat,
+        ...(captureFormat !== "jpeg" || command.quality === undefined
           ? {}
           : { quality: command.quality }),
       };
@@ -1239,9 +1269,11 @@ export const make = Effect.gen(function* () {
           throw new Error("Desktop screenshot capture returned no image data.");
         }
         if (resizeScreenshot && !command.fullOnly) {
+          const inlineFormat =
+            command.inlineFormat ?? (command.format === "jpeg" ? "jpeg" : undefined);
           const resized = resizeScreenshot(rawData, {
-            format: command.format,
-            ...(command.inlineFormat ? { inlineFormat: command.inlineFormat } : {}),
+            format: captureFormat,
+            ...(inlineFormat ? { inlineFormat } : {}),
             ...(command.quality === undefined ? {} : { quality: command.quality }),
             ...(command.maxWidth === undefined ? {} : { maxWidth: command.maxWidth }),
             ...(command.maxHeight === undefined ? {} : { maxHeight: command.maxHeight }),
@@ -1262,8 +1294,8 @@ export const make = Effect.gen(function* () {
           };
         }
         const data =
-          command.format === "png" && flattenScreenshot ? flattenScreenshot(rawData) : rawData;
-        const size = command.format === "png" ? readPngSize(data) : { width: 0, height: 0 };
+          captureFormat === "png" && flattenScreenshot ? flattenScreenshot(rawData) : rawData;
+        const size = captureFormat === "png" ? readPngSize(data) : readJpegSize(data);
         return {
           type: "scaledScreenshotResult",
           requestId: command.requestId,
@@ -1430,10 +1462,21 @@ export const make = Effect.gen(function* () {
     command: Extract<DesktopBrowserCommand, { readonly type: "fastPageOp" }>,
   ) {
     const debuggee = tab.debuggee.debugger;
+    let timedOut = false;
     const run = async (): Promise<
       Extract<DesktopBrowserEventType, { type: "fastPageOpResult" }>
     > => {
-      if (command.op === "insertText" || command.op === "press") {
+      if (command.op === "press") {
+        // Bare CDP Input.dispatchKeyEvent lacks keycodes, text, edit commands, and iframe routing;
+        // let the caller fall back to Playwright's full keyboard implementation.
+        return {
+          type: "fastPageOpResult",
+          requestId: command.requestId,
+          ok: false,
+          error: "Press fast-path is disabled; fall back to Playwright keyboard.press.",
+        };
+      }
+      if (command.op === "insertText") {
         if (tab.debuggee.annotating?.() === true) {
           throw new Error(ANNOTATING_MESSAGE);
         }
@@ -1457,39 +1500,6 @@ export const make = Effect.gen(function* () {
         await debuggee.sendCommand("Runtime.evaluate", {
           expression: `scrollBy(${dx}, ${dy})`,
           returnByValue: true,
-        });
-        return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null };
-      }
-      if (command.op === "press") {
-        const key = command.key ?? "";
-        const modifiersMask = (command.modifiers ?? []).reduce(
-          (mask, mod) =>
-            mask |
-            (mod === "Alt"
-              ? 1
-              : mod === "Control"
-                ? 2
-                : mod === "Meta"
-                  ? 4
-                  : mod === "Shift"
-                    ? 8
-                    : 0),
-          0,
-        );
-        tab.relayedPresses += 1;
-        try {
-          await debuggee.sendCommand("Input.dispatchKeyEvent", {
-            type: "keyDown",
-            key,
-            modifiers: modifiersMask,
-          });
-        } finally {
-          tab.relayedPresses -= 1;
-        }
-        await debuggee.sendCommand("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key,
-          modifiers: modifiersMask,
         });
         return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null };
       }
@@ -1519,7 +1529,12 @@ export const make = Effect.gen(function* () {
             };
           };
         };
-        if (!reply.exceptionDetails && reply.result.objectId && reply.result.type === "object") {
+        if (
+          !timedOut &&
+          !reply.exceptionDetails &&
+          reply.result.objectId &&
+          reply.result.type === "object"
+        ) {
           const objectId = reply.result.objectId;
           try {
             reply = (await debuggee.sendCommand("Runtime.callFunctionOn", {
@@ -1548,7 +1563,7 @@ export const make = Effect.gen(function* () {
         failure.scriptId !== undefined &&
         failure.stackTrace === undefined;
       const finalReply =
-        unparsed && expression.includes("await")
+        !timedOut && unparsed && expression.includes("await")
           ? await evalOnce({ ...params, replMode: true })
           : classic;
       if (finalReply.exceptionDetails) {
@@ -1580,7 +1595,9 @@ export const make = Effect.gen(function* () {
       }
       return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value };
     };
-    const result = yield* Effect.tryPromise({
+    const evaluateTimeoutMs =
+      command.op === "evaluate" ? Math.max(1, command.timeoutMs ?? 15_000) : undefined;
+    const baseEffect = Effect.tryPromise({
       try: run,
       catch: (cause) => ({ _tag: "DesktopBrowserCommandFailed" as const, cause }),
     }).pipe(
@@ -1594,6 +1611,26 @@ export const make = Effect.gen(function* () {
         } as const),
       ),
     );
+    const result =
+      evaluateTimeoutMs === undefined
+        ? yield* baseEffect
+        : yield* baseEffect.pipe(
+            Effect.timeoutOption(Duration.millis(evaluateTimeoutMs)),
+            Effect.map((maybe) =>
+              Option.getOrElse(maybe, () => {
+                timedOut = true;
+                // Terminate expired page scripts so a hung loop cannot lock the guest renderer.
+                void debuggee.sendCommand("Runtime.terminateExecution").catch(() => {});
+                return {
+                  type: "fastPageOpResult",
+                  requestId: command.requestId,
+                  ok: false,
+                  errorTag: "PreviewAutomationTimeoutError",
+                  error: `Evaluation did not finish within ${evaluateTimeoutMs}ms and was stopped.`,
+                } as const;
+              }),
+            ),
+          );
     yield* Effect.annotateCurrentSpan({ fastPath: true, ok: result.ok, op: command.op });
     emit(result);
   });
