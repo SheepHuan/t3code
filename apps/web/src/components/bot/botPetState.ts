@@ -1,8 +1,10 @@
-import type { BotRouterInboxItem } from "@t3tools/contracts";
+import { isBotApprovalPreviewTruncated } from "@t3tools/client-runtime/bot-inbox";
+import { type BotRouterInboxItem } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
-import { useSyncExternalStore } from "react";
 
 import type { BotIndicatorState } from "../../lib/bot";
+
+export { isBotApprovalPreviewTruncated };
 
 export type BotPetVisualState =
   | "offline"
@@ -11,54 +13,6 @@ export type BotPetVisualState =
   | "working"
   | "idle"
   | "celebrate";
-
-export type BotPetAppearance = "pixel_cat" | "icon";
-
-const STORAGE_KEY = "t3code:bot-pet-appearance";
-const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
-
-const listeners = new Set<() => void>();
-
-function readAppearance(): BotPetAppearance {
-  if (typeof window === "undefined") return "pixel_cat";
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw === "icon" ? "icon" : "pixel_cat";
-  } catch {
-    return "pixel_cat";
-  }
-}
-
-function subscribeAppearance(listener: () => void): () => void {
-  listeners.add(listener);
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY) listener();
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("storage", handleStorage);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (typeof window !== "undefined") {
-      window.removeEventListener("storage", handleStorage);
-    }
-  };
-}
-
-export function setBotPetAppearance(next: BotPetAppearance): void {
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // Ignore storage failures in restricted contexts.
-    }
-  }
-  for (const listener of listeners) listener();
-}
-
-export function useBotPetAppearance(): BotPetAppearance {
-  return useSyncExternalStore(subscribeAppearance, readAppearance, () => "pixel_cat");
-}
 
 /**
  * Single source of truth for Bot pet state:
@@ -89,17 +43,6 @@ export function indicatorToPetVisualState(status: BotIndicatorState): BotPetVisu
     case "idle":
       return "idle";
   }
-}
-
-/**
- * Router approval previews cap commands around 1600 chars; prevent blind approval when a prompt
- * appears truncated or when live response capability is unavailable.
- */
-export function isBotApprovalPreviewTruncated(item: BotRouterInboxItem): boolean {
-  if (item.kind !== "approval") return false;
-  const prompt = item.approval?.prompt?.trim() ?? "";
-  if (prompt.length >= APPROVAL_PREVIEW_TRUNCATION_THRESHOLD) return true;
-  return prompt.length >= 1200 && (prompt.endsWith("…") || prompt.endsWith("..."));
 }
 
 export function botDecisionQuestionMsg(item: BotRouterInboxItem): string | Msg {

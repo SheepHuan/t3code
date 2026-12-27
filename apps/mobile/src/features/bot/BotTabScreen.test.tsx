@@ -24,6 +24,8 @@ const { Children, mocks } = vi.hoisted(() => ({
     workspaceEnvironmentId: undefined as string | null | undefined,
     setPreferredBotEnvironmentId: vi.fn(),
     overview: null as unknown,
+    overviewsByEnv: new Map<string, unknown>(),
+    wechat: null as unknown,
     memory: null as unknown,
     pendingCount: 0,
     pendingCountByEnv: new Map<string, number>(),
@@ -222,10 +224,21 @@ vi.mock("../../state/bot", () => {
       const name = activeTarget()?.settings.botName;
       return typeof name === "string" ? name : "Bot";
     },
-    useActiveBotPendingCount: (environmentId?: string | null) =>
-      environmentId != null && mocks.pendingCountByEnv.has(environmentId)
+    useActiveBotPendingCount: (environmentId?: string | null) => {
+      if (environmentId === undefined) {
+        if (mocks.pendingCountByEnv.size > 0) {
+          let sum = 0;
+          for (const count of mocks.pendingCountByEnv.values()) sum += count;
+          return sum;
+        }
+        return mocks.pendingCount;
+      }
+      if (environmentId === null) return 0;
+      return mocks.pendingCountByEnv.has(environmentId)
         ? (mocks.pendingCountByEnv.get(environmentId) ?? 0)
-        : mocks.pendingCount,
+        : mocks.pendingCount;
+    },
+    useAllConnectedBotOverviews: () => mocks.overviewsByEnv,
     usePreferredBotEnvironmentId: () => mocks.preferredEnvironmentId,
     useWorkspaceBotEnvironmentId: () => mocks.workspaceEnvironmentId,
     useBotEnvironmentSnapshot: (environmentId: string | null) => {
@@ -274,6 +287,9 @@ vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
     if (atom?.kind === "overview") {
       return { data: mocks.overview, refresh: vi.fn() };
+    }
+    if (atom?.kind === "wechat") {
+      return { data: mocks.wechat, refresh: vi.fn() };
     }
     if (atom?.kind === "botMemory") {
       return { data: mocks.memory, refresh: vi.fn(), isPending: false, error: null };
@@ -490,6 +506,20 @@ vi.mock("./BotMissionInspector", () => ({
   ),
   botMissionTabForView: () => "queue",
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- isolates BotBriefSheet's native menu dependency inside this mocked harness, matching ./BotMissionInspector.
+vi.mock("./BotBriefSheet", () => ({
+  BotBriefSheet: ({
+    activeEnvironmentId,
+    onClose,
+  }: {
+    readonly activeEnvironmentId: string | null;
+    readonly onClose: () => void;
+  }) => (
+    <div data-testid="bot-brief-sheet" data-env={activeEnvironmentId ?? ""}>
+      <button onClick={onClose}>close brief</button>
+    </div>
+  ),
+}));
 
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import type { BotEnvironmentHeaderOption } from "./botEnvironmentHeader.types";
@@ -541,6 +571,8 @@ beforeEach(() => {
   mocks.environments = [];
   mocks.serverConfigs.clear();
   mocks.overview = null;
+  mocks.overviewsByEnv = new Map();
+  mocks.wechat = null;
   mocks.memory = null;
   mocks.pendingCount = 0;
   mocks.threadRoute = null;
@@ -745,6 +777,77 @@ it("shows the pending decision count in the header subtitle", () => {
   );
 });
 
+it("aggregates pending counts across all connected machines and keeps WeChat status out of the subtitle", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      botEnabled: true,
+      botName: "Alpha",
+      botWechatEnabled: true,
+    },
+    environment: { label: "Machine A" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Machine B" },
+  });
+  mocks.wechat = {
+    botId: "wechat-bot",
+    enabled: true,
+    activated: true,
+    status: "connected",
+    threadId: null,
+    pushAllThreads: false,
+  };
+  mocks.overview = overviewWith([]);
+  mocks.overviewsByEnv = new Map([
+    ["env-a", overviewWith([])],
+    [
+      "env-b",
+      overviewWith([
+        {
+          ...approvalItem,
+          id: "approval:b1",
+          targetTitle: "Deploy Machine B",
+        },
+        {
+          ...approvalItem,
+          id: "approval:b2",
+          targetTitle: "Confirm release on B",
+        },
+      ]),
+    ],
+  ]);
+
+  renderScreenContent("env-a");
+
+  expect(container.querySelector('[data-testid="appbar-subtitle"]')?.textContent).toBe(
+    "2 need your call",
+  );
+  expect(container.querySelector('[data-testid="appbar-subtitle"]')?.textContent).not.toContain(
+    "WeChat",
+  );
+  expect(container.querySelector('[data-testid="menu-WeChat"]')).not.toBeNull();
+  const pill = container.querySelector('[data-testid="appbar-pill-menu"]');
+  expect(pill?.getAttribute("data-badge-count")).toBe("2");
+  const briefBanner = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open Daily Brief for 2 pending on Machine B"]',
+  );
+  expect(briefBanner).not.toBeNull();
+  expect(briefBanner?.textContent).toContain("2 need your call on Machine B");
+  expect(briefBanner?.textContent).toContain("Deploy Machine B");
+  const switchBanner = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Switch to Machine B to review 2 pending"]',
+  );
+  expect(switchBanner).not.toBeNull();
+  act(() => switchBanner!.click());
+  expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith("env-b");
+});
+
 it("stays on the open Bot environment when it reconnects or another host comes online", () => {
   mocks.environments = [
     { environmentId: "env-a", connectionState: "connecting" },
@@ -947,6 +1050,122 @@ it("keeps a zero-service Meituan delivery decision in the one-line queue banner"
   expect(slot.host.textContent).toContain("1 needs your call");
   expect(slot.host.textContent).toContain("Ship the delivery");
   slot.dispose();
+});
+
+it("shows a cross-machine switch banner when another connected machine has pending decisions", () => {
+  const onSelectEnvironment = vi.fn();
+  mocks.environments = [
+    { environmentId: "env:bot", connectionState: "connected" },
+    { environmentId: "env:remote", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env:bot", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Local Mac" },
+  });
+  mocks.serverConfigs.set("env:remote", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Build Box" },
+  });
+  mocks.overview = overviewWith([]);
+  mocks.overviewsByEnv = new Map([
+    ["env:bot", overviewWith([])],
+    [
+      "env:remote",
+      overviewWith([
+        {
+          ...approvalItem,
+          id: "approval:remote-1",
+          targetTitle: "Restart build service",
+        },
+      ]),
+    ],
+  ]);
+
+  act(() =>
+    root.render(
+      <BotTabThreadScreen
+        environmentId={THREAD_ENV}
+        threadId={BOT_THREAD}
+        botName="Alpha"
+        active
+        botChrome={{ title: "Alpha", actions: [] }}
+        routeParams={{ environmentId: "env:bot", threadId: String(BOT_THREAD) }}
+        onSelectEnvironment={onSelectEnvironment}
+      />,
+    ),
+  );
+
+  const banner = mocks.threadRoute?.botTab?.topBanner;
+  expect(banner).toBeDefined();
+  const slot = renderSlot(banner);
+  expect(slot.host.textContent).toContain("1 needs your call on Build Box");
+  expect(slot.host.textContent).toContain("Restart build service");
+  expect(slot.host.textContent).toContain("Switch");
+  const switchButton = slot.host.querySelector<HTMLButtonElement>("button");
+  act(() => switchButton!.click());
+  slot.dispose();
+  expect(onSelectEnvironment).toHaveBeenCalledWith("env:remote");
+});
+
+it("shows both local Review and cross-machine Switch rows when local and sibling machines have pending calls", () => {
+  const onSelectEnvironment = vi.fn();
+  mocks.environments = [
+    { environmentId: "env:bot", connectionState: "connected" },
+    { environmentId: "env:remote", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env:bot", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Local Mac" },
+  });
+  mocks.serverConfigs.set("env:remote", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Build Box" },
+  });
+  mocks.overview = overviewWith([approvalItem]);
+  mocks.overviewsByEnv = new Map([
+    [
+      "env:remote",
+      overviewWith([
+        {
+          ...approvalItem,
+          id: "approval:remote-1",
+          targetTitle: "Ship release",
+        },
+        {
+          ...approvalItem,
+          id: "approval:remote-2",
+          targetTitle: "Confirm migration",
+        },
+      ]),
+    ],
+  ]);
+
+  act(() =>
+    root.render(
+      <BotTabThreadScreen
+        environmentId={THREAD_ENV}
+        threadId={BOT_THREAD}
+        botName="Alpha"
+        active
+        botChrome={{ title: "Alpha", actions: [] }}
+        routeParams={{ environmentId: "env:bot", threadId: String(BOT_THREAD) }}
+        onSelectEnvironment={onSelectEnvironment}
+      />,
+    ),
+  );
+
+  const banner = mocks.threadRoute?.botTab?.topBanner;
+  expect(banner).toBeDefined();
+  const slot = renderSlot(banner);
+  const buttons = [...slot.host.querySelectorAll<HTMLButtonElement>("button")];
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0]?.textContent).toContain("1 needs your call");
+  expect(buttons[0]?.textContent).toContain("Review");
+  expect(buttons[1]?.textContent).toContain("2 more on Build Box");
+  expect(buttons[1]?.textContent).toContain("Switch");
+  act(() => buttons[1]!.click());
+  slot.dispose();
+  expect(onSelectEnvironment).toHaveBeenCalledWith("env:remote");
 });
 
 it("shows the unavailable state instead of spinning when the connection cannot start the Bot", () => {
@@ -1245,6 +1464,53 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
   renderAndroid({ active: false });
   renderAndroid({ active: true });
   expect(container.querySelector('[role="tablist"]')).toBeNull();
+});
+
+it("opens the Daily Brief sheet from the header action, More menu, and cross-machine banner", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Machine A" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Machine B" },
+  });
+  mocks.overview = overviewWith([]);
+  mocks.overviewsByEnv = new Map([
+    ["env-a", overviewWith([])],
+    [
+      "env-b",
+      overviewWith([
+        {
+          ...approvalItem,
+          id: "approval:b1",
+          targetTitle: "Deploy Machine B",
+        },
+      ]),
+    ],
+  ]);
+
+  renderScreen();
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
+  act(() => menuItem("Daily Brief")!.click());
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
+
+  act(() =>
+    container.querySelector<HTMLButtonElement>('[data-testid="bot-brief-sheet"] button')!.click(),
+  );
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
+
+  renderScreenContent("env-a");
+  const briefBannerButton = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open Daily Brief for 1 pending on Machine B"]',
+  );
+  expect(briefBannerButton).not.toBeNull();
+  act(() => briefBannerButton!.click());
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
 });
 
 // Keep fixture imports referenced for type checking.

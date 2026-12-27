@@ -170,7 +170,8 @@ describe("searchSettings", () => {
       });
       for (const query of [
         "bot name",
-        "pet icon",
+        "pet style",
+        "dewey",
         "custom instructions",
         "entry position",
         "subagent history",
@@ -181,6 +182,8 @@ describe("searchSettings", () => {
         expect(tos.includes("/settings/agents"), query).toBe(false);
       }
       for (const [id, query] of [
+        ["bot-pet-style", "pet style dewey"],
+        ["bot-pet-style-override", "pet style device override"],
         ["bot-entry-placement", "bot entry placement"],
         ["bot-activity-window", "bot subagent history"],
         ["bot-wechat", "bot wechat connection"],

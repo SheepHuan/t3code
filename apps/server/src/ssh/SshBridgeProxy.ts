@@ -80,13 +80,20 @@ const PEER_LINK_POST_PATHS = new Set<string>([
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
   "/peer/skills/sync",
+  "/peer/bot-pets/sync",
 ]);
 const PEER_LINK_SKILLS_BLOB_PATH =
   /^\/peer\/skills\/blob\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const PEER_LINK_BOT_PETS_PACK_PATH =
+  /^\/peer\/bot-pets\/pack\/[a-z0-9][a-z0-9-]{0,47}\/[0-9a-f]{64}$/;
 
 function isBridgePeerLinkInnerRoute(method: string, innerPath: string): boolean {
   if (method === "GET") {
-    return PEER_LINK_GET_PATHS.has(innerPath) || PEER_LINK_SKILLS_BLOB_PATH.test(innerPath);
+    return (
+      PEER_LINK_GET_PATHS.has(innerPath) ||
+      PEER_LINK_SKILLS_BLOB_PATH.test(innerPath) ||
+      PEER_LINK_BOT_PETS_PACK_PATH.test(innerPath)
+    );
   }
   if (method === "POST") {
     return (

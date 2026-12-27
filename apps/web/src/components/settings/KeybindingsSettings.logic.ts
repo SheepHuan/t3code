@@ -551,6 +551,8 @@ export function buildKeybindingCommandOptions(
 }
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
+  "bot.panel.toggle": msg("Bot: Toggle Floating Panel"),
+  "bot.brief.open": msg("Bot: Open Daily Brief"),
   "requirements.open": msg("Open Requirements Board"),
   "workspace.focusNext": msg("Focus Next Workspace Area"),
   "workspace.focusPrevious": msg("Focus Previous Workspace Area"),

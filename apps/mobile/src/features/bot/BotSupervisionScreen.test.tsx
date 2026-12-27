@@ -34,6 +34,15 @@ const { Children, mocks } = vi.hoisted(() => ({
     mailbox: {} as Record<string, ReturnType<typeof vi.fn>>,
     commands: {} as Record<string, ReturnType<typeof vi.fn>>,
     canRespond: true,
+    canRespondByEnv: new Map<string, boolean>(),
+    botTargets: [] as ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly label: string;
+      readonly settings: Record<string, unknown>;
+    }>,
+    allConnectedOverviews: new Map<EnvironmentId, unknown>(),
+    allConnectedWatchdogs: new Map<EnvironmentId, unknown>(),
+    allConnectedWorkItems: new Map<EnvironmentId, ReadonlyArray<unknown>>(),
   },
 }));
 
@@ -142,7 +151,37 @@ vi.mock("@legendapp/list/react-native", () => ({
     </div>
   ),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) => {
+    const labelEntry = (atom as { readonly label?: readonly [string, unknown] } | null | undefined)
+      ?.label;
+    const label = Array.isArray(labelEntry) ? labelEntry[0] : "";
+    if (typeof label === "string" && label.startsWith("mobile-bot:multi-env-permissions:")) {
+      const raw = label.slice("mobile-bot:multi-env-permissions:".length);
+      const ids = raw === "" ? [] : raw.split("\n");
+      return new Map(
+        ids.map((id) => [
+          id,
+          {
+            canAct: true,
+            canDismiss: true,
+            canMutateWorkItem: true,
+            canRefreshDelivery: true,
+            canCreateMcm: true,
+            canSkipRelease: true,
+            canConfirmIssueCreate: true,
+            canActOnTriage: true,
+            canRespondToRuntimeRequest: mocks.canRespondByEnv.has(id)
+              ? (mocks.canRespondByEnv.get(id) ?? false)
+              : mocks.canRespond,
+            canManageSupervision: true,
+          },
+        ]),
+      );
+    }
+    return true;
+  },
+}));
 vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -272,10 +311,16 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => mocks.serverConfigs,
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
+  useEnvironmentQuery: (
+    atom: { readonly kind?: string; readonly environmentId?: EnvironmentId } | null,
+  ) => {
     if (atom?.kind === "overview") {
+      const data =
+        atom.environmentId !== undefined && mocks.allConnectedOverviews.has(atom.environmentId)
+          ? mocks.allConnectedOverviews.get(atom.environmentId)
+          : mocks.overview;
       return {
-        data: mocks.overview,
+        data,
         refresh: mocks.refresh,
         isPending: mocks.overviewPending,
         error: mocks.overviewError,
@@ -308,6 +353,7 @@ vi.mock("../../state/server", () => {
   const token = (kind: string) => ({ kind, permissionAtom: () => ({ kind }) });
   return {
     serverEnvironment: {
+      ensureBot: token("ensureBot"),
       botWatchdogAction: token("watchdogAction"),
       botLaneRead: () => token("laneRead"),
       botRouterDismissInboxItem: token("dismiss"),
@@ -320,14 +366,24 @@ vi.mock("../../state/server", () => {
       updateSettings: token("updateSettings"),
       botMemory: () => token("botMemory"),
       botMemoryUpdate: token("botMemoryUpdate"),
-      botRouterOverview: () => token("overview"),
+      botRouterOverview: (args?: { readonly environmentId?: EnvironmentId }) => ({
+        kind: "overview",
+        environmentId: args?.environmentId,
+      }),
       botWatchdogSnapshot: () => token("watchdog"),
       workItemsLive: () => token("workItems"),
     },
   };
 });
 vi.mock("../../state/session", () => ({
-  useEnvironmentScope: () => mocks.canRespond,
+  useEnvironmentScope: (environmentId?: string) =>
+    environmentId !== undefined && mocks.canRespondByEnv.has(environmentId)
+      ? (mocks.canRespondByEnv.get(environmentId) ?? false)
+      : mocks.canRespond,
+  readEnvironmentScope: (environmentId: string) =>
+    mocks.canRespondByEnv.has(environmentId)
+      ? (mocks.canRespondByEnv.get(environmentId) ?? false)
+      : mocks.canRespond,
 }));
 vi.mock("../../state/threads", () => ({
   threadEnvironment: {
@@ -351,7 +407,17 @@ vi.mock("./botSupervisionUpdates", () => ({
   updateMobileBotSupervision: (...args: unknown[]) =>
     (mocks.updateSupervision as (...args: unknown[]) => unknown)(...args),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- supplies multi-machine bot targets and connected snapshots inside this mocked harness.
+vi.mock("../../state/bot", () => ({
+  useActiveBotTargets: () => mocks.botTargets,
+  useAllConnectedBotOverviews: () => mocks.allConnectedOverviews,
+  useAllConnectedBotWatchdogs: (enabled = true) =>
+    enabled ? mocks.allConnectedWatchdogs : new Map(),
+  useAllConnectedBotWorkItems: (enabled = true) =>
+    enabled ? mocks.allConnectedWorkItems : new Map(),
+}));
 
+import { InspectorSheetContext } from "../layout/inspector-sheet-context";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
 
 const ENV = EnvironmentId.make("env:1");
@@ -618,6 +684,11 @@ beforeEach(() => {
   mocks.updateSupervision.mockReset();
   mocks.updateSupervision.mockResolvedValue({ _tag: "Success", value: {} });
   mocks.canRespond = true;
+  mocks.canRespondByEnv = new Map();
+  mocks.botTargets = [];
+  mocks.allConnectedOverviews = new Map();
+  mocks.allConnectedWatchdogs = new Map();
+  mocks.allConnectedWorkItems = new Map();
   mocks.commands = {};
   mocks.mailbox = {};
 });
@@ -737,6 +808,39 @@ describe("BotMissionInspector queue tab", () => {
         threadId: THREAD,
         requestId: "request-approval",
         decision: "acceptForSession",
+      },
+    });
+  });
+
+  it("blocks direct Allow and Allow for session when an approval command preview is truncated", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    const truncatedApproval = {
+      ...approvalItem,
+      approval: {
+        ...approvalItem.approval!,
+        prompt: `${"a".repeat(1599)}…`,
+        promptTruncated: true,
+      },
+    };
+    mocks.overview = { ...overview, inboxItems: [truncatedApproval] };
+    renderInspector();
+
+    expect(buttonByLabel("Allow")).toBeUndefined();
+    expect(buttonByLabel("Allow for session")).toBeUndefined();
+    expect(buttonByLabel("Open thread")).toBeDefined();
+    expect(buttonByLabel("Decline")).toBeDefined();
+    expect(container.textContent).toContain(
+      "Command preview is truncated. Inspect the full command in the thread.",
+    );
+
+    await act(async () => buttonByLabel("Decline")!.click());
+    expect(respondApproval).toHaveBeenCalledWith({
+      environmentId: ENV,
+      input: {
+        threadId: THREAD,
+        requestId: "request-approval",
+        decision: "decline",
       },
     });
   });
@@ -1463,6 +1567,307 @@ describe("BotMissionInspector fleet tab", () => {
     await act(async () => menuButton("details")!.click());
     expect(container.textContent).toContain("Problem");
     expect(container.textContent).not.toContain("Missing");
+  });
+});
+
+describe("BotMissionInspector multi-machine supervision", () => {
+  const ENV_B = EnvironmentId.make("env:2");
+  const THREAD_B = ThreadId.make("thread:2");
+  const PROJECT_B = ProjectId.make("proj:b");
+
+  it("defaults to All machines, shows owning badges, filters per machine, and routes approvals to each owning environment", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    const approvalB = {
+      ...approvalItem,
+      id: "approval:b1",
+      targetThreadId: THREAD_B,
+      requestThreadId: THREAD_B,
+      targetTitle: "Deploy on Build Box",
+      approval: {
+        ...approvalItem.approval,
+        requestId: "req-b1" as never,
+        prompt: "deploy --prod",
+      },
+    };
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Build Box", settings: fleetSettings },
+    ];
+    mocks.overview = { ...overview, inboxItems: [approvalItem] };
+    mocks.allConnectedOverviews = new Map([
+      [ENV, mocks.overview],
+      [ENV_B, { ...overview, inboxItems: [approvalB] }],
+    ]);
+
+    renderPanel();
+
+    expect(buttonByLabel("All machines")).toBeDefined();
+    expect(buttonByAriaLabel("Local Mac, 1 pending")).not.toBeNull();
+    expect(buttonByAriaLabel("Build Box, 1 pending")).not.toBeNull();
+    expect(container.textContent).toContain("Run the test command");
+    expect(container.textContent).toContain("Deploy on Build Box");
+    expect(container.textContent).toContain("Local Mac");
+    expect(container.textContent).toContain("Build Box");
+
+    // Filter to Build Box and approve inline; RPC routes directly to ENV_B.
+    act(() => buttonByAriaLabel("Build Box, 1 pending")!.click());
+    expect(container.textContent).toContain("Deploy on Build Box");
+    expect(container.textContent).not.toContain("Run the test command");
+    await act(async () => buttonByLabel("Allow")!.click());
+    expect(respondApproval).toHaveBeenCalledWith({
+      environmentId: ENV_B,
+      input: {
+        threadId: THREAD_B,
+        requestId: "req-b1",
+        decision: "accept",
+      },
+    });
+  });
+
+  it("enforces per-environment runtime request permissions across machines", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    mocks.canRespondByEnv = new Map([
+      [ENV, true],
+      [ENV_B, false],
+    ]);
+    const approvalB = {
+      ...approvalItem,
+      id: "approval:b2",
+      targetThreadId: THREAD_B,
+      requestThreadId: THREAD_B,
+      targetTitle: "Read-only machine command",
+      approval: {
+        ...approvalItem.approval,
+        requestId: "req-b2" as never,
+      },
+    };
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Readonly Box", settings: fleetSettings },
+    ];
+    mocks.overview = { ...overview, inboxItems: [approvalItem] };
+    mocks.allConnectedOverviews = new Map([
+      [ENV, mocks.overview],
+      [ENV_B, { ...overview, inboxItems: [approvalB] }],
+    ]);
+
+    renderPanel();
+    const allowButtons = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (button) => button.textContent?.trim() === "Allow",
+    );
+    expect(allowButtons).toHaveLength(1);
+    await act(async () => allowButtons[0]!.click());
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+    expect(respondApproval).toHaveBeenCalledWith(expect.objectContaining({ environmentId: ENV }));
+  });
+
+  it("aggregates Fleet supervised threads across machines and opens sibling threads with their environmentId", () => {
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Build Box", settings: fleetSettings },
+    ];
+    mocks.serverConfigs = new Map([
+      [ENV, { settings: fleetSettings, workItems: true }],
+      [ENV_B, { settings: fleetSettings, workItems: false }],
+    ]);
+    mocks.threadShells = [
+      threadShell({ environmentId: ENV, id: THREAD, title: "Local refactor" }),
+      threadShell({
+        environmentId: ENV_B,
+        id: THREAD_B,
+        projectId: PROJECT_B,
+        title: "Remote release",
+      }),
+    ];
+
+    renderPanel();
+    act(() => buttonByLabel("Active & deliveries")!.click());
+
+    expect(container.textContent).toContain("Local refactor");
+    expect(container.textContent).toContain("Remote release");
+    expect(container.textContent).toContain("Build Box");
+
+    act(() => buttonByAriaLabel("Remote release")!.click());
+    expect(mocks.onOpenThread).toHaveBeenCalledWith(THREAD_B, ENV_B);
+  });
+
+  it("surfaces sibling watchdog circuit-open faults in All machines Fleet view and never reports Healthy", () => {
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Build Box", settings: fleetSettings },
+    ];
+    mocks.serverConfigs = new Map([
+      [ENV, { settings: fleetSettings, workItems: true }],
+      [ENV_B, { settings: fleetSettings, workItems: true }],
+    ]);
+    mocks.watchdog = {
+      enabled: true,
+      botTarget: null,
+      targets: [],
+      logs: [],
+      updatedAt: "2026-01-01T00:00:00Z",
+      tier1IntervalSeconds: 45,
+    };
+    mocks.allConnectedWatchdogs = new Map([
+      [
+        ENV_B,
+        {
+          enabled: true,
+          botTarget: null,
+          targets: [
+            {
+              threadId: THREAD_B,
+              title: "Stuck remote release",
+              targetKind: "supervised_thread",
+              healthStatus: "circuit_open",
+              circuitState: "open",
+              faultKind: "silent_stall",
+              recoveryCount: 3,
+              maxRecoveryAttempts: 3,
+              lastErrorFingerprint: null,
+              lastErrorSummary: "Remote loop detected",
+              nextRetryAt: null,
+              mutedUntil: null,
+              lastCheckedAt: "2026-01-01T00:00:00Z",
+              lastRecoveredAt: null,
+              lanePath: null,
+              confirmationReason: null,
+              tier2Status: "disabled",
+              tier2CheckedAt: null,
+              tier2Summary: null,
+            },
+          ],
+          logs: [],
+          updatedAt: "2026-01-01T00:00:00Z",
+          tier1IntervalSeconds: 45,
+        },
+      ],
+    ]);
+    mocks.threadShells = [
+      threadShell({ environmentId: ENV, id: THREAD, title: "Local refactor" }),
+      threadShell({
+        environmentId: ENV_B,
+        id: THREAD_B,
+        projectId: PROJECT_B,
+        title: "Stuck remote release",
+      }),
+    ];
+
+    renderPanel();
+    act(() => buttonByLabel("Active & deliveries")!.click());
+
+    expect(container.textContent).toContain("1 attention");
+    expect(container.textContent).not.toContain("Healthy");
+    expect(container.textContent).toContain("Auto-retry paused");
+    act(() => buttonByLabel("Diagnosis")!.click());
+    expect(container.textContent).toContain("Remote loop detected");
+  });
+
+  it("ensures Bot thread and navigates when starting a sibling Todo in sheet mode, and dismisses sheet on clarify when already on Bot thread", async () => {
+    const closeSheet = vi.fn((then?: () => void) => then?.());
+    const BOT_THREAD_A = ThreadId.make("thread:bot");
+    const BOT_THREAD_B = ThreadId.make("thread:bot-b");
+    const ensureBot = vi.fn(async () => ({
+      _tag: "Success",
+      value: { threadId: BOT_THREAD_B },
+    }));
+    const actOnTriage = vi.fn(async () => ({
+      _tag: "Success",
+      value: {
+        ok: true,
+        action: "clarify",
+        threadId: BOT_THREAD_A,
+        laneThreadId: null,
+        workItemId: null,
+        clarificationPrompt: "Please clarify acceptance criteria.",
+        message: null,
+      },
+    }));
+    mocks.commands.ensureBot = ensureBot;
+    mocks.commands.actOnTriage = actOnTriage;
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      {
+        environmentId: ENV_B,
+        label: "Build Box",
+        settings: { ...fleetSettings, botThreadId: null },
+      },
+    ];
+    mocks.serverConfigs = new Map([
+      [ENV, { settings: fleetSettings, workItems: true }],
+      [ENV_B, { settings: { ...fleetSettings, botThreadId: null }, workItems: true }],
+    ]);
+    mocks.overview = { ...overview, botThreadId: BOT_THREAD_A, inboxItems: [triageItem] };
+    mocks.allConnectedOverviews = new Map([
+      [ENV, mocks.overview],
+      [ENV_B, { ...overview, botThreadId: null, inboxItems: [] }],
+    ]);
+    mocks.allConnectedWorkItems = new Map([
+      [
+        ENV_B,
+        [
+          {
+            id: WorkItemId.make("wi:remote-todo"),
+            projectId: PROJECT_B,
+            title: "Ship remote task",
+            description: "",
+            specRevision: 1,
+            version: 1,
+            status: "todo",
+            priority: "P2",
+            archived: false,
+            createdAt: "2099-01-01T00:00:00Z",
+            updatedAt: "2099-01-01T00:00:00Z",
+            executionCount: 0,
+            activeExecutionCount: 0,
+          },
+        ],
+      ],
+    ]);
+
+    function SheetWrappedInspector() {
+      const [tab, setTab] = useState<BotMissionTab>("queue");
+      return (
+        <InspectorSheetContext value={closeSheet}>
+          <BotMissionInspector
+            embedded
+            environmentId={ENV}
+            botName="Bot"
+            activeTab={tab}
+            onTabChange={setTab}
+            onOpenThread={mocks.onOpenThread}
+            currentThreadId={BOT_THREAD_A}
+          />
+        </InspectorSheetContext>
+      );
+    }
+
+    act(() => root.render(<SheetWrappedInspector />));
+
+    // Clarify while already on BOT_THREAD_A drafts prompt and dismisses sheet without pushing a duplicate route.
+    await act(async () => menuButton("clarify")!.click());
+    expect(mocks.appendDraft).toHaveBeenCalledWith(
+      `${ENV}:${BOT_THREAD_A}`,
+      "Please clarify acceptance criteria.",
+    );
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+    expect(mocks.onOpenThread).not.toHaveBeenCalled();
+
+    // Switch to Fleet tab and start sibling Todo whose botThreadId is null -> ensures Bot, drafts, closes sheet, and navigates.
+    closeSheet.mockClear();
+    mocks.appendDraft.mockClear();
+    act(() => buttonByLabel("Active & deliveries")!.click());
+    await act(async () => buttonByLabel("Start thread")!.click());
+
+    expect(ensureBot).toHaveBeenCalledWith({ environmentId: ENV_B, input: {} });
+    expect(mocks.appendDraft).toHaveBeenCalledWith(
+      `${ENV_B}:${BOT_THREAD_B}`,
+      expect.stringContaining("Ship remote task"),
+    );
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+    expect(mocks.onOpenThread).toHaveBeenCalledWith(BOT_THREAD_B, ENV_B);
   });
 });
 

@@ -1,9 +1,12 @@
 import {
-  DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
+  DEFAULT_BOT_PET_STYLE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type BotRouterOverviewSnapshot,
+  type BotWatchdogSnapshot,
   type ServerSettings,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -18,16 +21,67 @@ interface StubEnvironment {
 interface StubConfig {
   readonly environment: { readonly label: string };
   readonly settings: ServerSettings;
+  readonly workItems?: boolean;
+}
+
+const overviewAtomsByEnv = new Map<
+  EnvironmentId,
+  Atom.Writable<AsyncResult.AsyncResult<BotRouterOverviewSnapshot | null, never>>
+>();
+const watchdogAtomsByEnv = new Map<
+  EnvironmentId,
+  Atom.Writable<AsyncResult.AsyncResult<BotWatchdogSnapshot | null, never>>
+>();
+const workItemsAtomsByEnv = new Map<
+  EnvironmentId,
+  Atom.Writable<AsyncResult.AsyncResult<{ readonly items: ReadonlyArray<WorkItemSummary> }, never>>
+>();
+const workItemsSubscribedEnvs = new Set<EnvironmentId>();
+
+function overviewAtomFor(environmentId: EnvironmentId) {
+  const existing = overviewAtomsByEnv.get(environmentId);
+  if (existing !== undefined) return existing;
+  const created = Atom.make<AsyncResult.AsyncResult<BotRouterOverviewSnapshot | null, never>>(
+    AsyncResult.success(null),
+  );
+  overviewAtomsByEnv.set(environmentId, created);
+  return created;
+}
+
+function watchdogAtomFor(environmentId: EnvironmentId) {
+  const existing = watchdogAtomsByEnv.get(environmentId);
+  if (existing !== undefined) return existing;
+  const created = Atom.make<AsyncResult.AsyncResult<BotWatchdogSnapshot | null, never>>(
+    AsyncResult.success(null),
+  );
+  watchdogAtomsByEnv.set(environmentId, created);
+  return created;
+}
+
+function workItemsAtomFor(environmentId: EnvironmentId) {
+  workItemsSubscribedEnvs.add(environmentId);
+  const existing = workItemsAtomsByEnv.get(environmentId);
+  if (existing !== undefined) return existing;
+  const created = Atom.make<
+    AsyncResult.AsyncResult<{ readonly items: ReadonlyArray<WorkItemSummary> }, never>
+  >(AsyncResult.success({ items: [] }));
+  workItemsAtomsByEnv.set(environmentId, created);
+  return created;
 }
 
 // state/bot only reads these atoms, so stub them with writable atoms. This keeps the unit test off
 // the connection runtime (and React Native) behind the real modules.
 vi.mock("./server", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
+  const { Atom } = await import("effect/reactivity");
   return {
     environmentServerConfigsAtom: Atom.make(new Map<EnvironmentId, StubConfig>()),
     serverEnvironment: {
-      botRouterOverview: () => Atom.make(AsyncResult.success(null)),
+      botRouterOverview: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+        overviewAtomFor(environmentId),
+      botWatchdogSnapshot: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+        watchdogAtomFor(environmentId),
+      workItemsLive: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+        workItemsAtomFor(environmentId),
     },
   };
 });
@@ -41,6 +95,7 @@ vi.mock("./preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {
     mobilePreferencesAtom: Atom.make(AsyncResult.success<Preferences>({})),
+    saveMobilePreferences: {},
   };
 });
 
@@ -48,11 +103,16 @@ import { reconcilePinnedBotTarget } from "../features/bot/bot.logic";
 import { appAtomRegistry } from "./atom-registry";
 import {
   activeBotEnabledAtom,
-  activeBotIconAtom,
   activeBotNameAtom,
   activeBotPendingDecisionCount,
+  activeBotPetStyleAtom,
   activeBotTargetAtom,
   activeBotTargetsAtom,
+  allConnectedBotInboxAtom,
+  allConnectedBotPendingCountAtom,
+  allConnectedBotWatchdogsAtom,
+  allConnectedBotWorkItemsAtom,
+  botPetStyleOverrideAtom,
   effectiveWorkspaceBotEnvironmentIdAtom,
   preferredBotEnvironmentIdAtom,
   setPreferredBotEnvironmentId,
@@ -85,12 +145,21 @@ const collectedAtom = Atom.make<EnvironmentId | null>(null);
 
 function configFor(
   label: string,
-  settings: Partial<Pick<ServerSettings, "botEnabled" | "botName" | "botIcon">>,
+  settings: Partial<Pick<ServerSettings, "botEnabled" | "botName" | "botIcon" | "botPetStyle">>,
+  options?: { readonly workItems?: boolean },
 ): StubConfig {
   return {
     environment: { label },
     settings: { ...DEFAULT_SERVER_SETTINGS, ...settings },
+    ...(options?.workItems !== undefined ? { workItems: options.workItems } : {}),
   };
+}
+
+function setOverview(
+  environmentId: EnvironmentId,
+  overview: BotRouterOverviewSnapshot | null,
+): void {
+  appAtomRegistry.set(overviewAtomFor(environmentId), AsyncResult.success(overview));
 }
 
 function setEnvironments(environments: ReadonlyArray<StubEnvironment>): void {
@@ -118,6 +187,16 @@ beforeEach(() => {
   appAtomRegistry.set(preferencesAtom, AsyncResult.success<Preferences>({}));
   appAtomRegistry.set(serverConfigsAtom, new Map());
   appAtomRegistry.set(environmentsAtom, []);
+  for (const atom of overviewAtomsByEnv.values()) {
+    appAtomRegistry.set(atom, AsyncResult.success(null));
+  }
+  for (const atom of watchdogAtomsByEnv.values()) {
+    appAtomRegistry.set(atom, AsyncResult.success(null));
+  }
+  for (const atom of workItemsAtomsByEnv.values()) {
+    appAtomRegistry.set(atom, AsyncResult.success({ items: [] }));
+  }
+  workItemsSubscribedEnvs.clear();
 });
 
 afterEach(() => {
@@ -181,7 +260,6 @@ it("adopts the persisted Home environment filter on cold start", () => {
 
   expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
   expect(appAtomRegistry.get(activeBotNameAtom)).toBe("七喜");
-  expect(appAtomRegistry.get(activeBotIconAtom)).toBe("cat");
 });
 
 it("releases the Bot screen's fallback once the persisted filter finishes loading", () => {
@@ -231,7 +309,6 @@ it("falls back to another Bot environment when the filter is cleared, ignoring a
 
   expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
   expect(appAtomRegistry.get(activeBotNameAtom)).toBe("哈基米");
-  expect(appAtomRegistry.get(activeBotIconAtom)).toBe("paw");
 });
 
 it("does not flash the stale Bot environment when the filter selects one with Bot disabled", () => {
@@ -320,7 +397,7 @@ it("lists only connected environments with Bot enabled", () => {
   ]);
 });
 
-it("reports the default bot name, icon and disabled state when no Bot is configured", () => {
+it("reports the default bot name and disabled state when no Bot is configured", () => {
   setEnvironments([
     { environmentId: envA, connectionState: "connected" },
     { environmentId: envB, connectionState: "connecting" },
@@ -334,7 +411,6 @@ it("reports the default bot name, icon and disabled state when no Bot is configu
   expect(appAtomRegistry.get(activeBotTargetAtom)).toBeNull();
   expect(appAtomRegistry.get(activeBotEnabledAtom)).toBe(false);
   expect(appAtomRegistry.get(activeBotNameAtom)).toBe(DEFAULT_BOT_NAME);
-  expect(appAtomRegistry.get(activeBotIconAtom)).toBe(DEFAULT_BOT_ICON);
 });
 
 it("keeps the configured Bot target while its environment is disconnected", () => {
@@ -465,4 +541,182 @@ it("activeBotPendingDecisionCount counts only unresolved decision blockers, not 
       ],
     } as never),
   ).toBe(1);
+});
+
+it("resolves activeBotPetStyleAtom from environment settings, global override, and per-environment device override", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("Gmac", { botEnabled: true, botName: "Bot", botPetStyle: "pixel_cat" })],
+    [envB, configFor("MacMini", { botEnabled: true, botName: "BotB", botPetStyle: "dewey" })],
+  ]);
+
+  expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBeNull();
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("pixel_cat");
+
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({ botPetStyleOverride: "dewey" }),
+  );
+  expect(appAtomRegistry.get(botPetStyleOverrideAtom)).toBe("dewey");
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("dewey");
+
+  // Per-environment override beats global device override for envA, while envB still uses global override.
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({
+      botPetStyleOverride: "dewey",
+      botPetStyleOverridesByEnv: { [envA]: "custom:mochi" },
+    }),
+  );
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("custom:mochi");
+  setPreferredBotEnvironmentId(envB);
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("dewey");
+  setPreferredBotEnvironmentId(envA);
+
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({ botPetStyleOverride: null }),
+  );
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe("pixel_cat");
+
+  setConfigs([
+    [envA, configFor("Gmac", { botEnabled: false })],
+    [envB, configFor("MacMini", { botEnabled: false })],
+  ]);
+  expect(appAtomRegistry.get(activeBotPetStyleAtom)).toBe(DEFAULT_BOT_PET_STYLE);
+});
+
+it("aggregates pending decisions across all connected Bot environments", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+    { environmentId: envC, connectionState: "offline" },
+  ]);
+  setConfigs([
+    [envA, configFor("Machine A", { botEnabled: true, botName: "Alpha" })],
+    [envB, configFor("Machine B", { botEnabled: true, botName: "Beta" })],
+    [envC, configFor("Machine C", { botEnabled: true, botName: "Gamma" })],
+  ]);
+  setOverview(envA, {
+    inboxItems: [
+      {
+        id: "approval:a1",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Run build on A",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        resolvedAt: null,
+      },
+      {
+        id: "mention:a1",
+        kind: "mention",
+        targetThreadId: null,
+        targetTitle: "Noise on A",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:01Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+  setOverview(envB, {
+    inboxItems: [
+      {
+        id: "watchdog:b1",
+        kind: "watchdog_circuit_open",
+        targetThreadId: null,
+        targetTitle: "Stalled job on B",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:02Z",
+        resolvedAt: null,
+      },
+      {
+        id: "approval:b2",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Deploy on B",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:03Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+  setOverview(envC, {
+    inboxItems: [
+      {
+        id: "approval:c1",
+        kind: "approval",
+        targetThreadId: null,
+        targetTitle: "Offline item on C",
+        laneThreadId: null,
+        summary: "",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-01-01T00:00:04Z",
+        resolvedAt: null,
+      },
+    ],
+    lanes: [],
+  } as never);
+
+  const aggregated = appAtomRegistry.get(allConnectedBotInboxAtom);
+  expect(appAtomRegistry.get(allConnectedBotPendingCountAtom)).toBe(3);
+  expect(aggregated.totalPendingCount).toBe(3);
+  expect(aggregated.hasDanger).toBe(true);
+  expect(aggregated.byEnvironment.get(envA)?.pendingCount).toBe(1);
+  expect(aggregated.byEnvironment.get(envB)?.pendingCount).toBe(2);
+  expect(aggregated.byEnvironment.has(envC)).toBe(false);
+});
+
+it("aggregates connected watchdogs and skips workItemsLive on environments without workItems support", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("Machine A", { botEnabled: true }, { workItems: true })],
+    [envB, configFor("Machine B", { botEnabled: true }, { workItems: false })],
+  ]);
+  const snapB = {
+    enabled: true,
+    botTarget: null,
+    targets: [{ threadId: "t-b", healthStatus: "circuit_open" }],
+    logs: [],
+    updatedAt: "2026-01-01T00:00:00Z",
+    tier1IntervalSeconds: 45,
+  } as unknown as BotWatchdogSnapshot;
+  appAtomRegistry.set(watchdogAtomFor(envB), AsyncResult.success(snapB));
+  appAtomRegistry.set(
+    workItemsAtomFor(envA),
+    AsyncResult.success({
+      items: [{ id: "wi:1", title: "Ship it" } as unknown as WorkItemSummary],
+    }),
+  );
+  workItemsSubscribedEnvs.clear();
+
+  const watchdogs = appAtomRegistry.get(allConnectedBotWatchdogsAtom);
+  expect(watchdogs.get(envB)).toBe(snapB);
+
+  const workItems = appAtomRegistry.get(allConnectedBotWorkItemsAtom);
+  expect(workItems.get(envA)).toHaveLength(1);
+  expect(workItems.has(envB)).toBe(false);
+  expect(workItemsSubscribedEnvs.has(envA)).toBe(true);
+  expect(workItemsSubscribedEnvs.has(envB)).toBe(false);
 });

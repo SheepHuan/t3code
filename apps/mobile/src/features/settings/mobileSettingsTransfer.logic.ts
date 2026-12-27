@@ -1,4 +1,5 @@
 import {
+  BotPetStyle,
   ModelFavorites,
   SidebarProjectGroupingMode,
   PullRequestMergeMethod,
@@ -63,6 +64,8 @@ const MobileTransferPreferences = Schema.Struct({
   projectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
   workingShelfEnabled: Schema.optionalKey(Schema.Boolean),
+  botPetStyleOverride: Schema.optionalKey(Schema.NullOr(BotPetStyle)),
+  botPetStyleOverridesByEnv: Schema.optionalKey(Schema.Record(Schema.String, BotPetStyle)),
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
   threadContextMenuLayout: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(Schema.String)),
@@ -87,6 +90,8 @@ const COMMON_CLIENT_PREFERENCES = [
   "branchIssuesExpanded",
   "branchIssuesShowEmpty",
   "boringSidebarMultilineRows",
+  "botPetStyleOverride",
+  "botPetStyleOverridesByEnv",
 ] as const;
 
 export function mobileClientSettingsForExport(preferences: Preferences): Partial<ClientSettings> {

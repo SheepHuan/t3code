@@ -320,6 +320,7 @@ import {
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { filterNonBotProjects } from "../lib/bot";
+import { BotCornerPet, BotTopbarCapsule } from "./bot/BotAmbientAnchors";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { BotEmptyWelcome } from "./bot/BotEmptyWelcome";
 import { DraftBotSupervisionToggle } from "./bot/DraftBotSupervisionToggle";
@@ -4764,9 +4765,8 @@ export default function ChatView(props: ChatViewProps) {
                 <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                     <BotPetIcon
-                      icon={settings.botIcon}
+                      environmentId={environmentId}
                       visualState={botPetVisualState}
-                      usePreferredAppearance
                       status={
                         activePendingApproval !== null ||
                         activePendingUserInput !== null ||
@@ -4851,6 +4851,7 @@ export default function ChatView(props: ChatViewProps) {
                       : {})}
                     {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
                   />
+                  {!poppedOut ? <BotTopbarCapsule environmentId={environmentId} /> : null}
                   {chatHeaderPanelControls}
                 </>
               )}
@@ -4886,6 +4887,12 @@ export default function ChatView(props: ChatViewProps) {
               <PanelShortcutsFloatingDock
                 shortcuts={panelToggleControlProps.shortcuts}
                 inlineDetailsPanelOpen={inlineDetailsPanelOpen}
+              />
+            ) : null}
+            {!embedded && !botPage && !poppedOut ? (
+              <BotCornerPet
+                environmentId={environmentId}
+                narrowBottomOffset={composerReservedHeight + 12}
               />
             ) : null}
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
@@ -5069,8 +5076,8 @@ export default function ChatView(props: ChatViewProps) {
                   emptyState={
                     botPage ? (
                       <BotEmptyWelcome
+                        environmentId={environmentId}
                         botName={botDisplayName}
-                        botIcon={settings.botIcon}
                         globalSupervision={settings.botGlobalSupervision}
                         visualState={botPetVisualState}
                         activeTaskCount={botActiveTaskCount}
@@ -5225,6 +5232,7 @@ export default function ChatView(props: ChatViewProps) {
                                 hideBotBadge={
                                   embedded ||
                                   botPage ||
+                                  poppedOut ||
                                   isActiveBot ||
                                   (activeThread !== undefined &&
                                     botLaneTargetThreadId(activeThread.id) !== null)

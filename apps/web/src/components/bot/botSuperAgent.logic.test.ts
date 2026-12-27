@@ -1,10 +1,12 @@
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applyBotBriefHandoffSelection,
   contractLinePreview,
   countOpenCircuits,
   countWatchdogAttention,
+  deriveBotMemoryPreviewEntries,
   formatRecoveryCount,
   parseLaneContract,
   rankInboxItems,
@@ -178,5 +180,90 @@ describe("watchdog ordering", () => {
       },
     ];
     expect(rankInboxItems(items).map((item) => item.id)).toEqual(["b", "a"]);
+  });
+
+  it("syncs filtered machine when switching the Daily Brief handoff target and keeps unfiltered mode intact", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+
+    // When filtered to Machine A, picking Machine B switches both filter & handoff target.
+    expect(
+      applyBotBriefHandoffSelection({
+        activeFilterEnvId: envA,
+        selectedHandoffEnvId: envB,
+      }),
+    ).toEqual({
+      nextFilterEnvId: envB,
+      nextHandoffEnvId: envB,
+    });
+
+    // When unfiltered ("All machines"), picking Machine B updates handoff without narrowing filter.
+    expect(
+      applyBotBriefHandoffSelection({
+        activeFilterEnvId: null,
+        selectedHandoffEnvId: envB,
+      }),
+    ).toEqual({
+      nextFilterEnvId: null,
+      nextHandoffEnvId: envB,
+    });
+  });
+
+  it("renders #714 structured scoped memories one record per entry with scope badges and cleanly falls back to Markdown", () => {
+    const structured = deriveBotMemoryPreviewEntries({
+      structuredItems: [
+        {
+          id: "m1" as never,
+          summary: "Prefer concise Chinese commit messages",
+          scopeKind: "global",
+          scopeKey: "global",
+        },
+        {
+          id: "m2" as never,
+          summary: "Isolated dev server runs on port 14655",
+          scopeKind: "env",
+          scopeKey: "local",
+        },
+        {
+          id: "m3" as never,
+          summary: "Run check:changed before push",
+          scopeKind: "repo",
+          scopeKey: "repo:t3code",
+        },
+      ],
+      markdownContent: "# Bot Memory\n\n(No active memories yet.)\n",
+      maxEntries: 5,
+      formatScopeLabel: (item) =>
+        item.scopeKind === "global" ? "Global" : item.scopeKind === "env" ? "Local" : item.scopeKey,
+    });
+
+    expect(structured).toEqual([
+      {
+        key: "m1",
+        number: 1,
+        text: "Prefer concise Chinese commit messages",
+        scopeLabel: "Global",
+      },
+      {
+        key: "m2",
+        number: 2,
+        text: "Isolated dev server runs on port 14655",
+        scopeLabel: "Local",
+      },
+      {
+        key: "m3",
+        number: 3,
+        text: "Run check:changed before push",
+        scopeLabel: "repo:t3code",
+      },
+    ]);
+
+    const emptyFallback = deriveBotMemoryPreviewEntries({
+      structuredItems: null,
+      markdownContent: "# Bot Memory\n\n(No active memories yet.)\n",
+      maxEntries: 5,
+      formatScopeLabel: () => "Global",
+    });
+    expect(emptyFallback).toEqual([]);
   });
 });

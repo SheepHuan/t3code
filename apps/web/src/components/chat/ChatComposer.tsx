@@ -5284,13 +5284,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           pulseKey={stashPulseKey}
           onToggleMenu={toggleStashMenuStable}
         />
-        {backgroundThread || props.hideBotBadge ? null : (
-          <BotComposerBadge
-            hasLeadingShoulder={stashQueue.length > 0}
-            environmentId={environmentId}
-            hidden={hideBotBadgeForDockContent}
-          />
-        )}
       </ComposerBanner.Dock>
       {showComposerAttachAction && !speechInput.freezesEditor ? (
         <ComposerAttachInput
@@ -5299,6 +5292,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       ) : null}
       <div className="relative">
+        {backgroundThread || props.hideBotBadge ? null : (
+          <BotComposerBadge
+            hasLeadingShoulder={stashQueue.length > 0}
+            environmentId={environmentId}
+            hidden={hideBotBadgeForDockContent}
+          />
+        )}
         <ComposerSurface.MainBackdrop />
         <div
           data-chat-composer-main-surface="true"

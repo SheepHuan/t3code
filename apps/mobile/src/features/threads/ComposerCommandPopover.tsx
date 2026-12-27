@@ -4,7 +4,6 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import {
-  DEFAULT_BOT_ICON,
   type BotIconId,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -29,8 +28,8 @@ import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
-import { botSymbolName } from "../bot/bot.logic";
 import { BotPetIcon } from "../bot/BotPetIcon";
+import { useEnvironmentBotPetStyle } from "../../state/bot";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 export type ComposerCommandItem =
   | {
@@ -142,7 +141,7 @@ function itemIcon(item: ComposerCommandItem, resolve: MessageResolver): AppSymbo
     case "model":
       return null;
     case "thread":
-      return item.isBot ? botSymbolName(item.botIcon) : "text.bubble";
+      return item.isBot ? null : "text.bubble";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
   }
@@ -200,6 +199,9 @@ const CommandRow = memo(function CommandRow(props: {
   const gt = useGT();
   const m = useMessages();
   const { themeVariables } = useAppearancePreferences();
+  const botPetStyle = useEnvironmentBotPetStyle(
+    props.item.type === "thread" && props.item.isBot ? props.item.thread.environmentId : null,
+  );
 
   const iconName = itemIcon(props.item, m);
 
@@ -220,7 +222,7 @@ const CommandRow = memo(function CommandRow(props: {
         />
       ) : props.item.type === "thread" && props.item.isBot ? (
         <BotPetIcon
-          icon={props.item.botIcon ?? DEFAULT_BOT_ICON}
+          petStyle={botPetStyle}
           size={16}
           color={themeVariables["--color-icon-subtle"]}
         />

@@ -125,6 +125,7 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 
 import { cn } from "../../lib/cn";
 import { BotPetIcon } from "../bot/BotPetIcon";
+import { useEffectiveBotPetStyle } from "../../state/bot";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
@@ -228,6 +229,10 @@ export function NewTaskDraftScreen(props: {
   const environmentRuntime = useRemoteEnvironmentRuntime(selectedProject?.environmentId ?? null);
   const connectionState = environmentRuntime?.connectionState ?? "offline";
   const selectedEnvironmentServerConfig = useEnvironmentServerConfig(
+    selectedProject?.environmentId ?? null,
+  );
+  const botPetStyle = useEffectiveBotPetStyle(
+    selectedEnvironmentServerConfig?.settings.botPetStyle,
     selectedProject?.environmentId ?? null,
   );
   const environmentConnected = connectionState === "connected";
@@ -1134,7 +1139,7 @@ export function NewTaskDraftScreen(props: {
                 disabled={isComposerInteractionLocked || !canUpdateBotSettings}
                 renderIcon={(size) => (
                   <BotPetIcon
-                    icon={botSettings.botIcon}
+                    petStyle={botPetStyle}
                     size={size}
                     color={
                       supervised

@@ -1,11 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveBotEnvironmentSwitcherStatus } from "@t3tools/client-runtime/bot";
-import {
-  partitionBotRouterInboxItems,
-  reconcileBotRouterOverviewWithShells,
-  resolveBotHeaderBadgeState,
-  summarizeBotSupervisionLanes,
-} from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -44,6 +38,7 @@ import {
   useActiveBotPendingCount,
   useActiveBotTarget,
   useActiveBotTargets,
+  useAllConnectedBotOverviews,
   useBotEnvironmentSnapshot,
   usePreferredBotEnvironmentId,
   useWorkspaceBotEnvironmentId,
@@ -59,10 +54,12 @@ import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspace
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
 import type { BotEnvironmentHeaderOption } from "./botEnvironmentHeader.types";
 import { useBotEnvironmentHeaderChrome } from "./useBotEnvironmentHeaderChrome";
+import { BotBriefSheet } from "./BotBriefSheet";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
 import { BotQueueBanner, useBotQueueSummary } from "./BotQueueBanner";
 import {
+  buildMobileCrossMachinePendingSummary,
   mobileWechatHeader,
   reconcilePinnedBotTarget,
   type ActiveBotTarget,
@@ -158,7 +155,9 @@ export function BotRouteScreen({
     activeTarget !== null ? effectiveBotName(activeTarget.settings.botName) : fallbackBotName;
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
-  const fallbackPendingCount = useActiveBotPendingCount(activeEnvironmentId);
+  const allConnectedOverviews = useAllConnectedBotOverviews();
+  const fallbackAllPendingCount = useActiveBotPendingCount();
+  const fallbackActivePendingCount = useActiveBotPendingCount(activeEnvironmentId);
   const activeEnvironment = useBotEnvironmentSnapshot(activeEnvironmentId);
   const activeConnectionState = activeEnvironment?.connectionState ?? null;
   const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
@@ -169,23 +168,17 @@ export function BotRouteScreen({
       ? serverEnvironment.botRouterOverview({ environmentId: activeEnvironmentId, input: {} })
       : null,
   );
-  const reconciledOverview =
-    activeEnvironmentId !== null && overviewQuery.data !== null
-      ? reconcileBotRouterOverviewWithShells(overviewQuery.data, activeEnvironmentId, threadShells)
-      : null;
-  const overviewBuckets =
-    reconciledOverview !== null
-      ? partitionBotRouterInboxItems(reconciledOverview.inboxItems)
-      : null;
-  const overviewLanes =
-    reconciledOverview !== null && Array.isArray(reconciledOverview.lanes)
-      ? summarizeBotSupervisionLanes(reconciledOverview.lanes)
-      : null;
-  const pendingCount =
-    overviewBuckets !== null ? overviewBuckets.needsYou.length : fallbackPendingCount;
-  const overviewHasDanger =
-    (overviewBuckets !== null && resolveBotHeaderBadgeState(overviewBuckets).danger) ||
-    (overviewLanes !== null && overviewLanes.failedCount > 0);
+  const crossMachineSummary = buildMobileCrossMachinePendingSummary({
+    targets: botTargets,
+    activeEnvironmentId,
+    activeTargetLabel: activeTarget?.label ?? null,
+    overviewsByEnv: allConnectedOverviews,
+    activeOverviewOverride: overviewQuery.data,
+    threadShells,
+  });
+  const totalPendingCount = crossMachineSummary.hasAnyOverview
+    ? crossMachineSummary.totalPendingCount
+    : Math.max(fallbackAllPendingCount, fallbackActivePendingCount);
 
   const canEnsureBot = useAtomValue(
     activeEnvironmentId === null
@@ -217,7 +210,8 @@ export function BotRouteScreen({
   } | null>(null);
   const ensuringEnvRef = useRef<EnvironmentId | null>(null);
   const [wechatBusy, setWechatBusy] = useState(false);
-  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryTargetEnvId, setMemoryTargetEnvId] = useState<EnvironmentId | null>(null);
+  const [briefOpen, setBriefOpen] = useState(false);
 
   const configuredThreadId = activeTarget?.settings.botThreadId ?? null;
   const effectiveEnsuredId =
@@ -374,10 +368,10 @@ export function BotRouteScreen({
     }
   };
 
-  const handleOpenSettings = () => {
+  const handleOpenSettings = (targetEnvironmentId?: EnvironmentId) => {
     navigation.dispatch(
       StackActions.push("SettingsBot", {
-        environmentId: activeEnvironmentId ?? undefined,
+        environmentId: targetEnvironmentId ?? activeEnvironmentId ?? undefined,
       }),
     );
   };
@@ -402,8 +396,6 @@ export function BotRouteScreen({
         return gt`WeChat offline`;
     }
   };
-  const wechatStatusLabel =
-    wechatHeader.kind === "status" ? wechatStatus(wechatHeader.status) : null;
 
   const menus: AppBarMenu[] = [];
   const menuTargets =
@@ -441,6 +433,12 @@ export function BotRouteScreen({
           const isCurrent = target.environmentId === activeTarget.environmentId;
           const connected =
             !isCurrent || activeConnectionState === null || activeConnectionState === "connected";
+          const envSummary = crossMachineSummary.aggregation.byEnvironment.get(
+            target.environmentId,
+          );
+          const targetHasOverview =
+            (isCurrent && overviewQuery.data !== null) ||
+            (allConnectedOverviews.get(target.environmentId) ?? null) !== null;
           return {
             environmentId: target.environmentId,
             label: target.label,
@@ -450,12 +448,17 @@ export function BotRouteScreen({
               settings: target.settings,
               threads: threadShells,
               connected,
-              ...(isCurrent
+              ...(targetHasOverview && envSummary !== undefined
                 ? {
-                    overviewPendingCount: pendingCount,
-                    overviewHasDanger,
+                    overviewPendingCount: envSummary.pendingCount,
+                    overviewHasDanger: envSummary.hasDanger,
                   }
-                : {}),
+                : isCurrent
+                  ? {
+                      overviewPendingCount: fallbackActivePendingCount,
+                      overviewHasDanger: false,
+                    }
+                  : {}),
             }),
           };
         })
@@ -504,10 +507,16 @@ export function BotRouteScreen({
     ...(activeEnvironmentId !== null
       ? [
           {
+            id: "brief",
+            title: gt`Daily Brief`,
+            icon: "sun.max",
+            onPress: () => setBriefOpen(true),
+          } satisfies AppBarMenuItem,
+          {
             id: "memory",
             title: gt`Memory & instructions`,
             icon: "doc.text",
-            onPress: () => setMemoryOpen(true),
+            onPress: () => setMemoryTargetEnvId(activeEnvironmentId),
           } satisfies AppBarMenuItem,
         ]
       : []),
@@ -515,7 +524,7 @@ export function BotRouteScreen({
       id: "settings",
       title: gt`Bot settings`,
       icon: "slider.horizontal.3",
-      onPress: handleOpenSettings,
+      onPress: () => handleOpenSettings(),
     },
   ];
   menus.push({
@@ -535,6 +544,16 @@ export function BotRouteScreen({
           },
         ]
       : []),
+    ...(activeEnvironmentId !== null
+      ? [
+          {
+            accessibilityLabel: gt`Daily Brief`,
+            icon: "sun.max" as const,
+            separateBackground: false,
+            onPress: () => setBriefOpen(true),
+          },
+        ]
+      : []),
     ...(activeEnvironmentId !== null && (headerOnly || (shellReady && activeThreadId !== null))
       ? [
           {
@@ -548,34 +567,54 @@ export function BotRouteScreen({
   ];
 
   const pendingLabel =
-    pendingCount > 0
+    totalPendingCount > 0
       ? gt`${plural(
-          { count: pendingCount },
+          { count: totalPendingCount },
           {
-            one: part`${{ count: pendingCount }} needs your call`,
-            other: part`${{ count: pendingCount }} need your call`,
+            one: part`${{ count: totalPendingCount }} needs your call`,
+            other: part`${{ count: totalPendingCount }} need your call`,
           },
         )}`
       : null;
-  const subtitleParts = [wechatStatusLabel, pendingLabel].filter(
-    (part): part is string => part !== null,
-  );
   const botChrome: BotTabChromeProps = {
     title: botName,
-    subtitle: subtitleParts.length > 0 ? subtitleParts.join(" · ") : null,
+    subtitle: pendingLabel,
     renderTitleContent: headerChrome.renderTitleContent,
     pillMenu: headerChrome.pillMenu,
     actions: headerChrome.actionsOverride ?? actions,
     menus: headerChrome.menusOverride ?? menus,
   };
+  const memoryTarget =
+    memoryTargetEnvId !== null
+      ? (menuTargets.find((target) => target.environmentId === memoryTargetEnvId) ??
+        (memoryTargetEnvId === activeEnvironmentId ? activeTarget : null))
+      : null;
   const memorySheet =
-    memoryOpen && activeEnvironmentId !== null ? (
+    memoryTargetEnvId !== null ? (
       <BotMemorySheet
-        environmentId={activeEnvironmentId}
-        botCustomInstructions={activeTarget?.settings.botCustomInstructions ?? ""}
-        onClose={() => setMemoryOpen(false)}
+        environmentId={memoryTargetEnvId}
+        botCustomInstructions={memoryTarget?.settings.botCustomInstructions ?? ""}
+        onClose={() => setMemoryTargetEnvId(null)}
       />
     ) : null;
+  const briefSheet = briefOpen ? (
+    <BotBriefSheet
+      activeEnvironmentId={activeEnvironmentId}
+      currentThreadId={activeThreadId}
+      onClose={() => setBriefOpen(false)}
+      onOpenThread={(targetThreadId, targetEnvironmentId) => {
+        navigation.dispatch(
+          StackActions.push("Thread", {
+            environmentId: targetEnvironmentId,
+            threadId: targetThreadId,
+          }),
+        );
+      }}
+      onOpenMemory={(targetEnvironmentId) => setMemoryTargetEnvId(targetEnvironmentId)}
+      onOpenSettings={(targetEnvironmentId) => handleOpenSettings(targetEnvironmentId)}
+      onSelectEnvironment={handleSelectEnvironment}
+    />
+  ) : null;
 
   if (headerOnly) {
     return (
@@ -591,6 +630,7 @@ export function BotRouteScreen({
           hideBottomBorder
         />
         {memorySheet}
+        {briefSheet}
       </View>
     );
   }
@@ -640,6 +680,20 @@ export function BotRouteScreen({
           onBackToList={goBack}
           hideBottomBorder
         />
+        {crossMachineSummary.otherPendingCount > 0 &&
+        crossMachineSummary.primaryOtherTarget !== null ? (
+          <BotQueueBanner
+            count={0}
+            firstTitle={null}
+            onPress={() => {}}
+            otherPendingCount={crossMachineSummary.otherPendingCount}
+            otherMachineCount={crossMachineSummary.otherMachineCount}
+            otherHasDanger={crossMachineSummary.otherHasDanger}
+            primaryOtherTarget={crossMachineSummary.primaryOtherTarget}
+            onSwitchEnvironment={handleSelectEnvironment}
+            onOpenBrief={() => setBriefOpen(true)}
+          />
+        ) : null}
         <ScreenContent surface="screen">
           {failed ? (
             <View className="flex-1 items-center justify-center px-8">
@@ -694,6 +748,7 @@ export function BotRouteScreen({
           )}
         </ScreenContent>
         {memorySheet}
+        {briefSheet}
       </View>
     );
   }
@@ -713,8 +768,11 @@ export function BotRouteScreen({
         active={tabActive}
         botChrome={botChrome}
         routeParams={routeParams}
+        onSelectEnvironment={handleSelectEnvironment}
+        onOpenBrief={() => setBriefOpen(true)}
       />
       {memorySheet}
+      {briefSheet}
     </ThreadSelectionOverrideContext>
   );
 }
@@ -730,6 +788,8 @@ export function BotTabThreadScreen({
   active,
   botChrome,
   routeParams,
+  onSelectEnvironment,
+  onOpenBrief,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -737,14 +797,22 @@ export function BotTabThreadScreen({
   readonly active: boolean;
   readonly botChrome: BotTabChromeProps;
   readonly routeParams: { readonly environmentId: string; readonly threadId: string };
+  readonly onSelectEnvironment?: ((environmentId: EnvironmentId) => void) | undefined;
+  readonly onOpenBrief?: (() => void) | undefined;
 }) {
   const navigation = useNavigation();
   const { showInspector } = useAdaptiveWorkspaceLayout();
   const [activeTab, setActiveTab] = useState<BotMissionTab>("queue");
   const queueSummary = useBotQueueSummary(environmentId, active);
+  const switchEnvironment = onSelectEnvironment ?? setPreferredBotEnvironmentId;
   const openThread = useCallback(
-    (targetThreadId: ThreadId) => {
-      navigation.dispatch(StackActions.push("Thread", { environmentId, threadId: targetThreadId }));
+    (targetThreadId: ThreadId, targetEnvironmentId?: EnvironmentId) => {
+      navigation.dispatch(
+        StackActions.push("Thread", {
+          environmentId: targetEnvironmentId ?? environmentId,
+          threadId: targetThreadId,
+        }),
+      );
     },
     [environmentId, navigation],
   );
@@ -769,17 +837,26 @@ export function BotTabThreadScreen({
     }),
     [activeTab, botName, environmentId, openThread, threadId],
   );
-  const topBanner =
-    queueSummary.count > 0 ? (
-      <BotQueueBanner
-        count={queueSummary.count}
-        firstTitle={queueSummary.firstTitle}
-        onPress={() => {
-          setActiveTab("queue");
-          showInspector();
-        }}
-      />
-    ) : undefined;
+  const hasTopBanner =
+    queueSummary.count > 0 ||
+    (queueSummary.otherPendingCount > 0 && queueSummary.primaryOtherTarget !== null);
+  const topBanner = hasTopBanner ? (
+    <BotQueueBanner
+      count={queueSummary.count}
+      firstTitle={queueSummary.firstTitle}
+      danger={queueSummary.danger}
+      onPress={() => {
+        setActiveTab("queue");
+        showInspector();
+      }}
+      otherPendingCount={queueSummary.otherPendingCount}
+      otherMachineCount={queueSummary.otherMachineCount}
+      otherHasDanger={queueSummary.otherHasDanger}
+      primaryOtherTarget={queueSummary.primaryOtherTarget}
+      onSwitchEnvironment={switchEnvironment}
+      onOpenBrief={onOpenBrief}
+    />
+  ) : undefined;
   return (
     <>
       <Inspector content={inspectorContent} />

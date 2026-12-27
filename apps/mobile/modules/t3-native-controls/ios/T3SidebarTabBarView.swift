@@ -51,11 +51,30 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       updateItems()
     }
   }
-  var botSymbol = "cat" {
+  private static let botBadgeColor = UIColor(
+    red: 250.0 / 255.0,
+    green: 81.0 / 255.0,
+    blue: 81.0 / 255.0,
+    alpha: 1.0
+  )
+  private lazy var iconBundle: Bundle? =
+    Bundle(for: Self.self).url(forResource: "T3NativeControlIcons", withExtension: "bundle").flatMap(Bundle.init(url:))
+  var botPetStyle = "dewey" {
     didSet {
-      guard botSymbol != oldValue else { return }
-      prepareItems()
-      updateItems()
+      guard botPetStyle != oldValue else { return }
+      updateBotItem()
+    }
+  }
+  var botCustomIconUri: String? {
+    didSet {
+      guard botCustomIconUri != oldValue else { return }
+      updateBotItem()
+    }
+  }
+  var botBadgeValue: String? {
+    didSet {
+      guard botBadgeValue != oldValue else { return }
+      updateBotItem()
     }
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
@@ -137,7 +156,6 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   private func prepareItems() {
-    let iconBundle = Bundle(for: Self.self).url(forResource: "T3NativeControlIcons", withExtension: "bundle").flatMap(Bundle.init(url:))
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let labels = [
       "threads": "Chats", "bot": "Bot", "requirements": "Requirements", "pullRequests": "PRs",
@@ -145,17 +163,60 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     ]
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
-      "threads": "text.bubble", "bot": botSymbol, "requirements": "list.clipboard",
+      "threads": "text.bubble", "requirements": "list.clipboard",
       "workflows": "point.3.connected.trianglepath.dotted", "usage": "chart.bar.xaxis",
       "settings": "gearshape",
     ]
     for (tab, label) in labels {
-      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
-      let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
+      let item: UITabBarItem
+      if tab == "bot" {
+        item = UITabBarItem(title: nil, image: nil, tag: 0)
+        applyBotItemAppearance(item)
+      } else {
+        let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
+        item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
+      }
       item.accessibilityLabel = self.labels[tab] ?? label
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
       itemsByTab[tab] = item
     }
+  }
+
+  private func decodedCustomBotIcon() -> UIImage? {
+    guard let uri = botCustomIconUri, !uri.isEmpty, let range = uri.range(of: ";base64,") else {
+      return nil
+    }
+    let base64 = String(uri[range.upperBound...])
+    guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+      let image = UIImage(data: data),
+      image.size.width > 0,
+      image.size.height > 0
+    else {
+      return nil
+    }
+    return tabIcon(image, renderingMode: .alwaysOriginal)
+  }
+
+  private func applyBotItemAppearance(_ item: UITabBarItem) {
+    if let customIcon = decodedCustomBotIcon() {
+      item.image = customIcon
+      item.selectedImage = customIcon
+    } else {
+      let assetName = botPetStyle == "pixel_cat" ? "bot-pet-pixel-cat" : "bot-pet-dewey"
+      let rawIcon =
+        UIImage(named: assetName, in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
+        ?? UIImage(systemName: "cat")
+      item.image = tabIcon(rawIcon, renderingMode: .alwaysTemplate)
+      item.selectedImage = nil
+    }
+    let normalizedBadge = botBadgeValue?.isEmpty == false ? botBadgeValue : nil
+    item.badgeValue = normalizedBadge
+    item.badgeColor = Self.botBadgeColor
+  }
+
+  private func updateBotItem() {
+    guard let item = itemsByTab["bot"] else { return }
+    applyBotItemAppearance(item)
   }
 
   private func updateItems() {
@@ -187,14 +248,17 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   // Give symbols and bitmap assets the same image box; UIKit otherwise scales symbols independently.
-  private func tabIcon(_ image: UIImage?) -> UIImage? {
-    guard let image else { return nil }
+  private func tabIcon(
+    _ image: UIImage?,
+    renderingMode: UIImage.RenderingMode = .alwaysTemplate
+  ) -> UIImage? {
+    guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
     let canvas = CGSize(width: 28, height: 28)
     let scale = min(24 / image.size.width, 24 / image.size.height)
     let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
     return UIGraphicsImageRenderer(size: canvas).image { _ in
       image.draw(in: CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height))
-    }.withRenderingMode(.alwaysTemplate)
+    }.withRenderingMode(renderingMode)
   }
 
   private func updateSelection() {

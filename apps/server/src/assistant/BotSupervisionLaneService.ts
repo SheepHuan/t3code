@@ -2630,7 +2630,9 @@ const make = Effect.gen(function* () {
       (candidate) => candidate.type === "approval_request" && candidate.requestId === requestId,
     );
     const approvalItem = item?.type === "approval_request" ? item : undefined;
+    const rawPrompt = approvalItem?.prompt?.trim();
     const prompt = boundedOptionalText(approvalItem?.prompt, APPROVAL_PROMPT_MAX_CHARS);
+    const promptTruncated = rawPrompt !== undefined && rawPrompt.length > APPROVAL_PROMPT_MAX_CHARS;
     const reason = boundedOptionalText(approvalItem?.reason, APPROVAL_REASON_MAX_CHARS);
     const appNameRaw = approvalItem?.appName?.trim();
     const appName =
@@ -2641,6 +2643,7 @@ const make = Effect.gen(function* () {
       requestId,
       requestKind: request.kind,
       ...(prompt === undefined ? {} : { prompt }),
+      ...(promptTruncated ? { promptTruncated: true } : {}),
       ...(reason === undefined ? {} : { reason }),
       ...(appName === undefined ? {} : { appName }),
       responseCapability: request.responseCapability.type === "live" ? "live" : "not_resumable",

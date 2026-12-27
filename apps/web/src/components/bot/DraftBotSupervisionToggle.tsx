@@ -65,7 +65,7 @@ export function DraftBotSupervisionToggle({
         />
       }
     >
-      <BotPetIcon icon={settings.botIcon} iconClassName="size-3" />
+      <BotPetIcon environmentId={environmentId} iconClassName="size-3" />
       <ComposerContextLabel>{label}</ComposerContextLabel>
       <Switch
         id={switchId}

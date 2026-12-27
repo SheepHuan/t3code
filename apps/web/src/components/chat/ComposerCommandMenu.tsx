@@ -359,7 +359,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       {props.item.type === "thread" ? (
         props.item.isBot ? (
           <BotPetIcon
-            icon={props.item.botIcon}
+            environmentId={props.item.thread.environmentId}
             className="text-secondary-label"
             iconClassName="size-4"
           />

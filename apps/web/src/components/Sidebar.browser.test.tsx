@@ -895,7 +895,7 @@ it("clears a stale legacy environment preference when changing the environment f
   );
 });
 
-it("routes the sidebar Bot entry and requirements shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
+it("omits any sidebar Bot entry while routing the requirements shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
   using stack = new DisposableStack();
   chromeMock.renderFooter = true;
   stack.defer(() => {
@@ -929,17 +929,17 @@ it("routes the sidebar Bot entry and requirements shortcut to a selected Bot-ena
   ]);
   const localConfig = makeServerConfig([], false, {
     botEnabled: true,
-    botEntryPlacement: "sidebar_footer",
+    botEntryPlacement: "composer_pet",
     botName: "LocalBot",
   });
   const midConfig = makeServerConfig([], false, {
     botEnabled: false,
-    botEntryPlacement: "sidebar_footer",
+    botEntryPlacement: "composer_pet",
     botName: "MidBot",
   });
   const remoteConfig = makeServerConfig([], false, {
     botEnabled: true,
-    botEntryPlacement: "sidebar_footer",
+    botEntryPlacement: "composer_pet",
     botName: "StudioBot",
   });
   vi.mocked(useServerConfigs).mockReturnValue(
@@ -992,10 +992,10 @@ it("routes the sidebar Bot entry and requirements shortcut to a selected Bot-ena
   await router.load();
 
   await using screen = await render(<RouterProvider router={router} />);
-  const botButton = screen.getByRole("button", { name: /^StudioBot\b/ });
-  await expect.element(botButton).toBeVisible();
-  await botButton.click();
-  await vi.waitFor(() => expect(navigatedLocation).toBe("/bot?env=remote"));
+  expect(screen.container.querySelector("[data-sidebar-bot-top-entry]")).toBeNull();
+  await expect
+    .element(screen.getByRole("button", { name: /^StudioBot\b/ }))
+    .not.toBeInTheDocument();
 
   const requirementsButton = screen.getByRole("button", { name: "Requirements & deliveries" });
   await expect.element(requirementsButton).toBeVisible();

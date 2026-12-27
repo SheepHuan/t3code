@@ -14,6 +14,7 @@ import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.t
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as SkillBlobTransfer from "./skills/SkillBlobTransfer.ts";
+import * as BuiltInSkills from "./skills/BuiltInSkills.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
 import * as SkillMarketplaceService from "./skills/SkillMarketplaceService.ts";
 import * as SkillHost from "./skills/SkillHost.ts";
@@ -139,6 +140,7 @@ import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as WorkspaceRepositoryResolver from "./workspace/WorkspaceRepositoryResolver.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as BotPetSync from "./botPets/BotPetSync.ts";
 import * as TagSync from "./tags/TagSync.ts";
 import * as NoisePeerTrust from "./peer/noiseTrust.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
@@ -1262,6 +1264,12 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     BotMemorySyncService.BotMemorySyncService.pipe(Effect.flatMap((sync) => sync.start)),
   ),
+  // Syncs custom Bot pet packs across linked peers on mutations and link/reconnect events.
+  Layer.effectDiscard(BotPetSync.BotPetSync.pipe(Effect.flatMap((sync) => sync.start))),
+  // Seeds built-in T3 managed skills (such as t3-bot-pet-creator) into SkillManager on startup.
+  Layer.effectDiscard(BuiltInSkills.seedBuiltInSkills().pipe(Effect.forkScoped)).pipe(
+    Layer.provide(SkillPackages.layer),
+  ),
   // Syncs managed skill definitions and blobs across linked peers on mutations and link/reconnect events.
   Layer.effectDiscard(SkillSyncService.SkillSyncService.pipe(Effect.flatMap((sync) => sync.start))),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
@@ -1301,6 +1309,7 @@ const layerMakeRoutes = Layer.mergeAll(
       PeerClientPairing.layer,
       TagSync.layer,
       BotMemorySyncService.layer,
+      BotPetSync.layer,
       SkillSyncService.layer,
       SkillMarketplaceService.layer,
     ).pipe(

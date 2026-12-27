@@ -9417,15 +9417,6 @@
   "74530bd949bfe0d4": "Command preview is truncated. Direct approval is disabled until you inspect the full command in the thread.",
   "47e42d183b693f86": "Allow once",
   "9148cb7cf2b75dba": "Open thread to inspect",
-  "567a11a07df77a98": "Cat",
-  "e1a23cbbe3ca1d45": "Cat paw",
-  "e242198a3a07f580": "Dog",
-  "0bdb5879dd26a807": "Rabbit",
-  "099723eaa1d364f7": "Bird",
-  "cb27d6f6e93c7941": "Squirrel",
-  "79b998ed781acd98": "Turtle",
-  "fb35eb8972895b68": "Fish",
-  "ed42388526a032dd": "Robot",
   "f8d034acb8ab4c46": [
     [
       "count",
@@ -9459,69 +9450,6 @@
   "ad94ebace96568ff": "Applies to matching requests in this thread session",
   "01109f6dc929d9ec": "Open thread to answer",
   "2accfc339966c330": "Clarify in chat",
-  "a5dcda70e2f4395f": [["running"], " active · ", ["pending"], " needs your call"],
-  "b8ad64aebdaecc72": [["running"], " active · ", ["failed"], " failed"],
-  "5779b5c3c1b75982": [["running"], " active · Error"],
-  "66c20b263c2283d8": [["active"], " active"],
-  "c6d0a5732e68519a": [["total"], " supervised · All clear"],
-  "9b6508414d225974": "Standing by",
-  "73181721c4381b46": [
-    ["pending"],
-    " waiting for your call · ",
-    ["failed"],
-    " failed · Click to inspect"
-  ],
-  "8258de0bf1fab10e": [
-    ["pending"],
-    " waiting for your call · Supervision error · Click to inspect"
-  ],
-  "ecd5fa1e65f2fb3f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised task failed"],
-        "other": [["count"], " supervised tasks failed"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "6a4a48ccc11638b3": "Supervision error detected · Click to inspect",
-  "15bdb7597cf553f2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " item needs your call"],
-        "other": [["count"], " items need your call"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "3b0a6be7b1a4cc62": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised task running"],
-        "other": [["count"], " supervised tasks running"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "8fe59e9a1d2c1861": [
-    "Supervising ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ],
-    " · All clear"
-  ],
-  "68e39fd8fd0743da": "No supervised tasks yet · Click to open mission panel",
   "0c003ac70be5809a": "Toggle mission panel",
   "539d38c5988b2c26": "More Bot options",
   "30744965b7824336": "Off",
@@ -9590,18 +9518,6 @@
   "c7aa6b713c58215c": [["name"], " supervision"],
   "96196c3ed6a2d1ba": [["name"], " will supervise this thread"],
   "bebf3ae780747bac": [["name"], " will not supervise this thread"],
-  "848f2e1486636774": [
-    "Watching ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ]
-  ],
-  "0a306d69ea1dc8b9": "Other environment pending",
   "fecbd729b2d9938b": "Inbox & work items",
   "f85a87721d38e03d": "Supervised threads",
   "b097efe411bc02e6": "Standing instructions",
@@ -13765,7 +13681,6 @@
   "321e5c241d85226d": "No available models. Set up a provider first.",
   "acd51e3666266cfb": "Choose model",
   "c5848590b4afbff0": "Provider and model",
-  "998729bed4259b9b": "Customize the assistant's name, icon, model, supervision scope, and instructions.",
   "b14d194f7917e3e9": [
     "Keep ",
     ["name"],
@@ -13780,11 +13695,7 @@
   "5e0152383b441891": "Reset name to default",
   "a5268f63b73fdad7": "Assistant name",
   "054d9bc74d78a225": "Pet style",
-  "807facd2d63bad72": ["Display a 5-state pixel cat or a classic linear icon for ", ["name"], "."],
   "60889c1f65056321": "Pixel cat",
-  "709ee1ad9d9296fc": "Linear icon",
-  "696e2f6963a5edb4": "Pet icon",
-  "1a114128eae6fb95": "Choose the icon displayed in the sidebar, top bar, and @ mention picker.",
   "c64ab020a8d1c210": "Model",
   "49ee7a3938fe801e": [
     "Choose a dedicated model for ",
@@ -13831,14 +13742,7 @@
   "452bc12ca1b9cf8a": ["Add custom instructions for ", ["name"], "…"],
   "8da2cb2319c96a81": "Discard",
   "1f61542aae3d271a": "Entry position",
-  "32f5db26f021c4fc": [
-    "Choose whether ",
-    ["name"],
-    " also shows a quick entry above the chat composer."
-  ],
   "eb9cb5c4e4b97254": "Reset entry position to default",
-  "2d87cf632a27b033": "Sidebar & above chat composer",
-  "625616475cbc2494": "Sidebar only",
   "265850dde9dd6b7a": "Thread memory handoff",
   "cc544d8222b655e6": [
     "Control whether scoped memories are passed to threads launched by ",
@@ -17373,8 +17277,6 @@
   "c1d65ff684515b18": "Scheduled tasks",
   "c8a2c3a7d2405635": "WeChat & channels",
   "34470f8c3ca0e791": "Watchdog diagnostics",
-  "c1f180a0bb17cf05": "Use linear icon",
-  "d3f16ca611972016": "Use pixel cat",
   "18cbbfcdac8c0c40": "Bot settings",
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
@@ -17470,8 +17372,6 @@
   "0601149630bdfde3": "beta bot assistant pet coordinator supervise fleet pull requests threads",
   "70c4276eea57cad1": "Bot name",
   "2b903c50e700cfb4": "bot name nickname display mention",
-  "5c1ec404a353a411": "bot icon pet cat paw dog rabbit bird squirrel turtle fish robot",
-  "2e5bbb95e42599df": "bot entry position placement sidebar footer composer top above chat",
   "d76f19fd9cb818b4": "bot details card panel customize show hide lineage agent tasks machine load supervised threads",
   "9c7cd9ccf2084bcf": "bot subagent side chat history time range window last hour day week all",
   "132539b8ef83b8b7": "bot wechat connection enable toggle remote chat",
@@ -19673,5 +19573,301 @@
   "54f5e8078c35dae8": "Pinned tag",
   "84ec3a4f442055df": ["New thread in ", ["name"]],
   "e3dfebc5528f7afa": "Sidebar view options",
-  "7bc860e0e3025f5d": "Group by"
+  "7bc860e0e3025f5d": "Group by",
+  "9ef6843220b21902": "Daily brief overview",
+  "9dbb1980b891edfd": "Needs your call now",
+  "bee3ca526db00489": "Focus review",
+  "4fefddedf8aaf5bf": "All caught up: no approvals, questions, or blockers waiting right now.",
+  "20fac084e25bd255": "Background progress",
+  "b35acd3b0669c043": "No supervised threads, active deliveries, or queued todos right now.",
+  "ea05ee75b4b6ae07": ["Toggle ", ["name"], " floating panel"],
+  "210a46b88d2986db": "Recovery paused",
+  "be092f98340f5e81": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pending"],
+        "other": [["count"], " pending"]
+      }
+    ]
+  ],
+  "7049422039b18067": [["name"], " · Recovery paused"],
+  "07b0e39047e619e5": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ]
+  ],
+  "e8d72b453f6c9cc3": [["name"], " · Working"],
+  "886c7a58ec042052": [["name"], " · All caught up"],
+  "bdfc705b068e6607": [["name"], " · Offline"],
+  "1ebfad3d6d3ac9d7": "Bot floating panel",
+  "9675d761554ebee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " waiting for your call"],
+        "other": [["count"], " waiting for your call"]
+      }
+    ]
+  ],
+  "21d65e9b758e7d0d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your call"],
+        "other": [["count"], " decisions waiting for your call"]
+      }
+    ]
+  ],
+  "4c21ebf4d0f3f7f3": [
+    "All clear · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " supervised thread running"],
+        "other": [["count"], " supervised threads running"]
+      }
+    ]
+  ],
+  "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
+  "6aca0706c938f114": "Needs call",
+  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
+  "80e5560a0128bca9": "Auto-remediate",
+  "bc8acc6a37e1df58": "Command approvals",
+  "6ef66fb46a69b476": "Always requires your approval",
+  "b7141133b21b574b": "MEMORY.md preview",
+  "763a490c5901c32b": "Open in brief",
+  "77b412babfa42110": "All machines",
+  "9d8b2c5046f4c25a": "Bot view mode",
+  "e2db01cec7ce378d": "Brief",
+  "dc4a285f7683986d": "Brain & routines",
+  "94e0e59538e22bcd": [
+    "Moving ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " forward, with ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision"],
+        "other": [["count"], " decisions"]
+      }
+    ],
+    " waiting for your sign-off."
+  ],
+  "97933c30e5348ed9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your sign-off."],
+        "other": [["count"], " decisions waiting for your sign-off."]
+      }
+    ]
+  ],
+  "0fff7f26216ea2d9": [
+    "All decisions cleared. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "69f53a09ced9f3a8": [
+    "Nothing needs your call. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "4bcfd926b9e465d4": ["All decisions cleared. ", ["name"], " is standing by."],
+  "3e2cd8e85ee5a7b4": ["Everything is quiet. ", ["name"], " is standing by."],
+  "11c12ad43f813652": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine connected"],
+        "other": [["count"], " machines connected"]
+      }
+    ]
+  ],
+  "667cd62d560b4418": "No supervised threads running",
+  "85a13f5707cbcef8": [
+    "Threads supervised by ",
+    ["name"],
+    " across your connected machines will appear here."
+  ],
+  "b88b311fbef74019": "Supervised",
+  "e9d859fbe3015402": "Log",
+  "948dc536cbe5b2ce": "Could not update Bot settings",
+  "e13c1c3e4c7cab95": "Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.",
+  "c3fd681502db6612": "Pull request deliveries",
+  "ee93f85a12894877": ["PR ", ["merged"], "/", ["required"]],
+  "6701111ad2a9c010": "Ready to hand off",
+  "d6ed8c212dd7edc0": "You can resume supervision anytime from Bot settings or the Watching panel.",
+  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
+  "74e6bbfce3a29f8c": ["Hand off a task or question to ", ["name"], "…"],
+  "f1e655aece4f638c": ["Command for ", ["name"]],
+  "0acd6ee8b3fb042c": ["Send to ", ["name"]],
+  "3c1b66a2c683daa3": "Send",
+  "91ca5195ae29ced4": "Pop out companion window",
+  "f962f0505cf7e726": "Open brief",
+  "3a54ed70472440d9": "Close companion window",
+  "e6c49804d4de09e6": "Close floating panel",
+  "ada7ab0d7427b14e": "Context detached",
+  "f361432577ac8e6f": [
+    "Choose the default pet style for ",
+    ["name"],
+    " on this environment. Custom pets sync automatically across connected machines."
+  ],
+  "f5c37e2d365f5e7d": "Reset pet style to default",
+  "dc84aef04475098c": "Create from photo",
+  "4642f57224814b2f": "Custom pets",
+  "7b145218a17370b7": "Synced across linked peers and connected machines.",
+  "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
+  "d6d07f117cd44831": "Pet style on this device",
+  "08262e83274896ab": [
+    "Override ",
+    ["name"],
+    "'s pet style across every environment on this client."
+  ],
+  "0c5ed79ca8f5ed9c": "Reset device pet style to follow environment",
+  "d43dde52998dfeed": ["Follow environment (", ["style"], ")"],
+  "3a38879cd4d5dac5": "Could not delete custom pet",
+  "9c4f233b1d2d0ed5": "Dewey",
+  "165c1e4b646c24e6": "Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.",
+  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
+  "3558f59d22c297ae": ["Choose where ", ["name"], " appears in chat."],
+  "3c78564a78f7f5c0": "Top bar capsule",
+  "5a1d126a9f849d3d": "Bottom-right corner pet",
+  "651ec02ac944d951": "Composer pet (default)",
+  "7b79d961477d4e6b": "Attention",
+  "2e9e06dff0460b3a": "Stuck",
+  "7c0dcfb04c5dc320": "Celebrate",
+  "64d88b4bd822b109": "Could not load custom pet frames.",
+  "720a25f89b1bac8a": "Could not generate pet frames from this photo.",
+  "14fbe77d7fae6b19": "My Pet",
+  "d753327bbbf4bd99": [
+    "Could not encode this state as ",
+    ["format"],
+    ". Replace the full photo instead."
+  ],
+  "63def787367abec1": "Could not save custom Bot pet.",
+  "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
+  "242bfeb54c201195": "Edit custom Bot pet",
+  "f8d4f104ed1c0769": "Create custom Bot pet from photo",
+  "4e9111ac2d3695ef": "Rename this pet, inspect all 5 visual states, click any state tile to replace that frame, or upload a new photo to regenerate the pack.",
+  "dd670d1b0fbe40a8": "Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.",
+  "d84fe85902dabc0f": "Regenerate all 5 states from a new photo",
+  "204f5d35427b2acc": "Choose a photo (PNG, JPEG, or WebP)",
+  "a0e4e4a60d2680ff": [["format"], " · 5 states · ", ["size"]],
+  "b1ff7223fff8fbbb": "Best with a clear centered subject on a simple background.",
+  "ee029c326c2dab2c": "Replace photo",
+  "0605bce73f87939e": "Upload photo",
+  "364129bd8b51b457": "Style",
+  "51919facd0c48c0f": "Custom pet generation style",
+  "5eb5c4216a7d46be": "Sticker (WebP)",
+  "af87981015b053ad": "Pixel art (SVG)",
+  "9ce4d9de33a36d00": "Loading 5 pet states…",
+  "3265f726f24d1ffb": "Generating 5 pet states…",
+  "fbea356f83c4934e": ["Click to replace ", ["state"], " frame"],
+  "7d88c8796a3aece7": ["Replace ", ["state"], " frame"],
+  "0263f8d7d3971db8": "Click any state above to replace just that frame.",
+  "edba9adaa9e24170": "Pet name",
+  "b42e67e2943ed5ce": "Mochi",
+  "24291cb0bcc3a7e8": "Pet ID",
+  "c9842910aa606f5f": "Stylize with Bot Skill",
+  "23c72800ee4f2b24": "Save & use pet",
+  "550ab663ec51fd1c": "Bot: Toggle Floating Panel",
+  "b73fb556773cfb9d": "Bot: Open Daily Brief",
+  "a6b521cce2970309": "Detach thread context",
+  "68a9d7f116e7a002": "Pet style for this environment on this device",
+  "4d77c20500acf108": "Show a different pet for this environment on this device without changing other devices.",
+  "ddd5cf2703b8701c": "Reset environment device pet override",
+  "27a5a2941ef5f601": "Follow device or environment",
+  "4a72f95448f6c722": "Autonomy boundaries",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
+  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
+  "5ab4f7226fc8001a": "bot pet style per environment device override custom",
+  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
+  "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
+  "da783d68992e95e8": "Brain & autonomy boundaries",
+  "7de5e681d2cb7dc4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine"],
+        "other": [["count"], " machines"]
+      }
+    ]
+  ],
+  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
+  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
+  "2df69a8962204a35": "Command execution",
+  "f9eb3067ae4bb2a8": "MEMORY.md",
+  "70e8f735504fe53d": "View & edit",
+  "66cb6e2231059100": "None active",
+  "8236b82e12043256": "Semantic check on",
+  "9b20686f86e54e54": "Basic check",
+  "7b49068216386b6c": "Command preview is truncated. Direct approval is disabled to prevent blind approval. Inspect the full command in the original thread first.",
+  "6c60051077909a67": "This request cannot be approved directly from this view. Open the original thread to inspect or continue.",
+  "e4053a11fa662875": ["Assign a note or task to ", ["name"], "…"],
+  "b68dd852cbf4fd9e": ["Assign a task to ", ["name"]],
+  "c102ee2a41677577": "Across all connected workspaces",
+  "d0ac2ff90b2a5867": "Filter by machine",
+  "6c79ad6f0a56ba14": ["All machines (", ["count"], ")"],
+  "518e0d32f6cf4bd4": "Bot panel sections",
+  "c8b1f3c9ef3e91f6": "j / k to navigate",
+  "6ec109003b7d9e99": "Loading decisions…",
+  "34850565758a2ed0": "No decisions waiting",
+  "5d8615847602bb1c": "Approvals, questions, and delivery checks from every connected machine appear here."
 }
