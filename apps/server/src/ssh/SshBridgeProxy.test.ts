@@ -1612,6 +1612,82 @@ it.live(
             [true, undefined, undefined],
           );
         }).pipe(Effect.provide(layer));
+
+        // 5. Interrupting an established WebSocket (e.g. Noise media teardown) must still mark handle long-lived.
+        const interruptedSpansEnded = yield* Deferred.make<void>();
+        const interruptedCollector = makeSpanCollector(() => {
+          if (
+            interruptedCollector.ended.some((item) => item.name === "SshBridgeProxy.handle") &&
+            interruptedCollector.ended.some((item) => item.name === "SshBridgeProxy.proxyWebSocket")
+          ) {
+            Deferred.doneUnsafe(interruptedSpansEnded, Exit.succeed(undefined));
+          }
+        });
+        const interruptedLayer = makeHostALayer(mockRemote, ensureCalls, {
+          tracer: interruptedCollector.tracer,
+        });
+        const openWs: Array<globalThis.WebSocket> = [];
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const server = yield* HttpServer.HttpServer;
+            const address = server.address;
+            if (!("port" in address)) throw new Error("Expected TCP/Inet server address");
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            const sessions = yield* SessionStore.SessionStore;
+            const tickets = yield* SshBridgeTickets.SshBridgeTickets;
+
+            const added = yield* manager.add({
+              target: {
+                alias: "span-host-b-int",
+                hostname: "10.0.0.56",
+                username: "dev",
+                port: 22,
+              },
+              label: "Span Host B Interrupted",
+              bridgeEnabled: true,
+            });
+            const session = yield* sessions.issue({
+              scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+            });
+            const issued = yield* tickets.issue({
+              sessionId: session.sessionId,
+              bridgeId: added.id,
+            });
+            const prefix = buildSshBridgePathPrefix(added.id);
+
+            const ws = new globalThis.WebSocket(
+              `ws://127.0.0.1:${address.port}${prefix}/ws/voice?wsTicket=voice-b-int&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(issued.apiTicket)}`,
+            );
+            openWs.push(ws);
+            const opened = yield* Deferred.make<void>();
+            ws.addEventListener("open", () => {
+              Deferred.doneUnsafe(opened, Exit.succeed(undefined));
+            });
+            yield* Deferred.await(opened);
+          }).pipe(Effect.provide(interruptedLayer)),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              for (const ws of openWs) ws.close();
+            }),
+          ),
+        );
+        yield* Deferred.await(interruptedSpansEnded);
+
+        const interruptedProxySpans = interruptedCollector.ended.filter(
+          (span) => span.name === "SshBridgeProxy.proxyWebSocket",
+        );
+        const interruptedHandleSpans = interruptedCollector.ended.filter(
+          (span) => span.name === "SshBridgeProxy.handle",
+        );
+        assert.deepStrictEqual(
+          interruptedProxySpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+          [true],
+        );
+        assert.deepStrictEqual(
+          interruptedHandleSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+          [true],
+        );
       }),
     ),
 );
