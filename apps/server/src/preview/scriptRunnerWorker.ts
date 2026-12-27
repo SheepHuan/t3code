@@ -163,6 +163,7 @@ function startWorker(nodeVm: typeof NodeVM): void {
     Promise.resolve()
       .then(() => compiled(page, log))
       .then((value) => {
+        cancelAll();
         let safe: unknown;
         try {
           safe = JSON.parse(JSON.stringify(value === undefined ? null : value));

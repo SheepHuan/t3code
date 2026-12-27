@@ -21,7 +21,8 @@ export function browserTargetUrl(target: BrowserNavigationTarget) {
 
 // CDP drops DOMRect prototype getters when it copies an object by value. Serialize the
 // completed result in its own realm so top-level await and statements keep their semantics.
-export const PREVIEW_JSON_RESULT = "function () { return JSON.parse(JSON.stringify(this)); }";
+export const PREVIEW_JSON_RESULT =
+  "function () { const json = JSON.stringify(this); return json === undefined ? null : JSON.parse(json); }";
 
 const TAB_ID_PREFIX = "tab_";
 let nextPreviewTabSequence = 0;

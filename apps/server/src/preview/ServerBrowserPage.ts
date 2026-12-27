@@ -671,9 +671,13 @@ const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality)
   canvas.height = height;
   const context = canvas.getContext("2d");
   context.imageSmoothingQuality = "high";
+  if (quality !== undefined) {
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    mimeType = "image/jpeg";
+  }
   context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
-  if(quality !== undefined) mimeType = "image/jpeg";
   const prefix = "data:" + mimeType + ";base64,";
   const url = quality === undefined ? canvas.toDataURL(mimeType) : canvas.toDataURL(mimeType, quality);
   return url.slice(prefix.length);

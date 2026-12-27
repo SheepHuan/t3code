@@ -340,8 +340,8 @@ async function runSingleRound(input: {
       const fullTree = String(fullSnap.accessibilityTree);
       const snapshot1500FullBytes = Buffer.byteLength(fullTree, "utf8");
       const snapshot1500FullTokens = estimateTokens(fullTree);
-      // Mirror McpHttpServer's 6 KB spill-to-disk shaping for inline LLM delivery.
-      const spillThreshold = 6_000;
+      // Mirror McpHttpServer's 14 KB spill-to-disk shaping for inline LLM delivery.
+      const spillThreshold = 14_000;
       let mcpInlineTree = fullTree;
       if (snapshot1500FullBytes > spillThreshold) {
         const interactive = compactAccessibilityTree(fullTree, { interactiveOnly: true });

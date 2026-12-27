@@ -3577,6 +3577,19 @@ it.live("keeps live refs across batch diffs and refreshes the tree on a stale fi
         },
       });
       expect(run.value).toBe("Ada");
+      yield* Effect.promise(() =>
+        page.evaluate(
+          `Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); window.requestAnimationFrame = () => 0;`,
+        ),
+      );
+      const settled = yield* broker.invoke<PreviewAutomationActBatchResult>({
+        scope,
+        tabId,
+        operation: "actBatch",
+        timeoutMs: 1500,
+        input: { steps: [{ action: "press", key: "Escape" }], after: "status", settleMs: 15_000 },
+      });
+      expect(settled.completedSteps).toBe(1);
     }),
   ).pipe(Effect.provide(layer)),
 );

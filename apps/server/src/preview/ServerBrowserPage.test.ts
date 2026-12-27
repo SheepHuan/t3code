@@ -500,6 +500,13 @@ describe("server browser element refs", () => {
         5000,
       ),
     ).toMatchObject({ rects: [{ x: 1, y: 2, width: 3, height: 4, right: 4, bottom: 6 }] });
+    expect(
+      await ServerBrowserPage.evaluate(
+        cdp,
+        { expression: "({ toJSON() { return undefined; } })" },
+        5000,
+      ),
+    ).toBeNull();
   });
 
   it("returns object contents even when a legacy caller asks for a remote reference", async () => {

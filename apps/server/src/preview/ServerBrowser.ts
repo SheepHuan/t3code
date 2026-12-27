@@ -234,40 +234,67 @@ const sleepUntil = (deadline: number) =>
 
 const waitForPageSettle = async (tab: ServerTab, maxWaitMs: number) => {
   const deadline = Date.now() + maxWaitMs;
-  if (maxWaitMs <= 90 || tab.loading) return sleepUntil(deadline);
+  if (maxWaitMs <= 90) return sleepUntil(deadline);
+  if (tab.loading) {
+    const loadBudget = deadline - Date.now();
+    if (loadBudget <= 0) return;
+    await tab.page.waitForLoadState("load", { timeout: loadBudget }).catch(constVoid);
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 90) return sleepUntil(deadline);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const bound = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, maxWaitMs);
+    timer = setTimeout(resolve, remaining);
   });
   const stable = tab.page
     .evaluate(`new Promise(resolve => {
-    let quiet, frame, frames = 0;
+    let quiet, frame, frames = 0, quietReached = false;
     const observer = new MutationObserver(reset);
+    const ready = () =>
+      document.readyState === "complete" &&
+      (document.visibilityState !== "visible" || frames >= 2);
     function finish() {
       observer.disconnect();
+      document.removeEventListener("readystatechange", maybeFinish);
+      document.removeEventListener("visibilitychange", maybeFinish);
       clearTimeout(quiet);
       clearTimeout(limit);
-      cancelAnimationFrame(frame);
+      if (frame !== undefined) cancelAnimationFrame(frame);
       resolve(true);
     }
+    function maybeFinish() {
+      if (quietReached && ready()) finish();
+    }
     function reset() {
+      quietReached = false;
       clearTimeout(quiet);
       quiet = setTimeout(() => {
-        if (frames >= 2 && document.readyState === "complete") finish();
-        else reset();
+        quietReached = true;
+        maybeFinish();
       }, 90);
     }
     function tick() {
       if (++frames < 2) frame = requestAnimationFrame(tick);
+      else maybeFinish();
     }
-    const limit = setTimeout(finish, ${maxWaitMs});
+    const limit = setTimeout(finish, ${remaining});
     observer.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
-    frame = requestAnimationFrame(tick);
+    document.addEventListener("readystatechange", maybeFinish);
+    document.addEventListener("visibilitychange", maybeFinish);
+    if (document.visibilityState === "visible") frame = requestAnimationFrame(tick);
     reset();
   })`)
     .then(
-      () => (tab.loading ? bound : undefined),
-      () => bound,
+      () =>
+        tab.loading
+          ? tab.page
+              .waitForLoadState("load", { timeout: Math.max(1, deadline - Date.now()) })
+              .catch(constVoid)
+          : undefined,
+      () =>
+        tab.page
+          .waitForLoadState("load", { timeout: Math.max(1, deadline - Date.now()) })
+          .catch(constVoid),
     );
   await Promise.race([stable, bound]).finally(() => clearTimeout(timer));
 };

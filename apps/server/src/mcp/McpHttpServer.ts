@@ -712,9 +712,13 @@ const saveSnapshotTree = Effect.fn("McpHttpServer.saveSnapshotTree")(function* (
     yield* Effect.promise(() =>
       crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)),
     ),
-  ).toString("hex");
+  )
+    .toString("hex")
+    .slice(0, 16);
   yield* fileSystem.makeDirectory(dir, { recursive: true });
-  const entries = yield* fileSystem.readDirectory(dir);
+  const entries = yield* fileSystem
+    .readDirectory(dir)
+    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
   const yamlFiles = entries.filter((entry) => entry.endsWith(".yaml")).toSorted();
   const last = yamlFiles.at(-1);
   const unique = (yield* random.uuidV4()).slice(0, 8);
