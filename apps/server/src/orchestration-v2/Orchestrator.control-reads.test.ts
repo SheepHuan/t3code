@@ -22,6 +22,7 @@ import {
   ThreadId,
   TurnItemId,
   WorkspaceRevisionId,
+  WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1300,6 +1301,132 @@ it.effect.each(["side-chat", "read-only-workspace"] as const)(
         })
         .pipe(Effect.flip);
       assert.equal(rejected._tag, "OrchestratorDispatchError");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "binds cross-project delegated subagents to the target project's workspace root and config",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = "2026-12-28T00:00:00.000Z";
+      const scratchProjectId = ProjectId.make("project:bot-scratch");
+      const targetProjectId = ProjectId.make("project:t3code-target");
+      const targetWorkspaceConfig = {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-a"),
+            alias: "t3code",
+            sourcePath: "/work/t3code",
+            description: "Main repository",
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+          {
+            id: WorkspaceRootId.make("root-b"),
+            alias: "docs",
+            sourcePath: "/work/docs",
+            description: "Documentation repository",
+            defaultSelected: true,
+            accessIntent: "read_only" as const,
+          },
+        ],
+      };
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at, workspace_config_json
+        ) VALUES
+          (${scratchProjectId}, 'No project', '/tmp/scratch', '[]', ${now}, ${now}, NULL),
+          (${targetProjectId}, 'T3code', '/work/t3code', '[]', ${now}, ${now}, ${JSON.stringify(targetWorkspaceConfig)})
+      `;
+
+      const parentThreadId = ThreadId.make("bot:cross-project-parent");
+      const provenance = {
+        threadId: parentThreadId,
+        createdBy: "user",
+        creationSource: "web",
+      } as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make("create-bot-parent"),
+        projectId: scratchProjectId,
+        title: "Bot",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: "/tmp/scratch/bot",
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("start-bot-parent"),
+        messageId: MessageId.make("message:bot-parent"),
+        text: "Investigate target repo",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parentBefore = yield* projections.getThreadProjection(parentThreadId);
+      assert.equal(parentBefore.thread.projectWorkspaceRoot, "/tmp/scratch");
+      const parentRun = parentBefore.runs[0]!;
+
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-cross-project-shared"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        projectId: targetProjectId,
+        workspaceStrategy: { type: "root" },
+        task: "Inspect T3code git status",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      });
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-same-project-shared"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Check bot notes",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      });
+
+      const parentAfter = yield* projections.getThreadProjection(parentThreadId);
+      const crossChildId = parentAfter.subagents.find((s) =>
+        s.prompt.includes("Inspect T3code"),
+      )?.childThreadId;
+      const sameChildId = parentAfter.subagents.find((s) =>
+        s.prompt.includes("Check bot notes"),
+      )?.childThreadId;
+      assert.isNotNull(crossChildId ?? null);
+      assert.isNotNull(sameChildId ?? null);
+
+      const crossChild = yield* projections.getThread(crossChildId!);
+      assert.equal(crossChild.projectId, targetProjectId);
+      assert.equal(crossChild.projectWorkspaceRoot, "/work/t3code");
+      assert.isNull(crossChild.worktreePath);
+      assert.isNull(crossChild.branch);
+      assert.deepEqual(crossChild.workspaceConfiguration, targetWorkspaceConfig);
+
+      const sameChild = yield* projections.getThread(sameChildId!);
+      assert.equal(sameChild.projectId, scratchProjectId);
+      assert.equal(sameChild.projectWorkspaceRoot, "/tmp/scratch");
+      assert.equal(sameChild.worktreePath, "/tmp/scratch/bot");
+      assert.isUndefined(sameChild.workspaceConfiguration);
     }).pipe(Effect.provide(layerTest)),
 );
 

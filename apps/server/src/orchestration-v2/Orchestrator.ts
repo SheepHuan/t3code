@@ -11987,8 +11987,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
-      const isCrossProject =
-        command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId;
+      const crossProjectId =
+        command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId
+          ? command.projectId
+          : undefined;
+      const isCrossProject = crossProjectId !== undefined;
       if (
         (parentProjection.thread.lineage.sideChat === true ||
           parentProjection.thread.lineage.readOnlyWorkspace === true) &&
@@ -12115,23 +12118,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
       }
+      const targetProject =
+        crossProjectId !== undefined
+          ? yield* projects.get(crossProjectId).pipe(mapDispatchError(command))
+          : Option.none();
       const {
         scratchTags: _droppedChildScratchTags,
         inheritedTagIds: _droppedChildInheritedTagIds,
-        ...childWithoutInheritedTags
+        projectWorkspaceRoot: inheritedProjectWorkspaceRoot,
+        workspaceConfiguration: inheritedWorkspaceConfiguration,
+        branchPullRequest: inheritedBranchPullRequest,
+        movedSubagentBranches: inheritedMovedSubagentBranches,
+        tags: inheritedTags,
+        ...childWithoutProjectBindings
       } = baseChildThread;
       const childThread: OrchestrationV2AppThread = {
-        ...childWithoutInheritedTags,
-        ...(isCrossProject
+        ...childWithoutProjectBindings,
+        ...(crossProjectId !== undefined
           ? {
-              projectId: command.projectId,
+              projectId: crossProjectId,
               branch: null,
               worktreePath: null,
               workspace: undefined,
+              ...(Option.isSome(targetProject)
+                ? {
+                    projectWorkspaceRoot: targetProject.value.workspaceRoot,
+                    ...(targetProject.value.workspaceConfig === undefined
+                      ? {}
+                      : { workspaceConfiguration: targetProject.value.workspaceConfig }),
+                  }
+                : {}),
             }
-          : resolvedInheritedTagIds.length === 0
-            ? {}
-            : { inheritedTagIds: resolvedInheritedTagIds }),
+          : {
+              ...(inheritedProjectWorkspaceRoot === undefined
+                ? {}
+                : { projectWorkspaceRoot: inheritedProjectWorkspaceRoot }),
+              ...(inheritedWorkspaceConfiguration === undefined
+                ? {}
+                : { workspaceConfiguration: inheritedWorkspaceConfiguration }),
+              ...(inheritedBranchPullRequest === undefined
+                ? {}
+                : { branchPullRequest: inheritedBranchPullRequest }),
+              ...(inheritedMovedSubagentBranches === undefined
+                ? {}
+                : { movedSubagentBranches: inheritedMovedSubagentBranches }),
+              ...(inheritedTags === undefined ? {} : { tags: inheritedTags }),
+              ...(resolvedInheritedTagIds.length === 0
+                ? {}
+                : { inheritedTagIds: resolvedInheritedTagIds }),
+            }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined

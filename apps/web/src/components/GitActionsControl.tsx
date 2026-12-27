@@ -58,6 +58,7 @@ import {
   buildMenuItems,
   formatGitActionElapsed,
   GIT_ACTION_SUCCESS_VISIBLE_MS,
+  canThreadInitializeGit,
   hasUsableGitMenuContent,
   type GitActionProgressPresentation,
   type GitActionIconName,
@@ -1207,6 +1208,7 @@ function CheckoutGitActionsControl({
   );
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
+  const canInitializeGit = canThreadInitializeGit(activeServerThread);
   const scopedResource = activeServerThread?.workspace?.resources.find(
     (resource) =>
       requestedGitCwd !== null &&
@@ -1762,6 +1764,7 @@ function CheckoutGitActionsControl({
     requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd);
 
   const initializeGit = () => {
+    if (!canInitializeGit) return;
     void (async () => {
       const result = await initAction.run();
       if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
@@ -1870,19 +1873,21 @@ function CheckoutGitActionsControl({
   return (
     <>
       {!showActions ? null : !isRepo ? (
-        <ThreadDetailsControl
-          size="xs"
-          variant="ghost"
-          part="row"
-          panel
-          disabled={!canWriteSourceControl || initAction.isPending}
-          onClick={initializeGit}
-        >
-          <GitBranchPlusIcon className="size-3.5" aria-hidden />
-          <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-            {initAction.isPending ? t("Initializing...") : t("Initialize Git")}
-          </span>
-        </ThreadDetailsControl>
+        canInitializeGit ? (
+          <ThreadDetailsControl
+            size="xs"
+            variant="ghost"
+            part="row"
+            panel
+            disabled={!canWriteSourceControl || initAction.isPending}
+            onClick={initializeGit}
+          >
+            <GitBranchPlusIcon className="size-3.5" aria-hidden />
+            <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              {initAction.isPending ? t("Initializing...") : t("Initialize Git")}
+            </span>
+          </ThreadDetailsControl>
+        ) : null
       ) : inlinePart === "actions" ? (
         <>
           {gitActionProgress ? (
