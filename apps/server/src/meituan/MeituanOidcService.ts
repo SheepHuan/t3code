@@ -243,6 +243,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
     readonly fingerprint: string;
     readonly failedAtMs: number;
     readonly failures: number;
+    exchangeRejected: boolean;
   } | null = null;
   let cachedMtcurlSdkDir: { readonly dir: string | null; readonly checkedAtMs: number } | null =
     null;
@@ -420,6 +421,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
           fingerprint,
           failedAtMs: yield* Clock.currentTimeMillis,
           failures: priorFailures + 1,
+          exchangeRejected: false,
         };
         return false;
       }
@@ -535,12 +537,40 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
       return null;
     }
 
+    const initialFingerprint = yield* rootCredentialFingerprint(
+      initialSession.access_token?.trim() || "",
+      initialSession.refresh_token?.trim() || "",
+      initialSession.token_exchange_attestation?.trim() || "",
+    );
+    const checkNowMs = yield* Clock.currentTimeMillis;
+    if (
+      failedRootRefresh !== null &&
+      failedRootRefresh.exchangeRejected &&
+      failedRootRefresh.fingerprint === initialFingerprint
+    ) {
+      const rootRetryAtMs =
+        failedRootRefresh.failedAtMs + rootRefreshFailureCooldownMs(failedRootRefresh.failures);
+      if (checkNowMs >= failedRootRefresh.failedAtMs && checkNowMs < rootRetryAtMs) {
+        yield* Effect.annotateCurrentSpan("meituan.oidc.exchange_outcome", "refresh_cooldown");
+        failedAudienceExchanges.set(
+          target,
+          Math.min(checkNowMs + AUDIENCE_EXCHANGE_FAILURE_COOLDOWN_MS, rootRetryAtMs),
+        );
+        return null;
+      }
+    }
+
     let exchanged = yield* exchangeOnce(target, initialSession);
     if (exchanged._tag === "needsRefresh") {
       const refreshed = yield* refreshRootSessionWithStaleCheck(
         initialSession.access_token?.trim() || undefined,
       );
-      if (!refreshed) return yield* recordFailure("refresh_failed");
+      if (!refreshed) {
+        if (failedRootRefresh !== null && failedRootRefresh.fingerprint === initialFingerprint) {
+          failedRootRefresh.exchangeRejected = true;
+        }
+        return yield* recordFailure("refresh_failed");
+      }
       const freshSession = yield* readStored();
       if (!freshSession) return yield* recordFailure("no_session_after_refresh");
       exchanged = yield* exchangeOnce(target, freshSession);

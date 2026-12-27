@@ -11598,6 +11598,110 @@ it.effect(
 );
 
 it.effect(
+  "keeps unmergedCommitPrCache entries for unrelated repositories when another repo merges",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: 30,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-a-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+
+        const otherRepo = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-other-repo-" });
+        const otherRemote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-b-" });
+        yield* command(otherRemote, ["init", "--bare", "-b", "main"]);
+        yield* command(otherRepo, ["init", "-b", "main"]);
+        yield* command(otherRepo, ["config", "user.email", "test@example.com"]);
+        yield* command(otherRepo, ["config", "user.name", "Test"]);
+        yield* fs.writeFileString(`${otherRepo}/README.md`, "other\n");
+        yield* command(otherRepo, ["add", "."]);
+        yield* command(otherRepo, ["commit", "-m", "init"]);
+        yield* command(otherRepo, ["remote", "add", "origin", otherRemote]);
+        yield* command(otherRepo, ["push", "origin", "main"]);
+
+        fixture.setProjectRoots([repo, otherRepo]);
+
+        yield* command(worktree, ["checkout", "--detach", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "detached work\n");
+        yield* command(worktree, ["commit", "-am", "detached work"]);
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "t3/review-pr-1",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+          }),
+        ]);
+
+        const triggerOtherMerge = yield* Deferred.make<void>();
+        const otherMergeDelivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.empty,
+          Stream.fromEffect(Deferred.await(triggerOtherMerge)).pipe(
+            Stream.map(() => ({
+              projectId: ProjectId.make("project-2"),
+              repository: "other/repo",
+              url: "https://github.com/other/repo/pull/55",
+              number: 55,
+              baseBranch: "main",
+              mergedAt: DateTime.formatIso(at(0)),
+            })),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(otherMergeDelivered, undefined)).pipe(
+                Stream.drain,
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.commitPullRequestCalls()).toHaveLength(1);
+
+        fixture.clearCommitPullRequestCalls();
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.succeed(triggerOtherMerge, undefined);
+        yield* Deferred.await(otherMergeDelivered);
+        yield* fixture.service.drain;
+        const afterOtherMergeReport = yield* fixture.service.latestReport;
+
+        // Trigger the next scheduled full automatic sweep (30m cadence) well within the 6h negative-cache TTL.
+        yield* TestClock.adjust("30 minutes");
+        yield* fixture.service.drain;
+
+        const afterPeriodicReport = yield* fixture.service.latestReport;
+        expect(afterPeriodicReport).not.toBeNull();
+        expect(afterPeriodicReport?.startedAt).not.toBe(afterOtherMergeReport?.startedAt);
+        expect(
+          afterPeriodicReport?.entries.some(
+            (entry) =>
+              entry.kind === "worktree" &&
+              entry.threadId === ThreadId.make("thread-1") &&
+              entry.outcome === "kept",
+          ),
+        ).toBe(true);
+        expect(fixture.commitPullRequestCalls()).toHaveLength(0);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "reuses unmergedWorktreePrCache across automatic sweeps until TTL, merge event, or manual refresh",
   () =>
     runCleanupTest(

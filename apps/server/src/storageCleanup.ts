@@ -660,10 +660,13 @@ const make = Effect.gen(function* () {
       readonly seenInMergedPrList: boolean;
     }
   >();
-  // Unmerged (repo, commit) PR proofs reused across automatic sweeps until TTL, merge, or manual run.
+  // Unmerged (repo, commit) PR proofs reused across automatic sweeps until TTL, matching-repo merge, or manual run.
   const unmergedCommitPrCache = new Map<
     string,
     {
+      readonly common: string | null;
+      readonly canonicalKey: string | null;
+      readonly projectId: ProjectId | null;
       readonly pullRequest: GitManager.GitBranchPullRequest | null;
       readonly checkedAt: number;
       readonly expiresAt: number;
@@ -2462,6 +2465,7 @@ const make = Effect.gen(function* () {
     const snapshot =
       sharedThreadSnapshot === undefined ? yield* readThreads() : yield* sharedThreadSnapshot;
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+    const projectsById = new Map(snapshot.projects.map((project) => [project.id, project]));
     const repoBaseAncestorChecks = new Map<string, number>();
     const successOnlyTtl = <A, E>(exit: Exit.Exit<A, E>) =>
       Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
@@ -2706,13 +2710,63 @@ const make = Effect.gen(function* () {
         );
       });
     const refreshedCommitPullRequestRepos = new Set<string>();
+    const commitPrCommonDirCache = new Map<string, string | null>();
+    // Untraced: resolves the repository common dir once per repo during commitPullRequest caching.
+    const resolveCommitPrCommonDir = Effect.fnUntraced(function* (repositoryCwd: string) {
+      const repoKey = pathKey(repositoryCwd);
+      if (commitPrCommonDirCache.has(repoKey)) {
+        return commitPrCommonDirCache.get(repoKey) ?? null;
+      }
+      const gitEntry = path.join(repositoryCwd, ".git");
+      const stat = yield* fs.lstat(gitEntry).pipe(Effect.orElseSucceed(() => null));
+      let common: string | null = null;
+      if (stat !== null && stat.type === "Directory") {
+        const [hasHead, hasCommonDir] = yield* Effect.all(
+          [
+            fs.exists(path.join(gitEntry, "HEAD")).pipe(Effect.orElseSucceed(() => false)),
+            fs.exists(path.join(gitEntry, "commondir")).pipe(Effect.orElseSucceed(() => true)),
+          ],
+          { concurrency: 2 },
+        );
+        if (hasHead && !hasCommonDir) {
+          common = yield* canonical(gitEntry);
+        }
+      }
+      if (common === null) {
+        const linked = yield* resolveLinkedWorktreeFast(repositoryCwd);
+        if (linked !== null) {
+          common = yield* canonical(linked.commonDir);
+        }
+      }
+      if (common === null) {
+        const result = yield* git
+          .execute({
+            operation: "StorageCleanup.commitPrRepository",
+            cwd: repositoryCwd,
+            args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.option);
+        if (Option.isSome(result) && result.value.exitCode === 0) {
+          const trimmed = result.value.stdout.trim();
+          if (trimmed.length > 0) common = yield* canonical(trimmed);
+        }
+      }
+      commitPrCommonDirCache.set(repoKey, common);
+      return common;
+    });
     const commitPullRequestInputs = new Map<
       string,
-      { readonly repositoryCwd: string; readonly repoKey: string; readonly commit: string }
+      {
+        readonly repositoryCwd: string;
+        readonly repoKey: string;
+        readonly commit: string;
+        readonly projectId: ProjectId | null;
+      }
     >();
     const commitPullRequestCache = yield* Cache.makeWith(
       (key: string) => {
-        const { repositoryCwd, repoKey, commit } = commitPullRequestInputs.get(key)!;
+        const { repositoryCwd, repoKey, commit, projectId } = commitPullRequestInputs.get(key)!;
         if (trigger !== "manual") {
           const crossSweepCached = unmergedCommitPrCache.get(key);
           if (
@@ -2730,19 +2784,33 @@ const make = Effect.gen(function* () {
             refresh ? { refresh: true } : undefined,
           ),
           (pullRequest) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               if (refresh) refreshedCommitPullRequestRepos.add(repoKey);
               if (pullRequest === null || pullRequest.state !== "merged") {
                 const ttlMs =
                   pullRequest === null
                     ? UNMERGED_BRANCH_PR_CACHE_TTL_MS
                     : RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS;
+                const common = yield* resolveCommitPrCommonDir(repositoryCwd);
+                const project = projectId !== null ? projectsById.get(projectId) : undefined;
+                const isSingleRepository =
+                  project !== undefined &&
+                  (project.trackedFolders?.length ?? 0) === 0 &&
+                  (project.workspaceConfig?.roots.length ?? 0) <= 1;
+                const projectCanonicalKey = isSingleRepository
+                  ? project.repositoryIdentity?.canonicalKey?.trim().toLowerCase() || null
+                  : null;
+                const prCanonicalKey = pullRequest?.repositoryKey?.trim().toLowerCase() || null;
+                const canonicalKey = prCanonicalKey ?? projectCanonicalKey;
                 unmergedCommitPrCache.delete(key);
                 if (unmergedCommitPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
                   const oldest = unmergedCommitPrCache.keys().next().value;
                   if (oldest !== undefined) unmergedCommitPrCache.delete(oldest);
                 }
                 unmergedCommitPrCache.set(key, {
+                  common,
+                  canonicalKey,
+                  projectId,
                   pullRequest,
                   checkedAt: now,
                   expiresAt: now + ttlMs,
@@ -2755,10 +2823,14 @@ const make = Effect.gen(function* () {
       },
       { capacity: 512, timeToLive: successOnlyTtl },
     );
-    const resolveCommitPullRequest = (repositoryCwd: string, commit: string) => {
+    const resolveCommitPullRequest = (
+      repositoryCwd: string,
+      commit: string,
+      projectId: ProjectId | null = null,
+    ) => {
       const repoKey = pathKey(repositoryCwd);
       const key = `${repoKey}\0${commit}`;
-      commitPullRequestInputs.set(key, { repositoryCwd, repoKey, commit });
+      commitPullRequestInputs.set(key, { repositoryCwd, repoKey, commit, projectId });
       return Cache.get(commitPullRequestCache, key);
     };
     const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
@@ -2938,7 +3010,11 @@ const make = Effect.gen(function* () {
         remote !== null
       ) {
         // A review checkout sits on the pull request's head, under a branch name of its own.
-        const pullRequest = yield* resolveCommitPullRequest(repositoryCwd, head.commitSha);
+        const pullRequest = yield* resolveCommitPullRequest(
+          repositoryCwd,
+          head.commitSha,
+          settledOwner?.projectId ?? null,
+        );
         if (
           storageCleanupPullRequestMerged(pullRequest, {
             branch: pullRequest?.headRef ?? "",
@@ -3378,7 +3454,6 @@ const make = Effect.gen(function* () {
       { concurrency: 8 },
     );
     const groups = Map.groupBy(liveThreads, (_thread, index) => liveKeys[index]!);
-    const projectsById = new Map(snapshot.projects.map((project) => [project.id, project]));
     const nestedThreadCounts = new Map<string, number>();
     const unindexedKeys: string[] = [];
     for (const [key, members] of groups) {
@@ -7831,6 +7906,7 @@ const make = Effect.gen(function* () {
       }
     }
     invalidateUnmergedWorktreePrCache(mergedBranch);
+    unmergedCommitPrCache.clear();
     mergedPrBranchesCache.clear();
     remoteMainHeadsCache.clear();
   };
@@ -7838,16 +7914,17 @@ const make = Effect.gen(function* () {
   const invalidatePrCachesForMerge = Effect.fnUntraced(
     function* (merge: MergedBase) {
       const mergedBranch = merge.headBranch?.trim() || null;
-      unmergedCommitPrCache.clear();
       invalidateUnmergedWorktreePrCache(mergedBranch);
       if (
         unmergedBranchPrCache.size === 0 &&
+        unmergedCommitPrCache.size === 0 &&
         mergedPrBranchesCache.size === 0 &&
         remoteMainHeadsCache.size === 0
       )
         return;
-      // Only skip repo lookup when mergedPrBranchesCache and remoteMainHeadsCache are empty and no unmerged branch matches.
+      // Only skip repo lookup when repo-scoped caches are empty and no unmerged branch matches.
       if (
+        unmergedCommitPrCache.size === 0 &&
         mergedPrBranchesCache.size === 0 &&
         remoteMainHeadsCache.size === 0 &&
         mergedBranch !== null
@@ -7883,20 +7960,36 @@ const make = Effect.gen(function* () {
         clearPrCachesFallback(mergedBranch);
         return;
       }
-      const commonKey = pathKey(common);
+      const realCommon = yield* fs
+        .realPath(common)
+        .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+      const matchesCommon = (candidate: string) => {
+        const key = pathKey(candidate);
+        return key === pathKey(common) || key === pathKey(realCommon);
+      };
       const mergedCanonicalKey =
         GitManager.pullRequestRepositoryKey(merge.url)?.toLowerCase() ?? null;
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
-          (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) &&
+          (matchesCommon(entry.common) || entry.projectId === merge.projectId) &&
           (mergedBranch === null || entry.branch === mergedBranch)
         ) {
           unmergedBranchPrCache.delete(key);
         }
       }
+      for (const [key, entry] of unmergedCommitPrCache) {
+        if (
+          entry.common === null ||
+          matchesCommon(entry.common) ||
+          (entry.projectId !== null && entry.projectId === merge.projectId) ||
+          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+        ) {
+          unmergedCommitPrCache.delete(key);
+        }
+      }
       for (const [key, entry] of mergedPrBranchesCache) {
         if (
-          pathKey(entry.common) === commonKey ||
+          matchesCommon(entry.common) ||
           entry.projectId === merge.projectId ||
           (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
         ) {
@@ -7904,7 +7997,7 @@ const make = Effect.gen(function* () {
         }
       }
       for (const [key, entry] of remoteMainHeadsCache) {
-        if (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) {
+        if (matchesCommon(entry.common) || entry.projectId === merge.projectId) {
           remoteMainHeadsCache.delete(key);
         }
       }

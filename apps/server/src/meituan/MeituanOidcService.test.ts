@@ -268,6 +268,7 @@ it.effect(
       );
 
       yield* TestClock.setTime(1_000_000);
+      let exchangeCount = 0;
       let refreshCount = 0;
       let refreshMode: "fail-401" | "succeed" = "fail-401";
 
@@ -275,6 +276,7 @@ it.effect(
         Effect.sync(() => {
           const parsed = new URL(request.url);
           if (parsed.pathname === "/websso/auth/token-exchange") {
+            exchangeCount += 1;
             const body =
               request.body._tag === "Uint8Array"
                 ? JSON.parse(new TextDecoder().decode(request.body.body))
@@ -351,6 +353,7 @@ it.effect(
       }).pipe(Effect.withTracer(tracer));
       expect(firstAccounts.every((account) => account.status === "needs_auth")).toBe(true);
       expect(refreshCount).toBe(1);
+      const exchangeCountAfterFirstFailure = exchangeCount;
       expect(
         spans.filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit)),
       ).toEqual([]);
@@ -363,6 +366,7 @@ it.effect(
         yield* oidc.tokenExchange(MEITUAN_OIDC_AUDIENCE_FRIDAY, { forceRefresh: true }),
       ).toBeNull();
       expect(refreshCount).toBe(1);
+      expect(exchangeCount).toBe(exchangeCountAfterFirstFailure);
 
       // A second consecutive 401 on the same credentials backs off to 10 minutes.
       yield* TestClock.adjust("1 minute");
@@ -370,12 +374,15 @@ it.effect(
         yield* oidc.tokenExchange(MEITUAN_OIDC_AUDIENCE_CATPAW, { forceRefresh: true }),
       ).toBeNull();
       expect(refreshCount).toBe(2);
+      const exchangeCountAfterSecondFailure = exchangeCount;
+      expect(exchangeCountAfterSecondFailure).toBe(exchangeCountAfterFirstFailure + 1);
 
       yield* TestClock.adjust("9 minutes");
       expect(
         yield* oidc.tokenExchange(MEITUAN_OIDC_AUDIENCE_CATPAW, { forceRefresh: true }),
       ).toBeNull();
       expect(refreshCount).toBe(2);
+      expect(exchangeCount).toBe(exchangeCountAfterSecondFailure);
 
       refreshMode = "succeed";
       yield* TestClock.adjust("1 minute");

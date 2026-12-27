@@ -12807,3 +12807,56 @@ it.effect("reads the current default branch for remote status in the upstream lo
     }),
   ).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "reuses cached primary remote name without spawning remote get-url and refreshes on external config edits",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawnedArgs: Array<ReadonlyArray<string>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command)) {
+            spawnedArgs.push(command.args.map(String));
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const remoteDir = yield* makeTmpDir();
+        yield* git(remoteDir, ["init", "--bare", "--initial-branch=main"]);
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["remote", "add", "origin", remoteDir]);
+
+        assert.strictEqual(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
+        assert.deepStrictEqual(
+          spawnedArgs.filter((args) => args.includes("get-url")),
+          [],
+          "should not probe git remote get-url when git remote already listed origin",
+        );
+
+        spawnedArgs.length = 0;
+        assert.strictEqual(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
+        assert.strictEqual(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
+        assert.deepStrictEqual(
+          spawnedArgs,
+          [],
+          "repeated resolvePrimaryRemoteName calls should reuse cached primary remote name",
+        );
+
+        yield* git(cwd, ["remote", "rename", "origin", "upstream"]);
+        assert.strictEqual(yield* driver.resolvePrimaryRemoteName(cwd), "upstream");
+
+        yield* git(cwd, ["remote", "add", "origin", remoteDir]);
+        assert.strictEqual(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
+
+        yield* git(cwd, ["remote", "remove", "origin"]);
+        yield* git(cwd, ["remote", "remove", "upstream"]);
+        const missingError = yield* driver.resolvePrimaryRemoteName(cwd).pipe(Effect.flip);
+        assert.include(missingError.detail, "No git remote is configured");
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
