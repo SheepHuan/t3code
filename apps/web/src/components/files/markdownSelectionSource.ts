@@ -220,49 +220,76 @@ function formatCodeBlockSpan(source: string, block: SelectionCodeBlockSpan): str
   return outLines.join("\n");
 }
 
+interface LineContainers {
+  /** UTF-16 length of the container prefix (`>` / list indent / list markers) on each line. */
+  readonly prefixEnds: readonly number[];
+  /** Whether each line breaks a preceding paragraph (blank, blocked, block starter, or deeper `>`). */
+  readonly paragraphBreaks: readonly boolean[];
+  /** Whether each line is blank after its container prefix. */
+  readonly blanks: readonly boolean[];
+}
+
 interface HtmlScanState {
   failedMask: Uint8Array | null;
-  nextBlank: number;
-  nextBlankChecked: number;
+  nextBreakPos: number;
+  nextBreakChecked: number;
+  nextBreakLine: number;
   nextPiClose: number;
   nextCdataClose: number;
   nextDeclClose: number;
 }
 
-function createHtmlScanState(): HtmlScanState {
+function createHtmlScanState(startLine: number): HtmlScanState {
   return {
     failedMask: null,
-    nextBlank: -1,
-    nextBlankChecked: 0,
+    nextBreakPos: -1,
+    nextBreakChecked: 0,
+    nextBreakLine: startLine,
     nextPiClose: -1,
     nextCdataClose: -1,
     nextDeclClose: -1,
   };
 }
 
-function findNextBlankLine(text: string, from: number, state: HtmlScanState): number {
-  if (state.nextBlank >= from) return state.nextBlank;
-  let i = Math.max(from, state.nextBlankChecked);
+function findNextBlankLine(
+  text: string,
+  from: number,
+  lineContainers: LineContainers,
+  state: HtmlScanState,
+): number {
+  if (state.nextBreakPos >= from) return state.nextBreakPos;
+  let i = state.nextBreakChecked;
+  let curLine = state.nextBreakLine;
   while (i < text.length) {
     const nl = text.indexOf("\n", i);
     if (nl < 0) {
-      state.nextBlankChecked = text.length;
-      state.nextBlank = Number.POSITIVE_INFINITY;
-      return state.nextBlank;
+      state.nextBreakChecked = text.length;
+      state.nextBreakLine = curLine;
+      state.nextBreakPos = Number.POSITIVE_INFINITY;
+      return state.nextBreakPos;
     }
-    if (isBlankLineAfterNewline(text, nl)) {
-      state.nextBlankChecked = nl + 1;
-      state.nextBlank = nl;
+    curLine += 1;
+    i = nl + 1;
+    if (nl >= from && (lineContainers.blanks[curLine] || isBlankLineAfterNewline(text, nl))) {
+      state.nextBreakChecked = i;
+      state.nextBreakLine = curLine;
+      state.nextBreakPos = nl;
       return nl;
     }
-    i = nl + 1;
   }
-  state.nextBlankChecked = text.length;
-  state.nextBlank = Number.POSITIVE_INFINITY;
-  return state.nextBlank;
+  state.nextBreakChecked = text.length;
+  state.nextBreakLine = curLine;
+  state.nextBreakPos = Number.POSITIVE_INFINITY;
+  return state.nextBreakPos;
 }
 
-function findInlineHtmlEnd(text: string, openAngle: number, state: HtmlScanState): number {
+function findInlineHtmlEnd(
+  text: string,
+  openAngle: number,
+  openAngleLine: number,
+  lineContainers: LineContainers,
+  state: HtmlScanState,
+): number {
   const next = text.charCodeAt(openAngle + 1);
   if (next === 63) {
     // Processing instruction `<?...?>` (cannot cross a blank line).
@@ -270,7 +297,7 @@ function findInlineHtmlEnd(text: string, openAngle: number, state: HtmlScanState
       const idx = text.indexOf("?>", openAngle + 2);
       state.nextPiClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
     }
-    const blank = findNextBlankLine(text, openAngle + 2, state);
+    const blank = findNextBlankLine(text, openAngle + 2, lineContainers, state);
     return state.nextPiClose < blank ? state.nextPiClose + 1 : -1;
   }
   if (next === 33) {
@@ -279,7 +306,7 @@ function findInlineHtmlEnd(text: string, openAngle: number, state: HtmlScanState
         const idx = text.indexOf("]]>", openAngle + 9);
         state.nextCdataClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
       }
-      const blank = findNextBlankLine(text, openAngle + 9, state);
+      const blank = findNextBlankLine(text, openAngle + 9, lineContainers, state);
       return state.nextCdataClose < blank ? state.nextCdataClose + 2 : -1;
     }
     const afterBang = text.charCodeAt(openAngle + 2);
@@ -288,14 +315,14 @@ function findInlineHtmlEnd(text: string, openAngle: number, state: HtmlScanState
         const idx = text.indexOf(">", openAngle + 3);
         state.nextDeclClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
       }
-      const blank = findNextBlankLine(text, openAngle + 3, state);
+      const blank = findNextBlankLine(text, openAngle + 3, lineContainers, state);
       return state.nextDeclClose < blank ? state.nextDeclClose : -1;
     }
     return -1;
   }
   HTML_TAG_START.lastIndex = openAngle;
   if (!HTML_TAG_START.test(text)) return -1;
-  return findHtmlTagEnd(text, openAngle, state);
+  return findHtmlTagEnd(text, openAngle, openAngleLine, lineContainers, state);
 }
 
 /**
@@ -307,7 +334,8 @@ function hiddenSpansForLink(
   source: string,
   start: number,
   end: number,
-  initialQuoteDepth: number,
+  startLine: number,
+  lineContainers: LineContainers,
   images: readonly SelectionOffsetRange[],
   imageStartIdx: number,
   links: readonly SelectionOffsetRange[],
@@ -324,11 +352,12 @@ function hiddenSpansForLink(
 
   // Scan the link label `[...]` to locate its closing `]`, skipping escapes, inline code spans,
   // raw HTML constructs/comments, nested `<img>`/autolink `<a>` spans, and balanced brackets.
-  const backtickClosers = computeNextBacktickClosers(raw, initialQuoteDepth);
-  const htmlState = createHtmlScanState();
+  const backtickClosers = computeNextBacktickClosers(raw, startLine, lineContainers);
+  const htmlState = createHtmlScanState(startLine);
   let noCommentCloseAfter = Number.POSITIVE_INFINITY;
   let imgIdx = imageStartIdx;
   let nestedLinkIdx = nestedLinkStartIdx;
+  let curLine = startLine;
   let depth = 0;
   let labelClose = -1;
   let i = 0;
@@ -338,7 +367,9 @@ function hiddenSpansForLink(
     while (imgIdx < images.length && images[imgIdx]!.end <= abs) imgIdx += 1;
     const img = images[imgIdx];
     if (img !== undefined && img.start === abs && img.end <= end) {
-      i = img.end - start;
+      const next = img.end - start;
+      curLine += countNewlines(raw, i, next);
+      i = next;
       continue;
     }
     while (nestedLinkIdx < links.length && links[nestedLinkIdx]!.end <= abs) nestedLinkIdx += 1;
@@ -349,11 +380,18 @@ function hiddenSpansForLink(
       nestedLink.start > start &&
       nestedLink.end <= end
     ) {
-      i = nestedLink.end - start;
+      const next = nestedLink.end - start;
+      curLine += countNewlines(raw, i, next);
+      i = next;
       continue;
     }
 
     const ch = raw[i]!;
+    if (ch === "\n") {
+      curLine += 1;
+      i += 1;
+      continue;
+    }
     if (ch === "\\" && i + 1 < raw.length && ESCAPABLE_PUNCTUATION.test(raw[i + 1]!)) {
       i += 2;
       continue;
@@ -361,6 +399,7 @@ function hiddenSpansForLink(
     if (ch === "`") {
       const closeEnd = backtickClosers.get(i);
       if (closeEnd !== undefined) {
+        curLine += countNewlines(raw, i, closeEnd);
         i = closeEnd;
       } else {
         let runEnd = i + 1;
@@ -381,13 +420,15 @@ function hiddenSpansForLink(
       if (i < noCommentCloseAfter && raw.startsWith("<!--", i)) {
         const close = raw.indexOf("-->", i + 4);
         if (close >= 0) {
+          curLine += countNewlines(raw, i, close + 3);
           i = close + 3;
           continue;
         }
         noCommentCloseAfter = i;
       }
-      const htmlEnd = findInlineHtmlEnd(raw, i, htmlState);
+      const htmlEnd = findInlineHtmlEnd(raw, i, curLine, lineContainers, htmlState);
       if (htmlEnd >= 0) {
+        curLine += countNewlines(raw, i, htmlEnd + 1);
         i = htmlEnd + 1;
         continue;
       }
@@ -575,113 +616,274 @@ function consumeLinkRefDef(
   return 0;
 }
 
-function lineQuotePrefixEnd(
-  text: string,
-  lineStart: number,
-): {
-  readonly quoteDepth: number;
-  readonly afterQuotes: number;
-} {
-  let i = lineStart;
-  let col = 0;
-  let quoteDepth = 0;
-  while (i < text.length) {
-    let wsEnd = i;
-    let wsCol = col;
-    while (wsEnd < text.length && wsCol - col < 4) {
-      const c = text.charCodeAt(wsEnd);
-      if (c === 32) {
-        wsCol += 1;
-        wsEnd += 1;
-      } else if (c === 9) {
-        wsCol += 4 - (wsCol % 4);
-        wsEnd += 1;
-      } else {
-        break;
+/**
+ * O(N) pre-pass computing each line's container prefix (`>` / list indent / list markers),
+ * paragraph-break flag, and blank flag so nested list+blockquote and lazy-continuation paragraphs
+ * stay consistent across span splits without backward scanning.
+ */
+function computeLineContainers(
+  lines: readonly string[],
+  lineStarts: readonly number[],
+  listIndents: readonly number[],
+  blocked: readonly { readonly start: number; readonly end: number }[],
+): LineContainers {
+  const n = lines.length;
+  const prefixEnds: number[] = new Array(n);
+  const paragraphBreaks: boolean[] = new Array(n);
+  const blanks: boolean[] = new Array(n);
+
+  let blockIdx = 0;
+  let effectiveQuotes = 0;
+  let prevWasBreak = true;
+
+  for (let idx = 0; idx < n; idx++) {
+    const line = lines[idx]!;
+    const lineStart = lineStarts[idx]!;
+    while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
+    const curBlock = blocked[blockIdx];
+    const isBlocked =
+      curBlock !== undefined && curBlock.start <= lineStart && curBlock.end > lineStart;
+    if (isBlocked) {
+      prefixEnds[idx] = 0;
+      paragraphBreaks[idx] = true;
+      blanks[idx] = false;
+      effectiveQuotes = 0;
+      prevWasBreak = true;
+      continue;
+    }
+
+    let pos = 0;
+    let col = 0;
+    let pendingSpaces = 0;
+    let quoteDepth = 0;
+    let startsList = false;
+    let appliedListIndent = false;
+    let firstNonDashWs = -1;
+    let firstNonStarWs = -1;
+    const listIndent = listIndents[idx] ?? 0;
+
+    const advanceWs = () => {
+      let wsPos = pos;
+      let wsCol = col + pendingSpaces;
+      while (wsPos < line.length) {
+        const c = line.charCodeAt(wsPos);
+        if (c === 32) {
+          wsCol += 1;
+          wsPos += 1;
+        } else if (c === 9) {
+          wsCol += 4 - (wsCol % 4);
+          wsPos += 1;
+        } else {
+          break;
+        }
+      }
+      return { wsPos, wsCol, cols: wsCol - col };
+    };
+
+    const consumeColumns = (target: number): boolean => {
+      let rem = target;
+      let curPos = pos;
+      let curCol = col;
+      let curPending = pendingSpaces;
+      if (curPending > 0) {
+        const take = Math.min(curPending, rem);
+        curPending -= take;
+        curCol += take;
+        rem -= take;
+      }
+      while (rem > 0 && curPos < line.length) {
+        const c = line.charCodeAt(curPos);
+        if (c === 32) {
+          curPos += 1;
+          curCol += 1;
+          rem -= 1;
+        } else if (c === 9) {
+          const step = 4 - (curCol % 4);
+          curPos += 1;
+          if (step <= rem) {
+            curCol += step;
+            rem -= step;
+          } else {
+            curCol += rem;
+            curPending = step - rem;
+            rem = 0;
+          }
+        } else {
+          return false;
+        }
+      }
+      if (rem > 0) return false;
+      pos = curPos;
+      col = curCol;
+      pendingSpaces = curPending;
+      return true;
+    };
+
+    while (pos < line.length) {
+      if (!appliedListIndent && listIndent > 0) {
+        const peek = advanceWs();
+        if (peek.cols < 4 && peek.wsPos < line.length && line.charCodeAt(peek.wsPos) === 62) {
+          // Consume leading blockquotes before stripping enclosing list continuation indent.
+        } else {
+          appliedListIndent = true;
+          if (consumeColumns(listIndent)) continue;
+        }
+      }
+
+      const ws = advanceWs();
+      if (ws.cols >= 4 || ws.wsPos >= line.length) break;
+      const p = ws.wsPos;
+      const ch = line[p]!;
+
+      if (ch === ">") {
+        quoteDepth += 1;
+        pos = p + 1;
+        col = ws.wsCol + 1;
+        pendingSpaces = 0;
+        if (pos < line.length && line.charCodeAt(pos) === 32) {
+          pos += 1;
+          col += 1;
+        } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+          const step = 4 - (col % 4);
+          pos += 1;
+          col += 1;
+          pendingSpaces = step - 1;
+        }
+        continue;
+      }
+
+      if (ch === "-" || ch === "*" || ch === "+") {
+        const next = p + 1;
+        if (next === line.length || isSpaceOrTab(line.charCodeAt(next))) {
+          // Only treat as list marker if not a thematic break (`- - -` or `* * *`); cache per line for O(N).
+          if (ch === "-" || ch === "*") {
+            let blocker = ch === "-" ? firstNonDashWs : firstNonStarWs;
+            if (blocker < p) {
+              let k = p;
+              while (k < line.length && (line[k] === ch || isSpaceOrTab(line.charCodeAt(k)))) {
+                k += 1;
+              }
+              blocker = k;
+              if (ch === "-") firstNonDashWs = blocker;
+              else firstNonStarWs = blocker;
+            }
+            if (blocker === line.length) {
+              let count = 0;
+              for (let k = p; k < line.length && count < 3; k++) {
+                if (line[k] === ch) count += 1;
+              }
+              if (count >= 3) break;
+            }
+          }
+          startsList = true;
+          pos = next;
+          col = ws.wsCol + 1;
+          pendingSpaces = 0;
+          if (pos < line.length && line.charCodeAt(pos) === 32) {
+            pos += 1;
+            col += 1;
+          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += 1;
+            pendingSpaces = step - 1;
+          }
+          continue;
+        }
+      }
+
+      if (ch >= "0" && ch <= "9") {
+        let d = p;
+        while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+        const delim = line[d];
+        const afterDelim = d + 1;
+        const canStartOrdered =
+          prevWasBreak ||
+          startsList ||
+          quoteDepth > effectiveQuotes ||
+          (d - p === 1 && line[p] === "1");
+        if (
+          canStartOrdered &&
+          (delim === "." || delim === ")") &&
+          (afterDelim === line.length || isSpaceOrTab(line.charCodeAt(afterDelim)))
+        ) {
+          startsList = true;
+          pos = afterDelim;
+          col = ws.wsCol + (afterDelim - p);
+          pendingSpaces = 0;
+          if (pos < line.length && line.charCodeAt(pos) === 32) {
+            pos += 1;
+            col += 1;
+          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += 1;
+            pendingSpaces = step - 1;
+          }
+          continue;
+        }
+      }
+
+      break;
+    }
+
+    prefixEnds[idx] = pos;
+    const contentWs = advanceWs();
+    const isBlank = contentWs.wsPos >= line.length;
+    blanks[idx] = isBlank;
+
+    let isLeafBreak = false;
+    if (!isBlank && contentWs.cols < 4) {
+      const cp = contentWs.wsPos;
+      const ch = line[cp]!;
+      if (ch === "#") {
+        let h = cp;
+        while (h < line.length && h - cp < 6 && line[h] === "#") h += 1;
+        if (h === line.length || isSpaceOrTab(line.charCodeAt(h))) isLeafBreak = true;
+      } else if (ch === "-" || ch === "*" || ch === "_") {
+        let count = 0;
+        let ok = true;
+        for (let k = cp; k < line.length; k++) {
+          if (line[k] === ch) count += 1;
+          else if (!isSpaceOrTab(line.charCodeAt(k))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok && count >= 3) isLeafBreak = true;
       }
     }
-    if (wsCol - col >= 4 || wsEnd >= text.length || text.charCodeAt(wsEnd) !== 62) break;
-    quoteDepth += 1;
-    i = wsEnd + 1;
-    col = wsCol + 1;
-    if (i < text.length && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) {
-      col += text.charCodeAt(i) === 9 ? 4 - (col % 4) : 1;
-      i += 1;
+
+    const breaks =
+      idx === 0 ||
+      prevWasBreak ||
+      isBlank ||
+      startsList ||
+      isLeafBreak ||
+      quoteDepth > effectiveQuotes;
+    paragraphBreaks[idx] = breaks;
+    if (isBlank) {
+      effectiveQuotes = 0;
+      prevWasBreak = true;
+    } else if (isLeafBreak) {
+      effectiveQuotes = quoteDepth;
+      prevWasBreak = true;
+    } else if (breaks) {
+      effectiveQuotes = quoteDepth;
+      prevWasBreak = false;
+    } else {
+      effectiveQuotes = Math.max(effectiveQuotes, quoteDepth);
+      prevWasBreak = false;
     }
   }
-  return { quoteDepth, afterQuotes: i };
+
+  return { prefixEnds, paragraphBreaks, blanks };
 }
 
-function isParagraphBreakLineAt(
-  text: string,
-  lineStart: number,
-  prevQuoteDepth: number,
-): {
-  readonly breaks: boolean;
-  readonly quoteDepth: number;
-} {
-  const { quoteDepth, afterQuotes } = lineQuotePrefixEnd(text, lineStart);
-  if (quoteDepth > prevQuoteDepth) return { breaks: true, quoteDepth };
-  let wsEnd = afterQuotes;
-  while (wsEnd < text.length && isSpaceOrTab(text.charCodeAt(wsEnd))) wsEnd += 1;
-  if (wsEnd >= text.length || text.charCodeAt(wsEnd) === 10) return { breaks: true, quoteDepth };
-  let i = afterQuotes;
-  let spaces = 0;
-  while (i < text.length && spaces < 4 && text.charCodeAt(i) === 32) {
-    spaces += 1;
-    i += 1;
-  }
-  if (spaces >= 4) return { breaks: false, quoteDepth };
-  const ch = text[i]!;
-  if (ch === "#") {
-    let h = i;
-    while (h < text.length && h - i < 6 && text[h] === "#") h += 1;
-    const afterH = text.charCodeAt(h);
-    if (h >= text.length || afterH === 10 || afterH === 32 || afterH === 9) {
-      return { breaks: true, quoteDepth };
-    }
-  }
-  if (ch === "-" || ch === "*" || ch === "+") {
-    const afterM = text.charCodeAt(i + 1);
-    if (afterM === 32 || afterM === 9) return { breaks: true, quoteDepth };
-  }
-  if (ch === "1" && (text[i + 1] === "." || text[i + 1] === ")")) {
-    const afterM = text.charCodeAt(i + 2);
-    if (afterM === 32 || afterM === 9) return { breaks: true, quoteDepth };
-  }
-  return { breaks: false, quoteDepth };
-}
-
-function stripCodeSpanContinuationPrefix(line: string, maxQuotes: number): string {
+function stripLeadingSpacesAndTabs(text: string): string {
   let i = 0;
-  let col = 0;
-  let strippedQuotes = 0;
-  while (strippedQuotes < maxQuotes && i < line.length) {
-    let wsEnd = i;
-    let wsCol = col;
-    while (wsEnd < line.length && wsCol - col < 4) {
-      const c = line.charCodeAt(wsEnd);
-      if (c === 32) {
-        wsCol += 1;
-        wsEnd += 1;
-      } else if (c === 9) {
-        wsCol += 4 - (wsCol % 4);
-        wsEnd += 1;
-      } else {
-        break;
-      }
-    }
-    if (wsCol - col >= 4 || wsEnd >= line.length || line.charCodeAt(wsEnd) !== 62) break;
-    strippedQuotes += 1;
-    i = wsEnd + 1;
-    col = wsCol + 1;
-    if (i < line.length && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) {
-      col += line.charCodeAt(i) === 9 ? 4 - (col % 4) : 1;
-      i += 1;
-    }
-  }
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  return line.slice(i);
+  while (i < text.length && isSpaceOrTab(text.charCodeAt(i))) i += 1;
+  return text.slice(i);
 }
 
 /**
@@ -690,22 +892,25 @@ function stripCodeSpanContinuationPrefix(line: string, maxQuotes: number): strin
  * (length `ticks - 1`) when a multi-backtick run is preceded by an odd number of backslashes
  * (e.g. `\\``code\``), without letting that escaped run falsely close an earlier code span.
  */
-function computeNextBacktickClosers(text: string, initialQuoteDepth = 0): Map<number, number> {
+function computeNextBacktickClosers(
+  text: string,
+  startLine: number,
+  lineContainers: LineContainers,
+): Map<number, number> {
   const closers = new Map<number, number>();
   if (!text.includes("`")) return closers;
   const lastStartByTicks = new Map<number, number>();
   const pendingEscapedByTicks = new Map<number, number[]>();
-  let currentQuoteDepth = initialQuoteDepth;
+  let curLine = startLine;
   let consecutiveBackslashes = 0;
   let i = 0;
   while (i < text.length) {
     const code = text.charCodeAt(i);
     if (code === 10) {
-      const check = isParagraphBreakLineAt(text, i + 1, currentQuoteDepth);
-      if (check.breaks || isBlankLineAfterNewline(text, i)) {
+      curLine += 1;
+      if (lineContainers.paragraphBreaks[curLine] || isBlankLineAfterNewline(text, i)) {
         lastStartByTicks.clear();
         pendingEscapedByTicks.clear();
-        currentQuoteDepth = check.quoteDepth;
       }
       consecutiveBackslashes = 0;
       i += 1;
@@ -761,12 +966,19 @@ function isAttrNameChar(code: number): boolean {
 
 /**
  * Finds the closing `>` of a CommonMark Section 6.6 open or closing raw HTML tag starting at
- * `openAngle` without crossing a blank line. Memoizes failed attribute-loop and quoted-string
- * positions in `state.failedMask` so any adversarial repetition stays strictly O(N).
+ * `openAngle` without crossing a paragraph break, skipping container continuation prefixes across
+ * lines. Memoizes failed positions in `state.failedMask` so adversarial inputs stay strictly O(N).
  */
-function findHtmlTagEnd(text: string, openAngle: number, state: HtmlScanState): number {
+function findHtmlTagEnd(
+  text: string,
+  openAngle: number,
+  openAngleLine: number,
+  lineContainers: LineContainers,
+  state: HtmlScanState,
+): number {
   const len = text.length;
   let i = openAngle + 1;
+  let curLine = openAngleLine;
   if (i >= len) return -1;
   const closing = text.charCodeAt(i) === 47;
   if (closing) i += 1;
@@ -782,12 +994,15 @@ function findHtmlTagEnd(text: string, openAngle: number, state: HtmlScanState): 
     let sawWs = false;
     while (i < len) {
       const code = text.charCodeAt(i);
-      if (code === 32 || code === 9) {
+      if (code === 32 || code === 9 || code === 12) {
         sawWs = true;
         i += 1;
-      } else if (code === 10 && !isBlankLineAfterNewline(text, i)) {
+      } else if (code === 10) {
+        const nextLine = curLine + 1;
+        if (lineContainers.paragraphBreaks[nextLine] || isBlankLineAfterNewline(text, i)) break;
+        curLine = nextLine;
         sawWs = true;
-        i += 1;
+        i = Math.min(len, i + 1 + (lineContainers.prefixEnds[curLine] ?? 0));
       } else {
         break;
       }
@@ -828,6 +1043,7 @@ function findHtmlTagEnd(text: string, openAngle: number, state: HtmlScanState): 
     while (i < len && isAttrNameChar(text.charCodeAt(i))) i += 1;
 
     const afterName = i;
+    const afterNameLine = curLine;
     skipTagWs();
     if (i < len && text.charCodeAt(i) === 61) {
       i += 1;
@@ -843,7 +1059,12 @@ function findHtmlTagEnd(text: string, openAngle: number, state: HtmlScanState): 
           if (state.failedMask !== null && (state.failedMask[i]! & quoteBit) !== 0) break;
           visited.push(i);
           const c = text.charCodeAt(i);
-          if (c === 10 && isBlankLineAfterNewline(text, i)) break;
+          if (c === 10) {
+            curLine += 1;
+            if (lineContainers.paragraphBreaks[curLine] || isBlankLineAfterNewline(text, i)) break;
+            i += 1;
+            continue;
+          }
           if (c === valStart) {
             i += 1;
             closed = true;
@@ -870,6 +1091,7 @@ function findHtmlTagEnd(text: string, openAngle: number, state: HtmlScanState): 
       }
     } else {
       i = afterName;
+      curLine = afterNameLine;
     }
   }
   markFailedAttrs();
@@ -899,11 +1121,12 @@ function appendVerbatimToProjection(builder: ProjectionBuilder, text: string): v
 function appendInlineProse(
   builder: ProjectionBuilder,
   chunk: string,
-  initialQuoteDepth: number,
+  startLine: number,
+  lineContainers: LineContainers,
 ): void {
-  const backtickClosers = computeNextBacktickClosers(chunk, initialQuoteDepth);
-  const htmlState = createHtmlScanState();
-  let currentQuoteDepth = initialQuoteDepth;
+  const backtickClosers = computeNextBacktickClosers(chunk, startLine, lineContainers);
+  const htmlState = createHtmlScanState(startLine);
+  let curLine = startLine;
   let i = 0;
 
   while (i < chunk.length) {
@@ -913,8 +1136,7 @@ function appendInlineProse(
       builder.source += "\n";
       builder.searchable += "\n";
       builder.lineStarts.push(builder.searchable.length);
-      const nextLine = isParagraphBreakLineAt(chunk, i + 1, currentQuoteDepth);
-      if (nextLine.breaks) currentQuoteDepth = nextLine.quoteDepth;
+      curLine += 1;
       i += 1;
       continue;
     }
@@ -930,9 +1152,11 @@ function appendInlineProse(
           const codeLines = codeSpan.split("\n");
           builder.searchable += codeLines[0]!;
           for (let k = 1; k < codeLines.length; k++) {
+            curLine += 1;
             builder.searchable += " ";
             builder.lineStarts.push(builder.searchable.length);
-            builder.searchable += stripCodeSpanContinuationPrefix(codeLines[k]!, currentQuoteDepth);
+            const prefixEnd = lineContainers.prefixEnds[curLine] ?? 0;
+            builder.searchable += stripLeadingSpacesAndTabs(codeLines[k]!.slice(prefixEnd));
           }
         }
         i = closeEnd;
@@ -948,15 +1172,12 @@ function appendInlineProse(
     }
 
     if (ch === "<") {
-      const end = findInlineHtmlEnd(chunk, i, htmlState);
+      const end = findInlineHtmlEnd(chunk, i, curLine, lineContainers, htmlState);
       if (end >= 0) {
-        const nl = keepNewlines(chunk, i, end + 1);
-        if (nl.length > 0) {
-          appendVerbatimToProjection(builder, nl);
-          currentQuoteDepth = lineQuotePrefixEnd(
-            chunk,
-            chunk.lastIndexOf("\n", end) + 1,
-          ).quoteDepth;
+        const nlCount = countNewlines(chunk, i, end + 1);
+        if (nlCount > 0) {
+          appendVerbatimToProjection(builder, "\n".repeat(nlCount));
+          curLine += nlCount;
         }
         i = end + 1;
         continue;
@@ -1081,6 +1302,9 @@ function projectWithWords(
       : markdownSelectionStructure(normalized);
   const comments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
 
+  const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
+  const lineContainers = computeLineContainers(lines, lineStarts, structure.listIndents, blocked);
+
   const spans: VerbatimSpan[] = [];
   for (const block of structure.codeBlocks) {
     spans.push({
@@ -1089,13 +1313,13 @@ function projectWithWords(
       replacement: formatCodeBlockSpan(normalized, block),
     });
   }
-  const quoteDepthAt = (pos: number): number => {
-    const lineStart = pos === 0 ? 0 : normalized.lastIndexOf("\n", pos - 1) + 1;
-    return lineQuotePrefixEnd(normalized, lineStart).quoteDepth;
-  };
+  let linkLineIdx = 0;
   let linkImgIdx = 0;
   for (let linkIdx = 0; linkIdx < structure.links.length; linkIdx++) {
     const link = structure.links[linkIdx]!;
+    while (linkLineIdx + 1 < lineStarts.length && lineStarts[linkLineIdx + 1]! <= link.start) {
+      linkLineIdx += 1;
+    }
     while (
       linkImgIdx < structure.images.length &&
       structure.images[linkImgIdx]!.end <= link.start
@@ -1107,7 +1331,8 @@ function projectWithWords(
         normalized,
         link.start,
         link.end,
-        quoteDepthAt(link.start),
+        linkLineIdx,
+        lineContainers,
         structure.images,
         linkImgIdx,
         structure.links,
@@ -1129,8 +1354,6 @@ function projectWithWords(
       replacement: keepNewlines(normalized, comment.start, comment.end),
     });
   }
-
-  const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
 
   if (options.referenceDefinitions.length > 0 && normalized.includes("]:")) {
     const definedRefLabels = new Set<string>();
@@ -1167,16 +1390,23 @@ function projectWithWords(
 
   const builder: ProjectionBuilder = { source: "", searchable: "", lineStarts: [0] };
   let cursor = 0;
+  let spanLineIdx = 0;
   for (const span of spans) {
     if (span.start < cursor) continue;
     if (span.start > cursor) {
-      appendInlineProse(builder, normalized.slice(cursor, span.start), quoteDepthAt(cursor));
+      while (spanLineIdx + 1 < lineStarts.length && lineStarts[spanLineIdx + 1]! <= cursor) {
+        spanLineIdx += 1;
+      }
+      appendInlineProse(builder, normalized.slice(cursor, span.start), spanLineIdx, lineContainers);
     }
     appendVerbatimToProjection(builder, span.replacement);
     cursor = span.end;
   }
   if (cursor < normalized.length) {
-    appendInlineProse(builder, normalized.slice(cursor), quoteDepthAt(cursor));
+    while (spanLineIdx + 1 < lineStarts.length && lineStarts[spanLineIdx + 1]! <= cursor) {
+      spanLineIdx += 1;
+    }
+    appendInlineProse(builder, normalized.slice(cursor), spanLineIdx, lineContainers);
   }
   return builder;
 }

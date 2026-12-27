@@ -70,7 +70,7 @@ function findMatchedLineInProjection(
   let limit = searchable.length;
   for (const token of following.reverse()) {
     const found = searchable.lastIndexOf(token, limit - token.length);
-    if (found >= cursor) limit = found;
+    if (found >= cursor || (found >= 0 && found + token.length > match)) limit = found;
   }
   const latest = searchable.lastIndexOf(target, limit - target.length);
   if (latest < match) return null;

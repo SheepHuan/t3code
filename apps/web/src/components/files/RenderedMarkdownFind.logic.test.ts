@@ -117,6 +117,10 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2028x")).toBe("");
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2029x")).toBe("");
     expect(markdownRenderedFootnoteLines("[^a]:" + " ".repeat(32_000) + "\u2028x")).toEqual([]);
+    // Many inline links on a single line stay strictly O(N) without backward newline rescans.
+    expect(visibleMarkdownProjection("[x](u)".repeat(16_000)).searchable).toBe(
+      "[x]".repeat(16_000),
+    );
     // Private-use marker generation stays O(N) in time and space even when input floods `\uE000`.
     const puaPrefix = "\uE000".repeat(16_384) + "\n\n";
     expect(markdownHtmlComments(puaPrefix + "<!--".repeat(16_384))).toEqual([
@@ -178,6 +182,28 @@ describe("visibleMarkdownSource", () => {
         quotedBracketLinkProj.searchable.indexOf("target"),
       ),
     ).toBe(1);
+    const listQuoteCodeProj = visibleMarkdownProjection("- > `b\n  > c` **target**\n\nb c target");
+    expect(listQuoteCodeProj.searchable).toBe("- > `b c` **target**\n\nb c target");
+    expect(
+      lineAtSearchableOffset(listQuoteCodeProj, listQuoteCodeProj.searchable.indexOf("b c")),
+    ).toBe(0);
+    expect(
+      lineAtSearchableOffset(listQuoteCodeProj, listQuoteCodeProj.searchable.indexOf("b c") + 2),
+    ).toBe(1);
+    expect(
+      lineAtSearchableOffset(listQuoteCodeProj, listQuoteCodeProj.searchable.indexOf("target")),
+    ).toBe(1);
+    const lazyAfterLinkProj = visibleMarkdownProjection(
+      "> a\n[x](url) `b\n> c` **target**\n\nb c target",
+    );
+    expect(lazyAfterLinkProj.searchable).toBe("> a\n[x] `b c` **target**\n\nb c target");
+    expect(
+      lineAtSearchableOffset(lazyAfterLinkProj, lazyAfterLinkProj.searchable.indexOf("target")),
+    ).toBe(2);
+    expect(visibleMarkdownSource('[1 <em\fx="]"> **target**</em>](url)')).toBe("[1  **target**]");
+    expect(visibleMarkdownSource('> [a <span\n> title="]"> **target**</span>](url)')).toBe(
+      "> [a \n **target**]",
+    );
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);
