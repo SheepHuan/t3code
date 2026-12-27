@@ -102,6 +102,8 @@ export function HostedBrowserWebview(props: {
   /** A config reload keeps the element and its guest, so this outlives the effect below. */
   const registeredWebviewRef = useRef<ElectronWebview | null>(null);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
+  const [readyTabId, setReadyTabId] = useState<string | null>(null);
+  const tabReady = readyTabId === runtimeTabId;
   const presentation = useBrowserSurfaceStore(
     useShallow((state) => {
       const current = state.byTabId[runtimeTabId];
@@ -130,13 +132,20 @@ export function HostedBrowserWebview(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leases the desktop preview tab for this webview and releases it on cleanup
   useEffect(() => {
     if (!clientSettingsHydrated) return;
+    let disposed = false;
     crashRecoveryRef.current = INITIAL_WEBVIEW_CRASH_RECOVERY_STATE;
     const lease = acquireDesktopTab(
       runtimeTabId,
       serverDriven ? { threadId: threadRef.threadId, tabId } : undefined,
     );
     tabLeaseRef.current = lease;
+    // Wait for createTab (including opt-in cookie sync) before mounting the guest with initialSrc.
+    const markReady = () => {
+      if (!disposed) setReadyTabId(runtimeTabId);
+    };
+    void lease.ready.then(markReady, markReady);
     return () => {
+      disposed = true;
       if (tabLeaseRef.current === lease) tabLeaseRef.current = null;
       lease.release();
     };
@@ -277,7 +286,8 @@ export function HostedBrowserWebview(props: {
     clientSettingsHydrated,
     config,
     runtimeTabId,
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A crash recovery remounts the webview under a new key, so the listeners attach to the new element.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Mounts the webview once createTab settles and remounts on crash recovery, so listeners rebind to the new element.
+    tabReady,
     webviewGeneration,
   ]);
 
@@ -350,9 +360,10 @@ export function HostedBrowserWebview(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules a frame that publishes the webview layout and scroll to the browser surface store
   useEffect(() => {
+    if (!clientSettingsHydrated || !config || !tabReady) return;
     const frameId = window.requestAnimationFrame(syncContentPresentation);
     return () => window.cancelAnimationFrame(frameId);
-  }, [syncContentPresentation]);
+  }, [clientSettingsHydrated, config, syncContentPresentation, tabReady]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the webview wrapper element to its origin for a new tab or viewport size
   useEffect(() => {
@@ -388,10 +399,11 @@ export function HostedBrowserWebview(props: {
     document.addEventListener("fullscreenchange", exitGuestFullscreen);
     return () => document.removeEventListener("fullscreenchange", exitGuestFullscreen);
   }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The webview mounts once settings and config load, and remounts after a crash; the listener follows the element.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The webview mounts once settings, config, and createTab settle, and remounts after a crash; the listener follows the element.
     clientSettingsHydrated,
     config,
     active,
+    tabReady,
     webviewGeneration,
   ]);
 
@@ -412,7 +424,7 @@ export function HostedBrowserWebview(props: {
     };
   }, [clientSettingsHydrated, fullDetail, runtimeTabId, serverDriven]);
 
-  if (!clientSettingsHydrated || !config) return null;
+  if (!clientSettingsHydrated || !config || !tabReady) return null;
 
   // This fixed wrapper sits outside the right panel shell, so it takes thumb presses itself.
   const navigateThumb = (direction: "back" | "forward") => {

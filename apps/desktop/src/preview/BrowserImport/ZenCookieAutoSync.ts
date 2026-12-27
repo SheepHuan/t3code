@@ -62,7 +62,13 @@ export interface ZenCookieAutoSyncOptions {
   readonly onBackgroundSyncComplete?: () => void;
 }
 
+interface SyncedCookieRecord {
+  readonly fingerprint: string;
+  readonly cookie: ImportedCookie;
+}
+
 interface ManagedMapping {
+  readonly environmentId: string;
   readonly mapping: ZenCookieAutoSyncMapping;
   resolvedDatabasePath: string | null;
   session: Session | null;
@@ -74,10 +80,12 @@ interface ManagedMapping {
   fileFingerprint: string | null;
   /** Tracks a fingerprint that had skipped cookies so permanently rejected cookies retry at most once per file change. */
   skippedFingerprint: string | null;
-  /** Cookie identity to full-property fingerprint for cookies already written. */
-  cookies: Map<string, string>;
-  /** Last configure or navigation time; background watcher syncs go quiet after a long idle. */
+  /** Cookie identity to full-property fingerprint and attributes for cookies already written. */
+  cookies: Map<string, SyncedCookieRecord>;
+  /** Last configure, navigation, or visible-tab activity time; background watcher syncs go quiet after a long idle. */
   lastActivityAtMs: number;
+  /** Set when a background watcher event was skipped while idle so returning to the browser catches up once. */
+  missedWhileIdle: boolean;
   readonly semaphore: Semaphore.Semaphore;
   cancelled: boolean;
 }
@@ -126,15 +134,37 @@ const cookieDomainForMatch = (
 const liveCookieIdentity = (domain: string, hostOnly: boolean, path: string, name: string) =>
   `${domain}\u0000${hostOnly ? "1" : "0"}\u0000${path}\u0000${name}`;
 
-const matchesLiveCookie = (
+const cookieBareHost = (cookie: ImportedCookie): string => {
+  const { domain } = cookieDomainForMatch(cookie);
+  return domain.startsWith(".") ? domain.slice(1) : domain;
+};
+
+const isAffectedHost = (
+  cookie: ImportedCookie,
+  affectedBareHosts: ReadonlySet<string>,
+  affectedDomainHosts: ReadonlySet<string>,
+): boolean => {
+  const host = cookieBareHost(cookie);
+  if (host.length === 0) return false;
+  if (affectedBareHosts.has(host)) return true;
+  for (const domainHost of affectedDomainHosts) {
+    if (host.endsWith(`.${domainHost}`)) return true;
+  }
+  if (cookie.domain !== undefined) {
+    for (const affectedHost of affectedBareHosts) {
+      if (affectedHost.endsWith(`.${host}`)) return true;
+    }
+  }
+  return false;
+};
+
+const isExpiredCookie = (cookie: ImportedCookie, currentTimeMs: number): boolean =>
+  cookie.expirationDate !== undefined && cookie.expirationDate * 1000 <= currentTimeMs;
+
+const matchesLiveCookieValue = (
   cookie: ImportedCookie,
   liveCookies: ReadonlyMap<string, ReadonlyArray<Cookie>>,
-  currentTimeMs: number,
 ): boolean => {
-  // Already-expired rows in Zen's SQLite will not stay in Electron's store; avoid re-writing them on every Sync now.
-  if (cookie.expirationDate !== undefined && cookie.expirationDate * 1000 <= currentTimeMs) {
-    return true;
-  }
   const { domain, hostOnly } = cookieDomainForMatch(cookie);
   const candidates = liveCookies.get(
     liveCookieIdentity(domain, hostOnly, cookie.path || "/", cookie.name),
@@ -148,6 +178,16 @@ const matchesLiveCookie = (
       candidate.sameSite === cookie.sameSite &&
       (cookie.expirationDate === undefined || candidate.session !== true),
   );
+};
+
+const matchesLiveCookie = (
+  cookie: ImportedCookie,
+  liveCookies: ReadonlyMap<string, ReadonlyArray<Cookie>>,
+  currentTimeMs: number,
+): boolean => {
+  // Already-expired rows in Zen's SQLite will not stay in Electron's store; avoid re-writing them on every Sync now.
+  if (isExpiredCookie(cookie, currentTimeMs)) return true;
+  return matchesLiveCookieValue(cookie, liveCookies);
 };
 
 const nowIso = () => new Date().toISOString();
@@ -175,6 +215,7 @@ export class ZenCookieAutoSync extends Context.Service<
     readonly configure: (input: ZenCookieAutoSyncConfigureInput) => Effect.Effect<void>;
     readonly syncNow: () => Effect.Effect<ZenCookieAutoSyncNowResult>;
     readonly syncBeforeNavigate: (scopeKey?: string | undefined) => Effect.Effect<void>;
+    readonly noteActivity: (scopeKey?: string | undefined) => Effect.Effect<void>;
     readonly invalidateCookies: (target?: ZenCookieInvalidationTarget) => Effect.Effect<void>;
     readonly getStatus: Effect.Effect<ZenCookieAutoSyncStatus>;
   }
@@ -323,11 +364,12 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     return `${main}|${wal}`;
   });
 
-  const sessionFor = Effect.fn("ZenCookieAutoSync.sessionFor")(function* (
-    mapping: ZenCookieAutoSyncMapping,
-  ) {
-    if (environmentId === null) return undefined;
-    const partition = BrowserSession.resolvePartitionScope(environmentId, mapping.targetProfileId);
+  const sessionFor = Effect.fn("ZenCookieAutoSync.sessionFor")(function* (entry: ManagedMapping) {
+    const partition = BrowserSession.resolvePartitionScope(
+      entry.environmentId,
+      entry.mapping.targetProfileId,
+    );
+    if (!partition.persistent) return undefined;
     return yield* getSession(partition.scope, partition.persistent, partition.namespace);
   });
 
@@ -355,45 +397,168 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     cookies: ReadonlyArray<ImportedCookie>,
     reconcileLive = false,
   ) {
-    let session: Session | undefined;
-    let liveCookies: ReadonlyMap<string, ReadonlyArray<Cookie>> | undefined;
-    const shouldReconcileLive = reconcileLive && entry.cookies.size > 0 && cookies.length > 0;
-    if (shouldReconcileLive) {
-      session = yield* sessionFor(entry.mapping);
-      if (session === undefined) return { imported: 0, skipped: cookies.length, failed: true };
-      entry.session = session;
-      liveCookies = yield* readLiveCookies(session);
+    const currentTimeMs = nowMs();
+    const seenKeys = new Set<string>();
+    const affectedBareHosts = new Set<string>();
+    const affectedDomainHosts = new Set<string>();
+    const recordAffectedHost = (cookie: ImportedCookie) => {
+      const host = cookieBareHost(cookie);
+      if (host.length === 0) return;
+      affectedBareHosts.add(host);
+      if (cookie.domain !== undefined) affectedDomainHosts.add(host);
+    };
+    const evaluated: Array<{
+      readonly cookie: ImportedCookie;
+      readonly key: string;
+      readonly fingerprint: string;
+      readonly changedInSource: boolean;
+    }> = [];
+    let changedCount = 0;
+    for (const cookie of cookies) {
+      const key = cookieKey(cookie);
+      const fingerprint = cookieFingerprint(cookie);
+      seenKeys.add(key);
+      const changedInSource = entry.cookies.get(key)?.fingerprint !== fingerprint;
+      if (changedInSource) {
+        changedCount += 1;
+        recordAffectedHost(cookie);
+      }
+      evaluated.push({ cookie, key, fingerprint, changedInSource });
     }
-    const currentTimeMs = shouldReconcileLive ? nowMs() : 0;
-    const written = new Map<string, string>();
+    const expiredRemovedKeys: Array<string> = [];
+    const activeRemovals: Array<{
+      readonly key: string;
+      readonly previous: SyncedCookieRecord;
+    }> = [];
+    for (const [key, previous] of entry.cookies) {
+      if (seenKeys.has(key)) continue;
+      if (isExpiredCookie(previous.cookie, currentTimeMs)) {
+        expiredRemovedKeys.push(key);
+      } else {
+        activeRemovals.push({ key, previous });
+      }
+    }
+
+    if (
+      (!reconcileLive || entry.cookies.size === 0) &&
+      changedCount === 0 &&
+      activeRemovals.length === 0
+    ) {
+      for (const key of expiredRemovedKeys) entry.cookies.delete(key);
+      return { imported: 0, removed: 0, skipped: 0, failed: false };
+    }
+
+    const session = yield* sessionFor(entry);
+    if (entry.cancelled) return { imported: 0, removed: 0, skipped: 0, failed: false };
+    if (session === undefined) {
+      return {
+        imported: 0,
+        removed: 0,
+        skipped: reconcileLive ? cookies.length : changedCount + activeRemovals.length,
+        failed: true,
+      };
+    }
+    entry.session = session;
+
+    const shouldReconcileLive =
+      entry.cookies.size > 0 &&
+      ((reconcileLive && cookies.length > 0) ||
+        affectedBareHosts.size > 0 ||
+        activeRemovals.length > 0);
+    const liveCookies = shouldReconcileLive ? yield* readLiveCookies(session) : undefined;
+    if (entry.cancelled) return { imported: 0, removed: 0, skipped: 0, failed: false };
+
+    const written = new Map<string, SyncedCookieRecord>();
+    const removals: Array<{
+      readonly key: string;
+      readonly previous: SyncedCookieRecord;
+    }> = [];
+    let skipped = 0;
+    if (activeRemovals.length > 0) {
+      if (liveCookies === undefined) {
+        if (typeof session.cookies.get === "function") {
+          for (const item of activeRemovals) {
+            written.set(item.key, item.previous);
+            skipped += 1;
+          }
+        }
+      } else {
+        for (const item of activeRemovals) {
+          // Only delete cookies whose live value still matches what Zen last synced; keep independent logins intact.
+          if (!matchesLiveCookieValue(item.previous.cookie, liveCookies)) continue;
+          removals.push(item);
+          recordAffectedHost(item.previous.cookie);
+        }
+      }
+    }
+
     const pending: Array<{
       readonly cookie: ImportedCookie;
       readonly key: string;
       readonly fingerprint: string;
     }> = [];
-    for (const cookie of cookies) {
-      const key = cookieKey(cookie);
-      const fingerprint = cookieFingerprint(cookie);
-      const unchangedInSource = entry.cookies.get(key) === fingerprint;
-      const unchangedInTarget =
-        !shouldReconcileLive ||
-        (liveCookies !== undefined && matchesLiveCookie(cookie, liveCookies, currentTimeMs));
-      if (unchangedInSource && unchangedInTarget) {
-        written.set(key, fingerprint);
+    for (const item of evaluated) {
+      if (item.changedInSource) {
+        pending.push(item);
+        continue;
+      }
+      if (reconcileLive) {
+        const unchangedInTarget =
+          liveCookies !== undefined && matchesLiveCookie(item.cookie, liveCookies, currentTimeMs);
+        if (unchangedInTarget) {
+          written.set(item.key, { fingerprint: item.fingerprint, cookie: item.cookie });
+        } else {
+          pending.push(item);
+        }
+        continue;
+      }
+      if (
+        liveCookies !== undefined &&
+        isAffectedHost(item.cookie, affectedBareHosts, affectedDomainHosts) &&
+        !matchesLiveCookie(item.cookie, liveCookies, currentTimeMs)
+      ) {
+        // Reconcile sibling cookies on hosts Zen updated so rotated auth cookies do not mix with diverged target cookies.
+        pending.push(item);
+        continue;
+      }
+      written.set(item.key, { fingerprint: item.fingerprint, cookie: item.cookie });
+    }
+
+    let imported = 0;
+    let removed = 0;
+    for (const item of removals) {
+      if (entry.cancelled) return { imported, removed, skipped, failed: false };
+      const ok = yield* Effect.tryPromise({
+        try: () =>
+          session.cookies.set({
+            url: item.previous.cookie.url,
+            name: item.previous.cookie.name,
+            value: "",
+            ...(item.previous.cookie.domain === undefined
+              ? {}
+              : { domain: item.previous.cookie.domain }),
+            path: item.previous.cookie.path,
+            secure: item.previous.cookie.secure,
+            httpOnly: item.previous.cookie.httpOnly,
+            sameSite: item.previous.cookie.sameSite,
+            // Past expiry deletes only this exact (domain/hostOnly, path, name) key without clobbering siblings.
+            expirationDate: 1,
+          }),
+        catch: (cause) => new ZenCookieWriteError({ cause }),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (ok) {
+        removed += 1;
       } else {
-        pending.push({ cookie, key, fingerprint });
+        skipped += 1;
+        written.set(item.key, item.previous);
       }
     }
-    if (pending.length === 0) {
-      entry.cookies = written;
-      return { imported: 0, skipped: 0, failed: false };
-    }
-    session ??= yield* sessionFor(entry.mapping);
-    if (session === undefined) return { imported: 0, skipped: pending.length, failed: true };
-    entry.session = session;
-    let imported = 0;
-    let skipped = 0;
+
     for (const item of pending) {
+      if (entry.cancelled) return { imported, removed, skipped, failed: false };
       const ok = yield* Effect.tryPromise({
         try: () =>
           session.cookies.set({
@@ -416,19 +581,20 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       );
       if (ok) {
         imported += 1;
-        written.set(item.key, item.fingerprint);
+        written.set(item.key, { fingerprint: item.fingerprint, cookie: item.cookie });
       } else {
         skipped += 1;
       }
     }
+    if (entry.cancelled) return { imported, removed, skipped, failed: false };
     entry.cookies = written;
-    if (imported > 0) {
+    if (imported > 0 || removed > 0) {
       yield* Effect.tryPromise({
         try: () => session.cookies.flushStore(),
         catch: (cause) => new ZenCookieWriteError({ cause }),
       }).pipe(Effect.ignore);
     }
-    return { imported, skipped, failed: false };
+    return { imported, removed, skipped, failed: false };
   });
 
   const syncEntry = Effect.fnUntraced(function* (
@@ -444,8 +610,10 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         // SQLite every time the browser background-writes its WAL. Navigations and explicit
         // syncs still restore the background pass.
         if (background && nowMs() - entry.lastActivityAtMs >= BACKGROUND_SYNC_IDLE_MS) {
+          entry.missedWhileIdle = true;
           return { imported: 0, skipped: 0, changed: false };
         }
+        entry.missedWhileIdle = false;
         const hadCachedPath = entry.resolvedDatabasePath !== null;
         let database = yield* resolveEntryDatabasePath(entry);
         if (database === undefined) return { imported: 0, skipped: 0, changed: false };
@@ -472,7 +640,9 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
             }),
           ),
         );
+        if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
         const result = yield* writeCookies(entry, cookies, force);
+        if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
         // Retry a partial write once on the same file fingerprint, then settle until the database changes
         // so permanently rejected cookies do not re-copy SQLite on every navigation or fs event.
         if (result.failed) {
@@ -492,7 +662,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         return {
           imported: result.imported,
           skipped: result.skipped,
-          changed: result.imported > 0,
+          changed: result.imported > 0 || result.removed > 0,
         };
       }),
     );
@@ -516,17 +686,24 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     record = true,
     background = false,
   ) {
+    if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
     // The managed policy is re-read on every sync, so a watcher that fires after an admin denies
     // cookie import must stop the watchers instead of copying more cookies.
     if (!(yield* policyAllowed)) {
-      stopAll();
-      yield* Ref.set(statusRef, disabledStatus());
+      if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
+      const disable = Effect.gen(function* () {
+        if (entry.cancelled) return;
+        stopAll();
+        yield* Ref.set(statusRef, disabledStatus());
+      });
+      yield* background ? configureLock.withPermits(1)(disable) : disable;
       return { imported: 0, skipped: 0, changed: false, failed: true };
     }
     const outcome = yield* syncEntry(entry, force, background).pipe(
       Effect.map((result) => ({ ok: true as const, result })),
       Effect.catch((cause) => Effect.succeed({ ok: false as const, cause })),
     );
+    if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
     if (outcome.ok) {
       if (record && (outcome.result.changed || force))
         yield* recordSuccess(outcome.result.imported);
@@ -654,12 +831,18 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
   const configure = Effect.fn("ZenCookieAutoSync.configure")(function* (
     input: ZenCookieAutoSyncConfigureInput,
   ) {
-    if (!(yield* policyAllowed) || !input.enabled || input.mappings.length === 0) {
+    // Reject ephemeral/incognito target profiles at the service boundary so saved settings or IPC cannot sync into them.
+    const persistentMappings = input.mappings.filter(
+      (mapping) =>
+        BrowserSession.resolvePartitionScope(input.environmentId, mapping.targetProfileId)
+          .persistent,
+    );
+    if (!(yield* policyAllowed) || !input.enabled || persistentMappings.length === 0) {
       stopAll();
       yield* Ref.set(statusRef, disabledStatus());
       return;
     }
-    const uniqueMappings = deduplicateMappings(input.mappings);
+    const uniqueMappings = deduplicateMappings(persistentMappings);
     const signature = configureSignature({ ...input, mappings: uniqueMappings });
     // The bridge can repeat the active settings after an unrelated update; keep the watchers and
     // skip a second initial import.
@@ -673,6 +856,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
               session: entry.session,
               fileFingerprint: entry.fileFingerprint,
               skippedFingerprint: entry.skippedFingerprint,
+              missedWhileIdle: entry.missedWhileIdle,
               cookies: new Map(entry.cookies),
             },
           ] as const,
@@ -690,6 +874,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
             ? undefined
             : previousBySignature.get(mappingSignature(mapping));
           return {
+            environmentId: input.environmentId,
             mapping,
             resolvedDatabasePath: null,
             session: previous?.session ?? null,
@@ -700,6 +885,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
             skippedFingerprint: previous?.skippedFingerprint ?? null,
             cookies: previous === undefined ? new Map() : previous.cookies,
             lastActivityAtMs: nowMs(),
+            missedWhileIdle: previous?.missedWhileIdle ?? false,
             semaphore,
             cancelled: false,
           };
@@ -789,12 +975,43 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         return;
       }
       const activityAt = nowMs();
-      for (const entry of targets) entry.lastActivityAtMs = activityAt;
+      for (const entry of targets) {
+        entry.lastActivityAtMs = activityAt;
+        entry.missedWhileIdle = false;
+      }
       yield* withSyncingStatus(
         Effect.forEach(targets, (entry) => runEntry(entry, false), { concurrency: 1 }),
       );
     }).pipe(Effect.timeoutOption(SYNC_BUDGET), Effect.asVoid);
   });
+
+  const noteActivity = (scopeKey?: string) =>
+    Effect.sync(() => {
+      if (!settings.enabled || mappings.length === 0) return;
+      const activityAt = nowMs();
+      for (const entry of mappings) {
+        if (entry.cancelled) continue;
+        if (
+          scopeKey !== undefined &&
+          BrowserSession.resolvePartitionScope(entry.environmentId, entry.mapping.targetProfileId)
+            .scope !== scopeKey
+        ) {
+          continue;
+        }
+        entry.lastActivityAtMs = activityAt;
+        if (!entry.missedWhileIdle) continue;
+        entry.missedWhileIdle = false;
+        if (entry.timer !== null) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        Effect.runForkWith(platformContext)(
+          runEntry(entry, false, true, true).pipe(
+            Effect.tap(() => Effect.sync(() => options.onBackgroundSyncComplete?.())),
+          ),
+        );
+      }
+    });
 
   const syncNow = Effect.fn("ZenCookieAutoSync.syncNow")(function* () {
     const targets = yield* snapshotTargets();
@@ -810,7 +1027,10 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       return { imported: 0, totalSynced: 0, skipped: 0, syncedAt: nowIso() };
     }
     const activityAt = nowMs();
-    for (const entry of targets) entry.lastActivityAtMs = activityAt;
+    for (const entry of targets) {
+      entry.lastActivityAtMs = activityAt;
+      entry.missedWhileIdle = false;
+    }
     return yield* withSyncingStatus(
       Effect.gen(function* () {
         let imported = 0;
@@ -841,9 +1061,9 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     }
     if (target.session !== undefined && entry.session === target.session) return true;
     if (target.partitions === undefined) return false;
-    if (environmentId === null || options.getPartition === undefined) return true;
+    if (options.getPartition === undefined) return true;
     const scope = BrowserSession.resolvePartitionScope(
-      environmentId,
+      entry.environmentId,
       entry.mapping.targetProfileId,
     );
     const partition = yield* options
@@ -878,6 +1098,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     configure,
     syncNow,
     syncBeforeNavigate,
+    noteActivity,
     invalidateCookies,
     getStatus: Ref.get(statusRef),
   });

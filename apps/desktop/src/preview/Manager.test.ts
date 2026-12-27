@@ -3565,6 +3565,10 @@ describe("PreviewManager", () => {
             Effect.sync(() => {
               events.push("sync");
             }),
+          noteActivity: () =>
+            Effect.sync(() => {
+              events.push("activity");
+            }),
           invalidateCookies: (target) =>
             Effect.sync(() => {
               if (target?.session !== undefined) {
@@ -3587,92 +3591,213 @@ describe("PreviewManager", () => {
             lastError: null,
           }),
         });
-        const runtime = yield* Effect.all({
-          manager: PreviewManager.PreviewManager,
-          host: DesktopBrowserHost.DesktopBrowserHost,
-        }).pipe(Effect.provide(managerLayer("darwin", undefined, cookieAutoSync)));
-        const { manager, host } = runtime;
-        const hostLines = yield* Queue.unbounded<string>();
-        yield* host.events.pipe(
-          Stream.runForEach((line) => Queue.offer(hostLines, new TextDecoder().decode(line))),
-          Effect.forkScoped,
-        );
-        const preview = makeFaviconWebContents();
-        let reloadCount = 0;
-        Object.assign(preview.webContents, {
-          session: guestSession,
-          getUserAgent: () => "Electron",
-          isDevToolsOpened: () => false,
-          isFocused: () => true,
-          reload: vi.fn(() => {
-            reloadCount += 1;
-            events.push("reload");
-            if (reloadCount === 2) Deferred.doneUnsafe(reloaded, Effect.void);
-          }),
-          reloadIgnoringCache: vi.fn(() => {
-            events.push("hardReload");
-          }),
-          debugger: {
-            isAttached: () => false,
-            attach: vi.fn(),
-            detach: vi.fn(),
-            sendCommand: vi.fn(async () => ({})),
-            on: vi.fn(),
-            off: vi.fn(),
-          },
-        });
-        fromId.mockReturnValue(preview.webContents);
-        const serverTab = { threadId: "thread-sync", tabId: "server-tab-sync" };
-        yield* manager.createTab("tab_sync", { serverTab });
-        yield* manager.registerWebview("tab_sync", 42);
-        expect(JSON.parse(yield* Queue.take(hostLines))).toMatchObject({
-          type: "attached",
-          ...serverTab,
-        });
-
-        yield* manager.refresh("tab_sync");
-        yield* manager.hardReload("tab_sync");
-        preview.listeners.get("before-input-event")!(
-          { preventDefault() {} } as never,
-          {
-            type: "keyDown",
-            key: "r",
-            meta: true,
-            control: false,
-            shift: false,
-            alt: false,
-          } as never,
-        );
-        yield* Deferred.await(reloaded);
-
-        yield* manager.clearCookies(["persist:t3code-preview-test"]);
-        yield* manager.clearCookies();
-
-        const sendCdp = (message: Record<string, unknown>) =>
-          host.handleCommandLine(
-            JSON.stringify({ type: "cdp", ...serverTab, message: JSON.stringify(message) }),
+        yield* Effect.gen(function* () {
+          const manager = yield* PreviewManager.PreviewManager;
+          const host = yield* DesktopBrowserHost.DesktopBrowserHost;
+          const hostLines = yield* Queue.unbounded<string>();
+          yield* host.events.pipe(
+            Stream.runForEach((line) => Queue.offer(hostLines, new TextDecoder().decode(line))),
+            Effect.forkScoped,
           );
-        yield* sendCdp({ id: 1, method: "Target.setAutoAttach", params: {} });
-        yield* sendCdp({ id: 2, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
-        yield* sendCdp({
-          id: 3,
-          method: "Network.clearBrowserCookies",
-          params: {},
-          sessionId: "t3-preview-page",
-        });
-        yield* Deferred.await(cdpInvalidated);
+          const preview = makeFaviconWebContents();
+          let reloadCount = 0;
+          let canGoBack = true;
+          let canGoForward = true;
+          const mouseBackDone = yield* Deferred.make<void>();
+          Object.assign(preview.webContents, {
+            session: guestSession,
+            getUserAgent: () => "Electron",
+            isDevToolsOpened: () => false,
+            isFocused: () => true,
+            navigationHistory: {
+              canGoBack: () => canGoBack,
+              canGoForward: () => canGoForward,
+              goBack: vi.fn(() => {
+                events.push("goBack");
+                if (events.filter((entry) => entry === "goBack").length === 2) {
+                  Deferred.doneUnsafe(mouseBackDone, Effect.void);
+                }
+              }),
+              goForward: vi.fn(() => {
+                events.push("goForward");
+              }),
+            },
+            reload: vi.fn(() => {
+              reloadCount += 1;
+              events.push("reload");
+              if (reloadCount === 2) Deferred.doneUnsafe(reloaded, Effect.void);
+            }),
+            reloadIgnoringCache: vi.fn(() => {
+              events.push("hardReload");
+            }),
+            debugger: {
+              isAttached: () => false,
+              attach: vi.fn(),
+              detach: vi.fn(),
+              sendCommand: vi.fn(async () => ({})),
+              on: vi.fn(),
+              off: vi.fn(),
+            },
+          });
+          fromId.mockReturnValue(preview.webContents);
+          const serverTab = { threadId: "thread-sync", tabId: "server-tab-sync" };
+          yield* manager.createTab("tab_sync", { serverTab });
+          yield* manager.registerWebview("tab_sync", 42);
+          expect(JSON.parse(yield* Queue.take(hostLines))).toMatchObject({
+            type: "attached",
+            ...serverTab,
+          });
 
-        expect(events).toEqual([
-          "sync",
-          "reload",
-          "sync",
-          "hardReload",
-          "sync",
-          "reload",
-          "invalidate:persist:t3code-preview-test",
-          "invalidate:all",
-          "invalidate:session",
-        ]);
-      }).pipe(Effect.scoped),
+          yield* manager.setShown("tab_sync", true);
+          preview.listeners.get("did-start-navigation")!({
+            isMainFrame: true,
+            isSameDocument: false,
+          } as never);
+          yield* Effect.yieldNow;
+          // Empty history short-circuits before syncing cookies.
+          canGoBack = false;
+          canGoForward = false;
+          yield* manager.goBack("tab_sync");
+          yield* manager.goForward("tab_sync");
+          canGoBack = true;
+          canGoForward = true;
+          yield* manager.goBack("tab_sync");
+          yield* manager.goForward("tab_sync");
+          preview.listeners.get("before-mouse-event")!(
+            { preventDefault() {} } as never,
+            { type: "mouseUp", button: "back", x: 10, y: 10 } as never,
+          );
+          yield* Deferred.await(mouseBackDone);
+          yield* manager.refresh("tab_sync");
+          yield* manager.hardReload("tab_sync");
+          preview.listeners.get("before-input-event")!(
+            { preventDefault() {} } as never,
+            {
+              type: "keyDown",
+              key: "r",
+              meta: true,
+              control: false,
+              shift: false,
+              alt: false,
+            } as never,
+          );
+          yield* Deferred.await(reloaded);
+          yield* manager.reloadWebContents(preview.webContents as never);
+          // Destroyed webContents no-op without syncing cookies.
+          yield* manager.reloadWebContents({
+            id: 999,
+            isDestroyed: () => true,
+            reload: vi.fn(),
+          } as never);
+
+          yield* manager.clearCookies(["persist:t3code-preview-test"]);
+          yield* manager.clearCookies();
+
+          const sendCdp = (message: Record<string, unknown>) =>
+            host.handleCommandLine(
+              JSON.stringify({ type: "cdp", ...serverTab, message: JSON.stringify(message) }),
+            );
+          yield* sendCdp({ id: 1, method: "Target.setAutoAttach", params: {} });
+          yield* sendCdp({ id: 2, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
+          yield* sendCdp({
+            id: 3,
+            method: "Network.clearBrowserCookies",
+            params: {},
+            sessionId: "t3-preview-page",
+          });
+          yield* Deferred.await(cdpInvalidated);
+
+          expect(events).toEqual([
+            "sync",
+            "activity",
+            "activity",
+            "sync",
+            "goBack",
+            "sync",
+            "goForward",
+            "sync",
+            "goBack",
+            "sync",
+            "reload",
+            "sync",
+            "hardReload",
+            "sync",
+            "reload",
+            "sync",
+            "reload",
+            "invalidate:persist:t3code-preview-test",
+            "invalidate:all",
+            "invalidate:session",
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(managerLayer("darwin", undefined, cookieAutoSync)));
+      }),
+  );
+
+  effectIt.effect(
+    "preserves createTab defaults when navigate arrives while createTab awaits cookie sync",
+    () =>
+      Effect.gen(function* () {
+        const syncStarted = yield* Deferred.make<void>();
+        const releaseSync = yield* Deferred.make<void>();
+        let gateFirstSync = true;
+        const cookieAutoSync = ZenCookieAutoSync.ZenCookieAutoSync.of({
+          configure: () => Effect.void,
+          syncNow: () =>
+            Effect.succeed({
+              imported: 0,
+              totalSynced: 0,
+              skipped: 0,
+              syncedAt: "2026-12-27T00:00:00.000Z",
+            }),
+          syncBeforeNavigate: () =>
+            Effect.gen(function* () {
+              if (!gateFirstSync) return;
+              gateFirstSync = false;
+              yield* Deferred.succeed(syncStarted, undefined);
+              yield* Deferred.await(releaseSync);
+            }),
+          noteActivity: () => Effect.void,
+          invalidateCookies: () => Effect.void,
+          getStatus: Effect.succeed({
+            enabled: true,
+            syncing: false,
+            lastSyncedAt: null,
+            lastImported: 0,
+            totalSynced: 0,
+            lastError: null,
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const manager = yield* PreviewManager.PreviewManager;
+          const states: Array<PreviewManager.PreviewTabState> = [];
+          yield* manager.subscribeStateChanges((tabId, state) =>
+            Effect.sync(() => {
+              if (tabId === "tab_race") states.push(state);
+            }),
+          );
+          const serverTab = { threadId: "thread-race", tabId: "server-tab-race" };
+          const creating = yield* manager
+            .createTab("tab_race", { zoomFactor: 1.5, colorScheme: "dark", serverTab })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(syncStarted);
+
+          yield* manager.navigate("tab_race", "https://github.com/aglose/apksim/pull/1583");
+          yield* Deferred.succeed(releaseSync, undefined);
+          const created = yield* Fiber.join(creating);
+
+          expect(created.zoomFactor).toBe(1.5);
+          expect(created.colorScheme).toBe("dark");
+          expect(created.serverTab).toEqual(serverTab);
+          const latest = states.at(-1);
+          expect(latest?.zoomFactor).toBe(1.5);
+          expect(latest?.colorScheme).toBe("dark");
+          expect(latest?.serverTab).toEqual(serverTab);
+          expect(latest?.navStatus).toEqual({
+            kind: "Loading",
+            url: "https://github.com/aglose/apksim/pull/1583",
+            title: "",
+          });
+        }).pipe(Effect.scoped, Effect.provide(managerLayer("darwin", undefined, cookieAutoSync)));
+      }),
   );
 });

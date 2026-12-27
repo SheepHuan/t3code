@@ -671,6 +671,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     onNone: () => Effect.void,
     onSome: (service) => service.syncBeforeNavigate(),
   });
+  const noteCookieSyncActivity = Option.match(cookieAutoSync, {
+    onNone: () => Effect.void,
+    onSome: (service) => service.noteActivity(),
+  });
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -1429,7 +1433,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ) => {
       if (event.isMainFrame) leavingGuests.delete(wc.id);
-      if (event.isMainFrame && !event.isSameDocument) cancelFaviconCapture();
+      if (event.isMainFrame && !event.isSameDocument) {
+        cancelFaviconCapture();
+        runFork(noteCookieSyncActivity);
+      }
     };
     // Electron drops a blocked unload unless this prevents the default before it returns, so the
     // box is synchronous. Only for this window's own toolbar: a viewer or agent is asked by the server.
@@ -1653,6 +1660,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       attributes: routineSpan,
     })(function* (rawSignal?: unknown) {
       if (!listening) return;
+      yield* noteCookieSyncActivity;
       humanInputDeadline = (yield* currentMillis) + 750;
       if (!humanInputWorker) {
         humanInputWorker = true;
@@ -1722,14 +1730,23 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         button === "back" ? 3 : 4,
       );
       if (phase !== "up") return;
+      const history = wc.navigationHistory;
+      if (!(button === "back" ? history.canGoBack() : history.canGoForward())) return;
       runFork(
-        attempt({ operation: "mouseNavigate", tabId, webContentsId: wc.id }, () => {
-          const history = wc.navigationHistory;
-          if (!(button === "back" ? history.canGoBack() : history.canGoForward())) return;
-          leavingGuests.add(wc.id);
-          if (button === "back") history.goBack();
-          else history.goForward();
-        }).pipe(Effect.ignore),
+        syncCookiesBeforeNavigation.pipe(
+          Effect.andThen(
+            attempt({ operation: "mouseNavigate", tabId, webContentsId: wc.id }, () => {
+              if (!listening || wc.isDestroyed()) return;
+              const currentHistory = wc.navigationHistory;
+              if (!(button === "back" ? currentHistory.canGoBack() : currentHistory.canGoForward()))
+                return;
+              leavingGuests.add(wc.id);
+              if (button === "back") currentHistory.goBack();
+              else currentHistory.goForward();
+            }),
+          ),
+          Effect.ignore,
+        ),
       );
     };
     // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
@@ -1831,7 +1848,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             Effect.andThen(syncCookiesBeforeNavigation),
             Effect.andThen(
               attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => {
-                if (wc.isDestroyed()) return;
+                if (!listening || wc.isDestroyed()) return;
                 leavingGuests.add(wc.id);
                 wc.reload();
               }),
@@ -2021,6 +2038,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       tabLifecycleGenerations.set(tabId, (tabLifecycleGenerations.get(tabId) ?? 0) + 1);
     }
     yield* emit(tabId, result.state);
+    // Sync inside the lifecycle lock after populating tabsRef so racing navigate/closeTab calls see the tab defaults.
+    if (result.created) {
+      yield* syncCookiesBeforeNavigation;
+    }
     return result.state;
   });
 
@@ -2485,12 +2506,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     operation: string,
     tabId: string,
     use: (wc: Electron.WebContents) => void,
-    options?: { readonly syncCookies?: boolean },
+    options?: {
+      readonly syncCookies?: boolean;
+      readonly canLeave?: (wc: Electron.WebContents) => boolean;
+    },
   ) {
     const wc = yield* requireWebContents(tabId);
+    if (options?.canLeave && !options.canLeave(wc)) return;
     yield* leaveBusyPage(wc);
     if (options?.syncCookies) yield* syncCookiesBeforeNavigation;
-    if (wc.isDestroyed()) return;
+    if (wc.isDestroyed() || (options?.canLeave && !options.canLeave(wc))) return;
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => {
       leavingGuests.add(wc.id);
       browserHost.personTookPage(wc);
@@ -2499,17 +2524,31 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const goBack = (tabId: string) =>
-    leavePage("goBack", tabId, (wc) => {
-      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-      else leavingGuests.delete(wc.id);
+    leavePage("goBack", tabId, (wc) => wc.navigationHistory.goBack(), {
+      syncCookies: true,
+      canLeave: (wc) => wc.navigationHistory.canGoBack(),
     });
   const goForward = (tabId: string) =>
-    leavePage("goForward", tabId, (wc) => {
-      if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-      else leavingGuests.delete(wc.id);
+    leavePage("goForward", tabId, (wc) => wc.navigationHistory.goForward(), {
+      syncCookies: true,
+      canLeave: (wc) => wc.navigationHistory.canGoForward(),
     });
   const refresh = (tabId: string) =>
     leavePage("refresh", tabId, (wc) => wc.reload(), { syncCookies: true });
+  const reloadWebContents = Effect.fn("PreviewManager.reloadWebContents")(function* (
+    wc: Electron.WebContents,
+  ) {
+    if (wc.isDestroyed()) return;
+    yield* leaveBusyPage(wc);
+    yield* syncCookiesBeforeNavigation;
+    if (wc.isDestroyed()) return;
+    const isManagedGuest = (yield* Ref.get(attachedRef)).has(wc.id);
+    yield* attempt({ operation: "contextMenu.reload", webContentsId: wc.id }, () => {
+      if (isManagedGuest) leavingGuests.add(wc.id);
+      browserHost.personTookPage(wc);
+      wc.reload();
+    }).pipe(Effect.ignore);
+  });
   const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
   const hardReload = (tabId: string) =>
     leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache(), { syncCookies: true });
@@ -2953,7 +2992,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
     const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
     if (tab?.serverTab) browserHost.setShown(tab.serverTab, shown);
-    if (shown) return;
+    if (shown) {
+      yield* noteCookieSyncActivity;
+      return;
+    }
     yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
     if (tab?.webContentsId == null) return;
     const id = tab.webContentsId;
@@ -4135,6 +4177,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     prepareWebview,
     reapplyZoom,
     refresh,
+    reloadWebContents,
     stopLoading,
     registerWebview,
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
@@ -4358,6 +4401,7 @@ export class PreviewManager extends Context.Service<
     readonly goBack: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly goForward: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly refresh: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly reloadWebContents: (webContents: Electron.WebContents) => Effect.Effect<void>;
     readonly stopLoading: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly zoomIn: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly zoomOut: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
@@ -4539,6 +4583,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     goBack: operations.goBack,
     goForward: operations.goForward,
     refresh: operations.refresh,
+    reloadWebContents: operations.reloadWebContents,
     stopLoading: operations.stopLoading,
     zoomIn: operations.zoomIn,
     zoomOut: operations.zoomOut,
