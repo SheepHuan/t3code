@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { visibleMarkdownSource } from "./markdownSelectionSource";
 import {
   EMPTY_FIND_SEARCH,
   type FindSearch,
@@ -63,5 +64,40 @@ describe("rendered Markdown find", () => {
     const measured = withActiveFindMatch(recount, START, 5, false);
     const counted = { ...measured, indexed: [1, 0, 0, 1, 0] };
     expect(withActiveFindMatch(counted, START, 5, true).active).toEqual({ row: 3, occurrence: 0 });
+  });
+});
+
+describe("visibleMarkdownSource", () => {
+  it("stays linear on repeated unclosed delimiters and preserves line alignment", () => {
+    const adversarial = [
+      "](".repeat(32_000),
+      "](a ".repeat(32_000),
+      '](a "'.repeat(32_000),
+      "![".repeat(32_000),
+      "<a ".repeat(32_000),
+      '<a "'.repeat(32_000),
+      "<!--".repeat(32_000),
+      "`".repeat(32_000),
+      "][".repeat(32_000),
+    ];
+    for (const sample of adversarial) {
+      const projected = visibleMarkdownSource(sample, "body");
+      expect(projected).toBe(sample);
+      expect(projected.split("\n")).toHaveLength(1);
+    }
+    expect(visibleMarkdownSource("``a ` b`` and `A &amp; B`", "body")).toBe(
+      "``a ` b`` and `A &amp; B`",
+    );
+    expect(visibleMarkdownSource("arr[0][1]", "body")).toBe("arr[0][1]");
+    expect(visibleMarkdownSource("    A &amp; B", "body")).toBe("    A &amp; B");
+    expect(
+      visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C", "body"),
+    ).toBe("[Read]\n\n\n\nABC");
+    expect(
+      visibleMarkdownSource("Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello", "footnotes", "1"),
+    ).toBe("\n\n\n\nhello");
+    expect(
+      visibleMarkdownSource("Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello", "footnotes", "2"),
+    ).toBe("\n\nhello\n\n");
   });
 });

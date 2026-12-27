@@ -53,6 +53,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -68,6 +69,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -423,6 +425,7 @@ interface McpServiceOverrides {
   readonly wrapScheduledTasks?: (
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
+  readonly withoutSql?: boolean;
 }
 
 const layerOrchestratorMcp = (
@@ -521,6 +524,17 @@ const layerOrchestratorMcp = (
             consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
           }),
         ),
+      ),
+    );
+  }
+  if (overrides.withoutSql === true) {
+    const inner = layer;
+    layer = Layer.effect(
+      OrchestratorMcpService.OrchestratorMcpService,
+      Layer.build(inner).pipe(
+        Effect.scoped,
+        Effect.map((built) => Context.get(built, OrchestratorMcpService.OrchestratorMcpService)),
+        Effect.updateContext((ctx) => Context.omit(SqlClient.SqlClient)(ctx) as typeof ctx),
       ),
     );
   }
@@ -6673,63 +6687,67 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
   );
 
   it.effect(
-    "keeps total and pagination consistent when a candidate changes status before shell loading in a non-transactional mock",
+    "keeps total and pagination consistent when either on-page or off-page candidates drift without a SQL snapshot",
     () =>
       Effect.gen(function* () {
-        const transitioningId = ThreadId.make("thread:a-transitioning");
-        const stableId = ThreadId.make("thread:a-stable");
-        const completedShell = shell("thread:a-transitioning", "project:a", false);
-        const stableShell = shell("thread:a-stable", "project:a", false);
-        const runningShell: OrchestrationV2ThreadShell = {
-          ...completedShell,
+        const firstId = ThreadId.make("thread:a-first");
+        const secondId = ThreadId.make("thread:a-second");
+        const firstCompleted = shell("thread:a-first", "project:a", false);
+        const secondCompleted = shell("thread:a-second", "project:a", false);
+        const makeRunning = (base: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell => ({
+          ...base,
           status: "running",
           activityRunStatus: "running",
-        };
-        const shellsById = new Map<ThreadId, OrchestrationV2ThreadShell>([
-          [transitioningId, runningShell],
-          [stableId, stableShell],
-        ]);
-        const mockService = layerOrchestratorMcp({
-          wrapThreads: (real) =>
-            ThreadManagementService.ThreadManagementService.of({
-              ...real,
-              listProjectThreads: () =>
-                Effect.succeed([
-                  { ...completedShell, knownStatus: "completed" as const },
-                  { ...stableShell, knownStatus: "completed" as const },
-                ]),
-              getShellSnapshot: (options) =>
-                Effect.succeed(
-                  makeShellSnapshot(
-                    (options?.threadIds ?? []).flatMap((id) => shellsById.get(id) ?? []),
-                  ),
-                ),
-            }),
-          wrapProjects: (real) =>
-            ProjectService.ProjectService.of({
-              ...real,
-              getById: (id) =>
-                id === ProjectId.make("project:a")
-                  ? Effect.succeedSome(
-                      makeProject({ id, title: id, workspaceRoot: `/projects/${id}` }),
-                    )
-                  : Effect.succeedNone,
-            }),
         });
-        const listed = yield* Effect.gen(function* () {
-          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* mcp.listThreads(client, {
-            projectId: ProjectId.make("project:a"),
-            statuses: ["completed"],
-            limit: 1,
+
+        for (const drifting of ["first", "second"] as const) {
+          const shellsById = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [firstId, drifting === "first" ? makeRunning(firstCompleted) : firstCompleted],
+            [secondId, drifting === "second" ? makeRunning(secondCompleted) : secondCompleted],
+          ]);
+          const mockService = layerOrchestratorMcp({
+            withoutSql: true,
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                listProjectThreads: () =>
+                  Effect.succeed([
+                    { ...firstCompleted, knownStatus: "completed" as const },
+                    { ...secondCompleted, knownStatus: "completed" as const },
+                  ]),
+                getShellSnapshot: (options) =>
+                  Effect.succeed(
+                    makeShellSnapshot(
+                      (options?.threadIds ?? []).flatMap((id) => shellsById.get(id) ?? []),
+                    ),
+                  ),
+              }),
+            wrapProjects: (real) =>
+              ProjectService.ProjectService.of({
+                ...real,
+                getById: (id) =>
+                  id === ProjectId.make("project:a")
+                    ? Effect.succeedSome(
+                        makeProject({ id, title: id, workspaceRoot: `/projects/${id}` }),
+                      )
+                    : Effect.succeedNone,
+              }),
           });
-        }).pipe(Effect.provide(mockService));
-        assert.deepStrictEqual(
-          listed.threads.map((thread) => thread.threadId),
-          [stableId],
-        );
-        assert.equal(listed.total, 1);
-        assert.equal(listed.nextCursor, null);
+          const listed = yield* Effect.gen(function* () {
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* mcp.listThreads(client, {
+              projectId: ProjectId.make("project:a"),
+              statuses: ["completed"],
+              limit: 1,
+            });
+          }).pipe(Effect.provide(mockService));
+          assert.deepStrictEqual(
+            listed.threads.map((thread) => thread.threadId),
+            [drifting === "first" ? secondId : firstId],
+          );
+          assert.equal(listed.total, 1);
+          assert.equal(listed.nextCursor, null);
+        }
       }),
   );
 

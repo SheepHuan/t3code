@@ -11,6 +11,7 @@ import {
   type FileLineSelectionRange,
   resolveVisibleSelectionPlacement,
 } from "./FileSelectionToolbar";
+import { markdownFootnoteCitations, markdownFootnoteLabels } from "~/markdown/wordsHast";
 import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
 import { visibleMarkdownSource } from "./markdownSelectionSource";
@@ -18,20 +19,22 @@ import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
 function findMatchInSource(
   source: string,
-  row: HTMLElement,
+  root: HTMLElement,
   node: Node,
   start: number,
   target: string,
+  skipFootnotes: boolean,
 ): number | null {
   if (!source.includes(target)) return null;
-  // Always bound the match by surrounding rendered text so HTML entities (e.g. `A &amp; B`)
-  // cannot snap to an identical literal match (`A & B`) elsewhere in the piece.
-  const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  // Always bound the match by surrounding rendered text so HTML entities or repeated prose
+  // cannot snap to an identical literal match elsewhere in the piece.
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let cursor = 0;
   const following: string[] = [];
   let pastTarget = false;
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
     if (current.parentElement?.closest("button, [role=button]")) continue;
+    if (skipFootnotes && current.parentElement?.closest("section[data-footnotes]")) continue;
     const parts = current.nodeValue?.split("\n") ?? [];
     let partStart = 0;
     for (const part of parts) {
@@ -82,18 +85,37 @@ function sourceLine(
   const target = text.slice(start).split("\n", 1)[0]!.trim();
   if (!target) return null;
 
-  // Footnote sections render out of source order at the bottom, and simple footnote items do not
-  // carry data-sourcepos; project only footnote definition lines so body lines cannot match.
-  const isFootnote = node.parentElement?.closest("section[data-footnotes]") !== null;
-  if (isFootnote) {
-    const footnoteSource = visibleMarkdownSource(maskMarkdownFrontmatter(fullText), "footnotes");
-    const match = findMatchInSource(footnoteSource, row, node, start, target);
+  // Footnote sections render in citation order rather than definition order, and simple items
+  // carry no data-sourcepos. Map the rendered <li> to its cited label and scope TreeWalker to it.
+  const footnoteSection = node.parentElement?.closest<HTMLElement>("section[data-footnotes]");
+  if (footnoteSection) {
+    const footnoteItems = Array.from(
+      footnoteSection.querySelectorAll<HTMLElement>(":scope > ol > li"),
+    );
+    const itemIndex = footnoteItems.findIndex((item) => item.contains(node));
+    if (itemIndex < 0) return null;
+    const maskedFull = maskMarkdownFrontmatter(fullText);
+    const labels = markdownFootnoteLabels(maskedFull);
+    const uniqueCitations = Array.from(
+      new Set(markdownFootnoteCitations(maskedFull, labels).map((label) => label.toLowerCase())),
+    );
+    const targetLabel = uniqueCitations[itemIndex];
+    if (targetLabel === undefined) return null;
+    const footnoteSource = visibleMarkdownSource(maskedFull, "footnotes", targetLabel);
+    const match = findMatchInSource(
+      footnoteSource,
+      footnoteItems[itemIndex]!,
+      node,
+      start,
+      target,
+      false,
+    );
     return match === null ? null : 1 + countLineBreaks(footnoteSource.slice(0, match));
   }
 
   if (pieces.length === 1) {
     const bodySource = visibleMarkdownSource(maskMarkdownFrontmatter(fullText), "body");
-    const match = findMatchInSource(bodySource, row, node, start, target);
+    const match = findMatchInSource(bodySource, row, node, start, target, true);
     return match === null ? null : 1 + countLineBreaks(bodySource.slice(0, match));
   }
 
@@ -101,7 +123,7 @@ function sourceLine(
   // prose rather than risking a cross-piece line mismatch or eager parsing of neighbor pieces.
   if (piece.source.length === 0) return null;
   const pieceSource = visibleMarkdownSource(piece.source, "body");
-  const match = findMatchInSource(pieceSource, row, node, start, target);
+  const match = findMatchInSource(pieceSource, row, node, start, target, true);
   return match === null
     ? null
     : 1 +

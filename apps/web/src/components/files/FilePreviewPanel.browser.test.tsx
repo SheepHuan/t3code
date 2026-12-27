@@ -1356,20 +1356,65 @@ describe("source file highlight quoting", () => {
       {
         contents: "[Read](https://example.com/ABC)\n\nA&#66;C",
         selector: "p",
+        matchIndex: -1,
         text: "ABC",
         expectedLineLabel: "Comment on lines L3",
       },
       {
         contents: "A &amp; B\n\nA & B",
         selector: "p",
+        matchIndex: -1,
         text: "A & B",
         expectedLineLabel: "Comment on lines L3",
       },
       {
         contents: "Intro[^1]\n\n[^1]: hello",
         selector: "section[data-footnotes] p",
+        matchIndex: 0,
         text: "hello",
         expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "Intro[^1] then [^2]\n\n[^2]: hello\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 1,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "hello[^1]\n\n[^1]: hello",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "hello[^1]\n\n[^1]: hello",
+        selector: "p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "arr[0][1]",
+        selector: "p",
+        matchIndex: 0,
+        text: "arr[0][1]",
+        expectedLineLabel: "Comment on lines L1",
+      },
+      {
+        contents: "    A &amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L1",
       },
     ] as const;
 
@@ -1384,7 +1429,9 @@ describe("source file highlight quoting", () => {
           screen.container.querySelectorAll<HTMLElement>(testCase.selector),
         ).filter((el) => el.textContent?.includes(testCase.text));
         expect(matches.length).toBeGreaterThanOrEqual(1);
-        return matches.at(-1)!;
+        const picked = matches.at(testCase.matchIndex);
+        expect(picked).toBeDefined();
+        return picked!;
       });
       selectTextNode(target, testCase.text);
       const commentButton = await vi.waitFor(() => {
@@ -1395,9 +1442,9 @@ describe("source file highlight quoting", () => {
         return button!;
       });
       await userEvent.click(commentButton);
-      await vi.waitFor(() => {
-        expect(screen.getByRole("textbox", { name: testCase.expectedLineLabel })).toBeDefined();
-      });
+      await expect
+        .element(screen.getByRole("textbox", { name: testCase.expectedLineLabel }))
+        .toBeVisible();
       window.getSelection()?.removeAllRanges();
     }
 
