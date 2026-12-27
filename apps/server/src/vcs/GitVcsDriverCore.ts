@@ -3468,28 +3468,56 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     },
   );
-  const primaryRemoteExistsCache = yield* Cache.makeWith(
+  const readGitConfigStamp = (gitCommonDir: string) =>
+    Effect.tryPromise({
+      try: async () => {
+        const stat = await NodeFS.promises.stat(path.join(gitCommonDir, "config"), {
+          bigint: true,
+        });
+        return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+  const primaryRemoteNameCache = yield* Cache.makeWith(
     (gitCommonDir: string) =>
       Effect.gen(function* () {
-        const path = yield* Path.Path;
         const fetchCwd =
           path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
-        return yield* executeGit(
+        const stamp = yield* readGitConfigStamp(gitCommonDir);
+        const name = yield* executeGit(
           "GitVcsDriver.statusDetails.primaryRemoteExists",
           fetchCwd,
           ["--git-dir", gitCommonDir, "remote"],
           { allowNonZeroExit: true },
-        ).pipe(Effect.map((result) => result.exitCode === 0 && result.stdout.length > 0));
+        ).pipe(
+          Effect.map((result) => {
+            if (result.exitCode !== 0) return null;
+            const remoteNames = parseRemoteNamesInGitOrder(result.stdout);
+            if (remoteNames.length === 0) return null;
+            return remoteNames.includes("origin") ? "origin" : remoteNames[0]!;
+          }),
+        );
+        return { stamp, name } as const;
       }),
     {
       capacity: 2_048,
       // A remote added outside T3 Code must show on the next status read, so only a hit is kept.
       timeToLive: Exit.match({
-        onSuccess: (exists) => (exists ? STATUS_ORIGIN_EXISTS_CACHE_TTL : Duration.zero),
+        onSuccess: ({ name }) => (name !== null ? STATUS_ORIGIN_EXISTS_CACHE_TTL : Duration.zero),
         onFailure: () => Duration.zero,
       }),
     },
   );
+  // Untraced: runs inside resolvePrimaryRemoteName / statusDetailsLocal spans.
+  const readCachedPrimaryRemoteName = Effect.fnUntraced(function* (gitCommonDir: string) {
+    const stamp = yield* readGitConfigStamp(gitCommonDir);
+    const entry = yield* Cache.get(primaryRemoteNameCache, gitCommonDir);
+    if (stamp === null || entry.stamp !== stamp) {
+      yield* Cache.invalidate(primaryRemoteNameCache, gitCommonDir);
+      return (yield* Cache.get(primaryRemoteNameCache, gitCommonDir)).name;
+    }
+    return entry.name;
+  });
   const invalidateStatusStaticCaches = Effect.fn("GitVcsDriverCore.invalidateStatusStaticCaches")(
     function* (cwd: string, gitCommonDir?: string | null) {
       const commonDir =
@@ -3500,7 +3528,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : gitCommonDir;
       const cacheKey = commonDir ?? normalizeRepositoryPathsCacheKey(cwd);
       yield* Cache.invalidate(defaultBranchCache, cacheKey);
-      yield* Cache.invalidate(primaryRemoteExistsCache, cacheKey);
+      yield* Cache.invalidate(primaryRemoteNameCache, cacheKey);
     },
   );
 
@@ -3859,15 +3887,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.flatMap((paths) =>
         paths === null
           ? listRemoteNames(cwd).pipe(Effect.map((remoteNames) => remoteNames.length > 0))
-          : Cache.get(primaryRemoteExistsCache, paths.gitCommonDir),
+          : readCachedPrimaryRemoteName(paths.gitCommonDir).pipe(
+              Effect.map((name) => name !== null),
+            ),
       ),
     );
 
   // Local-only repositories are normal and status polls them, so the span succeeds with null.
   // Callers that need a remote fail in their own span.
   const findPrimaryRemoteName = Effect.fn("resolvePrimaryRemoteName")(function* (cwd: string) {
-    if (!(yield* hasAnyRemote(cwd))) {
-      return null;
+    const paths = yield* resolveRepositoryPaths(cwd).pipe(Effect.orElseSucceed(() => null));
+    if (paths !== null) {
+      return yield* readCachedPrimaryRemoteName(paths.gitCommonDir);
     }
     if (yield* originRemoteExists(cwd)) {
       return "origin";
@@ -5467,7 +5498,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ),
             ),
             (statusCacheKey
-              ? Cache.get(primaryRemoteExistsCache, statusCacheKey)
+              ? readCachedPrimaryRemoteName(statusCacheKey).pipe(
+                  Effect.map((name) => name !== null),
+                )
               : listRemoteNames(cwd).pipe(Effect.map((remoteNames) => remoteNames.length > 0))
             ).pipe(
               Effect.orElseSucceed(() => false),
