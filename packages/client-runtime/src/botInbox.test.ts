@@ -14,6 +14,7 @@ import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  aggregateMultiEnvBotInbox,
   type BotInboxActionKind,
   BOT_ROUTER_INBOX_KIND_LABELS,
   BOT_SUPERVISION_LANE_ERROR_LABEL,
@@ -1420,5 +1421,79 @@ describe("bot router inbox shell reconciliation", () => {
     const buckets = partitionBotRouterInboxItems([newer, older]);
     expect(buckets.updates).toHaveLength(1);
     expect(buckets.updates[0]?.targetTitle).toBe("Real title");
+  });
+
+  it("aggregates multi-environment bot inboxes with priority ranking, danger flag, and per-machine summaries", () => {
+    const envMac = EnvironmentId.make("env-mac");
+    const envLinux = EnvironmentId.make("env-linux");
+    const approvalCard = {
+      ...item("mac-approval", "approval"),
+      targetThreadId: ThreadId.make("thread:mac-1"),
+      targetTitle: "Mac deploy",
+      createdAt: "2026-08-20T01:00:00.000Z" as IsoDateTime,
+    };
+    const circuitCard = {
+      ...item("linux-circuit", "watchdog_circuit_open"),
+      targetThreadId: ThreadId.make("thread:linux-1"),
+      targetTitle: "Linux worker",
+      createdAt: "2026-08-20T00:30:00.000Z" as IsoDateTime,
+    };
+    const updateCard = {
+      ...item("linux-update", "milestone_ready"),
+      targetThreadId: ThreadId.make("thread:linux-2"),
+      targetTitle: "Linux milestone",
+      createdAt: "2026-08-20T02:00:00.000Z" as IsoDateTime,
+    };
+
+    const aggregated = aggregateMultiEnvBotInbox([
+      {
+        environmentId: envMac,
+        environmentLabel: "MacBook",
+        overview: {
+          enabled: true,
+          botThreadId: ThreadId.make("thread:bot-mac"),
+          routerContextTokens: null,
+          routerContextWindowTokens: null,
+          totalBypassedEventCount: NonNegativeInt.make(0),
+          totalEscalatedEventCount: NonNegativeInt.make(0),
+          inboxItems: [approvalCard],
+          lanes: [],
+          updatedAt: CREATED_AT,
+        },
+      },
+      {
+        environmentId: envLinux,
+        environmentLabel: "Linux GPU",
+        overview: {
+          enabled: true,
+          botThreadId: ThreadId.make("thread:bot-linux"),
+          routerContextTokens: null,
+          routerContextWindowTokens: null,
+          totalBypassedEventCount: NonNegativeInt.make(0),
+          totalEscalatedEventCount: NonNegativeInt.make(0),
+          inboxItems: [circuitCard, updateCard],
+          lanes: [],
+          updatedAt: CREATED_AT,
+        },
+      },
+    ]);
+
+    expect(aggregated.totalPendingCount).toBe(2);
+    expect(aggregated.hasDanger).toBe(true);
+    expect(aggregated.needsYou.map((entry) => entry.item.id)).toEqual([
+      "linux-circuit",
+      "mac-approval",
+    ]);
+    expect(aggregated.needsYou[0]?.environmentId).toBe(envLinux);
+    expect(aggregated.needsYou[1]?.environmentId).toBe(envMac);
+    expect(aggregated.updates.flatMap((entry) => entry.group.items.map((i) => i.id))).toEqual([
+      "linux-update",
+    ]);
+    expect(aggregated.byEnvironment.get(envMac)).toEqual(
+      expect.objectContaining({ environmentId: envMac, pendingCount: 1, hasDanger: false }),
+    );
+    expect(aggregated.byEnvironment.get(envLinux)).toEqual(
+      expect.objectContaining({ environmentId: envLinux, pendingCount: 1, hasDanger: true }),
+    );
   });
 });

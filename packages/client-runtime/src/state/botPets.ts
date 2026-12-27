@@ -32,6 +32,8 @@ export interface MergedBotPetCatalog {
   /** All winning manifests including tombstones. */
   readonly allPacks: ReadonlyArray<BotPetPackManifest>;
   readonly activeById: ReadonlyMap<CustomBotPetId, BotPetPackManifest>;
+  /** Maps each winning active pet id to a connected environment that holds that `(id, digest)`. */
+  readonly sourceEnvIdByPetId: ReadonlyMap<CustomBotPetId, EnvironmentId>;
   /** Maps a content digest to a connected environment that currently owns that digest. */
   readonly sourceEnvIdByDigest: ReadonlyMap<BotPetDigest, EnvironmentId>;
 }
@@ -40,6 +42,7 @@ const EMPTY_MERGED_BOT_PET_CATALOG: MergedBotPetCatalog = Object.freeze({
   activePacks: [],
   allPacks: [],
   activeById: new Map<CustomBotPetId, BotPetPackManifest>(),
+  sourceEnvIdByPetId: new Map<CustomBotPetId, EnvironmentId>(),
   sourceEnvIdByDigest: new Map<BotPetDigest, EnvironmentId>(),
 });
 
@@ -53,6 +56,7 @@ export function deriveMergedBotPetCatalog(
   }>,
 ): MergedBotPetCatalog {
   const byId = new Map<CustomBotPetId, BotPetPackManifest>();
+  const sourceEnvIdByPetId = new Map<CustomBotPetId, EnvironmentId>();
   const sourceEnvIdByDigest = new Map<BotPetDigest, EnvironmentId>();
 
   for (const entry of entries) {
@@ -63,6 +67,11 @@ export function deriveMergedBotPetCatalog(
       const existing = byId.get(pack.id);
       if (existing === undefined || compareBotPetManifestVersion(pack, existing) > 0) {
         byId.set(pack.id, pack);
+        if (pack.deletedAt === null) {
+          sourceEnvIdByPetId.set(pack.id, entry.environmentId);
+        } else {
+          sourceEnvIdByPetId.delete(pack.id);
+        }
       }
     }
   }
@@ -80,7 +89,7 @@ export function deriveMergedBotPetCatalog(
       activeById.set(pack.id, pack);
     }
   }
-  return { activePacks, allPacks, activeById, sourceEnvIdByDigest };
+  return { activePacks, allPacks, activeById, sourceEnvIdByPetId, sourceEnvIdByDigest };
 }
 
 export interface ReconcileConnectedBotPetsEnvironment {
@@ -193,7 +202,8 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
 
       let packData = cache.get(ref.digest);
       if (packData === undefined) {
-        const sourceEnvId = merged.sourceEnvIdByDigest.get(ref.digest);
+        const sourceEnvId =
+          merged.sourceEnvIdByPetId.get(ref.id) ?? merged.sourceEnvIdByDigest.get(ref.digest);
         if (sourceEnvId === undefined || sourceEnvId === target.environmentId) continue;
 
         const fetched = yield* input.transport
@@ -224,7 +234,7 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
             }),
           );
         if (fetched === null) continue;
-        cache.set(ref.digest, fetched);
+        cachePackInMap(cache, fetched);
         packData = fetched;
       }
 
@@ -294,20 +304,21 @@ export interface CreateBotPetAtomsOptions {
 
 const MAX_PACK_CACHE_ENTRIES = 64;
 
+function cachePackInMap(cache: Map<BotPetDigest, BotPetPackData>, pack: BotPetPackData): void {
+  cache.delete(pack.manifest.digest);
+  cache.set(pack.manifest.digest, pack);
+  while (cache.size > MAX_PACK_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 export function createBotPetAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
   options: CreateBotPetAtomsOptions,
 ) {
   const packCache = new Map<BotPetDigest, BotPetPackData>();
-  const cachePack = (pack: BotPetPackData) => {
-    packCache.delete(pack.manifest.digest);
-    packCache.set(pack.manifest.digest, pack);
-    while (packCache.size > MAX_PACK_CACHE_ENTRIES) {
-      const oldest = packCache.keys().next().value;
-      if (oldest === undefined) break;
-      packCache.delete(oldest);
-    }
-  };
 
   const environmentBotPetsAtom = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:bot-pets",
@@ -315,10 +326,6 @@ export function createBotPetAtoms<R, E>(
     idleTtlMs: 0,
   });
 
-  const getPackRpc = createEnvironmentRpcCommand(runtime, {
-    label: "environment-data:bot-pets:get-pack",
-    tag: WS_METHODS.botPetsGetPack,
-  });
   const upsert = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:bot-pets:upsert",
     tag: WS_METHODS.botPetsUpsert,
@@ -326,10 +333,6 @@ export function createBotPetAtoms<R, E>(
   const remove = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:bot-pets:delete",
     tag: WS_METHODS.botPetsDelete,
-  });
-  const syncApply = createEnvironmentRpcCommand(runtime, {
-    label: "environment-data:bot-pets:sync-apply",
-    tag: WS_METHODS.botPetsSyncApply,
   });
   const syncPermissions = createCommandPermissions(runtime, WS_METHODS.botPetsSyncApply);
 
@@ -371,7 +374,7 @@ export function createBotPetAtoms<R, E>(
           ...(input.digest !== undefined ? { digest: input.digest } : {}),
         }),
       );
-      cachePack(pack);
+      cachePackInMap(packCache, pack);
       return pack;
     }),
   });
@@ -422,12 +425,9 @@ export function createBotPetAtoms<R, E>(
     environmentBotPetsAtom,
     mergedCatalogAtom,
     readCachedPack,
-    cachePack,
-    getPack: getPackRpc,
     fetchPack,
     upsert,
     remove,
-    syncApply,
     reconcileConnected,
   };
 }

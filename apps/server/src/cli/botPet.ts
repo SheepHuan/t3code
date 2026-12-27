@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 
 import {
+  BOT_PET_MAX_FRAME_BYTES,
   BotPetError,
   BotPetName,
   BotPetPackFormat,
@@ -11,14 +12,11 @@ import {
   customBotPetStyle,
   isBotPetStyle,
 } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
+import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 
@@ -28,44 +26,24 @@ import {
   readCatalogSync,
 } from "../botPets/BotPetService.ts";
 import { generateBotPetPackFromPhotoFile, type PhotoToPetStyle } from "../botPets/photoToPet.ts";
-import * as ServerConfig from "../config.ts";
-import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { expandHomePath } from "../os-jank.ts";
 import { baseDirFlag } from "./config.ts";
+import { resolveSettingsPaths, updateSettingsFile } from "./theme.ts";
 
-const SparseSettings = Schema.Record(Schema.String, Schema.Unknown);
-const decodeSettingsJson = Schema.decodeUnknownEffect(fromLenientJson(SparseSettings));
-const encodeSettingsJson = Schema.encodeEffect(fromJsonStringPretty(SparseSettings));
 const encodePrettyUnknownJson = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
 const decodeCustomBotPetId = Schema.decodeUnknownEffect(CustomBotPetId);
 const decodeBotPetName = Schema.decodeUnknownEffect(BotPetName);
 const decodeBotPetFormat = Schema.decodeUnknownEffect(BotPetPackFormat);
 const isBotPetError = Schema.is(BotPetError);
 
-const resolveBotPetPaths = Effect.fn("cli.botPet.resolvePaths")(function* (
-  baseDir: Option.Option<string>,
-) {
-  const resolvedBaseDir = yield* resolveBaseDir(Option.getOrUndefined(baseDir));
-  return yield* ServerConfig.deriveServerPaths(resolvedBaseDir, undefined, {
-    baseDirIsExplicit: Option.isSome(baseDir),
-  });
-});
-
 const updateSettingsBotPetStyle = Effect.fn("cli.botPet.updateSettingsStyle")(function* (
   settingsPath: string,
   style: BotPetStyle,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(settingsPath), { recursive: true });
-  const existingText = yield* fs
-    .readFileString(settingsPath)
-    .pipe(Effect.orElseSucceed(() => "{}"));
-  const parsed = yield* decodeSettingsJson(existingText).pipe(
-    Effect.orElseSucceed(() => ({}) as Record<string, unknown>),
-  );
-  const next = { ...parsed, botPetStyle: style };
-  const encoded = yield* encodeSettingsJson(next);
-  yield* writeFileStringAtomically({ filePath: settingsPath, contents: encoded });
+  yield* updateSettingsFile(settingsPath, (settings) => ({
+    ...settings,
+    botPetStyle: style,
+  }));
 });
 
 const parsePetId = (id: string) =>
@@ -114,7 +92,7 @@ const listSubcommand = Command.make("list", {
   Command.withDescription("List built-in and published custom Bot pets on this machine."),
   Command.withHandler(
     Effect.fn("cli.botPet.list")(function* ({ baseDir, json }) {
-      const paths = yield* resolveBotPetPaths(baseDir);
+      const paths = yield* resolveSettingsPaths(baseDir);
       const catalog = readCatalogSync(paths.botPetsDir);
       const active = catalog.packs.filter((pack) => pack.deletedAt === null);
       if (json) {
@@ -186,12 +164,29 @@ const publishSubcommand = Command.make("publish", {
       const readBase64 = Effect.fn("cli.botPet.readFrame")(function* (filePath: string) {
         const expanded = yield* expandHomePath(filePath);
         return yield* Effect.try({
-          try: () => NodeFS.readFileSync(expanded).toString("base64"),
+          try: () => {
+            const stat = NodeFS.statSync(expanded);
+            if (!stat.isFile()) {
+              throw new BotPetError({
+                reason: "invalid",
+                message: `Frame path "${expanded}" is not a regular file.`,
+              });
+            }
+            if (stat.size > BOT_PET_MAX_FRAME_BYTES) {
+              throw new BotPetError({
+                reason: "too_large",
+                message: `Frame file "${expanded}" (${stat.size} bytes) exceeds the ${BOT_PET_MAX_FRAME_BYTES} byte limit.`,
+              });
+            }
+            return NodeFS.readFileSync(expanded).toString("base64");
+          },
           catch: (cause) =>
-            new BotPetError({
-              reason: "not_found",
-              message: `Could not read frame file "${expanded}": ${String(cause)}`,
-            }),
+            isBotPetError(cause)
+              ? cause
+              : new BotPetError({
+                  reason: "not_found",
+                  message: `Could not read frame file "${expanded}": ${String(cause)}`,
+                }),
         });
       });
 
@@ -203,7 +198,7 @@ const publishSubcommand = Command.make("publish", {
         ...(Option.isSome(celebrate) ? { celebrate: yield* readBase64(celebrate.value) } : {}),
       };
 
-      const paths = yield* resolveBotPetPaths(baseDir);
+      const paths = yield* resolveSettingsPaths(baseDir);
       const { manifest } = yield* publishBotPetPackToDir(paths.botPetsDir, {
         id: petId,
         name: petName,
@@ -272,7 +267,7 @@ const generateSubcommand = Command.make("generate", {
               }),
       });
 
-      const paths = yield* resolveBotPetPaths(baseDir);
+      const paths = yield* resolveSettingsPaths(baseDir);
       const { manifest } = yield* publishBotPetPackToDir(paths.botPetsDir, {
         id: petId,
         name: petName,
@@ -314,7 +309,7 @@ const selectSubcommand = Command.make("select", {
           message: `Invalid Bot pet style "${style}". Expected "dewey", "pixel_cat", or "custom:<id>".`,
         });
       }
-      const paths = yield* resolveBotPetPaths(baseDir);
+      const paths = yield* resolveSettingsPaths(baseDir);
       yield* updateSettingsBotPetStyle(paths.settingsPath, style);
       yield* Console.log(`Selected Bot pet style: ${style}`);
     }),
@@ -329,7 +324,7 @@ const deleteSubcommand = Command.make("delete", {
   Command.withHandler(
     Effect.fn("cli.botPet.delete")(function* ({ id, baseDir }) {
       const petId = yield* parsePetId(id);
-      const paths = yield* resolveBotPetPaths(baseDir);
+      const paths = yield* resolveSettingsPaths(baseDir);
       const { manifest } = yield* deleteBotPetPackFromDir(paths.botPetsDir, { id: petId });
       yield* Console.log(`Deleted custom Bot pet: ${manifest.id}`);
     }),

@@ -1277,8 +1277,10 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       payload: BotPetSyncPayload,
       success: BotPetSyncResult,
       error: [
+        EnvironmentHttpBadRequestError,
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,
+        EnvironmentHttpConflictError,
         EnvironmentHttpInternalServerError,
       ],
     }),

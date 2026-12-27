@@ -1,5 +1,7 @@
 import {
   EnvironmentHttpApi,
+  EnvironmentHttpBadRequestError,
+  EnvironmentHttpConflictError,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
   EnvironmentHttpNotFoundError,
@@ -371,12 +373,15 @@ export const layer = HttpApiBuilder.group(
           return yield* botPetServiceOption.value
             .applyRemoteSync(args.payload, sourceEnvironmentId)
             .pipe(
-              Effect.mapError(
-                (error) =>
-                  new EnvironmentHttpInternalServerError({
-                    message: error.message,
-                  }),
-              ),
+              Effect.mapError((error) => {
+                if (error.reason === "invalid" || error.reason === "too_large") {
+                  return new EnvironmentHttpBadRequestError({ message: error.message });
+                }
+                if (error.reason === "limit_reached") {
+                  return new EnvironmentHttpConflictError({ message: error.message });
+                }
+                return new EnvironmentHttpInternalServerError({ message: error.message });
+              }),
             );
         }),
       )

@@ -2,6 +2,7 @@ import * as NodeZlib from "node:zlib";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NetService from "@t3tools/shared/Net";
 import { describe, expect, it } from "@effect/vitest";
 import {
   BOT_PET_MAX_PACKS,
@@ -12,18 +13,32 @@ import {
   EnvironmentId,
   IsoDateTime,
   type BotPetPackFrames,
+  type BotPetSyncPayload,
+  type BotPetSyncResult,
 } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { Command } from "effect/cli";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestConsole from "effect/testing/TestConsole";
 
+import { cli } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { isPeerRoute } from "../peer/noiseTrust.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as BotPetService from "./BotPetService.ts";
+import * as BotPetSync from "./BotPetSync.ts";
 import { validateBotPetPackFrames } from "./botPetValidation.ts";
-import { generateBotPetPackFromPhotoFile } from "./photoToPet.ts";
+import { decodePngBytes, generateBotPetPackFromPhotoFile } from "./photoToPet.ts";
 
 const isBotPetError = Schema.is(BotPetError);
 
@@ -260,5 +275,288 @@ describe("BotPetService", () => {
         expect(isBotPetError(limitError)).toBe(true);
         expect(limitError.reason).toBe("limit_reached");
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it("blocks DTD/XXE prologs, XML namespaces, inline styles, and character entity bypasses in SVG", () => {
+    const payloads = [
+      '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY lol "lol">]><?x ?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><s:script>alert(1)</s:script></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><s:animate attributeName="x" repeatCount="indefinite"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>&#64;keyframes a{}</style><circle cx="12" cy="12" r="8"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><a href="&#106;avascript:alert(1)"><circle cx="12" cy="12" r="8"/></a></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" style="animation: spin 1s infinite"/></svg>',
+    ];
+    for (const payload of payloads) {
+      expect(() => validateBotPetPackFrames("svg", { idle: toBase64(payload) })).toThrow(
+        BotPetError,
+      );
+    }
+  });
+
+  it("rejects PNG decompression bombs via inflateSync maxOutputLength", () => {
+    // 4x4 RGBA expects 4 * (4 * 4 + 1) = 68 bytes, but deflate payload expands to 64 KB.
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(4, 0);
+    ihdr.writeUInt32BE(4, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const hugeCompressed = NodeZlib.deflateSync(Buffer.alloc(64 * 1024));
+    const bombPng = Buffer.concat([
+      signature,
+      pngChunk("IHDR", ihdr),
+      pngChunk("IDAT", hugeCompressed),
+      pngChunk("IEND", Buffer.alloc(0)),
+    ]);
+    expect(() => decodePngBytes(bombPng)).toThrow(BotPetError);
+  });
+
+  it.effect("allows bot-pet peer sync routes on direct Noise and SSH-bridged paths", () =>
+    Effect.sync(() => {
+      const digest = "a".repeat(64);
+      expect(isPeerRoute("POST", "/peer/bot-pets/sync")).toBe(true);
+      expect(isPeerRoute("GET", `/peer/bot-pets/pack/mochi-cat/${digest}`)).toBe(true);
+      expect(isPeerRoute("POST", "/api/ssh-bridge/bridge1234/peer/bot-pets/sync")).toBe(true);
+      expect(
+        isPeerRoute("GET", `/api/ssh-bridge/bridge1234/peer/bot-pets/pack/mochi-cat/${digest}`),
+      ).toBe(true);
+      expect(isPeerRoute("GET", "/peer/bot-pets/pack/BAD_ID/not-a-digest")).toBe(false);
+    }),
+  );
+
+  it.effect(
+    "refuses to wipe existing pets when .catalog.json is corrupt and rejects mismatched synced metadata without leaking blobs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-corrupt-" });
+        const botPetsDir = path.join(dir, "userdata", "bot-pets");
+        const manifest = yield* Effect.gen(function* () {
+          const service = yield* BotPetService.BotPetService;
+          return yield* service.upsert({
+            id: CustomBotPetId.make("keeper"),
+            name: BotPetName.make("Keeper"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+
+        // Reject mismatched format in applyRemoteSync and ensure no unreferenced blob directory is left behind.
+        const mismatchErr = yield* Effect.gen(function* () {
+          const service = yield* BotPetService.BotPetService;
+          const altValidated = validateBotPetPackFrames("svg", { idle: toBase64(VALID_SVG_ALT) });
+          return yield* Effect.flip(
+            service.applyRemoteSync({
+              manifests: [
+                {
+                  ...manifest,
+                  id: CustomBotPetId.make("spoof"),
+                  format: "webp",
+                  digest: altValidated.digest,
+                  sizeBytes: altValidated.sizeBytes,
+                  states: [...altValidated.states],
+                },
+              ],
+              packs: [
+                {
+                  manifest: {
+                    ...manifest,
+                    id: CustomBotPetId.make("spoof"),
+                    format: "svg",
+                    digest: altValidated.digest,
+                    sizeBytes: altValidated.sizeBytes,
+                    states: [...altValidated.states],
+                  },
+                  frames: altValidated.canonicalFrames,
+                },
+              ],
+            }),
+          );
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+        expect(isBotPetError(mismatchErr)).toBe(true);
+        expect(mismatchErr.reason).toBe("invalid");
+        const blobsAfterMismatch = yield* fs.readDirectory(path.join(botPetsDir, "blobs"));
+        expect(blobsAfterMismatch).toEqual([manifest.digest]);
+
+        // Corrupt .catalog.json and verify mutating calls refuse to wipe existing blobs.
+        yield* fs.writeFileString(path.join(botPetsDir, ".catalog.json"), "{ not valid json");
+        const corruptErr = yield* Effect.gen(function* () {
+          const service = yield* BotPetService.BotPetService;
+          return yield* Effect.flip(
+            service.upsert({
+              id: CustomBotPetId.make("new-pet"),
+              name: BotPetName.make("New"),
+              format: "svg",
+              frames: { idle: toBase64(VALID_SVG_ALT) },
+            }),
+          );
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+        expect(isBotPetError(corruptErr)).toBe(true);
+        expect(corruptErr.reason).toBe("storage");
+        expect(yield* fs.exists(path.join(botPetsDir, "blobs", manifest.digest))).toBe(true);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "BotPetSync pushes one pack per POST and does not double-upload across follow-up diff",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dirA = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-sync-a-" });
+        const dirB = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-sync-b-" });
+        const peerEnvId = EnvironmentId.make("env-peer-b");
+
+        const layerB = Layer.fresh(makeBotPetLayer(dirB));
+        const postPackCounts: Array<number> = [];
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            if (request.method === "POST" && url.pathname === "/peer/bot-pets/sync") {
+              const bodyBytes =
+                request.body._tag === "Uint8Array"
+                  ? request.body.body
+                  : new TextEncoder().encode("{}");
+              const payload = JSON.parse(new TextDecoder().decode(bodyBytes)) as BotPetSyncPayload;
+              postPackCounts.push(payload.packs?.length ?? 0);
+              const result: BotPetSyncResult = yield* Effect.gen(function* () {
+                const svcB = yield* BotPetService.BotPetService;
+                return yield* svcB.applyRemoteSync(payload, EnvironmentId.make("env-local-a"));
+              }).pipe(Effect.provide(layerB), Effect.orDie);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(result), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 }));
+          }),
+        );
+
+        const peerLinksStub = Layer.succeed(PeerLinks.PeerLinks, {
+          names: Effect.succeed([{ environmentId: peerEnvId, name: "Peer B" }]),
+          resolve: () =>
+            Effect.succeed({
+              environmentId: peerEnvId,
+              url: "http://peer-b.local",
+              capabilities: { botPets: true },
+            }),
+          peerHttpClient: Effect.succeed(mockHttpClient),
+        } as unknown as PeerLinks.PeerLinks["Service"]);
+
+        const envStub = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local-a")),
+          getDescriptor: Effect.succeed({ environmentId: EnvironmentId.make("env-local-a") }),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const syncLayer = BotPetSync.layer.pipe(
+          Layer.provideMerge(makeBotPetLayer(dirA)),
+          Layer.provideMerge(peerLinksStub),
+          Layer.provideMerge(envStub),
+          Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, mockHttpClient)),
+        );
+
+        yield* Effect.gen(function* () {
+          const svcA = yield* BotPetService.BotPetService;
+          const sync = yield* BotPetSync.BotPetSync;
+          yield* svcA.upsert({
+            id: CustomBotPetId.make("pet-one"),
+            name: BotPetName.make("Pet One"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+          yield* svcA.upsert({
+            id: CustomBotPetId.make("pet-two"),
+            name: BotPetName.make("Pet Two"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG_ALT) },
+          });
+          yield* sync.syncWithPeer(peerEnvId);
+        }).pipe(Effect.provide(syncLayer));
+
+        // 1 manifest exchange (0 packs) + 2 single-pack pushes (1 pack each), zero redundant double-upload.
+        expect(postPackCounts).toEqual([0, 1, 1]);
+
+        const snapshotB = yield* Effect.gen(function* () {
+          const svcB = yield* BotPetService.BotPetService;
+          return yield* svcB.snapshot;
+        }).pipe(Effect.provide(layerB));
+        expect(snapshotB.packs.map((pack) => pack.id)).toEqual([
+          CustomBotPetId.make("pet-one"),
+          CustomBotPetId.make("pet-two"),
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("cli bot-pet honors T3CODE_HOME and refuses to overwrite malformed settings.json", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-cli-" });
+      const settingsPath = path.join(dir, "userdata", "settings.json");
+      yield* fs.makeDirectory(path.dirname(settingsPath), { recursive: true });
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({ botName: "KeepMe", enableProviderUpdateChecks: false }, null, 2),
+      );
+
+      const runCli = (args: ReadonlyArray<string>) =>
+        Command.runWith(cli, { version: "0.0.0" })(args).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              NetService.layer,
+              FetchHttpClient.layer,
+              TestConsole.layer,
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_HOME: dir })),
+            ),
+          ),
+        );
+
+      yield* runCli(["bot-pet", "select", "pixel_cat"]);
+      const updated = JSON.parse(yield* fs.readFileString(settingsPath)) as Record<string, unknown>;
+      expect(updated.botPetStyle).toBe("pixel_cat");
+      expect(updated.botName).toBe("KeepMe");
+
+      // Corrupt settings.json and verify select fails instead of wiping existing content.
+      yield* fs.writeFileString(settingsPath, "{ broken json");
+      const exit = yield* Effect.exit(runCli(["bot-pet", "select", "dewey"]));
+      expect(exit._tag).toBe("Failure");
+      expect(yield* fs.readFileString(settingsPath)).toBe("{ broken json");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("changes stream delivers updates published immediately after subscription", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-changes-" });
+      yield* Effect.gen(function* () {
+        const svc = yield* BotPetService.BotPetService;
+        const collected = yield* svc.changes.pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        // Yield briefly so the subscriber registers on snapshotPubSub.
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* svc.upsert({
+          id: CustomBotPetId.make("live-pet"),
+          name: BotPetName.make("Live Pet"),
+          format: "svg",
+          frames: { idle: toBase64(VALID_SVG) },
+        });
+        const snapshots = yield* Fiber.join(collected);
+        expect(snapshots).toHaveLength(2);
+        expect(snapshots[0]?.packs).toEqual([]);
+        expect(snapshots[1]?.packs.map((pack) => pack.id)).toEqual([
+          CustomBotPetId.make("live-pet"),
+        ]);
+      }).pipe(Effect.provide(makeBotPetLayer(dir)));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

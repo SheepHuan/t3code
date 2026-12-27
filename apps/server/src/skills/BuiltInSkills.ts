@@ -38,15 +38,15 @@ Create a custom Bot pet for T3 Code from any photo the user uploads (pet, avatar
 0. **Locate the \`t3\` CLI**:
    - Check \`command -v t3\`.
    - If \`t3\` is not on \`$PATH\` (common on Electron Desktop when PATH integration is not yet enabled), check common launcher locations in order:
-     1. \`"$T3_CLI_BIN"\` (if set)
-     2. \`"$HOME/.local/bin/t3"\`, \`"/opt/homebrew/bin/t3"\`, \`"/usr/local/bin/t3"\`
-     3. In a T3 Code source checkout, \`node apps/server/src/bin.ts\`
-   - Set \`T3_CMD\` to the first working command. If none exists, let the user know they can click **Settings → General → Install \`t3\` command** (Desktop) or upload their photo directly in **Settings → Bot → Create from photo** without needing the CLI.
+     1. \`"$T3_CLI_BIN"\` (if set) -> \`T3_CMD=("$T3_CLI_BIN")\`
+     2. \`"$HOME/.local/bin/t3"\`, \`"/opt/homebrew/bin/t3"\`, \`"/usr/local/bin/t3"\` -> \`T3_CMD=("<path>")\`
+     3. In a T3 Code source checkout -> \`T3_CMD=(node apps/server/src/bin.ts)\`
+   - Store the first working invocation in a shell array \`T3_CMD=(...)\` and call it as \`"\${T3_CMD[@]}"\`. If none exists, let the user know they can click **Settings → General → Install \`t3\` command** (Desktop) or upload their photo directly in **Settings → Bot → Create from photo** without needing the CLI.
 1. **Locate the photo**: Find the attached photo path from the user's message. If no photo is attached, ask the user to upload one (PNG, JPEG, WebP, or HEIC) and optionally state their preferred pet name and style (\`sticker\` transparent WebP or \`pixel\` crisp SVG).
 2. **Choose generation path**:
    - **Fast / zero-key default (works offline on every machine)**: Run the built-in T3 CLI generator directly:
      \`\`\`bash
-     "$T3_CMD" bot-pet generate "<photo-path>" \\
+     "\${T3_CMD[@]}" bot-pet generate "<photo-path>" \\
        --id "<slug>" \\
        --name "<display-name>" \\
        --style sticker \\
@@ -59,7 +59,7 @@ Create a custom Bot pet for T3 Code from any photo the user uploads (pet, avatar
      2. Resize each frame to \`128x128\` static transparent WebP (or produce clean static SVGs with \`viewBox="0 0 24 24"\`).
      3. Publish and activate via:
         \`\`\`bash
-        "$T3_CMD" bot-pet publish \\
+        "\${T3_CMD[@]}" bot-pet publish \\
           --id "<slug>" \\
           --name "<display-name>" \\
           --format webp \\
@@ -94,7 +94,7 @@ interface BuiltInSkillSpec {
 const BUILT_IN_SKILLS: ReadonlyArray<BuiltInSkillSpec> = [
   {
     skillId: BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
-    versionLabel: "builtin-2",
+    versionLabel: "builtin-3",
     files: [
       {
         path: "SKILL.md",
@@ -137,8 +137,13 @@ export const seedBuiltInSkills = Effect.fn("BuiltInSkills.seed")(function* () {
               .pipe(Effect.ignore);
             return;
           }
-          // Only upgrade built-in skills whose source is still T3's built-in local source.
-          if (existing.meta.value.source.sourceId !== "t3-builtin") return;
+          // Only auto-upgrade releases that are still on a T3 built-in versionLabel; leave user-published edits untouched.
+          if (
+            existing.meta.value.source.sourceId !== "t3-builtin" ||
+            existing.desiredRelease.value.versionLabel?.startsWith("builtin-") !== true
+          ) {
+            return;
+          }
         }
 
         const nowMs = yield* Clock.currentTimeMillis;

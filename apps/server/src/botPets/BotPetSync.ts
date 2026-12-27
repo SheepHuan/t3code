@@ -35,11 +35,29 @@ const PEER_BOT_PET_SYNC_RETRY_DELAYS = [
   Duration.seconds(30),
 ] as const;
 
-const isAuthorizationRejection = (cause: Cause.Cause<unknown>): boolean => {
+const isNonRetryablePeerRejection = (cause: Cause.Cause<unknown>): boolean => {
   const err = Cause.squash(cause);
   if (!Predicate.isObject(err)) return false;
-  const tag = (err as { readonly _tag?: unknown })._tag;
-  return tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError";
+  const record = err as {
+    readonly _tag?: unknown;
+    readonly status?: unknown;
+    readonly response?: { readonly status?: unknown } | undefined;
+  };
+  if (
+    record._tag === "EnvironmentHttpForbiddenError" ||
+    record._tag === "EnvironmentHttpUnauthorizedError" ||
+    record._tag === "EnvironmentHttpBadRequestError" ||
+    record._tag === "EnvironmentHttpConflictError"
+  ) {
+    return true;
+  }
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.response?.status === "number"
+        ? record.response.status
+        : null;
+  return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429;
 };
 
 const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
@@ -63,14 +81,7 @@ const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
 export class BotPetSync extends Context.Service<
   BotPetSync,
   {
-    readonly syncWithPeer: (
-      peerEnvironmentId: EnvironmentId,
-      changedManifests?: ReadonlyArray<BotPetPackManifest>,
-    ) => Effect.Effect<void>;
-    readonly gossip: (
-      changedManifests: ReadonlyArray<BotPetPackManifest>,
-      excludeEnvironmentId?: EnvironmentId,
-    ) => Effect.Effect<void>;
+    readonly syncWithPeer: (peerEnvironmentId: EnvironmentId) => Effect.Effect<void>;
     readonly start: Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/botPets/BotPetSync") {}
@@ -83,8 +94,6 @@ const make = Effect.gen(function* () {
 
   const syncWithPeerOutcome = Effect.fn("BotPetSync.syncWithPeerOutcome")(function* (
     peerEnvironmentId: EnvironmentId,
-    changedManifests: ReadonlyArray<BotPetPackManifest> | undefined,
-    allowFollowUp: boolean,
   ): Effect.fn.Return<"synced" | "skipped" | "rejected" | "failed"> {
     if (peerLinks.disabled !== undefined) {
       return "skipped";
@@ -104,7 +113,6 @@ const make = Effect.gen(function* () {
       }
 
       const localSnapshot = yield* botPetService.snapshot;
-      const outboundManifests = changedManifests ?? localSnapshot.packs;
       const authHeaders = {
         ...PeerLinks.peerAuthHeaders(resolved),
         [PEER_SYNC_SOURCE_HEADER]: self.environmentId,
@@ -119,37 +127,44 @@ const make = Effect.gen(function* () {
       const response = yield* client.peerLink
         .botPetsSync({
           headers: {},
-          payload: { manifests: [...outboundManifests] },
+          payload: { manifests: [...localSnapshot.packs] },
         })
         .pipe(Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT));
 
-      // Push any packs the peer reported as missing digests.
-      if (response.missingPacks.length > 0) {
-        const packsToPush: Array<BotPetPackData> = [];
-        for (const ref of response.missingPacks) {
-          const pack = yield* botPetService
-            .getPack({ id: ref.id, digest: ref.digest })
-            .pipe(Effect.orElseSucceed(() => null));
-          if (pack !== null) packsToPush.push(pack);
-        }
-        if (packsToPush.length > 0) {
-          const pushPayload: BotPetSyncPayload = {
-            manifests: packsToPush.map((pack) => pack.manifest),
-            packs: packsToPush,
-          };
-          yield* client.peerLink
-            .botPetsSync({
-              headers: {},
-              payload: pushPayload,
-            })
-            .pipe(Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT));
+      let peerSnapshot = response.snapshot;
+
+      // Push missing packs one pack per POST to stay safely below the 1 MiB HTTP body limit.
+      const pushSinglePack = (pack: BotPetPackData) =>
+        client.peerLink
+          .botPetsSync({
+            headers: {},
+            payload: {
+              manifests: [pack.manifest],
+              packs: [pack],
+            } satisfies BotPetSyncPayload,
+          })
+          .pipe(
+            Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT),
+            Effect.tap((pushed) =>
+              Effect.sync(() => {
+                peerSnapshot = pushed.snapshot;
+              }),
+            ),
+          );
+
+      for (const ref of response.missingPacks) {
+        const pack = yield* botPetService
+          .getPack({ id: ref.id, digest: ref.digest })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (pack !== null) {
+          yield* pushSinglePack(pack);
         }
       }
 
       // Apply peer's catalog locally and fetch any missing digests incrementally.
-      if (response.snapshot.packs.length > 0) {
+      if (peerSnapshot.packs.length > 0) {
         const localApplied = yield* botPetService.applyRemoteSync(
-          { manifests: response.snapshot.packs },
+          { manifests: peerSnapshot.packs },
           peerEnvironmentId,
         );
         if (localApplied.missingPacks.length > 0) {
@@ -178,58 +193,43 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // If we had local updates the peer didn't see during a manifest-only round, push once.
-      if (allowFollowUp) {
-        const localAfter = yield* botPetService.snapshot;
-        const peerDigests = new Set(
-          response.snapshot.packs
-            .filter((pack) => pack.deletedAt === null)
-            .map((pack) => pack.digest),
-        );
-        const peerDiff = mergeBotPetManifests(
-          response.snapshot.packs,
-          localAfter.packs,
-          peerDigests,
-        );
-        if (peerDiff.changed.length > 0 || peerDiff.missingFromLocal.length > 0) {
-          const packsToPush: Array<BotPetPackData> = [];
-          for (const ref of peerDiff.missingFromLocal) {
-            const pack = yield* botPetService
-              .getPack({ id: ref.id, digest: ref.digest })
-              .pipe(Effect.orElseSucceed(() => null));
-            if (pack !== null) packsToPush.push(pack);
-          }
-          const followUpManifests = [
-            ...peerDiff.changed,
-            ...packsToPush.map((pack) => pack.manifest),
-          ];
-          if (followUpManifests.length > 0) {
-            yield* client.peerLink
-              .botPetsSync({
-                headers: {},
-                payload: {
-                  manifests: followUpManifests,
-                  ...(packsToPush.length > 0 ? { packs: packsToPush } : {}),
-                },
-              })
-              .pipe(Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT));
-          }
+      // Diff against the updated peer snapshot in case local writes raced with the initial round.
+      const localAfter = yield* botPetService.snapshot;
+      const peerDigests = new Set(
+        peerSnapshot.packs.filter((pack) => pack.deletedAt === null).map((pack) => pack.digest),
+      );
+      const peerDiff = mergeBotPetManifests(peerSnapshot.packs, localAfter.packs, peerDigests);
+      if (peerDiff.changed.length > 0) {
+        const pushed = yield* client.peerLink
+          .botPetsSync({
+            headers: {},
+            payload: { manifests: [...peerDiff.changed] },
+          })
+          .pipe(Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT));
+        peerSnapshot = pushed.snapshot;
+      }
+      for (const ref of peerDiff.missingFromLocal) {
+        const pack = yield* botPetService
+          .getPack({ id: ref.id, digest: ref.digest })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (pack !== null) {
+          yield* pushSinglePack(pack);
         }
       }
 
       return "synced" as const;
     }).pipe(
       Effect.catchCause((cause) => {
-        if (isAuthorizationRejection(cause)) {
-          return Effect.logDebug("Peer bot-pet sync refused by authorization/policy", {
-            peerEnvironmentId,
-            cause,
-          }).pipe(Effect.as("rejected" as const));
-        }
         if (peerSupportsBotPets !== true && isUnsupportedPeerRoute(cause)) {
           return Effect.logDebug("Peer does not support bot-pet sync route yet; skipping", {
             peerEnvironmentId,
           }).pipe(Effect.as("skipped" as const));
+        }
+        if (isNonRetryablePeerRejection(cause)) {
+          return Effect.logDebug("Peer bot-pet sync rejected by peer", {
+            peerEnvironmentId,
+            cause,
+          }).pipe(Effect.as("rejected" as const));
         }
         return Effect.logDebug("Peer bot-pet sync failed", { peerEnvironmentId, cause }).pipe(
           Effect.as("failed" as const),
@@ -238,22 +238,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const syncWithPeer: BotPetSync["Service"]["syncWithPeer"] = (
-    peerEnvironmentId,
-    changedManifests,
-  ) => syncWithPeerOutcome(peerEnvironmentId, changedManifests, true).pipe(Effect.asVoid);
-
-  const gossip: BotPetSync["Service"]["gossip"] = Effect.fn("BotPetSync.gossip")(
-    function* (changedManifests, excludeEnvironmentId) {
-      if (changedManifests.length === 0 || peerLinks.disabled !== undefined) return;
-      const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
-      const targets = peers.filter((peer) => peer.environmentId !== excludeEnvironmentId);
-      if (targets.length === 0) return;
-      yield* Effect.forEach(targets, (peer) => syncWithPeer(peer.environmentId, changedManifests), {
-        concurrency: 4,
-      });
-    },
-  );
+  const syncWithPeer: BotPetSync["Service"]["syncWithPeer"] = (peerEnvironmentId) =>
+    syncWithPeerOutcome(peerEnvironmentId).pipe(Effect.asVoid);
 
   const start: BotPetSync["Service"]["start"] = Effect.gen(function* () {
     if (peerLinks.disabled !== undefined) return;
@@ -279,7 +265,7 @@ const make = Effect.gen(function* () {
         try {
           while (true) {
             dirtyPeers.delete(peerEnvironmentId);
-            const outcome = yield* syncWithPeerOutcome(peerEnvironmentId, undefined, true);
+            const outcome = yield* syncWithPeerOutcome(peerEnvironmentId);
             if (outcome === "synced" || outcome === "skipped" || outcome === "rejected") {
               retryAttemptByPeer.delete(peerEnvironmentId);
               if (!dirtyPeers.has(peerEnvironmentId)) break;
@@ -348,7 +334,6 @@ const make = Effect.gen(function* () {
 
   return BotPetSync.of({
     syncWithPeer,
-    gossip,
     start,
   });
 });

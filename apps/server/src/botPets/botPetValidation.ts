@@ -28,6 +28,22 @@ const FORBIDDEN_SVG_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly
       reason: "SVG custom pets must not embed external media or HTML elements.",
     },
     {
+      pattern: /<\s*style\b/i,
+      reason: "SVG custom pets must not contain <style> elements.",
+    },
+    {
+      pattern: /\bstyle\s*=/i,
+      reason: "SVG custom pets must not contain inline style attributes.",
+    },
+    {
+      pattern: /<\/?\s*[a-zA-Z_][\w.-]*:[a-zA-Z_]/,
+      reason: "SVG custom pets must not use namespace-prefixed element tags.",
+    },
+    {
+      pattern: /&(?!(?:amp|lt|gt|quot|apos);)/i,
+      reason: "SVG custom pets must not use custom XML entities or numeric character references.",
+    },
+    {
       pattern: /<\s*(?:animate|animatemotion|animatetransform|set)\b/i,
       reason: "SVG custom pets must be static (no SMIL animations).",
     },
@@ -192,20 +208,27 @@ function validateAndNormalizeSvgFrame(bytes: Uint8Array, state: BotPetPackState)
       message: `Frame "${state}" is not valid UTF-8 SVG text.`,
     });
   }
-  if (!/^<(?:svg\b|(?:\?xml[\s\S]*?\?>\s*<svg\b))/i.test(text) || !/<\/svg>\s*$/i.test(text)) {
+  if (!/^(?:<\?xml[^?>]*\?>\s*)?<svg\b/i.test(text) || !/<\/svg>\s*$/i.test(text)) {
     throw new BotPetError({
       reason: "invalid",
       message: `Frame "${state}" must be a standalone <svg> document.`,
     });
   }
-  if (!/\bviewBox\s*=/i.test(text)) {
+  const body = text.replace(/^<\?xml[^?>]*\?>\s*/i, "");
+  if (body.includes("<!") || body.includes("<?")) {
+    throw new BotPetError({
+      reason: "invalid",
+      message: `Frame "${state}" SVG must not contain DTD declarations, CDATA, comments, or processing instructions.`,
+    });
+  }
+  if (!/\bviewBox\s*=/i.test(body)) {
     throw new BotPetError({
       reason: "invalid",
       message: `Frame "${state}" SVG must declare a viewBox attribute.`,
     });
   }
   for (const rule of FORBIDDEN_SVG_PATTERNS) {
-    if (rule.pattern.test(text)) {
+    if (rule.pattern.test(body)) {
       throw new BotPetError({
         reason: "invalid",
         message: `Frame "${state}": ${rule.reason}`,

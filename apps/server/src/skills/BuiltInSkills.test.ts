@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { IsoDateTime, NonNegativeInt, type SkillTarget } from "@t3tools/contracts";
+import { IsoDateTime, NonNegativeInt, SkillDigest, type SkillTarget } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -101,6 +101,31 @@ describe("BuiltInSkills", () => {
           file: "SKILL.md",
         });
         expect(file.text).toBe(BUILT_IN_BOT_PET_CREATOR_SKILL_MD);
+
+        // User-published local edits (non-builtin versionLabel) survive subsequent startup seeding.
+        const customDigest = SkillDigest.make("b".repeat(64));
+        yield* manager.applyRemoteDefinitions({
+          definitions: [
+            {
+              ...definition!,
+              desiredRelease: {
+                value: {
+                  ...definition!.desiredRelease.value,
+                  digest: customDigest,
+                  versionLabel: "custom-user-v1",
+                },
+                clock: {
+                  physicalMs: NonNegativeInt.make(definition!.desiredRelease.clock.physicalMs + 10),
+                  logical: NonNegativeInt.make(0),
+                  environmentId: syncedState.environmentId,
+                },
+              },
+            },
+          ],
+        });
+        yield* seedBuiltInSkills();
+        const afterUserEdit = yield* manager.getSyncedDefinition(BUILT_IN_BOT_PET_CREATOR_SKILL_ID);
+        expect(afterUserEdit?.desiredRelease.value.digest).toBe(customDigest);
 
         // Recording a deletion tombstone ensures startup seeding never resurrects a deleted built-in skill.
         yield* manager.applyRemoteDefinitions({

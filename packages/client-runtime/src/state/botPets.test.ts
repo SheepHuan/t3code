@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   BOT_PET_PACK_STATES,
   BotPetDigest,
+  BotPetError,
   type BotPetPackData,
   type BotPetPackManifest,
   CustomBotPetId,
@@ -222,6 +223,97 @@ describe("client-runtime botPets sync", () => {
           expect.arrayContaining([CustomBotPetId.make("shared"), CustomBotPetId.make("mochi")]),
         );
         expect(appliedB?.packDigests).toEqual([BotPetDigest.make(digestMochi)]);
+      }),
+  );
+
+  it.effect(
+    "routes getPack to the owning environment by petId when two pets share one digest and caps packCache at 64 entries",
+    () =>
+      Effect.gen(function* () {
+        const envC = EnvironmentId.make("env-c");
+        const sharedDigest = "9".repeat(64);
+        const petA = makeManifest({
+          id: "pet-a",
+          name: "Pet A",
+          digest: sharedDigest,
+          updatedAt: "2026-04-02T00:00:00.000Z",
+          updatedByEnvironmentId: envA,
+        });
+        const petB = makeManifest({
+          id: "pet-b",
+          name: "Pet B",
+          digest: sharedDigest,
+          updatedAt: "2026-04-02T01:00:00.000Z",
+          updatedByEnvironmentId: envB,
+        });
+
+        const getPackCalls: Array<{ readonly envId: EnvironmentId; readonly id: CustomBotPetId }> =
+          [];
+        const packCache = new Map<BotPetDigest, BotPetPackData>();
+        // Pre-fill 64 dummy entries so adding one more verifies eviction past 64.
+        for (let i = 0; i < 64; i += 1) {
+          const d = BotPetDigest.make(i.toString(16).padStart(64, "0"));
+          packCache.set(d, {
+            manifest: makeManifest({
+              id: `cached-${i}`,
+              digest: d,
+              updatedAt: "2026-04-01T00:00:00.000Z",
+            }),
+            frames: { idle: sampleSvgBase64 },
+          });
+        }
+
+        const result = yield* reconcileConnectedBotPets({
+          environments: [
+            {
+              environmentId: envA,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [petA] },
+            },
+            {
+              environmentId: envB,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [petB] },
+            },
+            {
+              environmentId: envC,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [] },
+            },
+          ],
+          packCache,
+          transport: {
+            getPack: (environmentId, input) => {
+              getPackCalls.push({ envId: environmentId, id: input.id });
+              // Only envA owns pet-a and only envB owns pet-b.
+              if (
+                (environmentId === envA && input.id === "pet-a") ||
+                (environmentId === envB && input.id === "pet-b")
+              ) {
+                return Effect.succeed({
+                  manifest: environmentId === envA ? petA : petB,
+                  frames: { idle: sampleSvgBase64 },
+                });
+              }
+              return Effect.fail(new BotPetError({ reason: "not_found", message: "not_found" }));
+            },
+            syncApply: (_environmentId, input) =>
+              Effect.succeed({
+                changed: input.payload.manifests,
+                snapshot: { packs: input.payload.manifests },
+                missingPacks: [],
+              }),
+          },
+        });
+
+        expect(result.failures).toEqual([]);
+        // First fetch for pet-a must hit envA (its owner), not fail on a mismatched env.
+        expect(getPackCalls[0]).toEqual({ envId: envA, id: CustomBotPetId.make("pet-a") });
+        expect(packCache.size).toBe(64);
+        expect(packCache.has(BotPetDigest.make(sharedDigest))).toBe(true);
       }),
   );
 });

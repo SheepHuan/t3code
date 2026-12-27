@@ -27,6 +27,9 @@ interface RgbaImage {
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const MAX_PHOTO_INPUT_BYTES = 25 * 1024 * 1024;
+const MAX_PNG_DIMENSION = 4096;
+const MAX_PNG_PIXELS = MAX_PNG_DIMENSION * MAX_PNG_DIMENSION;
 
 function paethPredictor(a: number, b: number, c: number): number {
   const p = a + b - c;
@@ -42,7 +45,7 @@ function paethPredictor(a: number, b: number, c: number): number {
  * Pure-Node PNG decoder supporting standard 8-bit non-interlaced PNGs (color types 0, 2, 3, 4, 6).
  * Keeps offline photo-to-pet generation working even when no external image tool is installed.
  */
-function decodePngBytes(bytes: Uint8Array): RgbaImage {
+export function decodePngBytes(bytes: Uint8Array): RgbaImage {
   if (bytes.byteLength < 33) {
     throw new BotPetError({ reason: "invalid", message: "Input file is too small to be a PNG." });
   }
@@ -93,7 +96,13 @@ function decodePngBytes(bytes: Uint8Array): RgbaImage {
     offset = dataEnd + 4;
   }
 
-  if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+  if (
+    width < 1 ||
+    height < 1 ||
+    width > MAX_PNG_DIMENSION ||
+    height > MAX_PNG_DIMENSION ||
+    width * height > MAX_PNG_PIXELS
+  ) {
     throw new BotPetError({ reason: "invalid", message: "Unsupported PNG image dimensions." });
   }
   if (bitDepth !== 8 || interlace !== 0) {
@@ -112,10 +121,18 @@ function decodePngBytes(bytes: Uint8Array): RgbaImage {
     });
   }
 
-  const compressed = Buffer.concat(idatChunks);
-  const inflated = NodeZlib.inflateSync(compressed);
   const stride = width * channels;
   const expectedLength = height * (stride + 1);
+  const compressed = Buffer.concat(idatChunks);
+  let inflated: Buffer;
+  try {
+    inflated = NodeZlib.inflateSync(compressed, { maxOutputLength: expectedLength + 1 });
+  } catch {
+    throw new BotPetError({
+      reason: "invalid",
+      message: "PNG image payload is corrupt or exceeds decompression limits.",
+    });
+  }
   if (inflated.byteLength < expectedLength) {
     throw new BotPetError({ reason: "invalid", message: "Truncated PNG image payload." });
   }
@@ -238,16 +255,22 @@ function convertPhotoToPngFile(
 }
 
 function loadPhotoAsRgba(inputPath: string, platform: string): RgbaImage {
-  const rawBytes = NodeFS.readFileSync(inputPath);
-  const isPng =
-    rawBytes.byteLength >= 8 && PNG_SIGNATURE.every((byte, idx) => rawBytes[idx] === byte);
-
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-bot-pet-"));
   try {
     const normalizedPng = NodePath.join(tempDir, "input.png");
     if (convertPhotoToPngFile(inputPath, normalizedPng, platform)) {
+      const convertedStat = NodeFS.statSync(normalizedPng);
+      if (convertedStat.size > MAX_PHOTO_INPUT_BYTES) {
+        throw new BotPetError({
+          reason: "too_large",
+          message: `Converted PNG exceeds the ${MAX_PHOTO_INPUT_BYTES} byte limit.`,
+        });
+      }
       return decodePngBytes(NodeFS.readFileSync(normalizedPng));
     }
+    const rawBytes = NodeFS.readFileSync(inputPath);
+    const isPng =
+      rawBytes.byteLength >= 8 && PNG_SIGNATURE.every((byte, idx) => rawBytes[idx] === byte);
     if (isPng) {
       return decodePngBytes(rawBytes);
     }
@@ -653,16 +676,32 @@ export function generateBotPetPackFromPhotoFile(
   style: PhotoToPetStyle = "sticker",
   platform = "linux",
 ): GeneratedBotPetPack {
-  if (!NodeFS.existsSync(inputPath)) {
+  const resolvedInput = NodePath.resolve(inputPath);
+  let stat: NodeFS.Stats;
+  try {
+    stat = NodeFS.statSync(resolvedInput);
+  } catch {
     throw new BotPetError({
       reason: "not_found",
       message: `Photo file not found: ${inputPath}`,
     });
   }
+  if (!stat.isFile()) {
+    throw new BotPetError({
+      reason: "invalid",
+      message: `Photo path is not a regular file: ${inputPath}`,
+    });
+  }
+  if (stat.size > MAX_PHOTO_INPUT_BYTES) {
+    throw new BotPetError({
+      reason: "too_large",
+      message: `Photo file (${stat.size} bytes) exceeds the ${MAX_PHOTO_INPUT_BYTES} byte limit.`,
+    });
+  }
   if (style === "sticker") {
-    const webpPack = tryBuildWebpStickerPackWithPython(inputPath);
+    const webpPack = tryBuildWebpStickerPackWithPython(resolvedInput);
     if (webpPack !== null) return webpPack;
   }
-  const rgba = loadPhotoAsRgba(inputPath, platform);
+  const rgba = loadPhotoAsRgba(resolvedInput, platform);
   return buildPixelSvgPetPackFromRgba(rgba);
 }
