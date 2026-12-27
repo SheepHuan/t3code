@@ -886,6 +886,7 @@ function sameCacheValue(previous: unknown, next: unknown, ignoreCheckStamps = fa
 }
 
 const CHECK_STAMP_SAVE_INTERVAL_MS = 5 * 60_000;
+const SERVER_CONFIG_CACHE_PERSIST_INTERVAL = "1 minute";
 
 export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConfigState.make")(
   function* (
@@ -920,9 +921,8 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
     let lastPersisted = Option.getOrUndefined(cachedConfig);
     let lastPersistedAt = 0;
 
-    const persist = Effect.fn("EnvironmentServerConfigState.persist")(function* (
-      config: ServerConfig,
-    ) {
+    // Periodic no-op checks skip span creation; real writes are spanned by cache.saveServerConfig.
+    const persist = Effect.fnUntraced(function* (config: ServerConfig) {
       // A cached stall would read as a fresh freeze on the next launch, and
       // serverTime changes every connect, which would rewrite the cache each time.
       // Pressure is live-only.
@@ -966,9 +966,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       return saved;
     });
 
-    const persistPending = Effect.fn("EnvironmentServerConfigState.persistPending")(function* (
-      config: ServerConfig,
-    ) {
+    const persistPending = Effect.fnUntraced(function* (config: ServerConfig) {
       if (!(yield* persist(config))) {
         return;
       }
@@ -988,7 +986,11 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       ),
     );
 
-    yield* runCachePersistence(persistence, persistPending).pipe(Effect.forkScoped);
+    yield* runCachePersistence(
+      persistence,
+      persistPending,
+      SERVER_CONFIG_CACHE_PERSIST_INTERVAL,
+    ).pipe(Effect.forkScoped);
 
     type Update = (
       current: Option.Option<ServerConfigProjection>,

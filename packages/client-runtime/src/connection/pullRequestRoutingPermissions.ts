@@ -148,10 +148,10 @@ export const makePullRequestRoutingPermissions = Effect.fn("makePullRequestRouti
         }),
       );
     return PullRequestRoutingPermissions.of({
-      get: Effect.fn("PullRequestRoutingPermissions.get")(function (entry) {
-        return SubscriptionRef.get(state).pipe(
-          Effect.map((permissions) => pullRequestRoutingPermissionFor(entry, permissions)),
-        );
+      // In-memory SubscriptionRef lookup; shares the enclosing pull request routing span.
+      get: Effect.fnUntraced(function* (entry) {
+        const permissions = yield* SubscriptionRef.get(state);
+        return pullRequestRoutingPermissionFor(entry, permissions);
       }),
       changes: SubscriptionRef.changes(state),
       set: Effect.fn("PullRequestRoutingPermissions.set")(function (entry, permission) {

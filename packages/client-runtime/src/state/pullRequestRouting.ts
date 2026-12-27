@@ -159,7 +159,8 @@ function rejectedBeforeDispatch(error: unknown): boolean {
   );
 }
 
-const routingAllowed = Effect.fn("PullRequestRouting.allowed")(function* (
+// Pure permission check inside PullRequestRouting.readOrWrite; avoids high-frequency micro-spans.
+const routingAllowed = Effect.fnUntraced(function* (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
   originId: EnvironmentId,
   destinationId: EnvironmentId,

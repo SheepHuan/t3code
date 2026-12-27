@@ -11,9 +11,11 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -413,6 +415,33 @@ function prLookupFailureTtl(consecutiveFailures: number): Duration.Duration {
   const backoffMs = Duration.toMillis(PR_LOOKUP_FAILURE_BASE_TTL) * Math.pow(2, exponent);
   return Duration.min(Duration.millis(backoffMs), PR_LOOKUP_FAILURE_MAX_TTL);
 }
+
+interface SharedHeadPrLookupResult {
+  readonly latest: PullRequestInfo | null;
+  readonly expiresAtMs: number | null;
+  readonly stale: boolean;
+}
+
+class SharedHeadPrLookupKey {
+  readonly key: string;
+  readonly run: Effect.Effect<
+    SharedHeadPrLookupResult,
+    GitCommandError | SourceControlProviderError
+  >;
+  constructor(
+    key: string,
+    run: Effect.Effect<SharedHeadPrLookupResult, GitCommandError | SourceControlProviderError>,
+  ) {
+    this.key = key;
+    this.run = run;
+  }
+  [Equal.symbol](that: unknown): boolean {
+    return that instanceof SharedHeadPrLookupKey && that.key === this.key;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.key);
+  }
+}
 type StripProgressContext<T> = T extends any ? Omit<T, "actionId" | "cwd" | "action"> : never;
 type GitActionProgressPayload = StripProgressContext<GitActionProgressEvent>;
 type GitActionProgressEmitter = (event: GitActionProgressPayload) => Effect.Effect<void, never>;
@@ -459,6 +488,10 @@ const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>(
 
 const bypassBranchPullRequestCache = Context.Reference<boolean>(
   "t3/GitManager/bypassBranchPullRequestCache",
+  { defaultValue: () => false },
+);
+const bypassMissingBranchPullRequestCache = Context.Reference<boolean>(
+  "t3/GitManager/bypassMissingBranchPullRequestCache",
   { defaultValue: () => false },
 );
 
@@ -2254,6 +2287,7 @@ export const make = Effect.gen(function* () {
   // lookup; background sweeps separate local git reads from unbatched forge requests so slow CLI
   // calls cannot starve git reads or keep batched GitHub GraphQL lookups from reaching the batch.
   const branchPrLookups = yield* Semaphore.make(4);
+  const backgroundBranchPrLookups = yield* Semaphore.make(4);
   const backgroundPrLookupGitReads = yield* Semaphore.make(4);
   const withCleanupPermit = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
@@ -2261,7 +2295,7 @@ export const make = Effect.gen(function* () {
     );
   const withBackgroundPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
-      background ? branchPrLookups.withPermit(read) : read,
+      background ? backgroundBranchPrLookups.withPermit(read) : read,
     );
   const withBackgroundGitReadPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
@@ -2623,6 +2657,160 @@ export const make = Effect.gen(function* () {
     }
     authFailedPrLookupKeys.add(key);
   };
+  const PR_LOOKUP_KEYS_PER_BRANCH_CAPACITY = 32;
+  const prLookupKeysByScopeBranch = new Map<string, Set<string>>();
+  const trackPrLookupScopeBranchKey = (scopeBranchKey: string, cacheKey: string) => {
+    let keys = prLookupKeysByScopeBranch.get(scopeBranchKey);
+    if (keys === undefined) {
+      if (prLookupKeysByScopeBranch.size >= PR_LOOKUP_CACHE_CAPACITY) {
+        const oldestKey = prLookupKeysByScopeBranch.keys().next().value;
+        if (oldestKey !== undefined) prLookupKeysByScopeBranch.delete(oldestKey);
+      }
+      keys = new Set<string>();
+    } else {
+      prLookupKeysByScopeBranch.delete(scopeBranchKey);
+    }
+    keys.delete(cacheKey);
+    if (keys.size >= PR_LOOKUP_KEYS_PER_BRANCH_CAPACITY) {
+      const oldestCacheKey = keys.values().next().value;
+      if (oldestCacheKey !== undefined) keys.delete(oldestCacheKey);
+    }
+    keys.add(cacheKey);
+    prLookupKeysByScopeBranch.set(scopeBranchKey, keys);
+  };
+  let nextSharedHeadPrGen = 1;
+  let nextSharedHeadPrRequestSeq = 0;
+  const sharedHeadPrGenByScopeBranch = new Map<string, number>();
+  const sharedHeadPrGeneration = (scopeBranchKey: string) =>
+    sharedHeadPrGenByScopeBranch.get(scopeBranchKey) ?? 0;
+  const bumpSharedHeadPrGeneration = (scopeBranchKey: string) => {
+    sharedHeadPrGenByScopeBranch.delete(scopeBranchKey);
+    if (sharedHeadPrGenByScopeBranch.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = sharedHeadPrGenByScopeBranch.keys().next().value;
+      if (oldestKey !== undefined) sharedHeadPrGenByScopeBranch.delete(oldestKey);
+    }
+    const next = nextSharedHeadPrGen++;
+    sharedHeadPrGenByScopeBranch.set(scopeBranchKey, next);
+    return next;
+  };
+  const sharedHeadPrResultByKey = new Map<
+    string,
+    {
+      readonly value: PullRequestInfo | null;
+      readonly expiresAtMs: number;
+      readonly requestSeq: number;
+      readonly stateScope: string;
+      readonly headBranch: string;
+    }
+  >();
+  const storeSharedHeadPrResult = (
+    key: string,
+    entry: {
+      readonly value: PullRequestInfo | null;
+      readonly expiresAtMs: number;
+      readonly requestSeq: number;
+      readonly stateScope: string;
+      readonly headBranch: string;
+    },
+  ) => {
+    sharedHeadPrResultByKey.delete(key);
+    if (sharedHeadPrResultByKey.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = sharedHeadPrResultByKey.keys().next().value;
+      if (oldestKey !== undefined) sharedHeadPrResultByKey.delete(oldestKey);
+    }
+    sharedHeadPrResultByKey.set(key, entry);
+  };
+  const invalidateSharedBranchPrLookups = (
+    cwd: string,
+    branch: string,
+    options?: { readonly onlyWhenMissing?: boolean },
+  ) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.flatMap((cacheCwd) => resolvePrLookupStateScope(cacheCwd)),
+      Effect.flatMap((stateScope) => {
+        const onlyWhenMissing = options?.onlyWhenMissing === true;
+        let invalidatedMissing = false;
+        for (const [key, entry] of sharedHeadPrResultByKey) {
+          if (entry.stateScope !== stateScope || entry.headBranch !== branch) continue;
+          if (onlyWhenMissing && entry.value !== null) continue;
+          sharedHeadPrResultByKey.delete(key);
+          if (entry.value === null) invalidatedMissing = true;
+        }
+        const scopeBranchKey = `${stateScope}\u0000${branch}`;
+        if (!onlyWhenMissing || invalidatedMissing) {
+          bumpSharedHeadPrGeneration(scopeBranchKey);
+        }
+        const trackedKeys = prLookupKeysByScopeBranch.get(scopeBranchKey);
+        if (trackedKeys === undefined || trackedKeys.size === 0) {
+          return Effect.succeed(invalidatedMissing);
+        }
+        if (onlyWhenMissing) {
+          return Effect.forEach([...trackedKeys], (cacheKey) =>
+            Cache.getOption(prLookupCache, cacheKey).pipe(
+              Effect.orElseSucceed(() => Option.none()),
+              Effect.flatMap((cached) => {
+                if (Option.isNone(cached)) {
+                  trackedKeys.delete(cacheKey);
+                  return Effect.succeed(false);
+                }
+                if (cached.value.latest === null) {
+                  return Cache.invalidate(prLookupCache, cacheKey).pipe(
+                    Effect.tap(() => Effect.sync(() => trackedKeys.delete(cacheKey))),
+                    Effect.as(true),
+                  );
+                }
+                return Effect.succeed(false);
+              }),
+            ),
+          ).pipe(
+            Effect.map((results) => {
+              if (trackedKeys.size === 0) {
+                prLookupKeysByScopeBranch.delete(scopeBranchKey);
+              }
+              const clearedAny = invalidatedMissing || results.some(Boolean);
+              if (clearedAny && !invalidatedMissing) {
+                bumpSharedHeadPrGeneration(scopeBranchKey);
+              }
+              return clearedAny;
+            }),
+          );
+        }
+        prLookupKeysByScopeBranch.delete(scopeBranchKey);
+        return Effect.forEach([...trackedKeys], (cacheKey) =>
+          Cache.invalidate(prLookupCache, cacheKey),
+        ).pipe(Effect.as(true));
+      }),
+    );
+  const invalidateSiblingOuterBranchPrLookups = (
+    cwd: string,
+    branch: string,
+    excludeCacheKey: string,
+  ) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.flatMap((cacheCwd) => resolvePrLookupStateScope(cacheCwd)),
+      Effect.flatMap((stateScope) => {
+        const scopeBranchKey = `${stateScope}\u0000${branch}`;
+        const trackedKeys = prLookupKeysByScopeBranch.get(scopeBranchKey);
+        if (trackedKeys === undefined || trackedKeys.size === 0) {
+          return Effect.void;
+        }
+        const siblingKeys = [...trackedKeys].filter((cacheKey) => cacheKey !== excludeCacheKey);
+        if (siblingKeys.length === 0) return Effect.void;
+        for (const siblingKey of siblingKeys) {
+          trackedKeys.delete(siblingKey);
+        }
+        if (trackedKeys.size === 0) {
+          prLookupKeysByScopeBranch.delete(scopeBranchKey);
+        }
+        return Effect.forEach(
+          siblingKeys,
+          (cacheKey) => Cache.invalidate(prLookupCache, cacheKey),
+          {
+            discard: true,
+          },
+        );
+      }),
+    );
   const prLookupCache = yield* Cache.makeWith(
     (key: string) => {
       const [
@@ -2643,24 +2831,55 @@ export const make = Effect.gen(function* () {
       return withActivePrLookupGitReads(
         cwd,
         Effect.gen(function* () {
+          const trackBranchKeys = (headBranch: string) =>
+            resolvePrLookupStateScope(cwd).pipe(
+              Effect.tap((stateScope) =>
+                Effect.sync(() => {
+                  trackPrLookupScopeBranchKey(`${stateScope}\u0000${branch}`, key);
+                  if (headBranch !== branch) {
+                    trackPrLookupScopeBranchKey(`${stateScope}\u0000${headBranch}`, key);
+                  }
+                }),
+              ),
+              Effect.asVoid,
+            );
           const { headContext, lookup } = yield* resolveLookupHeadContext(cwd, details);
           if (!lookup) {
-            return { latest: null, headContext, queriedProvider: false };
+            yield* trackBranchKeys(headContext.headBranch);
+            return {
+              latest: null,
+              headContext,
+              queriedProvider: false,
+              ttlMs: undefined,
+              stale: false,
+            };
           }
           if (
             details.localBranchExists &&
             (details.upstreamRef === null || headContext.remoteName === null) &&
             (yield* isUnpublishedBranch(cwd, headContext))
           ) {
-            return { latest: null, headContext, queriedProvider: false };
+            yield* trackBranchKeys(headContext.headBranch);
+            return {
+              latest: null,
+              headContext,
+              queriedProvider: false,
+              ttlMs: undefined,
+              stale: false,
+            };
           }
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) {
             shared.queriedProvider = true;
           }
-          const latest = yield* findLatestPrForHeadContext(cwd, headContext, details.defaultBranch);
-          if (latest !== null) yield* noteLookupState(latest);
-          return { latest, headContext, queriedProvider: true };
+          const { latest, ttlMs, stale } = yield* findLatestPrForHeadContextWithTtl(
+            cwd,
+            headContext,
+            details.defaultBranch,
+          );
+          if (latest !== null && !stale) yield* noteLookupState(latest);
+          if (!stale) yield* trackBranchKeys(headContext.headBranch);
+          return { latest, headContext, queriedProvider: true, ttlMs, stale };
         }),
       );
     },
@@ -2670,6 +2889,9 @@ export const make = Effect.gen(function* () {
         if (Exit.isSuccess(exit)) {
           prLookupFailureStreakByKey.delete(key);
           authFailedPrLookupKeys.delete(key);
+          if (exit.value.ttlMs !== undefined) {
+            return Duration.millis(Math.max(0, exit.value.ttlMs));
+          }
           return exit.value.latest?.state === "open"
             ? PR_LOOKUP_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
@@ -2802,35 +3024,59 @@ export const make = Effect.gen(function* () {
     // Upstream changes must not orphan the same branch's fallback value.
     const branchKey = `${cwd}\u0000${details.branch}`;
     const cacheKey = prLookupCacheKey(cwd, details);
+    let bypassMissingCache = false;
     if (refreshMissingPullRequest) {
       yield* clearAuthFailures(cwd);
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
-      if (Option.isSome(cached) && cached.value.latest === null) {
-        yield* Cache.invalidate(prLookupCache, cacheKey);
+      if (Option.isNone(cached) || cached.value.latest === null) {
+        if (Option.isSome(cached)) {
+          yield* Cache.invalidate(prLookupCache, cacheKey);
+        }
+        yield* invalidateSharedBranchPrLookups(cwd, details.branch, {
+          onlyWhenMissing: true,
+        });
+        bypassMissingCache = true;
       }
     }
-    return yield* getPrLookup(cacheKey).pipe(
-      Effect.map(({ latest, headContext }) => {
-        if (!latest) return { pr: null, headSha: null, headContext };
+    const runLookup = (key: string) =>
+      bypassMissingCache
+        ? Effect.provideService(getPrLookup(key), bypassMissingBranchPullRequestCache, true)
+        : getPrLookup(key);
+    return yield* runLookup(cacheKey).pipe(
+      Effect.filterOrElse(
+        (entry) => !entry.stale,
+        () => runLookup(prLookupCacheKey(cwd, details)),
+      ),
+      Effect.tap(({ latest, headContext, stale }) =>
+        bypassMissingCache && !stale && latest !== null && headContext.headBranch !== details.branch
+          ? invalidateSharedBranchPrLookups(cwd, headContext.headBranch, {
+              onlyWhenMissing: true,
+            }).pipe(Effect.asVoid)
+          : Effect.void,
+      ),
+      Effect.map(({ latest, headContext, stale }) => {
+        if (stale || !latest) return { pr: null, headSha: null, headContext, stale };
         // Merged/closed matches are usually reverse-merge history, not the thread's PR context.
         if (details.isDefaultBranch && latest.state !== "open") {
-          return { pr: null, headSha: null, headContext };
+          return { pr: null, headSha: null, headContext, stale };
         }
-        return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext };
+        return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext, stale };
       }),
-      Effect.tap(({ pr, headSha, headContext }) =>
-        Effect.sync(() =>
-          rememberLastKnownPr(branchKey, {
-            pr,
-            headSha,
-            upstreamRef: details.upstreamRef,
-            headBranch: headContext.headBranch,
-            remoteName: headContext.remoteName,
-            headRemoteUrlKey: headContext.headRemoteUrlKey,
-          }),
-        ),
+      Effect.tap(({ pr, headSha, headContext, stale }) =>
+        stale
+          ? Effect.void
+          : Effect.sync(() =>
+              rememberLastKnownPr(branchKey, {
+                pr,
+                headSha,
+                upstreamRef: details.upstreamRef,
+                headBranch: headContext.headBranch,
+                remoteName: headContext.remoteName,
+                headRemoteUrlKey: headContext.headRemoteUrlKey,
+              }),
+            ),
       ),
       Effect.map(({ pr, headSha }) => ({ pr, headSha })),
       Effect.catch((error) => {
@@ -3897,133 +4143,311 @@ export const make = Effect.gen(function* () {
     if (headContext.remoteName === null) return null;
     return yield* read(`refs/remotes/${headContext.remoteName}/${headContext.headBranch}`);
   });
-  const findLatestPrForHeadContext = Effect.fn("findLatestPrForHeadContext")(function* (
+  // Coalesces concurrent in-flight branch PR lookups per foreground/background lane so a foreground
+  // permit holder never waits on a background loader waiting for the same permit.
+  const sharedHeadPrInFlightCache = yield* Cache.makeWith(
+    (lookup: SharedHeadPrLookupKey) => lookup.run,
+    {
+      capacity: PR_LOOKUP_CACHE_CAPACITY,
+      timeToLive: () => Duration.zero,
+    },
+  );
+  const cachedHeadShaFromPrLookupState = (
+    stateScope: string,
+    headContext: BranchHeadContext,
+    nowMs: number,
+  ): string | null => {
+    const maxAgeMs = Duration.toMillis(PR_LOOKUP_GIT_STATE_TTL);
+    const isFresh = (
+      entry: RememberedPrLookupValue | undefined,
+    ): entry is RememberedPrLookupValue => entry !== undefined && nowMs - entry.readAtMs < maxAgeMs;
+    const refName = `refs/heads/${headContext.localBranch}`;
+    const single = prLookupGitStateByKey.get(
+      `${stateScope}\u0000branchRef\u0000${headContext.localBranch}`,
+    );
+    const batch = prLookupGitStateByKey.get(`${stateScope}\u0000localBranchRefs`);
+    const freshSingle = isFresh(single) ? single : undefined;
+    const freshBatch = isFresh(batch) ? batch : undefined;
+    const source =
+      freshSingle !== undefined &&
+      (freshBatch === undefined || freshSingle.readAtMs >= freshBatch.readAtMs)
+        ? freshSingle.value
+        : freshBatch?.value;
+    const line = source ? findRefLine(source, refName) : null;
+    if (line !== null) {
+      const sha = line.split("\u0000")[4]?.trim();
+      if (sha) return sha;
+    }
+    if (headContext.remoteName !== null) {
+      const remoteBatch = prLookupGitStateByKey.get(`${stateScope}\u0000remoteTrackingRefOids`);
+      if (isFresh(remoteBatch) && remoteBatch.value) {
+        const oid = findRefOid(
+          remoteBatch.value,
+          `refs/remotes/${headContext.remoteName}/${headContext.headBranch}`,
+        );
+        if (oid) return oid;
+      }
+    }
+    return null;
+  };
+  const findLatestPrForHeadContextWithTtl = Effect.fn("findLatestPrForHeadContext")(function* (
     cwd: string,
     headContext: BranchHeadContext,
     defaultBranch: string | null,
   ) {
-    const parsedByNumber = new Map<number, PullRequestInfo>();
-
     const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
     const cacheCwd = yield* normalizeStatusCacheKey(cwd);
     const authKey = `${provider.kind}\u0000${cacheCwd}`;
     const authFailure = yield* Cache.getOption(authFailures, authKey);
     if (Option.isSome(authFailure)) return yield* authFailure.value;
-    let branchCache: {
-      readonly cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"];
-      readonly canonicalKey: string;
-      readonly headSha: string;
-    } | null = null;
-    if (provider.kind === "meituan" && Option.isSome(meituanCache)) {
-      const repositoryKey = meituanBranchRepositoryKey(headContext);
-      if (repositoryKey !== null) {
-        const headSha = yield* resolveLookupHeadSha(cwd, headContext);
-        if (headSha !== null) {
-          branchCache = {
-            cache: meituanCache.value,
-            canonicalKey: MeituanExternalStatusCache.meituanPrBranchCacheKey({
-              repositoryKey,
-              branch: headContext.headBranch,
+
+    const fetchLatest = Effect.gen(function* () {
+      const parsedByNumber = new Map<number, PullRequestInfo>();
+      let branchCache: {
+        readonly cache: MeituanExternalStatusCache.MeituanExternalStatusCache["Service"];
+        readonly canonicalKey: string;
+        readonly headSha: string;
+      } | null = null;
+      if (provider.kind === "meituan" && Option.isSome(meituanCache)) {
+        const repositoryKey = meituanBranchRepositoryKey(headContext);
+        if (repositoryKey !== null) {
+          const headSha = yield* resolveLookupHeadSha(cwd, headContext);
+          if (headSha !== null) {
+            branchCache = {
+              cache: meituanCache.value,
+              canonicalKey: MeituanExternalStatusCache.meituanPrBranchCacheKey({
+                repositoryKey,
+                branch: headContext.headBranch,
+                headSha,
+              }),
               headSha,
-            }),
-            headSha,
+            };
+          }
+        }
+      }
+      if (branchCache !== null && !(yield* bypassBranchPullRequestCache)) {
+        const cached = yield* branchCache.cache.get({
+          service: "sourceControl",
+          kind: "pr_branch",
+          canonicalKey: branchCache.canonicalKey,
+          ttlMs: (entry) =>
+            entry.state === "closed"
+              ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
+              : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
+        });
+        if (Option.isSome(cached)) {
+          const decoded = yield* decodeCachedBranchPullRequest(cached.value.payloadJson).pipe(
+            Effect.option,
+          );
+          if (Option.isSome(decoded)) return pullRequestInfoFromCached(decoded.value);
+        }
+      }
+      const rememberLatest = (pr: PullRequestInfo | null) => {
+        if (pr === null || branchCache === null) return Effect.succeed(pr);
+        const cache = branchCache;
+        return encodeCachedBranchPullRequest(cachedBranchPullRequestFields(pr)).pipe(
+          Effect.option,
+          Effect.flatMap((encoded) =>
+            Option.isSome(encoded)
+              ? cache.cache.put({
+                  service: "sourceControl",
+                  kind: "pr_branch",
+                  canonicalKey: cache.canonicalKey,
+                  state: pr.state,
+                  isTerminal:
+                    pr.state === "merged" &&
+                    (pr.headSha === undefined ||
+                      pr.headSha.toLowerCase() === cache.headSha.toLowerCase()),
+                  payloadJson: encoded.value,
+                })
+              : Effect.void,
+          ),
+          Effect.as(pr),
+        );
+      };
+      const probe = headBranchProbe(
+        provider,
+        headContext.headSelectors,
+        "all",
+        headContext.headBranch === defaultBranch && headContext.headRepositoryOwnerLogin
+          ? `${headContext.headRepositoryOwnerLogin}:${defaultBranch}`
+          : undefined,
+      );
+      let pageWasFull = false;
+      for (const headSelector of probe.headSelectors) {
+        const read = provider
+          .listChangeRequests({
+            cwd,
+            headSelector,
+            state: "all",
+            limit: probe.limit,
+          })
+          .pipe(
+            Effect.tap(() => Cache.invalidate(authFailures, authKey)),
+            Effect.tapError((error) =>
+              isSourceControlAuthError(error)
+                ? Cache.set(authFailures, authKey, error)
+                : Effect.void,
+            ),
+          );
+        const pullRequests = yield* probe.batches ? read : withBackgroundPermit(read);
+        pageWasFull ||= pullRequests.length >= probe.limit;
+
+        for (const pr of pullRequests.map(toPullRequestInfo)) {
+          if (!matchesBranchHeadContext(pr, headContext)) {
+            continue;
+          }
+          parsedByNumber.set(pr.number, pr);
+        }
+      }
+      const parsed = Arr.sort(parsedByNumber.values(), pullRequestUpdatedAtDescOrder);
+
+      const latestOpenPr = parsed.find((pr) => pr.state === "open");
+      if (latestOpenPr) {
+        return yield* rememberLatest(latestOpenPr);
+      }
+      // Forks reusing the head name can fill the page before the branch's own open PR.
+      if (pageWasFull) {
+        const read = findOpenPr(
+          cwd,
+          headContext,
+          headContext.headRepositoryOwnerLogin
+            ? `${headContext.headRepositoryOwnerLogin}:${headContext.headBranch}`
+            : undefined,
+          provider,
+        );
+        const openPr = yield* withBackgroundPermit(read);
+        if (openPr) return yield* rememberLatest(openPr);
+      }
+      return yield* rememberLatest(parsed[0] ?? null);
+    });
+
+    const stateScope = yield* resolvePrLookupStateScope(cacheCwd);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const headSha =
+      provider.kind === "meituan"
+        ? null
+        : cachedHeadShaFromPrLookupState(stateScope, headContext, nowMs);
+    if (headSha === null) {
+      return { latest: yield* fetchLatest, ttlMs: undefined, stale: false };
+    }
+    const epoch = prLookupEpoch(cacheCwd, stateScope);
+    const resultKey = [
+      provider.kind,
+      stateScope,
+      String(epoch),
+      headContext.targetRemoteUrlKey ?? "",
+      headContext.headRemoteUrlKey ?? "",
+      headContext.headBranch,
+      headContext.headSelectors.join("\u0001"),
+      defaultBranch ?? "",
+      headSha,
+    ].join("\u0000");
+    const scopeBranchKey = `${stateScope}\u0000${headContext.headBranch}`;
+    const bypassAll = yield* bypassBranchPullRequestCache;
+    const bypassMissing = yield* bypassMissingBranchPullRequestCache;
+    const existing = sharedHeadPrResultByKey.get(resultKey);
+    const bypass =
+      bypassAll || (bypassMissing && (existing === undefined || existing.value === null));
+    if (!bypass) {
+      if (existing !== undefined) {
+        if (nowMs < existing.expiresAtMs) {
+          return {
+            latest: existing.value,
+            ttlMs: existing.expiresAtMs - nowMs,
+            stale: false,
           };
         }
+        sharedHeadPrResultByKey.delete(resultKey);
       }
+    } else {
+      sharedHeadPrResultByKey.delete(resultKey);
+      bumpSharedHeadPrGeneration(scopeBranchKey);
     }
-    if (branchCache !== null && !(yield* bypassBranchPullRequestCache)) {
-      const cached = yield* branchCache.cache.get({
-        service: "sourceControl",
-        kind: "pr_branch",
-        canonicalKey: branchCache.canonicalKey,
-        ttlMs: (entry) =>
-          entry.state === "closed"
-            ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
-            : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
-      });
-      if (Option.isSome(cached)) {
-        const decoded = yield* decodeCachedBranchPullRequest(cached.value.payloadJson).pipe(
-          Effect.option,
-        );
-        if (Option.isSome(decoded)) return pullRequestInfoFromCached(decoded.value);
-      }
-    }
-    const rememberLatest = (pr: PullRequestInfo | null) => {
-      if (pr === null || branchCache === null) return Effect.succeed(pr);
-      const cache = branchCache;
-      return encodeCachedBranchPullRequest(cachedBranchPullRequestFields(pr)).pipe(
-        Effect.option,
-        Effect.flatMap((encoded) =>
-          Option.isSome(encoded)
-            ? cache.cache.put({
-                service: "sourceControl",
-                kind: "pr_branch",
-                canonicalKey: cache.canonicalKey,
-                state: pr.state,
-                isTerminal:
-                  pr.state === "merged" &&
-                  (pr.headSha === undefined ||
-                    pr.headSha.toLowerCase() === cache.headSha.toLowerCase()),
-                payloadJson: encoded.value,
-              })
-            : Effect.void,
-        ),
-        Effect.as(pr),
-      );
-    };
-    const probe = headBranchProbe(
-      provider,
-      headContext.headSelectors,
-      "all",
-      headContext.headBranch === defaultBranch && headContext.headRepositoryOwnerLogin
-        ? `${headContext.headRepositoryOwnerLogin}:${defaultBranch}`
-        : undefined,
-    );
-    let pageWasFull = false;
-    for (const headSelector of probe.headSelectors) {
-      const read = provider
-        .listChangeRequests({
-          cwd,
-          headSelector,
-          state: "all",
-          limit: probe.limit,
-        })
-        .pipe(
-          Effect.tap(() => Cache.invalidate(authFailures, authKey)),
-          Effect.tapError((error) =>
-            isSourceControlAuthError(error) ? Cache.set(authFailures, authKey, error) : Effect.void,
-          ),
-        );
-      const pullRequests = yield* probe.batches ? read : withBackgroundPermit(read);
-      pageWasFull ||= pullRequests.length >= probe.limit;
 
-      for (const pr of pullRequests.map(toPullRequestInfo)) {
-        if (!matchesBranchHeadContext(pr, headContext)) {
-          continue;
+    const background = yield* GitVcsDriver.BackgroundGitWork;
+    // Shares the enclosing findLatestPrForHeadContext span across at most one stale-retry attempt.
+    const runSharedAttempt = Effect.fnUntraced(function* (forceBypass: boolean) {
+      if (!forceBypass) {
+        const checkNowMs = yield* Clock.currentTimeMillis;
+        const freshExisting = sharedHeadPrResultByKey.get(resultKey);
+        if (freshExisting !== undefined) {
+          if (checkNowMs < freshExisting.expiresAtMs) {
+            return {
+              latest: freshExisting.value,
+              expiresAtMs: freshExisting.expiresAtMs,
+              stale: false,
+            } satisfies SharedHeadPrLookupResult;
+          }
+          sharedHeadPrResultByKey.delete(resultKey);
         }
-        parsedByNumber.set(pr.number, pr);
       }
-    }
-    const parsed = Arr.sort(parsedByNumber.values(), pullRequestUpdatedAtDescOrder);
-
-    const latestOpenPr = parsed.find((pr) => pr.state === "open");
-    if (latestOpenPr) {
-      return yield* rememberLatest(latestOpenPr);
-    }
-    // Forks reusing the head name can fill the page before the branch's own open PR.
-    if (pageWasFull) {
-      const read = findOpenPr(
-        cwd,
-        headContext,
-        headContext.headRepositoryOwnerLogin
-          ? `${headContext.headRepositoryOwnerLogin}:${headContext.headBranch}`
-          : undefined,
-        provider,
+      const inFlightKey = new SharedHeadPrLookupKey(
+        `${background ? "bg" : "fg"}\u0000${resultKey}`,
+        Effect.suspend(() => {
+          const readGen = sharedHeadPrGeneration(scopeBranchKey);
+          const requestSeq = ++nextSharedHeadPrRequestSeq;
+          return fetchLatest.pipe(
+            Effect.flatMap((latest) =>
+              Effect.gen(function* () {
+                const completedAtMs = yield* Clock.currentTimeMillis;
+                const currentStored = sharedHeadPrResultByKey.get(resultKey);
+                if (
+                  prLookupEpoch(cacheCwd, stateScope) === epoch &&
+                  currentStored !== undefined &&
+                  currentStored.requestSeq > requestSeq &&
+                  completedAtMs < currentStored.expiresAtMs
+                ) {
+                  return {
+                    latest: currentStored.value,
+                    expiresAtMs: currentStored.expiresAtMs,
+                    stale: false,
+                  } satisfies SharedHeadPrLookupResult;
+                }
+                if (
+                  prLookupEpoch(cacheCwd, stateScope) !== epoch ||
+                  sharedHeadPrGeneration(scopeBranchKey) !== readGen ||
+                  (currentStored !== undefined && currentStored.requestSeq > requestSeq)
+                ) {
+                  return {
+                    latest,
+                    expiresAtMs: null,
+                    stale: true,
+                  } satisfies SharedHeadPrLookupResult;
+                }
+                const ttlMs = Duration.toMillis(
+                  latest?.state === "open" ? PR_LOOKUP_CACHE_TTL : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
+                );
+                const expiresAtMs = completedAtMs + ttlMs;
+                storeSharedHeadPrResult(resultKey, {
+                  value: latest,
+                  expiresAtMs,
+                  requestSeq,
+                  stateScope,
+                  headBranch: headContext.headBranch,
+                });
+                return { latest, expiresAtMs, stale: false } satisfies SharedHeadPrLookupResult;
+              }),
+            ),
+          );
+        }),
       );
-      const openPr = yield* withBackgroundPermit(read);
-      if (openPr) return yield* rememberLatest(openPr);
+      if (forceBypass) {
+        yield* Cache.invalidate(sharedHeadPrInFlightCache, inFlightKey);
+      }
+      return yield* Cache.get(sharedHeadPrInFlightCache, inFlightKey);
+    });
+
+    let outcome = yield* runSharedAttempt(bypass);
+    if (outcome.stale && prLookupEpoch(cacheCwd, stateScope) === epoch) {
+      outcome = yield* runSharedAttempt(false);
     }
-    return yield* rememberLatest(parsed[0] ?? null);
+    const afterMs = yield* Clock.currentTimeMillis;
+    return {
+      latest: outcome.latest,
+      ttlMs: outcome.expiresAtMs === null ? 0 : Math.max(0, outcome.expiresAtMs - afterMs),
+      stale: outcome.stale,
+    };
   });
   const buildCompletionToast = Effect.fn("buildCompletionToast")(function* (
     cwd: string,
@@ -5223,6 +5647,19 @@ export const make = Effect.gen(function* () {
                 }
               }
             }
+            for (const [key, entry] of sharedHeadPrResultByKey) {
+              if (scopes.has(entry.stateScope)) {
+                sharedHeadPrResultByKey.delete(key);
+              }
+            }
+            for (const key of prLookupKeysByScopeBranch.keys()) {
+              for (const prefix of prefixes) {
+                if (key.startsWith(prefix)) {
+                  prLookupKeysByScopeBranch.delete(key);
+                  break;
+                }
+              }
+            }
           }),
         );
       }),
@@ -5461,20 +5898,32 @@ export const make = Effect.gen(function* () {
       `defaultBranch\u0000${defaultRemoteName}`,
       gitCore.resolveDefaultBranchName(cacheCwd, defaultRemoteName),
     ).pipe(Effect.orElseSucceed(() => null));
-    const cacheKey = prLookupCacheKey(cacheCwd, {
+    const lookupCacheDetails = {
       branch,
       upstreamRef,
       defaultBranch,
       localBranchExists,
       ...(localBranchExists ? {} : { remoteName }),
-    });
+    };
+    const cacheKey = prLookupCacheKey(cacheCwd, lookupCacheDetails);
     if (options.refresh) {
       yield* clearAuthFailures(cacheCwd);
       const cached = yield* Effect.exit(Cache.getOption(prLookupCache, cacheKey));
-      if (Exit.isSuccess(cached) ? Option.isSome(cached.value) : options.retryFailure === true)
+      if (Exit.isSuccess(cached) ? Option.isSome(cached.value) : options.retryFailure === true) {
         yield* Cache.invalidate(prLookupCache, cacheKey);
+      }
+      if (Exit.isSuccess(cached) || options.retryFailure === true) {
+        yield* invalidateSharedBranchPrLookups(cacheCwd, branch);
+      }
     }
     let cached = yield* getPrLookup(cacheKey);
+    if (options.refresh && !cached.stale && cached.headContext.headBranch !== branch) {
+      yield* invalidateSiblingOuterBranchPrLookups(
+        cacheCwd,
+        cached.headContext.headBranch,
+        cacheKey,
+      );
+    }
     // Lookup may use a fork instead of the saved upstream; verify the remote actually queried.
     const identityRemoteName = (headContext: BranchHeadContext) =>
       headContext.remoteName ?? remoteName ?? undefined;
@@ -5509,9 +5958,36 @@ export const make = Effect.gen(function* () {
       [currentIdentity.headRemoteUrlKey, currentIdentity.targetRemoteUrlKey].some(
         (remoteKey) => remoteKey !== null && !remoteKey.includes("\0"),
       );
-    if (confirmInferredGitLabOrigin || !hasSameIdentity(cached.headContext, currentIdentity)) {
+    if (
+      cached.stale ||
+      confirmInferredGitLabOrigin ||
+      !hasSameIdentity(cached.headContext, currentIdentity)
+    ) {
+      const retryCacheKey = prLookupCacheKey(cacheCwd, lookupCacheDetails);
       yield* Cache.invalidate(prLookupCache, cacheKey);
-      cached = yield* withPrLookupGitReads(getPrLookup(cacheKey), cacheCwd, true);
+      if (retryCacheKey !== cacheKey) {
+        yield* Cache.invalidate(prLookupCache, retryCacheKey);
+      }
+      yield* invalidateSharedBranchPrLookups(cacheCwd, branch);
+      cached = yield* withPrLookupGitReads(
+        Effect.provideService(getPrLookup(retryCacheKey), bypassBranchPullRequestCache, true),
+        cacheCwd,
+        true,
+      );
+      if (!cached.stale && cached.headContext.headBranch !== branch) {
+        yield* invalidateSiblingOuterBranchPrLookups(
+          cacheCwd,
+          cached.headContext.headBranch,
+          retryCacheKey,
+        );
+      }
+      if (cached.stale) {
+        return yield* new GitManagerError({
+          operation: "branchPullRequest",
+          cwd: cacheCwd,
+          detail: `Pull request lookup for ${branch} was superseded by a newer repository state.`,
+        });
+      }
       const refreshedIdentity = yield* Effect.provideService(
         resolvePrLookupRepositoryIdentity(
           cacheCwd,

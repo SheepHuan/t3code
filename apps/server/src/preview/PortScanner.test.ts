@@ -734,6 +734,7 @@ effectIt.effect.each(["linux", "darwin"] as const)(
     const otherListener = `p5000\ncpostgres\nn127.0.0.1:${otherPort}\n`;
     let lsofStdout = otherListener;
     let lsofFails = false;
+    let lsofExitCode = 0;
     let environmentFails = false;
     let lsofCalls = 0;
     let environmentReads = 0;
@@ -774,7 +775,10 @@ effectIt.effect.each(["linux", "darwin"] as const)(
                         timeoutMs: 5_000,
                       }),
                     )
-                  : Effect.succeed(processOutput(lsofStdout));
+                  : Effect.succeed({
+                      ...processOutput(lsofStdout),
+                      code: ChildProcessSpawner.ExitCode(lsofExitCode),
+                    });
               }
               if (input.args[0] === "-A") {
                 return Effect.succeed(processOutput(`4242 4300 4242\n4300 ${process.pid} 4300\n`));
@@ -841,12 +845,68 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       expect(yield* scanner.scan()).toHaveLength(1);
       expect(environmentReads).toBe(2);
 
+      // Background agent-only sweeps reuse the recent snapshot within 5s without respawning lsof.
+      const lsofCallsBeforeReuse = lsofCalls;
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toHaveLength(1);
+      yield* TestClock.adjust(Duration.seconds(4));
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toHaveLength(1);
+      expect(lsofCalls).toBe(lsofCallsBeforeReuse);
+
+      // After the 5s reuse window expires, the background sweep probes fresh.
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toHaveLength(1);
+      expect(lsofCalls).toBe(lsofCallsBeforeReuse + 1);
+
+      // A non-zero lsof exit must not populate the 5s reuse snapshot with an empty result.
+      yield* TestClock.adjust(Duration.seconds(5));
+      const savedStdout = lsofStdout;
+      lsofExitCode = 2;
+      lsofStdout = "";
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      const lsofCallsAfterNonZeroExit = lsofCalls;
+      lsofExitCode = 0;
+      lsofStdout = savedStdout;
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toHaveLength(1);
+      expect(lsofCalls).toBe(lsofCallsAfterNonZeroExit + 1);
+
+      // An explicit no-matches lsof exit (code 1 with empty stdout/stderr) invalidates the prior
+      // non-empty snapshot so subsequent scans observe the empty state immediately.
+      lsofExitCode = 1;
+      lsofStdout = "";
+      expect(yield* scanner.scan()).toEqual([]);
+      const lsofCallsAfterNoMatches = lsofCalls;
+      lsofExitCode = 0;
+      lsofStdout = savedStdout;
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofCalls).toBe(lsofCallsAfterNoMatches);
+      expect(yield* scanner.scan([], { refreshAgents: true })).toHaveLength(1);
+
       // Stop reads its target's environment again rather than trust the cache, and still finds it.
+      const environmentReadsBeforeStop = environmentReads;
       yield* scanner.stopServer({ pid: 4242, port: agentPort });
       expect(signal).toHaveBeenCalledExactlyOnceWith(4242, "SIGTERM");
-      expect(environmentReads).toBe(3);
+      expect(environmentReads).toBe(environmentReadsBeforeStop + 1);
 
+      // Stopping a server clears the backoff reuse snapshot so retirement sees the exit immediately.
+      const lsofCallsAfterStop = lsofCalls;
       lsofStdout = otherListener;
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofCalls).toBe(lsofCallsAfterStop + 1);
+
       expect(yield* scanner.scan()).toEqual([]);
       const lsofCallsAfterExit = lsofCalls;
       expect(yield* scanner.scan()).toEqual([]);

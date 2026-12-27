@@ -5521,6 +5521,9 @@ function makeWatchdogTestLayer(input: {
   readonly failThreadShellRead?: { value: boolean } | undefined;
   /** Per-thread count of `getThreadRecords` reads, so cheap Tier-2 short-circuits are observable. */
   readonly recordsReadCounts?: Map<ThreadId, number> | undefined;
+  readonly recordFilters?:
+    | Array<{ readonly threadId: ThreadId; readonly filter: unknown }>
+    | undefined;
   readonly laneServiceLayer?:
     | Layer.Layer<BotSupervisionLaneService.BotSupervisionLaneService>
     | undefined;
@@ -5598,6 +5601,9 @@ function makeWatchdogTestLayer(input: {
         getThreadRecords: (threadId, _fields, filter) => {
           if (input.recordsReadCounts !== undefined) {
             input.recordsReadCounts.set(threadId, (input.recordsReadCounts.get(threadId) ?? 0) + 1);
+          }
+          if (input.recordFilters !== undefined) {
+            input.recordFilters.push({ threadId, filter });
           }
           const records =
             recordsByThread.get(threadId) ??
@@ -19163,6 +19169,7 @@ function makeTier2Fixture(input: {
   /** Report a run that started just now, exercising the cheap no-records short-circuit. */
   readonly recentRunStart?: boolean;
   readonly recordsReadCounts?: Map<ThreadId, number>;
+  readonly recordFilters?: Array<{ readonly threadId: ThreadId; readonly filter: unknown }>;
 }) {
   const botThreadId = ThreadId.make("bot:router");
   const laneTargetThreadId = input.laneTargetThreadId ?? null;
@@ -19245,6 +19252,7 @@ function makeTier2Fixture(input: {
     ...(input.recordsReadCounts === undefined
       ? {}
       : { recordsReadCounts: input.recordsReadCounts }),
+    ...(input.recordFilters === undefined ? {} : { recordFilters: input.recordFilters }),
   });
   return { ...fixture, threadId };
 }
@@ -19291,16 +19299,26 @@ describe("BotWatchdogService Tier-2 semantic inspection", () => {
         summary: "stuck",
         suggestedAction: "nudge_lane",
       });
+      const recordFilters: Array<{ readonly threadId: ThreadId; readonly filter: unknown }> = [];
       const fixture = makeTier2Fixture({
         baseDir,
         semanticInspection: true,
         inspectorLayer: makeTier2InspectorLayer({ callsRef, resultRef }),
         toolUpdatedAt: WATCHDOG_NOW,
+        recordFilters,
       });
       yield* Effect.gen(function* () {
         const watchdog = yield* BotWatchdogService.BotWatchdogService;
         yield* watchdog.probeOnce();
         assert.equal(yield* Ref.get(callsRef), 0);
+        assert.isTrue(
+          recordFilters.some(
+            (entry) =>
+              entry.threadId === fixture.threadId &&
+              (entry.filter as { turnItemRunId?: RunId } | undefined)?.turnItemRunId ===
+                RunId.make("run:tier2"),
+          ),
+        );
         const snapshot = yield* watchdog.getSnapshot();
         const target = snapshot.targets.find((entry) => entry.threadId === fixture.threadId);
         assert.equal(target?.tier2Status, "healthy");

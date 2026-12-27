@@ -64,6 +64,7 @@ import {
   type SkillUpdatePolicyOrScopeResult,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { routineSpan } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -590,6 +591,28 @@ const make = Effect.gen(function* () {
     return result;
   };
   // Release cache and immutable version helpers share the enclosing SkillManager operation span.
+  const RELEASE_MEMORY_CACHE_MAX = 1_024;
+  const releaseMemoryCache = new Map<string, SkillRelease>();
+  const releaseVersionLocks = yield* KeyedLock.make<string>();
+  let releaseCacheGeneration = 0;
+  const releaseMemoryCacheKey = (skillId: SkillId, digest: string) => `${skillId}\0${digest}`;
+  const rememberRelease = (release: SkillRelease) => {
+    const key = releaseMemoryCacheKey(release.skillId, release.digest);
+    releaseMemoryCache.delete(key);
+    if (releaseMemoryCache.size >= RELEASE_MEMORY_CACHE_MAX) {
+      const oldestKey = releaseMemoryCache.keys().next().value;
+      if (oldestKey !== undefined) releaseMemoryCache.delete(oldestKey);
+    }
+    releaseMemoryCache.set(key, release);
+  };
+  const invalidateReleaseCache = (skillId?: SkillId, digest?: string) => {
+    releaseCacheGeneration += 1;
+    if (skillId !== undefined && digest !== undefined) {
+      releaseMemoryCache.delete(`${skillId}\0${digest}`);
+    } else {
+      releaseMemoryCache.clear();
+    }
+  };
   const writeReleaseCacheFile = Effect.fnUntraced(function* (
     directory: string,
     release: SkillRelease,
@@ -619,12 +642,25 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
       let dirKeptLeased = false;
       for (const storedDigest of storedDigests) {
-        const pruned = yield* projectionRegistry.pruneVersionIfUnleased(
-          SkillProjectionRegistry.formatSkillVersionKey(skillId, storedDigest),
-          fs.remove(path.join(versionsDir, storedDigest), { recursive: true, force: true }).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          ),
+        const pruned = yield* releaseVersionLocks.withLock(
+          releaseMemoryCacheKey(skillId, storedDigest),
+          projectionRegistry
+            .pruneVersionIfUnleased(
+              SkillProjectionRegistry.formatSkillVersionKey(skillId, storedDigest),
+              fs
+                .remove(path.join(versionsDir, storedDigest), { recursive: true, force: true })
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                ),
+            )
+            .pipe(
+              Effect.tap((didPrune) =>
+                didPrune
+                  ? Effect.sync(() => invalidateReleaseCache(skillId, storedDigest))
+                  : Effect.void,
+              ),
+            ),
         );
         if (!pruned) {
           dirKeptLeased = true;
@@ -642,11 +678,19 @@ const make = Effect.gen(function* () {
     }
     return keptLeased;
   });
-  const readOrCacheRelease = Effect.fn("SkillManager.readOrCacheRelease")(function* (
+  // Shares the enclosing SkillManager span; loops over every synced release on each state read.
+  const readOrCacheReleaseLocked = Effect.fnUntraced(function* (
     skillId: SkillId,
     digest: SkillDigest,
     label?: string,
   ) {
+    const cacheKey = releaseMemoryCacheKey(skillId, digest);
+    const lockedCached = releaseMemoryCache.get(cacheKey);
+    if (lockedCached !== undefined) {
+      rememberRelease(lockedCached);
+      return lockedCached;
+    }
+    const readGeneration = releaseCacheGeneration;
     const directory = versionPath(skillId, digest);
     if (!(yield* fs.exists(path.join(directory, "SKILL.md")))) return null;
     const cacheFile = path.join(directory, SkillPackages.SKILL_RELEASE_CACHE_FILE);
@@ -659,6 +703,9 @@ const make = Effect.gen(function* () {
         decoded.value.skillId === skillId &&
         decoded.value.digest === digest
       ) {
+        if (releaseCacheGeneration === readGeneration) {
+          rememberRelease(decoded.value);
+        }
         return decoded.value;
       }
     }
@@ -670,8 +717,29 @@ const make = Effect.gen(function* () {
     });
     const release: SkillRelease =
       extracted.digest === digest ? extracted : { ...extracted, digest };
-    yield* writeReleaseCacheFile(directory, release);
+    if (releaseCacheGeneration === readGeneration) {
+      yield* writeReleaseCacheFile(directory, release);
+      if (releaseCacheGeneration === readGeneration) {
+        rememberRelease(release);
+      }
+    }
     return release;
+  });
+  const readOrCacheRelease = Effect.fnUntraced(function* (
+    skillId: SkillId,
+    digest: SkillDigest,
+    label?: string,
+  ) {
+    const cacheKey = releaseMemoryCacheKey(skillId, digest);
+    const cached = releaseMemoryCache.get(cacheKey);
+    if (cached !== undefined) {
+      rememberRelease(cached);
+      return cached;
+    }
+    return yield* releaseVersionLocks.withLock(
+      cacheKey,
+      readOrCacheReleaseLocked(skillId, digest, label),
+    );
   });
   const storeImmutableVersion = Effect.fn("SkillManager.storeImmutableVersion")(function* (
     skillId: SkillId,
@@ -711,18 +779,24 @@ const make = Effect.gen(function* () {
         extracted.digest === digest ? extracted : { ...extracted, digest };
       yield* writeReleaseCacheFile(stagedDir, release);
       yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
-      if (!(yield* fs.exists(path.join(destination, "SKILL.md")))) {
-        yield* fs
-          .rename(stagedDir, destination)
-          .pipe(
-            Effect.catch((cause) =>
-              fs
-                .exists(path.join(destination, "SKILL.md"))
-                .pipe(Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(cause)))),
-            ),
-          );
-      }
-      return (yield* readOrCacheRelease(skillId, digest, options?.label)) ?? release;
+      return yield* releaseVersionLocks.withLock(
+        releaseMemoryCacheKey(skillId, digest),
+        Effect.gen(function* () {
+          if (!(yield* fs.exists(path.join(destination, "SKILL.md")))) {
+            yield* fs
+              .rename(stagedDir, destination)
+              .pipe(
+                Effect.catch((cause) =>
+                  fs
+                    .exists(path.join(destination, "SKILL.md"))
+                    .pipe(Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(cause)))),
+                ),
+              );
+            invalidateReleaseCache(skillId, digest);
+          }
+          return (yield* readOrCacheReleaseLocked(skillId, digest, options?.label)) ?? release;
+        }),
+      );
     }).pipe(
       Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)),
     );
@@ -4422,6 +4496,7 @@ const make = Effect.gen(function* () {
                 projectionReleasedAt: leaseSnapshot.projectionReleasedAt,
               })
               .pipe(
+                Effect.onInterrupt(() => Effect.sync(() => invalidateReleaseCache())),
                 Effect.orElseSucceed(() => ({
                   removedWorking: 0,
                   removedVersions: 0,
@@ -4433,6 +4508,9 @@ const make = Effect.gen(function* () {
                 })),
               );
             yield* Ref.set(lastGcAt, gcTime);
+            if (gcResult.removedVersions > 0) {
+              invalidateReleaseCache();
+            }
             if (gcResult.trimmedVersions.size > 0) {
               const latest = yield* Ref.get(state);
               yield* save(
@@ -4726,11 +4804,14 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    const releases: Array<SkillRelease> = [];
-    for (const pair of releasePairs.values()) {
-      const release = yield* readOrCacheRelease(pair.skillId, pair.digest);
-      if (release !== null) releases.push(release);
-    }
+    const resolvedReleases = yield* Effect.forEach(
+      [...releasePairs.values()],
+      (pair) => readOrCacheRelease(pair.skillId, pair.digest),
+      { concurrency: 8 },
+    );
+    const releases = resolvedReleases.filter(
+      (release): release is SkillRelease => release !== null,
+    );
     return {
       environmentId,
       definitions,

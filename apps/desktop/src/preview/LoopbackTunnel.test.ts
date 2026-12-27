@@ -596,6 +596,101 @@ it.effect("caches a sharesLoopback miss for only fifteen seconds", () =>
   }),
 );
 
+it.effect(
+  "backs off consecutive sharesLoopback failures exponentially up to five minutes and resets on success",
+  () =>
+    Effect.gen(function* () {
+      const endpoint = yield* listenEndpoint;
+      let access: string | null = null;
+      let accessCalls = 0;
+      const tunnel = yield* makeTunnel(() => {
+        accessCalls += 1;
+        return access;
+      });
+      const environmentId = EnvironmentId.make("offline-remote");
+
+      // 1st failure -> 15s TTL.
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(1);
+
+      // 2nd consecutive failure -> 30s TTL.
+      yield* TestClock.adjust(Duration.seconds(15));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(2);
+
+      yield* TestClock.adjust(Duration.seconds(29));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(2);
+
+      // 3rd consecutive failure -> 60s TTL; then recover and verify streak resets to 15s.
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(3);
+
+      access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      yield* TestClock.adjust(Duration.seconds(59));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(3);
+
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+      expect(accessCalls).toBe(4);
+
+      // Expire the 30-minute positive cache and verify the next failure starts back at 15s.
+      access = null;
+      yield* TestClock.adjust(Duration.minutes(30));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(5);
+
+      access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      yield* TestClock.adjust(Duration.seconds(15));
+      expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+      expect(accessCalls).toBe(6);
+
+      // Explicit forward clears a failed backoff entry immediately once reachable again.
+      access = null;
+      yield* TestClock.adjust(Duration.minutes(30));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(7);
+
+      access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      const remotePort = yield* unusedPort;
+      const forward = yield* tunnel.forward({ environmentId, remotePort });
+      expect(forward.remotePort).toBe(remotePort);
+      expect(accessCalls).toBe(8);
+
+      // First probe after a transport reconnect bypasses long failure backoff immediately.
+      access = null;
+      yield* TestClock.adjust(Duration.minutes(30));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      yield* TestClock.adjust(Duration.seconds(15));
+      expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+        "LoopbackTunnelUnavailableError",
+      );
+      expect(accessCalls).toBe(10);
+
+      access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      expect(yield* tunnel.sharesLoopback(environmentId, { bypassFailureCache: true })).toBe(false);
+      expect(accessCalls).toBe(11);
+    }),
+);
+
 /** Records the exit status of every ended span, so a test can tell an answer from a failure. */
 const spanRecorder = () => {
   const spans: Array<Tracer.NativeSpan> = [];

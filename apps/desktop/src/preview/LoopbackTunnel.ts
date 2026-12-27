@@ -43,7 +43,15 @@ const EPHEMERAL_BIND_ATTEMPTS = 8;
 // Whether an environment shares this machine's loopback changes slowly. Each miss costs a
 // multi-second tunnel probe, so keep a proven answer for half an hour before probing again.
 const SHARES_LOOPBACK_CACHE_TTL = Duration.minutes(30);
+const SHARES_LOOPBACK_FAILURE_BASE_TTL = Duration.seconds(15);
+const SHARES_LOOPBACK_FAILURE_MAX_TTL = Duration.minutes(5);
 const SHARES_LOOPBACK_CACHE_CAPACITY = 64;
+
+function sharesLoopbackFailureTtl(consecutiveFailures: number): Duration.Duration {
+  const exponent = Math.max(0, consecutiveFailures - 1);
+  const backoffMs = Duration.toMillis(SHARES_LOOPBACK_FAILURE_BASE_TTL) * Math.pow(2, exponent);
+  return Duration.min(Duration.millis(backoffMs), SHARES_LOOPBACK_FAILURE_MAX_TTL);
+}
 
 const REPLY_SUCCEEDED = 0;
 const REPLY_FAILURE = 1;
@@ -376,6 +384,7 @@ export class LoopbackTunnel extends Context.Service<
     /** Whether the environment's loopback is this machine's, so forwarding would only loop. */
     readonly sharesLoopback: (
       environmentId: EnvironmentId,
+      options?: { readonly bypassFailureCache?: boolean },
     ) => Effect.Effect<boolean, LoopbackTunnelUnavailableError>;
     readonly subscribeForwards: (
       listener: (forwards: ReadonlyArray<DesktopPortForward>) => Effect.Effect<void>,
@@ -534,10 +543,22 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const sharesLoopbackFailureStreakByEnv = new Map<string, number>();
+  const nextSharesLoopbackFailureTtl = (environmentId: string) => {
+    const streak = (sharesLoopbackFailureStreakByEnv.get(environmentId) ?? 0) + 1;
+    sharesLoopbackFailureStreakByEnv.delete(environmentId);
+    if (sharesLoopbackFailureStreakByEnv.size >= SHARES_LOOPBACK_CACHE_CAPACITY) {
+      const oldestKey = sharesLoopbackFailureStreakByEnv.keys().next().value;
+      if (oldestKey !== undefined) sharesLoopbackFailureStreakByEnv.delete(oldestKey);
+    }
+    sharesLoopbackFailureStreakByEnv.set(environmentId, streak);
+    return sharesLoopbackFailureTtl(streak);
+  };
+
   /**
    * Whether the environment's loopback is this machine's, by tunnelling a nonce to a local probe.
    * A forward there would accept the environment's own dials and loop through the tunnel.
-   * Cache failures briefly as unknown, never as proof that a forward is safe.
+   * Consecutive probe failures back off exponentially so offline environments do not churn IPC.
    */
   const sharesLoopbackCache = yield* Cache.makeWith(
     (environmentId: string) =>
@@ -554,14 +575,33 @@ const make = Effect.gen(function* () {
       ),
     {
       capacity: SHARES_LOOPBACK_CACHE_CAPACITY,
-      timeToLive: (exit) =>
-        Exit.isSuccess(exit) ? SHARES_LOOPBACK_CACHE_TTL : Duration.seconds(15),
+      timeToLive: (exit, environmentId) => {
+        if (Exit.isSuccess(exit)) {
+          sharesLoopbackFailureStreakByEnv.delete(environmentId);
+          return SHARES_LOOPBACK_CACHE_TTL;
+        }
+        return nextSharesLoopbackFailureTtl(environmentId);
+      },
     },
   );
 
+  const clearFailedSharesLoopbackCache = (environmentId: string) =>
+    Effect.exit(Cache.getOption(sharesLoopbackCache, environmentId)).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isFailure(exit)
+          ? Effect.sync(() => {
+              sharesLoopbackFailureStreakByEnv.delete(environmentId);
+            }).pipe(Effect.andThen(Cache.invalidate(sharesLoopbackCache, environmentId)))
+          : Effect.void,
+      ),
+    );
+
   const sharesLoopback: LoopbackTunnel["Service"]["sharesLoopback"] = Effect.fn(
     "LoopbackTunnel.sharesLoopback",
-  )(function* (environmentId: EnvironmentId) {
+  )(function* (environmentId: EnvironmentId, options?: { readonly bypassFailureCache?: boolean }) {
+    if (options?.bypassFailureCache === true) {
+      yield* clearFailedSharesLoopbackCache(environmentId);
+    }
     return yield* Cache.get(sharesLoopbackCache, environmentId);
   });
 
@@ -642,6 +682,8 @@ const make = Effect.gen(function* () {
     function* ({ environmentId, remotePort }) {
       const existing = forwarded.get(forwardKey(environmentId, remotePort));
       if (existing) return existing.forward;
+      // Explicit user forward retries should not stay blocked behind an exponential backoff entry.
+      yield* clearFailedSharesLoopbackCache(environmentId);
       if (yield* sharesLoopback(environmentId)) {
         return yield* new LoopbackTunnelSameMachineError({ environmentId, port: remotePort });
       }
@@ -727,6 +769,9 @@ const make = Effect.gen(function* () {
     session,
     tunnelled,
   }) {
+    if (tunnelled) {
+      yield* clearFailedSharesLoopbackCache(environmentId);
+    }
     if (routed.has(session) === tunnelled) return;
     const port = tunnelled ? yield* listen(environmentId) : null;
     yield* Effect.tryPromise({
@@ -756,8 +801,11 @@ const make = Effect.gen(function* () {
       },
       catch: (cause) => new LoopbackTunnelRouteError({ environmentId, cause }),
     });
-    if (tunnelled) routed.add(session);
-    else routed.delete(session);
+    if (tunnelled) {
+      routed.add(session);
+    } else {
+      routed.delete(session);
+    }
   }, routing.withPermits(1));
 
   const resolveAccess: LoopbackTunnel["Service"]["resolveAccess"] = ({ requestId, url }) => {

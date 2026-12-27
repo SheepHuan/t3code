@@ -1137,7 +1137,10 @@ export const DesktopPortForwardSchema = Schema.Struct({
 });
 export type DesktopPortForward = typeof DesktopPortForwardSchema.Type;
 
-export const DesktopSharesLoopbackInputSchema = Schema.Struct({ environmentId: EnvironmentId });
+export const DesktopSharesLoopbackInputSchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  bypassFailureCache: Schema.optional(Schema.Boolean),
+});
 
 export const DesktopPortForwardInputSchema = Schema.Struct({
   environmentId: EnvironmentId,
@@ -1590,7 +1593,10 @@ export interface DesktopPreviewBridge {
   stopPortForward: (environmentId: EnvironmentId, remotePort: number) => Promise<void>;
   listPortForwards: () => Promise<ReadonlyArray<DesktopPortForward>>;
   /** Whether the environment runs on this machine, where its ports need no forward. */
-  sharesLoopback: (environmentId: EnvironmentId) => Promise<boolean>;
+  sharesLoopback: (
+    environmentId: EnvironmentId,
+    options?: { readonly bypassFailureCache?: boolean },
+  ) => Promise<boolean>;
   onPortForwards: (listener: (forwards: ReadonlyArray<DesktopPortForward>) => void) => () => void;
   listBrowserImportSources: () => Promise<ReadonlyArray<BrowserImportSource>>;
   importBrowserCookies: (input: {

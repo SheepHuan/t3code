@@ -424,9 +424,15 @@ const sharesLoopback = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PORT_FORWARD_SHARES_LOOPBACK_CHANNEL,
   payload: DesktopSharesLoopbackInputSchema,
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.preview.sharesLoopback")(function* ({ environmentId }) {
+  handler: Effect.fn("desktop.ipc.preview.sharesLoopback")(function* ({
+    environmentId,
+    bypassFailureCache,
+  }) {
     const tunnel = yield* LoopbackTunnel.LoopbackTunnel;
-    return yield* tunnel.sharesLoopback(environmentId);
+    return yield* tunnel.sharesLoopback(
+      environmentId,
+      bypassFailureCache === undefined ? undefined : { bypassFailureCache },
+    );
   }),
 });
 

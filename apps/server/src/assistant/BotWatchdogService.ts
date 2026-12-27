@@ -18,6 +18,7 @@ import {
   MessageId,
   type MilestoneEvent,
   NonNegativeInt,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
@@ -1974,20 +1975,81 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const records = yield* projections
-      .getThreadRecords(shell.id, ["runs", "turnItems", "messages"], {
-        latestRunLimit: 1,
-        recentMessageLimit: TIER2_CONTEXT_MESSAGE_LIMIT,
-      })
-      .pipe(Effect.orElseSucceed(() => null));
-    if (records === null) return;
-    const latestRun = records.runs.reduce<OrchestrationV2Run | undefined>(
-      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-      undefined,
-    );
-    const runItems = (records.turnItems ?? []).filter(
-      (item) => latestRun === undefined || item.runId === latestRun.id,
-    );
+    const runIdHint = shell.latestRunId ?? shell.activeRunId ?? undefined;
+    let latestRun: OrchestrationV2Run | undefined;
+    let messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+    let runItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    if (runIdHint !== undefined) {
+      const records = yield* projections
+        .getThreadRecords(shell.id, ["runs", "turnItems", "messages"], {
+          latestRunLimit: 1,
+          recentMessageLimit: TIER2_CONTEXT_MESSAGE_LIMIT,
+          turnItemRunId: runIdHint,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (records === null) return;
+      latestRun = records.runs.reduce<OrchestrationV2Run | undefined>(
+        (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+        undefined,
+      );
+      messages = records.messages ?? [];
+      if (latestRun === undefined) {
+        const allTurnItems = yield* projections
+          .getThreadRecords(shell.id, ["turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+        if (allTurnItems === null) return;
+        runItems = allTurnItems.turnItems;
+      } else {
+        const latestRunId = latestRun.id;
+        if (latestRunId === runIdHint) {
+          runItems = (records.turnItems ?? []).filter((item) => item.runId === latestRunId);
+        } else {
+          const latestTurnItems = yield* projections
+            .getThreadRecords(shell.id, ["turnItems"], { turnItemRunId: latestRunId })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (latestTurnItems === null) return;
+          runItems = latestTurnItems.turnItems.filter((item) => item.runId === latestRunId);
+        }
+      }
+    } else {
+      const records = yield* projections
+        .getThreadRecords(shell.id, ["runs", "messages"], {
+          latestRunLimit: 1,
+          recentMessageLimit: TIER2_CONTEXT_MESSAGE_LIMIT,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (records === null) return;
+      latestRun = records.runs.reduce<OrchestrationV2Run | undefined>(
+        (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+        undefined,
+      );
+      messages = records.messages ?? [];
+      if (latestRun === undefined) {
+        const allTurnItems = yield* projections
+          .getThreadRecords(shell.id, ["turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+        if (allTurnItems === null) return;
+        runItems = allTurnItems.turnItems;
+      } else {
+        const latestRunId = latestRun.id;
+        const latestTurnItems = yield* projections
+          .getThreadRecords(shell.id, ["turnItems"], { turnItemRunId: latestRunId })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (latestTurnItems === null) return;
+        runItems = latestTurnItems.turnItems.filter((item) => item.runId === latestRunId);
+      }
+    }
+
+    const effectiveRunKey = String(latestRun?.id ?? runKey);
+    if (
+      effectiveRunKey !== runKey &&
+      state.tier2InspectedRunKey === effectiveRunKey &&
+      state.tier2InspectedAtMs !== null &&
+      nowMs - state.tier2InspectedAtMs < TIER2_INSPECTION_COOLDOWN_MS
+    ) {
+      return;
+    }
+
     const lastToolMs = latestToolProgressMs(runItems);
     const baselineMs =
       lastToolMs ??
@@ -1999,13 +2061,13 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    state.tier2InspectedRunKey = runKey;
+    state.tier2InspectedRunKey = effectiveRunKey;
     state.tier2InspectedAtMs = nowMs;
     const result = yield* semanticInspector.value.inspectStagnation({
       threadId: shell.id,
       title: shell.title,
       recentContext: recentContextOf(
-        (records.messages ?? []).map((message) => ({
+        messages.map((message) => ({
           role: message.role,
           text: message.text,
         })),
@@ -2047,7 +2109,7 @@ const make = Effect.gen(function* () {
             title: shell.title,
             summary: result.summary ?? "Semantic stagnation needs a human decision",
             detail: "Tier-2 semantic stagnation inspection",
-            dedupeKey: `${runKey}\0tier2_stagnant`,
+            dedupeKey: `${effectiveRunKey}\0tier2_stagnant`,
             watchdog: {
               faultKind: "silent_stall",
               tier2Stagnant: true,
@@ -2062,7 +2124,7 @@ const make = Effect.gen(function* () {
               faultKind: "silent_stall",
               errorMessage: result.summary ?? "semantic stagnation",
             }),
-            dedupeKey: `${runKey}\0tier2_stagnant`,
+            dedupeKey: `${effectiveRunKey}\0tier2_stagnant`,
             summary: `Bot watchdog saw semantic stagnation on "${shell.title}"`,
             text: [
               `${effectiveBotName(settings.botName)} semantic inspection found this run stuck.`,
