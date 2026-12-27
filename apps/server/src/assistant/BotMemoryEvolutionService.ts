@@ -36,8 +36,14 @@ import * as BotMemoryStore from "./BotMemoryStore.ts";
 import {
   detectCaptureSignal,
   detectCorrectionSignal,
+  extractReferencedLocalThreadIds,
+  hasNearDuplicateConflict,
+  higherMemoryTrust,
+  isCorrectionRelevantToMemory,
+  mergeMemoryDetails,
   normalizeMemoryDetail,
   normalizeMemorySummary,
+  strictestPropagationPolicy,
   tokenJaccardSimilarity,
   truncateChars,
 } from "./botMemoryScoring.ts";
@@ -47,6 +53,9 @@ const DREAM_COOLDOWN_MS = 12 * 60 * 60 * 1_000;
 const EPISODE_ARCHIVE_AGE_MS = 45 * 24 * 60 * 60 * 1_000;
 const DREAM_NEAR_DUPLICATE_JACCARD = 0.82;
 const CAPTURE_TRANSCRIPT_MAX_CHARS = 4_000;
+const COMPACTION_FLUSH_MESSAGE_LIMIT = 40;
+const COMPACTION_FLUSH_USER_BUDGET_CHARS = 2_400;
+const COMPACTION_FLUSH_ASSISTANT_BUDGET_CHARS = 1_200;
 
 const CaptureOperation = Schema.Union([
   Schema.Struct({
@@ -355,6 +364,7 @@ const make = Effect.gen(function* () {
       readonly defaultTrust: BotMemoryTrust;
       readonly sourceThreadId: ThreadId;
       readonly sourceRunId?: RunId | undefined;
+      readonly alreadyContradictedIds?: ReadonlySet<BotMemoryId> | undefined;
     }) {
       const { nowMs, nowIso } = yield* nowParts();
       const selfEnvId = yield* environment.getDescriptor.pipe(
@@ -451,6 +461,7 @@ const make = Effect.gen(function* () {
         if (op.op === "contradict") {
           const target = input.existingById.get(op.targetId);
           if (target === undefined) continue;
+          if (input.alreadyContradictedIds?.has(target.id)) continue;
           const count = yield* store
             .applyFeedback({
               ids: [target.id],
@@ -491,38 +502,55 @@ const make = Effect.gen(function* () {
             }
             yield* memoryService.ensureLegacyImported().pipe(Effect.ignore);
 
-            const isCorrection = detectCorrectionSignal(input.userText);
+            const isLiveCorrection =
+              input.reason !== "compaction_flush" && detectCorrectionSignal(input.userText);
             const { nowMs, nowIso } = yield* nowParts();
             const selfEnvId = yield* environment.getDescriptor.pipe(
               Effect.map((d) => d.environmentId),
               Effect.orElseSucceed(() => null),
             );
 
-            // Lightweight Outcome Feedback: penalize recently recalled memories when user explicitly corrects.
+            // Targeted Outcome Feedback: only penalize recently recalled memories topically
+            // referenced by a live correction so unrelated memories or compaction flushes never
+            // double-penalize or pause active memories.
             let heuristicContradicted = 0;
-            if (isCorrection && selfEnvId !== null) {
+            const heuristicContradictedIds = new Set<BotMemoryId>();
+            if (isLiveCorrection && selfEnvId !== null) {
               const recentIds = yield* store
                 .getRecentRecalledMemoryIds(input.threadId, 2)
                 .pipe(Effect.orElseSucceed(() => []));
               if (recentIds.length > 0) {
-                heuristicContradicted = yield* store
-                  .applyFeedback({
-                    ids: recentIds,
-                    outcome: "contradicted",
-                    nowIso,
-                    hlcPhysicalMs: nowMs,
-                    hlcEnvironmentId: selfEnvId,
-                  })
-                  .pipe(Effect.orElseSucceed(() => 0));
-                if (heuristicContradicted > 0) {
-                  yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+                const recentItems = yield* store
+                  .getByIds(recentIds)
+                  .pipe(Effect.orElseSucceed(() => []));
+                const matchedIds = recentItems
+                  .filter(
+                    (item) =>
+                      item.status === "active" &&
+                      isCorrectionRelevantToMemory(input.userText, item),
+                  )
+                  .map((item) => item.id);
+                if (matchedIds.length > 0) {
+                  heuristicContradicted = yield* store
+                    .applyFeedback({
+                      ids: matchedIds,
+                      outcome: "contradicted",
+                      nowIso,
+                      hlcPhysicalMs: nowMs,
+                      hlcEnvironmentId: selfEnvId,
+                    })
+                    .pipe(Effect.orElseSucceed(() => 0));
+                  for (const id of matchedIds) heuristicContradictedIds.add(id);
+                  if (heuristicContradicted > 0) {
+                    yield* memoryService.notifySyncChange().pipe(Effect.ignore);
+                  }
                 }
               }
             }
 
             if (
               !input.force &&
-              !isCorrection &&
+              !isLiveCorrection &&
               !detectCaptureSignal(input.userText, input.assistantText)
             ) {
               return {
@@ -584,9 +612,10 @@ const make = Effect.gen(function* () {
             const applied = yield* applyCaptureOperations({
               reply,
               existingById,
-              defaultTrust: isCorrection ? "user_correction" : "bot_observed",
+              defaultTrust: isLiveCorrection ? "user_correction" : "bot_observed",
               sourceThreadId: input.threadId,
               sourceRunId: input.runId,
+              alreadyContradictedIds: heuristicContradictedIds,
             });
             return {
               ...applied,
@@ -682,7 +711,9 @@ const make = Effect.gen(function* () {
     Effect.fn("BotMemoryEvolutionService.flushBeforeBotCompaction")(function* (threadId) {
       if (Option.isNone(projections)) return EMPTY_CAPTURE;
       const records = yield* projections.value
-        .getThreadRecords(threadId, ["messages"], { recentMessageLimit: 8 })
+        .getThreadRecords(threadId, ["messages"], {
+          recentMessageLimit: COMPACTION_FLUSH_MESSAGE_LIMIT,
+        })
         .pipe(Effect.orElseSucceed(() => null));
       if (records === null || records.messages.length === 0) return EMPTY_CAPTURE;
 
@@ -690,22 +721,120 @@ const make = Effect.gen(function* () {
         (a: OrchestrationV2ConversationMessage, b: OrchestrationV2ConversationMessage) =>
           DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
       );
-      const userParts = sorted
-        .filter((m) => m.role === "user")
-        .slice(-3)
-        .map((m) => m.text.trim())
-        .filter((t) => t.length > 0);
-      const assistantParts = sorted
-        .filter((m) => m.role === "assistant")
-        .slice(-3)
-        .map((m) => m.text.trim())
-        .filter((t) => t.length > 0);
-      if (userParts.length === 0 && assistantParts.length === 0) return EMPTY_CAPTURE;
+      const userMessages = sorted
+        .map((m, idx) => ({ idx, text: m.text.trim(), role: m.role }))
+        .filter((m) => m.role === "user" && m.text.length > 0);
+      const assistantMessages = sorted
+        .map((m, idx) => ({ idx, text: m.text.trim(), role: m.role }))
+        .filter((m) => m.role === "assistant" && m.text.length > 0);
+      if (userMessages.length === 0 && assistantMessages.length === 0) return EMPTY_CAPTURE;
+
+      // Prioritize high-signal messages about to be compacted + head/tail turns within a strict char budget.
+      const prioritizedUserIndices: Array<number> = [];
+      const seenUserIdx = new Set<number>();
+      const pushUserIdx = (pos: number) => {
+        if (pos < 0 || pos >= userMessages.length || seenUserIdx.has(pos)) return;
+        seenUserIdx.add(pos);
+        prioritizedUserIndices.push(pos);
+      };
+      for (let i = 0; i < userMessages.length; i += 1) {
+        const text = userMessages[i]!.text;
+        if (detectCorrectionSignal(text) || detectCaptureSignal(text, "")) {
+          pushUserIdx(i);
+        }
+      }
+      for (let i = 0; i < Math.min(2, userMessages.length); i += 1) pushUserIdx(i);
+      for (let i = Math.max(0, userMessages.length - 3); i < userMessages.length; i += 1) {
+        pushUserIdx(i);
+      }
+
+      const chosenUserPos: Array<number> = [];
+      let userChars = 0;
+      for (const pos of prioritizedUserIndices) {
+        const snippet = truncateChars(userMessages[pos]!.text, 500);
+        const cost = snippet.length + (chosenUserPos.length > 0 ? 5 : 0);
+        if (chosenUserPos.length > 0 && userChars + cost > COMPACTION_FLUSH_USER_BUDGET_CHARS) {
+          continue;
+        }
+        chosenUserPos.push(pos);
+        userChars += cost;
+      }
+      chosenUserPos.sort((a, b) => a - b);
+      const userParts = chosenUserPos.map((pos) => truncateChars(userMessages[pos]!.text, 500));
+
+      const assistantParts: Array<string> = [];
+      let assistantChars = 0;
+      for (const msg of assistantMessages.slice(-3)) {
+        const snippet = truncateChars(msg.text, 400);
+        const cost = snippet.length + (assistantParts.length > 0 ? 5 : 0);
+        if (
+          assistantParts.length > 0 &&
+          assistantChars + cost > COMPACTION_FLUSH_ASSISTANT_BUDGET_CHARS
+        ) {
+          break;
+        }
+        assistantParts.push(snippet);
+        assistantChars += cost;
+      }
+
+      // Resolve repo/tag scope when the flushed thread or referenced threads map
+      // unambiguously to a real git repository or tagged project (never the Bot's `folder:` scratch dir).
+      const isRealProjectScope = (scope: {
+        readonly repositoryKey: string | null;
+        readonly tagIds: ReadonlyArray<TagId>;
+      }) =>
+        (scope.repositoryKey !== null && !scope.repositoryKey.startsWith("folder:")) ||
+        scope.tagIds.length > 0;
+      let resolvedScope:
+        | { readonly repositoryKey: string | null; readonly tagIds: ReadonlyArray<TagId> }
+        | undefined;
+      if (typeof projections.value.getThreadShell === "function") {
+        const shell = yield* projections.value
+          .getThreadShell(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (shell !== null) {
+          const scope = yield* memoryService.resolveProjectScope(shell.projectId);
+          if (isRealProjectScope(scope)) {
+            resolvedScope = scope;
+          }
+        }
+        if (resolvedScope === undefined) {
+          const selfEnvId = yield* environment.getDescriptor.pipe(
+            Effect.map((d) => d.environmentId),
+            Effect.orElseSucceed(() => null),
+          );
+          const joined = `${userParts.join("\n")}\n${assistantParts.join("\n")}`;
+          const uniqueRefIds = extractReferencedLocalThreadIds(joined, selfEnvId, threadId, 5);
+          const matchedRealProjects = new Map<
+            ProjectId,
+            { readonly repositoryKey: string | null; readonly tagIds: ReadonlyArray<TagId> }
+          >();
+          for (const refId of uniqueRefIds) {
+            const refShell = yield* projections.value
+              .getThreadShell(refId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (refShell === null) continue;
+            const scope = yield* memoryService.resolveProjectScope(refShell.projectId);
+            if (isRealProjectScope(scope)) {
+              matchedRealProjects.set(refShell.projectId, scope);
+            }
+          }
+          if (matchedRealProjects.size === 1) {
+            resolvedScope = [...matchedRealProjects.values()][0];
+          }
+        }
+      }
 
       return yield* captureFromConversation({
         threadId,
         userText: userParts.join("\n---\n"),
         assistantText: assistantParts.join("\n---\n"),
+        ...(resolvedScope?.repositoryKey !== null && resolvedScope?.repositoryKey !== undefined
+          ? { repositoryKey: resolvedScope.repositoryKey }
+          : {}),
+        ...(resolvedScope !== undefined && resolvedScope.tagIds.length > 0
+          ? { tagIds: resolvedScope.tagIds }
+          : {}),
         force: true,
         reason: "compaction_flush",
       });
@@ -871,14 +1000,23 @@ const make = Effect.gen(function* () {
         const supersededIds = new Set<BotMemoryId>();
         for (const group of groupedByScope.values()) {
           for (let i = 0; i < group.length; i += 1) {
-            const keeper = group[i]!;
+            let keeper = group[i]!;
             if (supersededIds.has(keeper.id)) continue;
             for (let j = i + 1; j < group.length; j += 1) {
               const dup = group[j]!;
               if (supersededIds.has(dup.id)) continue;
               if (
-                tokenJaccardSimilarity(keeper.summary, dup.summary) >= DREAM_NEAR_DUPLICATE_JACCARD
+                tokenJaccardSimilarity(keeper.summary, dup.summary) >=
+                  DREAM_NEAR_DUPLICATE_JACCARD &&
+                !hasNearDuplicateConflict(keeper.summary, dup.summary, keeper.detail, dup.detail)
               ) {
+                const nextDetail = mergeMemoryDetails(keeper.detail, dup.detail);
+                const nextTrust = higherMemoryTrust(keeper.trust, dup.trust);
+                const nextPinned = keeper.pinned || dup.pinned;
+                const nextConfidence = Math.max(keeper.confidence, dup.confidence);
+                const detailChanged = nextDetail !== keeper.detail;
+
+                // Supersede `dup` first so any transferred pin frees its L0 slot before updating `keeper`.
                 yield* store.markSuperseded({
                   oldId: dup.id,
                   newId: keeper.id,
@@ -887,6 +1025,29 @@ const make = Effect.gen(function* () {
                   hlcEnvironmentId: selfEnvId,
                 });
                 supersededIds.add(dup.id);
+
+                if (
+                  detailChanged ||
+                  nextTrust !== keeper.trust ||
+                  nextPinned !== keeper.pinned ||
+                  nextConfidence !== keeper.confidence
+                ) {
+                  // Only pass `detail` when it actually changed so metadata-only updates keep existing embeddings.
+                  const updatedKeeper = yield* store.update(keeper.id, {
+                    ...(detailChanged ? { detail: nextDetail } : {}),
+                    trust: nextTrust,
+                    pinned: nextPinned,
+                    confidence: nextConfidence,
+                    hlcPhysicalMs: nowMs,
+                    hlcLogical: 0,
+                    hlcEnvironmentId: selfEnvId,
+                    nowIso,
+                  });
+                  if (updatedKeeper !== null) {
+                    keeper = updatedKeeper;
+                    group[i] = updatedKeeper;
+                  }
+                }
                 mergedCount += 1;
               }
             }
@@ -894,7 +1055,12 @@ const make = Effect.gen(function* () {
         }
 
         // Phase B: LLM consolidation when enough items exist and a lightweight TextGenerator is enabled.
-        const postHygiene = remaining.filter((item) => !supersededIds.has(item.id));
+        const postHygiene = remaining
+          .filter((item) => !supersededIds.has(item.id))
+          .map((item) => {
+            const key = `${item.scopeKind}\0${item.scopeKey}\0${item.propagationPolicy}`;
+            return groupedByScope.get(key)?.find((candidate) => candidate.id === item.id) ?? item;
+          });
         const episodeCount = postHygiene.filter((item) => item.kind === "episode").length;
         if (episodeCount >= 3 || postHygiene.length >= 6 || input?.force === true) {
           const dreamPrompt = buildDreamPrompt(
@@ -913,22 +1079,33 @@ const make = Effect.gen(function* () {
             const byId = new Map(postHygiene.map((item) => [String(item.id), item] as const));
 
             for (const merge of reply.merges.slice(0, 8)) {
-              const validSources = merge.sourceIds
+              const uniqueSourceIds = Array.from(new Set(merge.sourceIds));
+              const validSources = uniqueSourceIds
                 .map((id) => byId.get(id))
                 .filter((item): item is NonNullable<typeof item> => item !== undefined);
               if (validSources.length < 2) continue;
-              // Never cross-merge different scopes; inherit the most restrictive propagation policy.
+              // Never cross-merge different scopes; inherit strictest propagation policy, highest trust, and pinned status.
               const firstScope = `${validSources[0]!.scopeKind}\0${validSources[0]!.scopeKey}`;
               if (!validSources.every((s) => `${s.scopeKind}\0${s.scopeKey}` === firstScope)) {
                 continue;
               }
-              const restrictedPolicy = validSources.some(
-                (s) => s.propagationPolicy === "local-only",
-              )
-                ? ("local-only" as const)
-                : validSources.some((s) => s.propagationPolicy === "selected-environments")
-                  ? ("selected-environments" as const)
-                  : undefined;
+              const strictestPolicy = strictestPropagationPolicy(
+                validSources.map((s) => s.propagationPolicy),
+              );
+              const restrictedPolicy =
+                strictestPolicy !== "trusted-all" ? strictestPolicy : undefined;
+              const inheritedTrust = validSources.reduce<BotMemoryTrust>(
+                (best, source) => higherMemoryTrust(best, source.trust),
+                "bot_observed",
+              );
+              const inheritedPinned = validSources.some((s) => s.pinned);
+              const inheritedConfidence = Math.max(0.9, ...validSources.map((s) => s.confidence));
+              let mergedDetail = normalizeMemoryDetail(merge.detail ?? "");
+              for (const source of validSources) {
+                if (source.detail.trim().length > 0) {
+                  mergedDetail = mergeMemoryDetails(mergedDetail, source.detail);
+                }
+              }
               const summary = normalizeMemorySummary(merge.summary);
               if (summary.length < 4) continue;
               const created = yield* memoryService
@@ -938,9 +1115,9 @@ const make = Effect.gen(function* () {
                   scopeKey: validSources[0]!.scopeKey,
                   kind: merge.kind,
                   summary,
-                  detail: normalizeMemoryDetail(merge.detail ?? ""),
-                  trust: "bot_observed",
-                  confidence: 0.9,
+                  detail: mergedDetail,
+                  trust: inheritedTrust,
+                  confidence: inheritedConfidence,
                   ...(restrictedPolicy !== undefined
                     ? { propagationPolicy: restrictedPolicy }
                     : {}),
@@ -948,6 +1125,7 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.orElseSucceed(() => null));
               if (created?.item != null) {
                 for (const source of validSources) {
+                  byId.delete(String(source.id));
                   if (source.id === created.item.id) continue;
                   yield* store.markSuperseded({
                     oldId: source.id,
@@ -956,6 +1134,16 @@ const make = Effect.gen(function* () {
                     hlcPhysicalMs: nowMs,
                     hlcEnvironmentId: selfEnvId,
                   });
+                }
+                // Apply inherited pin after superseding sources so transferred pins do not evict unrelated pinned items.
+                if (inheritedPinned && !created.item.pinned) {
+                  yield* memoryService
+                    .mutate({
+                      action: "update",
+                      id: created.item.id,
+                      pinned: true,
+                    })
+                    .pipe(Effect.ignore);
                 }
                 mergedCount += validSources.length;
               }

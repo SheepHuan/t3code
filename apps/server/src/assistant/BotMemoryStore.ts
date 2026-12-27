@@ -77,6 +77,7 @@ export interface BotMemoryUpdatePatch {
   readonly pinned?: boolean | undefined;
   readonly status?: BotMemoryStatus | undefined;
   readonly supersededBy?: BotMemoryId | null | undefined;
+  readonly trust?: BotMemoryTrust | undefined;
   readonly confidence?: number | undefined;
   readonly propagationPolicy?: BotMemoryPropagationPolicy | undefined;
   readonly propagationExplicit?: boolean | undefined;
@@ -244,6 +245,7 @@ export class BotMemoryStore extends Context.Service<
     readonly listActiveEmbeddingsInScopes: (input: {
       readonly scopes: ReadonlyArray<BotMemoryScopeSelector>;
       readonly kinds?: ReadonlyArray<BotMemoryKind> | undefined;
+      readonly activeModelId?: string | undefined;
       readonly limit?: number | undefined;
     }) => Effect.Effect<
       ReadonlyArray<{
@@ -591,12 +593,14 @@ const make = Effect.gen(function* () {
   const listActiveEmbeddingsInScopes: BotMemoryStore["Service"]["listActiveEmbeddingsInScopes"] =
     Effect.fn("BotMemoryStore.listActiveEmbeddingsInScopes")(function* (input) {
       if (input.scopes.length === 0) return [];
-      const limit = input.limit ?? 500;
+      const limit = input.limit ?? 2_000;
       const scopeKeys = Array.from(new Set(input.scopes.map((s) => s.scopeKey)));
       const rows = yield* sql<BotMemoryRow>`
         SELECT * FROM bot_memories
         WHERE status = 'active'
           AND ${sql.in("scope_key", scopeKeys)}
+          AND embedding_i8 IS NOT NULL
+          ${input.activeModelId !== undefined ? sql`AND embedding_model = ${input.activeModelId}` : sql``}
         ORDER BY pinned DESC, updated_at DESC
         LIMIT ${limit}
       `.pipe(Effect.mapError(ioError));
@@ -704,7 +708,7 @@ const make = Effect.gen(function* () {
       }
     };
 
-    const trigramQuery = buildFts5OrQuery(terms.ftsTrigramTokens, 24);
+    const trigramQuery = buildFts5OrQuery(terms.trigramTokens, 24, terms.ftsTrigramTokens);
     if (trigramQuery !== null && (yield* hasVirtualTable("bot_memories_fts"))) {
       const ftsRows = yield* sql<BotMemoryRow & { readonly fts_rank: number }>`
         SELECT m.*, bm25(bot_memories_fts) AS fts_rank
@@ -719,7 +723,7 @@ const make = Effect.gen(function* () {
       ingestFtsRows(ftsRows);
     }
 
-    const cjkQuery = buildFts5OrQuery(terms.ftsCjkBigrams, 24);
+    const cjkQuery = buildFts5OrQuery(terms.literalFtsCjkBigrams, 24, terms.ftsCjkBigrams);
     if (cjkQuery !== null && (yield* hasVirtualTable("bot_memories_cjk_fts"))) {
       const cjkRows = yield* sql<BotMemoryRow & { readonly fts_rank: number }>`
         SELECT m.*, bm25(bot_memories_cjk_fts) AS fts_rank
@@ -859,6 +863,7 @@ const make = Effect.gen(function* () {
             const nextStatus = patch.status ?? existing.status;
             const nextSupersededBy =
               patch.supersededBy !== undefined ? patch.supersededBy : existing.supersededBy;
+            const nextTrust = patch.trust ?? existing.trust;
             const nextConfidence = patch.confidence ?? existing.confidence;
             const nextPropagation = patch.propagationPolicy ?? existing.propagationPolicy;
             const nextPropagationExplicit =
@@ -884,6 +889,7 @@ const make = Effect.gen(function* () {
                   pinned = ${nextPinned ? 1 : 0},
                   status = ${nextStatus},
                   superseded_by = ${nextSupersededBy},
+                  trust = ${nextTrust},
                   confidence = ${nextConfidence},
                   propagation_policy = ${nextPropagation},
                   propagation_explicit = ${nextPropagationExplicit},
@@ -982,13 +988,7 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           yield* sql`
-          UPDATE bot_memories
-          SET recall_count = recall_count + 1,
-              last_recalled_at = ${input.nowIso}
-          WHERE ${sql.in("id", input.memoryIds)}
-        `;
-          yield* sql`
-          INSERT INTO bot_memory_recall_log (id, thread_id, memory_ids_json, channel, created_at)
+          INSERT OR IGNORE INTO bot_memory_recall_log (id, thread_id, memory_ids_json, channel, created_at)
           VALUES (
             ${input.logId},
             ${input.threadId},
@@ -996,6 +996,14 @@ const make = Effect.gen(function* () {
             ${input.channel},
             ${input.nowIso}
           )
+        `;
+          const insertedRows = yield* sql<{ readonly cnt: number }>`SELECT changes() AS cnt`;
+          if (Number(insertedRows[0]?.cnt ?? 0) === 0) return;
+          yield* sql`
+          UPDATE bot_memories
+          SET recall_count = recall_count + 1,
+              last_recalled_at = ${input.nowIso}
+          WHERE ${sql.in("id", input.memoryIds)}
         `;
           yield* sql`
           DELETE FROM bot_memory_recall_log
