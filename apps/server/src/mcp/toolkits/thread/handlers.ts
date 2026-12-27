@@ -36,6 +36,8 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
+import * as BotMemoryEvolutionService from "../../../assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
 import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
 import * as BotWatchReactor from "../../../assistant/BotWatchReactor.ts";
 import * as TrackerIssues from "../../../issue/IssueService.ts";
@@ -729,6 +731,236 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       return yield* readBotStatus(scope).pipe(Effect.mapError(unavailable));
     }),
+  ),
+  t3_bot_memory: McpToolAccess.either(
+    (input) => input.action === "search" || input.action === "read" || input.action === "pack",
+    McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const memoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+        if (Option.isNone(memoryOpt)) return yield* unavailable();
+        const memory = memoryOpt.value;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (input.action === "read") {
+          const id = yield* required(input.id, "id");
+          const item = yield* memory.get(id).pipe(Effect.mapError(unavailable));
+          return { item };
+        }
+        if (input.action === "pack") {
+          return yield* memory
+            .packForHandoff({
+              ids: input.ids,
+              query: input.query,
+              projectId: input.projectId,
+              repositoryKey: input.repositoryKey,
+              tagIds: input.tagIds ?? (input.tagId === undefined ? undefined : [input.tagId]),
+              maxItems: input.maxItems,
+              maxChars: input.maxChars,
+              mode: "router_selected",
+            })
+            .pipe(Effect.mapError(unavailable));
+        }
+        const query = yield* required(input.query, "query");
+        return yield* memory
+          .search({
+            query,
+            projectId: input.projectId,
+            repositoryKey: input.repositoryKey,
+            tagIds: input.tagIds ?? (input.tagId === undefined ? undefined : [input.tagId]),
+            limit: input.limit,
+            includeDetail: input.includeDetail,
+            callerThreadId: scope.thread?.threadId,
+          })
+          .pipe(Effect.mapError(unavailable));
+      }),
+    ),
+    McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const memoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+        if (Option.isNone(memoryOpt)) return yield* unavailable();
+        const memory = memoryOpt.value;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+
+        if (input.action === "dream") {
+          const evolutionOpt = yield* Effect.serviceOption(
+            BotMemoryEvolutionService.BotMemoryEvolutionService,
+          );
+          if (Option.isNone(evolutionOpt)) return yield* unavailable();
+          return yield* evolutionOpt.value
+            .runDream({ force: input.force ?? true })
+            .pipe(Effect.mapError(unavailable));
+        }
+        if (input.action === "reindex") {
+          return yield* memory
+            .mutate({ action: "reindex", force: input.force })
+            .pipe(Effect.mapError(unavailable));
+        }
+        if (input.action === "forget") {
+          const id = yield* required(input.id, "id");
+          const res = yield* memory
+            .mutate({ action: "delete", id })
+            .pipe(Effect.mapError(unavailable));
+          return { deleted: res.affectedCount > 0, id };
+        }
+        const resolveWriteOrUpdateScope = Effect.fnUntraced(function* (requireOnExplicit: boolean) {
+          let scopeKind = input.scopeKind;
+          const explicitScopeKey = input.scopeKey?.trim() || undefined;
+          const explicitRepoKey = input.repositoryKey?.trim() || undefined;
+          const explicitTagId =
+            input.tagId !== undefined
+              ? String(input.tagId)
+              : input.tagIds !== undefined && input.tagIds.length > 0
+                ? String(input.tagIds[0]!)
+                : undefined;
+          const hasRepoSelector = input.projectId !== undefined || explicitRepoKey !== undefined;
+
+          if (hasRepoSelector && explicitTagId !== undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Cannot combine project/repository scope selectors with tagId/tagIds.",
+            });
+          }
+          if (hasRepoSelector && scopeKind !== undefined && scopeKind !== "repo") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `scopeKind='${scopeKind}' conflicts with projectId/repositoryKey.`,
+            });
+          }
+          if (explicitTagId !== undefined && scopeKind !== undefined && scopeKind !== "tag") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `scopeKind='${scopeKind}' conflicts with tagId/tagIds.`,
+            });
+          }
+
+          // Always resolve and validate an explicit projectId before any early return.
+          let resolvedProjectRepoKey: string | undefined;
+          if (input.projectId !== undefined) {
+            const resolved = yield* memory.resolveProjectScope(input.projectId);
+            if (resolved.repositoryKey === null) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Could not resolve repositoryKey for the given projectId.",
+              });
+            }
+            resolvedProjectRepoKey = resolved.repositoryKey;
+            if (explicitRepoKey !== undefined && explicitRepoKey !== resolvedProjectRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "repositoryKey does not match the given projectId.",
+              });
+            }
+            if (explicitScopeKey !== undefined && explicitScopeKey !== resolvedProjectRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey does not match the given projectId.",
+              });
+            }
+          }
+
+          if (explicitScopeKey !== undefined) {
+            if (explicitRepoKey !== undefined && explicitScopeKey !== explicitRepoKey) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey conflicts with repositoryKey.",
+              });
+            }
+            if (explicitTagId !== undefined && explicitScopeKey !== explicitTagId) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKey conflicts with tagId/tagIds.",
+              });
+            }
+            if (scopeKind === undefined) {
+              if (hasRepoSelector) {
+                scopeKind = "repo";
+              } else if (explicitTagId !== undefined) {
+                scopeKind = "tag";
+              }
+            }
+            return { scopeKind, scopeKey: explicitScopeKey };
+          }
+
+          if (scopeKind === "repo" || (scopeKind === undefined && hasRepoSelector)) {
+            const repoKey = resolvedProjectRepoKey ?? explicitRepoKey;
+            if (repoKey !== undefined) {
+              return { scopeKind: "repo" as const, scopeKey: repoKey };
+            }
+            if (requireOnExplicit || scopeKind === "repo") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKind='repo' requires scopeKey, repositoryKey, or projectId.",
+              });
+            }
+          }
+
+          if (scopeKind === "tag" || (scopeKind === undefined && explicitTagId !== undefined)) {
+            if (explicitTagId !== undefined) {
+              return { scopeKind: "tag" as const, scopeKey: explicitTagId };
+            }
+            if (requireOnExplicit || scopeKind === "tag") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "scopeKind='tag' requires scopeKey, tagId, or tagIds.",
+              });
+            }
+          }
+
+          if (scopeKind === "env") {
+            return { scopeKind: "env" as const, scopeKey: "local" };
+          }
+          if (scopeKind === "global") {
+            return { scopeKind: "global" as const, scopeKey: "global" };
+          }
+          return { scopeKind, scopeKey: explicitScopeKey };
+        });
+
+        if (input.action === "update") {
+          const id = yield* required(input.id, "id");
+          const hasScopeUpdate =
+            input.scopeKind !== undefined ||
+            input.scopeKey !== undefined ||
+            input.projectId !== undefined ||
+            input.repositoryKey !== undefined ||
+            input.tagId !== undefined ||
+            (input.tagIds !== undefined && input.tagIds.length > 0);
+          const resolvedScope = hasScopeUpdate
+            ? yield* resolveWriteOrUpdateScope(false)
+            : { scopeKind: undefined, scopeKey: undefined };
+          const res = yield* memory
+            .mutate({
+              action: "update",
+              id,
+              scopeKind: resolvedScope.scopeKind,
+              scopeKey: resolvedScope.scopeKey,
+              kind: input.kind,
+              summary: input.summary,
+              detail: input.detail,
+              pinned: input.pinned,
+              status: input.status,
+            })
+            .pipe(Effect.mapError(unavailable));
+          return { item: res.item };
+        }
+        const summary = yield* required(input.summary, "summary");
+        const resolvedScope = yield* resolveWriteOrUpdateScope(true);
+        const res = yield* memory
+          .mutate({
+            action: "create",
+            scopeKind: resolvedScope.scopeKind,
+            scopeKey: resolvedScope.scopeKey,
+            kind: input.kind,
+            summary,
+            detail: input.detail,
+            pinned: input.pinned,
+            trust: "user_explicit",
+            sourceThreadId: scope.thread?.threadId ?? null,
+          })
+          .pipe(Effect.mapError(unavailable));
+        return { item: res.item };
+      }),
+    ),
   ),
   t3_bot_todo: McpToolAccess.either(
     (input) => input.action === "list",

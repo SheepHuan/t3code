@@ -55,6 +55,8 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as BotIssueTriageService from "./BotIssueTriageService.ts";
+import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "./BotMemoryService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
@@ -64,6 +66,8 @@ import { isAutoWatchableOpenPullRequest, isSettledThreadShell } from "./botSuper
 const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
 const STALE_RUN_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const ISSUE_TRIAGE_SWEEP_INTERVAL: Duration.Input = "5 minutes";
+const MEMORY_EMBEDDING_BACKFILL_INTERVAL: Duration.Input = "5 minutes";
+const MEMORY_DREAM_SWEEP_INTERVAL: Duration.Input = "12 hours";
 const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
 const PR_DISCOVERY_PROJECT_CONCURRENCY = 4;
@@ -227,6 +231,10 @@ const make = Effect.gen(function* () {
     BotSupervisionLaneService.BotSupervisionLaneService,
   );
   const issueTriage = yield* Effect.serviceOption(BotIssueTriageService.BotIssueTriageService);
+  const memoryEvolution = yield* Effect.serviceOption(
+    BotMemoryEvolutionService.BotMemoryEvolutionService,
+  );
+  const botMemory = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const random = yield* SecureRandom.SecureRandom;
 
@@ -432,6 +440,7 @@ const make = Effect.gen(function* () {
           globalSupervision: settings.botGlobalSupervision,
           autoRemediate: settings.botAutoRemediate,
           customInstructions: settings.botCustomInstructions,
+          threadMemoryHandoff: settings.botThreadMemoryHandoff,
         });
         if (existing === expected) return;
         if (latestCharterSettings !== settings) return;
@@ -1197,6 +1206,45 @@ const make = Effect.gen(function* () {
                 if (added > 0 && Option.isSome(laneService)) {
                   yield* laneService.value.notifyOverviewChanged();
                 }
+              })
+          : () => Effect.void,
+      ),
+    );
+    yield* forkParked(
+      runPeriodicLoop(
+        "Bot memory Dream consolidation",
+        MEMORY_DREAM_SWEEP_INTERVAL,
+        Option.isSome(memoryEvolution)
+          ? () =>
+              Effect.gen(function* () {
+                const current = yield* serverSettings.getSettings.pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                if (current === null || !current.botEnabled || !current.botAutoMemoryCapture) {
+                  return;
+                }
+                yield* memoryEvolution.value.runDream({ force: false }).pipe(Effect.ignore);
+              })
+          : () => Effect.void,
+      ),
+    );
+    yield* forkParked(
+      runPeriodicLoop(
+        "Bot memory embedding backfill",
+        MEMORY_EMBEDDING_BACKFILL_INTERVAL,
+        Option.isSome(botMemory)
+          ? () =>
+              Effect.gen(function* () {
+                const current = yield* serverSettings.getSettings.pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                if (current === null || !current.botEnabled) {
+                  return;
+                }
+                if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
+                yield* botMemory.value
+                  .backfillEmbeddings({ limit: 32, allowInstall: false })
+                  .pipe(Effect.ignore);
               })
           : () => Effect.void,
       ),

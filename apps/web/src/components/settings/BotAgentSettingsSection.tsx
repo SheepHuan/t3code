@@ -8,19 +8,31 @@ import {
   BOT_ACTIVITY_WINDOWS,
   BOT_ENTRY_PLACEMENTS,
   BOT_ICON_IDS,
+  BOT_MEMORY_EMBEDDING_MODES,
+  BOT_THREAD_MEMORY_HANDOFF_MODES,
   DEFAULT_BOT_ACTIVITY_WINDOW,
   DEFAULT_BOT_ENTRY_PLACEMENT,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
+  DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
+  DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
   DEFAULT_BOT_NAME,
+  DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
   effectiveBotName,
+  isSecretReference,
+  resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
   type BotEntryPlacement,
   type BotIconId,
+  type BotMemoryEmbeddingMode,
+  type BotThreadMemoryHandoffMode,
   type EnvironmentId,
   type ModelSelection,
   type SelectProviderOptionDescriptor,
   type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
+  type SettingsSecretValue,
   type ThreadId,
   type UnifiedSettings,
 } from "@t3tools/contracts";
@@ -48,6 +60,7 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import type { TraitsSelectionInput } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -57,6 +70,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { BotDetailsItemsRow } from "./BotDetailsItemsRow";
+import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -69,6 +83,10 @@ import { useSearchableSetting, type SettingsSearchItemId } from "./settingsSearc
 
 const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
   "bot-entry-placement",
+  "bot-thread-memory-handoff",
+  "bot-auto-memory-capture",
+  "bot-memory-sync-enabled",
+  "bot-memory-embedding",
   "bot-watchdog-semantic-inspection",
   "bot-auto-triage-new-issues",
   "bot-activity-window",
@@ -86,6 +104,419 @@ function isBotEntryPlacement(value: string | null): value is BotEntryPlacement {
 
 function isBotActivityWindow(value: string | null): value is BotActivityWindow {
   return value !== null && (BOT_ACTIVITY_WINDOWS as readonly string[]).includes(value);
+}
+
+function isBotThreadMemoryHandoffMode(value: string | null): value is BotThreadMemoryHandoffMode {
+  return value !== null && (BOT_THREAD_MEMORY_HANDOFF_MODES as readonly string[]).includes(value);
+}
+
+function isBotMemoryEmbeddingMode(value: string | null): value is BotMemoryEmbeddingMode {
+  return value !== null && (BOT_MEMORY_EMBEDDING_MODES as readonly string[]).includes(value);
+}
+
+function BotMemoryEmbeddingRow({
+  environmentId,
+  embedding,
+  saving,
+  permitted,
+  onPatch,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly embedding: ServerSettings["botMemoryEmbedding"];
+  readonly saving: boolean;
+  readonly permitted: boolean;
+  readonly onPatch: (patch: NonNullable<ServerSettingsPatch["botMemoryEmbedding"]>) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const searchableSetting = useSearchableSetting();
+  const formId = useId();
+  const secretSources = useSecretSources(environmentId);
+  const memoryListQuery = useEnvironmentQuery(
+    embedding.mode !== "off" && typeof serverEnvironment.botMemoryList === "function"
+      ? serverEnvironment.botMemoryList({ environmentId, input: { limit: 1 } })
+      : null,
+  );
+  const canMutateMemory = useAtomValue(
+    (serverEnvironment.botMemoryMutate ?? serverEnvironment.botMemoryUpdate).permissionAtom(
+      environmentId,
+    ),
+  );
+  const mutateMemory = useAtomCommand(
+    serverEnvironment.botMemoryMutate ?? serverEnvironment.botMemoryUpdate,
+    { reportFailure: false },
+  );
+  const [reindexing, setReindexing] = useState(false);
+
+  const [localModelDraft, setLocalModelDraft] = useState(embedding.localModelId);
+  const [syncedLocalModel, setSyncedLocalModel] = useState(embedding.localModelId);
+  if (syncedLocalModel !== embedding.localModelId) {
+    setSyncedLocalModel(embedding.localModelId);
+    setLocalModelDraft(embedding.localModelId);
+  }
+
+  const [baseUrlDraft, setBaseUrlDraft] = useState(embedding.apiBaseUrl);
+  const [syncedBaseUrl, setSyncedBaseUrl] = useState(embedding.apiBaseUrl);
+  if (syncedBaseUrl !== embedding.apiBaseUrl) {
+    setSyncedBaseUrl(embedding.apiBaseUrl);
+    setBaseUrlDraft(embedding.apiBaseUrl);
+  }
+
+  const [apiModelDraft, setApiModelDraft] = useState(embedding.apiModel);
+  const [syncedApiModel, setSyncedApiModel] = useState(embedding.apiModel);
+  if (syncedApiModel !== embedding.apiModel) {
+    setSyncedApiModel(embedding.apiModel);
+    setApiModelDraft(embedding.apiModel);
+  }
+
+  const [apiKeyDraft, setApiKeyDraft] = useState<
+    | { readonly kind: "saved" }
+    | { readonly kind: "new"; readonly value: SettingsSecretValue }
+    | { readonly kind: "cleared" }
+  >({ kind: "saved" });
+  const [apiKeyValid, setApiKeyValid] = useState(true);
+  const [apiKeyInputKey, setApiKeyInputKey] = useState(0);
+
+  const modeLabel = (mode: BotMemoryEmbeddingMode) => {
+    switch (mode) {
+      case "off":
+        return gt`Off (keyword + synonym)`;
+      case "local_onnx":
+        return gt`Local offline (~118 MB on demand)`;
+      case "openai_compatible":
+        return gt`OpenAI-compatible / Ollama API`;
+    }
+  };
+
+  const normalizedLocalModel = localModelDraft.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
+  const localDirty = normalizedLocalModel !== embedding.localModelId;
+
+  const trimmedBaseUrl = baseUrlDraft.trim();
+  const trimmedApiModel = apiModelDraft.trim();
+  const hasSavedLiteralKey = typeof embedding.apiKey === "string" && embedding.apiKey.length > 0;
+  const hasSavedReferenceKey = isSecretReference(embedding.apiKey);
+  const apiDirty =
+    trimmedBaseUrl !== embedding.apiBaseUrl ||
+    trimmedApiModel !== embedding.apiModel ||
+    apiKeyDraft.kind !== "saved";
+
+  const commitLocalModel = () => {
+    setLocalModelDraft(normalizedLocalModel);
+    if (!localDirty || saving || !permitted) return;
+    onPatch({ localModelId: normalizedLocalModel });
+  };
+
+  const discardApiDraft = () => {
+    setBaseUrlDraft(embedding.apiBaseUrl);
+    setApiModelDraft(embedding.apiModel);
+    setApiKeyDraft({ kind: "saved" });
+    setApiKeyValid(true);
+    setApiKeyInputKey((count) => count + 1);
+  };
+
+  const commitApiConfig = () => {
+    if (!apiDirty || !apiKeyValid || saving || !permitted) return;
+    const patch: {
+      apiBaseUrl?: string;
+      apiModel?: string;
+      apiKey?: SettingsSecretValue;
+    } = {};
+    if (trimmedBaseUrl !== embedding.apiBaseUrl) {
+      patch.apiBaseUrl = trimmedBaseUrl;
+    }
+    if (trimmedApiModel !== embedding.apiModel) {
+      patch.apiModel = trimmedApiModel;
+    }
+    if (apiKeyDraft.kind === "new") {
+      patch.apiKey = apiKeyDraft.value;
+    } else if (apiKeyDraft.kind === "cleared") {
+      patch.apiKey = "";
+    }
+    setApiKeyDraft({ kind: "saved" });
+    setApiKeyInputKey((count) => count + 1);
+    onPatch(patch);
+  };
+
+  const embeddingStatus = memoryListQuery.data?.embeddingStatus;
+  const hasMutateCommand = serverEnvironment.botMemoryMutate !== undefined;
+  const configDirty =
+    (embedding.mode === "local_onnx" && localDirty) ||
+    (embedding.mode === "openai_compatible" && apiDirty);
+  const expectedModelId = resolveBotMemoryEmbeddingModelId(embedding);
+  const statusMatchesConfig =
+    embeddingStatus !== undefined &&
+    embeddingStatus.mode === embedding.mode &&
+    expectedModelId !== null &&
+    embeddingStatus.modelId === expectedModelId;
+  const indexDisabled =
+    reindexing ||
+    saving ||
+    configDirty ||
+    !hasMutateCommand ||
+    !canMutateMemory ||
+    !statusMatchesConfig ||
+    embeddingStatus.state === "downloading" ||
+    embeddingStatus.state === "indexing";
+
+  const handleTriggerIndex = async () => {
+    if (indexDisabled) return;
+    setReindexing(true);
+    const result = await mutateMemory({
+      environmentId,
+      input: { action: "reindex", force: false } as never,
+    });
+    setReindexing(false);
+    if (result._tag === "Success") {
+      memoryListQuery.refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not reindex memory`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const indexStatusBar =
+    embeddingStatus !== undefined && embeddingStatus.mode !== "off" ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="tabular-nums">
+            {gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+          </span>
+          {embeddingStatus.state === "downloading" ? (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1">
+                <Spinner size="xs" />
+                {gt`Downloading…`}
+              </span>
+            </>
+          ) : embeddingStatus.state === "indexing" ? (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1">
+                <Spinner size="xs" />
+                {gt`Indexing…`}
+              </span>
+            </>
+          ) : embeddingStatus.state === "ready" ? (
+            <>
+              <span>·</span>
+              <span>{gt`Ready`}</span>
+            </>
+          ) : embeddingStatus.state === "idle" ? (
+            <>
+              <span>·</span>
+              <span>{gt`Idle`}</span>
+            </>
+          ) : embeddingStatus.state === "error" ? (
+            <>
+              <span>·</span>
+              <span className="min-w-0 break-words text-destructive-foreground">
+                {embeddingStatus.lastError
+                  ? gt`Error: ${{ error: embeddingStatus.lastError }}`
+                  : gt`Error`}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={indexDisabled}
+          onClick={() => void handleTriggerIndex()}
+        >
+          {reindexing ? <Spinner size="xs" /> : null}
+          {embedding.mode === "local_onnx" &&
+          embeddingStatus.indexedCount === 0 &&
+          embeddingStatus.state === "idle"
+            ? gt`Download & index`
+            : gt`Reindex`}
+        </Button>
+      </div>
+    ) : null;
+
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("bot-memory-embedding")}
+      title={gt`Semantic memory recall`}
+      settingKeys={["botMemoryEmbedding"]}
+      description={gt`Blend vector similarity with keyword recall when searching scoped memories.`}
+      resetAction={
+        embedding.mode !== DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS.mode ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset semantic memory recall to default`}
+            onClick={() => onPatch({ mode: DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS.mode })}
+          />
+        ) : null
+      }
+      control={
+        <div className="w-full sm:w-64">
+          <Select
+            value={embedding.mode}
+            disabled={saving || !permitted}
+            onValueChange={(value) => {
+              if (!isBotMemoryEmbeddingMode(value) || value === embedding.mode) return;
+              onPatch({ mode: value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Semantic memory recall`}>
+              <SelectValue>{modeLabel(embedding.mode)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {BOT_MEMORY_EMBEDDING_MODES.map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {modeLabel(mode)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      }
+    >
+      {embedding.mode === "local_onnx" ? (
+        <div className="mt-2 grid gap-2 rounded-lg border border-border/60 bg-muted/20 p-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${formId}-local-model`}>{gt`Local model ID`}</Label>
+            <Input
+              id={`${formId}-local-model`}
+              size="sm"
+              value={localModelDraft}
+              maxLength={160}
+              spellCheck={false}
+              placeholder={DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL}
+              disabled={saving || !permitted}
+              onChange={(event) => setLocalModelDraft(event.target.value)}
+              onBlur={commitLocalModel}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitLocalModel();
+                } else if (event.key === "Escape") {
+                  setLocalModelDraft(embedding.localModelId);
+                }
+              }}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {gt`Downloads ~118 MB of quantized ONNX weights on demand into local state.`}
+          </p>
+          {localDirty ? (
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={saving}
+                onClick={() => setLocalModelDraft(embedding.localModelId)}
+              >
+                {gt`Reset`}
+              </Button>
+              <Button size="xs" disabled={saving || !permitted} onClick={commitLocalModel}>
+                {saving ? <Spinner /> : null}
+                {gt`Save`}
+              </Button>
+            </div>
+          ) : null}
+          {indexStatusBar}
+        </div>
+      ) : embedding.mode === "openai_compatible" ? (
+        <div className="mt-2 grid gap-2.5 rounded-lg border border-border/60 bg-muted/20 p-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${formId}-api-base-url`}>{gt`API base URL`}</Label>
+            <Input
+              id={`${formId}-api-base-url`}
+              size="sm"
+              value={baseUrlDraft}
+              maxLength={512}
+              spellCheck={false}
+              placeholder={gt`${{ url: DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL }} or http://127.0.0.1:11434/v1`}
+              disabled={saving || !permitted}
+              onChange={(event) => setBaseUrlDraft(event.target.value)}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${formId}-api-model`}>{gt`Embedding model`}</Label>
+            <Input
+              id={`${formId}-api-model`}
+              size="sm"
+              value={apiModelDraft}
+              maxLength={160}
+              spellCheck={false}
+              placeholder={DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL}
+              disabled={saving || !permitted}
+              onChange={(event) => setApiModelDraft(event.target.value)}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${formId}-api-key`}>{gt`API key (optional for local Ollama)`}</Label>
+            <div className="flex items-center gap-2">
+              <SecretSourceInput
+                key={apiKeyInputKey}
+                id={`${formId}-api-key`}
+                aria-label={gt`API key`}
+                className="min-w-0 flex-1"
+                configured={apiKeyDraft.kind === "saved" && hasSavedLiteralKey}
+                value={
+                  apiKeyDraft.kind === "new"
+                    ? apiKeyDraft.value
+                    : apiKeyDraft.kind === "saved" && hasSavedReferenceKey
+                      ? embedding.apiKey
+                      : ""
+                }
+                sources={secretSources}
+                environmentId={environmentId}
+                disabled={saving || !permitted}
+                placeholder={gt`Optional for local Ollama`}
+                onValidityChange={setApiKeyValid}
+                onSecretChange={(secret) =>
+                  setApiKeyDraft(secret ? { kind: "new", value: secret } : { kind: "cleared" })
+                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setApiKeyDraft(value ? { kind: "new", value } : { kind: "saved" });
+                }}
+              />
+              {apiKeyDraft.kind === "saved" && (hasSavedLiteralKey || hasSavedReferenceKey) ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={saving || !permitted}
+                  onClick={() => {
+                    setApiKeyDraft({ kind: "cleared" });
+                    setApiKeyValid(true);
+                  }}
+                >
+                  {gt`Clear`}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+          {apiDirty ? (
+            <div className="flex items-center justify-end gap-2">
+              <Button size="xs" variant="outline" disabled={saving} onClick={discardApiDraft}>
+                {gt`Discard`}
+              </Button>
+              <Button
+                size="xs"
+                disabled={saving || !permitted || !apiKeyValid}
+                onClick={commitApiConfig}
+              >
+                {saving ? <Spinner /> : null}
+                {gt`Save`}
+              </Button>
+            </div>
+          ) : null}
+          {indexStatusBar}
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
 }
 
 export function BotSettingsPanel() {
@@ -777,6 +1208,108 @@ function BotAgentSettingsSection({
               </Select>
             </div>
           }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-thread-memory-handoff")}
+          title={gt`Thread memory handoff`}
+          settingKeys={["botThreadMemoryHandoff"]}
+          description={gt`Control whether scoped memories are passed to threads launched by ${{ name: botDisplayName }}. Router decides keeps context lean by attaching only selected items when relevant.`}
+          resetAction={
+            settings.botThreadMemoryHandoff !== DEFAULT_BOT_THREAD_MEMORY_HANDOFF ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset memory handoff mode to default`}
+                onClick={() =>
+                  void patchSettings({
+                    botThreadMemoryHandoff: DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-64">
+              <Select
+                value={settings.botThreadMemoryHandoff}
+                disabled={isSaving("botThreadMemoryHandoff") || !permitted}
+                onValueChange={(value) => {
+                  if (
+                    !isBotThreadMemoryHandoffMode(value) ||
+                    value === settings.botThreadMemoryHandoff
+                  ) {
+                    return;
+                  }
+                  void patchSettings({ botThreadMemoryHandoff: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Thread memory handoff`}>
+                  <SelectValue>
+                    {settings.botThreadMemoryHandoff === "off"
+                      ? gt({ context: "bot memory handoff mode" })`Off`
+                      : settings.botThreadMemoryHandoff === "auto"
+                        ? gt({ context: "bot memory handoff mode" })`Automatic`
+                        : gt({ context: "bot memory handoff mode" })`Router decides`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="off">
+                    {gt({ context: "bot memory handoff mode" })`Off`}
+                  </SelectItem>
+                  <SelectItem value="router_decides">
+                    {gt({ context: "bot memory handoff mode" })`Router decides`}
+                  </SelectItem>
+                  <SelectItem value="auto">
+                    {gt({ context: "bot memory handoff mode" })`Automatic`}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-auto-memory-capture")}
+          title={gt`Auto-learn & consolidate memories`}
+          settingKeys={["botAutoMemoryCapture"]}
+          description={gt`Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.`}
+          control={
+            <Switch
+              checked={settings.botAutoMemoryCapture}
+              disabled={isSaving("botAutoMemoryCapture") || !permitted}
+              onCheckedChange={(checked) =>
+                void patchSettings({ botAutoMemoryCapture: Boolean(checked) })
+              }
+              aria-label={gt`Auto-learn & consolidate memories`}
+            />
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-memory-sync-enabled")}
+          title={gt`Cross-machine memory sync`}
+          settingKeys={["botMemorySyncEnabled"]}
+          description={gt`Opt-in sync for portable global, tag, and Git repository memories across trusted peers. Local environment notes and raw episodes always stay on this machine.`}
+          control={
+            <Switch
+              checked={settings.botMemorySyncEnabled}
+              disabled={isSaving("botMemorySyncEnabled") || !permitted}
+              onCheckedChange={(checked) =>
+                void patchSettings({ botMemorySyncEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Cross-machine memory sync`}
+            />
+          }
+        />
+
+        <BotMemoryEmbeddingRow
+          environmentId={environmentId}
+          embedding={settings.botMemoryEmbedding ?? DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS}
+          saving={isSaving("botMemoryEmbedding")}
+          permitted={permitted}
+          onPatch={(next) => void patchSettings({ botMemoryEmbedding: next })}
         />
 
         <SettingsRow

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/shared/virtualModels";
 import {
   createDefaultProviderDelegationProfile,
+  DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   type McpServerName,
   type McpServerProjectOverride,
@@ -1240,6 +1241,10 @@ function decodeSettingsFile(
           botEnabled: false,
           botWatchdogSemanticInspection: false,
           botAutoTriageNewIssues: false,
+          botThreadMemoryHandoff: "off",
+          botAutoMemoryCapture: false,
+          botMemorySyncEnabled: false,
+          botMemoryEmbedding: DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
         };
   return {
     settings,

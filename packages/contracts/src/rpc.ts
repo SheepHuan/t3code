@@ -1,4 +1,10 @@
 import {
+  BotMemoryListInput,
+  BotMemoryListResult,
+  BotMemoryMutateInput,
+  BotMemoryMutateResult,
+} from "./botMemory.ts";
+import {
   WorkItem,
   WorkItemListInput,
   WorkItemListResult,
@@ -1001,6 +1007,8 @@ export const WS_METHODS = {
   botRouterActOnTriage: "bot.router.actOnTriage",
   botMemoryRead: "bot.memory.read",
   botMemoryUpdate: "bot.memory.update",
+  botMemoryList: "bot.memory.list",
+  botMemoryMutate: "bot.memory.mutate",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -2033,6 +2041,18 @@ const WsBotMemoryReadRpc = Rpc.make(WS_METHODS.botMemoryRead, {
 const WsBotMemoryUpdateRpc = Rpc.make(WS_METHODS.botMemoryUpdate, {
   payload: BotMemoryUpdateInput,
   success: BotMemorySnapshot,
+  error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsBotMemoryListRpc = Rpc.make(WS_METHODS.botMemoryList, {
+  payload: BotMemoryListInput,
+  success: BotMemoryListResult,
+  error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsBotMemoryMutateRpc = Rpc.make(WS_METHODS.botMemoryMutate, {
+  payload: BotMemoryMutateInput,
+  success: BotMemoryMutateResult,
   error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
 });
 
@@ -3920,6 +3940,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotRouterActOnTriageRpc,
   WsBotMemoryReadRpc,
   WsBotMemoryUpdateRpc,
+  WsBotMemoryListRpc,
+  WsBotMemoryMutateRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

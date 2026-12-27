@@ -1406,7 +1406,14 @@ export class BotMemoryError extends Schema.TaggedError<
   BotMemoryError,
   { readonly brand: unique symbol }
 >()("BotMemoryError", {
-  reason: Schema.Literals(["disabled", "too_large", "conflict", "io_failed"]),
+  reason: Schema.Literals([
+    "disabled",
+    "too_large",
+    "conflict",
+    "not_found",
+    "invalid",
+    "io_failed",
+  ]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -1417,6 +1424,10 @@ export class BotMemoryError extends Schema.TaggedError<
         return "Bot memory exceeds the maximum allowed size.";
       case "conflict":
         return "Bot memory changed while you were editing. Reload the latest contents before saving.";
+      case "not_found":
+        return "The requested Bot memory item was not found.";
+      case "invalid":
+        return "Invalid Bot memory request.";
       case "io_failed":
         return "Could not read or update Bot memory.";
     }

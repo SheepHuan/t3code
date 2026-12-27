@@ -132,6 +132,8 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
       botLaneRead: query("laneRead"),
       botMemory: query("memory"),
       botMemoryUpdate: token("memoryUpdate"),
+      botMemoryList: query("memoryList"),
+      botMemoryMutate: token("memoryMutate"),
       botWatchdogAction: token("watchdogAction"),
       botRouterDismissInboxItem: token("dismissInboxItem"),
       botRouterDismissInboxItems: token("dismissInboxItems"),

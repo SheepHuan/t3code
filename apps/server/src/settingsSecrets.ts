@@ -1,5 +1,6 @@
 import {
   AntigravitySettings,
+  BotMemoryEmbeddingSettings,
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
@@ -41,6 +42,7 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
+const botMemoryEmbeddingSecretFields = secretSettingsFields(BotMemoryEmbeddingSettings);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -274,6 +276,11 @@ function mapSecretFieldGroups(
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
+    botMemoryEmbedding: mapFields(
+      settings.botMemoryEmbedding,
+      botMemoryEmbeddingSecretFields,
+      (field) => `bot-memory-embedding-${field}`,
+    ) as ServerSettings["botMemoryEmbedding"],
     daxiang: mapFields(
       settings.daxiang,
       ["clientSecret"],
@@ -387,6 +394,12 @@ export function withoutRedirectedSecrets(
     ) as ServerSettings["textGenerators"],
     simlockDeviceHosts: next.simlockDeviceHosts.map((host) =>
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
+    ),
+    botMemoryEmbedding: rebound(
+      next.botMemoryEmbedding,
+      current.botMemoryEmbedding,
+      "apiKey",
+      "apiBaseUrl",
     ),
   };
 }

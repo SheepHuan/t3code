@@ -10,6 +10,7 @@ import type {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -18,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as BotMemoryEvolutionService from "../assistant/BotMemoryEvolutionService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -177,6 +179,10 @@ export const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const compactions = yield* BackgroundCompactions;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const memoryEvolution = yield* Effect.serviceOption(
+    BotMemoryEvolutionService.BotMemoryEvolutionService,
+  );
+  const flushedAttempts = new Set<RunAttemptId>();
   const enabled = settings.getSettings.pipe(
     Effect.map((current) => current.backgroundCompactionEnabled),
     Effect.orElseSucceed(() => false),
@@ -244,6 +250,38 @@ export const make = Effect.gen(function* () {
         usedTokensAtCut: input.usedTokens,
       };
       if (source.requiresUnpinnedHead && providerThread.nativeConversationHeadRef !== null) return;
+      // Flush Router Bot's unsaved durable decisions before `begin()` switches the reservation from
+      // `input.start` to `source`, so an interruption always cleans up `input.start` cleanly.
+      if (Option.isSome(memoryEvolution) && !flushedAttempts.has(input.runAttemptId)) {
+        const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        if (
+          currentSettings !== null &&
+          currentSettings.botEnabled &&
+          currentSettings.botAutoMemoryCapture &&
+          currentSettings.botThreadId === input.threadId
+        ) {
+          const flushed = yield* memoryEvolution.value
+            .flushBeforeBotCompaction(input.threadId)
+            .pipe(
+              Effect.timeoutOption(Duration.seconds(5)),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Bot memory flush before background compaction failed", {
+                      threadId: input.threadId,
+                      cause,
+                    }).pipe(Effect.as(Option.none())),
+              ),
+            );
+          if (Option.isSome(flushed) && flushed.value.ran) {
+            flushedAttempts.add(input.runAttemptId);
+            if (flushedAttempts.size > 128) {
+              const oldest = flushedAttempts.values().next().value;
+              if (oldest !== undefined) flushedAttempts.delete(oldest);
+            }
+          }
+        }
+      }
       if (!(yield* compactions.begin(input.start, source))) return;
       yield* Effect.logInfo("background compaction started", {
         threadId: input.threadId,
