@@ -1990,7 +1990,9 @@ function uniquePrivateMarker(text: string): string {
 }
 
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
-export function markdownHtmlComments(markdown: string): Array<{ start: number; end: number }> {
+export function markdownHtmlComments(
+  markdown: string,
+): Array<{ start: number; end: number; closed: boolean }> {
   const openers: number[] = [];
   const closers: number[] = [];
   const shortClosers: number[] = [];
@@ -2040,7 +2042,7 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
   const openPrefix = `<!--${mark}o`;
   const closeMarkerPrefix = `${mark}c`;
   const shortMarkerPrefix = `${mark}s`;
-  const ranges: Array<{ start: number; end: number }> = [];
+  const ranges: Array<{ start: number; end: number; closed: boolean }> = [];
   let lastEnd = 0;
   let searchFrom = 0;
   while (searchFrom < html.length) {
@@ -2055,7 +2057,7 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
     if (start === undefined || start < lastEnd) continue;
     const htmlClose = html.indexOf("-->", searchFrom);
     if (htmlClose < 0) {
-      ranges.push({ start, end: markdown.length });
+      ranges.push({ start, end: markdown.length, closed: false });
       break;
     }
     let end = -1;
@@ -2085,10 +2087,10 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
       }
     }
     if (end < 0) {
-      ranges.push({ start, end: markdown.length });
+      ranges.push({ start, end: markdown.length, closed: false });
       break;
     }
-    ranges.push({ start, end });
+    ranges.push({ start, end, closed: true });
     lastEnd = end;
     searchFrom = nextSearch;
   }
@@ -2621,7 +2623,12 @@ export function scanFootnoteDefCandidate(
   while (pos < line.length) {
     if (!appliedEnclosingList && enclosingListIndent > 0) {
       const bqPeek = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
-      if (bqPeek.columns < 4 && bqPeek.next < line.length && line[bqPeek.next] === ">") {
+      if (
+        bqPeek.columns < enclosingListIndent &&
+        bqPeek.columns < 4 &&
+        bqPeek.next < line.length &&
+        line[bqPeek.next] === ">"
+      ) {
         // Consume enclosing blockquotes before stripping list continuation indentation.
       } else {
         const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingListIndent);
@@ -2643,7 +2650,7 @@ export function scanFootnoteDefCandidate(
 
     if (ch === ">") {
       quoteDepth += 1;
-      continuationPrefix += "> ";
+      continuationPrefix += `${" ".repeat(ws.columns)}> `;
       pos = p + 1;
       col = ws.endCol + 1;
       pendingSpaces = 0;
@@ -2737,50 +2744,6 @@ function stripOneSeparatorColumn(rest: string, startCol: number): string {
     return " ".repeat(step - 1) + rest.slice(1);
   }
   return rest;
-}
-
-function isThematicBreakStart(trimmedRest: string): boolean {
-  const marker = trimmedRest[0];
-  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
-  let count = 0;
-  for (let i = 0; i < trimmedRest.length; i++) {
-    const ch = trimmedRest[i]!;
-    if (ch === marker) count += 1;
-    else if (ch !== " " && ch !== "\t") return false;
-  }
-  return count >= 3;
-}
-
-function startsBlockInFootnote(trimmedRest: string): boolean {
-  if (trimmedRest.length === 0) return false;
-  const first = trimmedRest[0]!;
-  if (first === "`" || first === "~") {
-    let run = 1;
-    while (run < trimmedRest.length && trimmedRest[run] === first) run += 1;
-    if (run >= 3) return true;
-  }
-  // Treat HTML openers (`<div>`, `<!--`, etc.), blockquotes, headings, tables, display math, and breaks as blocks.
-  if (first === "<" || first === ">" || first === "#" || first === "|") return true;
-  if (trimmedRest.startsWith("$$")) return true;
-  if (isThematicBreakStart(trimmedRest)) return true;
-  if (
-    (first === "-" || first === "*" || first === "+") &&
-    (trimmedRest[1] === " " || trimmedRest[1] === "\t")
-  ) {
-    return true;
-  }
-  if (first >= "0" && first <= "9") {
-    let d = 0;
-    while (d < trimmedRest.length && d < 9 && trimmedRest[d]! >= "0" && trimmedRest[d]! <= "9")
-      d += 1;
-    if (
-      (trimmedRest[d] === "." || trimmedRest[d] === ")") &&
-      (trimmedRest[d + 1] === " " || trimmedRest[d + 1] === "\t")
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 interface FootnoteRenderSignature {
@@ -2999,12 +2962,10 @@ export function markdownRenderedFootnoteLines(
     }
     const afterSep = stripOneSeparatorColumn(rest, cand.afterColonCol);
     const afterSepCols = leadingWhitespaceColumns(afterSep, 0, cand.afterColonCol + 1, 0).columns;
-    if (afterSepCols >= 4 || startsBlockInFootnote(trimmedRest)) {
-      const nextBlock = afterSepCols >= 4 ? afterSep : trimmedRest;
-      probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${nextBlock}`;
-    } else {
-      probeLines[i] = `${head} ${token} ${trimmedRest}`;
-    }
+    const nextBlock = afterSepCols >= 4 ? " ".repeat(afterSepCols) + trimmedRest : trimmedRest;
+    // Place the marker on its own ATX heading line so any line-0 block syntax (reference defs,
+    // empty lists, HTML blocks, indented code) preserves its exact parsing semantics.
+    probeLines[i] = `${head} # ${token}\n${cand.continuationPrefix}    ${nextBlock}`;
   }
 
   const probeRender = renderSourceHtmlForSelection(probeLines.join("\n"), renderOptions);

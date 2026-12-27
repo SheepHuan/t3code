@@ -2034,6 +2034,27 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L3",
       },
       {
+        contents: "ref[^a]\n\n[^a]: foo\tbar",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "foo\tbar",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "> <!--\nvisible -->",
+        selector: "p",
+        matchIndex: 0,
+        text: "visible",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "ref[^a]\n\n[^a]: [x]: url\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
         contents: "- `b\n    c` **target**\n\nb c target",
         selector: "li strong",
         matchIndex: 0,

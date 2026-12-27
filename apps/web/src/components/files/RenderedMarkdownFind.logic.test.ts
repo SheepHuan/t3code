@@ -124,7 +124,7 @@ describe("visibleMarkdownSource", () => {
     // Private-use marker generation stays O(N) in time and space even when input floods `\uE000`.
     const puaPrefix = "\uE000".repeat(16_384) + "\n\n";
     expect(markdownHtmlComments(puaPrefix + "<!--".repeat(16_384))).toEqual([
-      { start: puaPrefix.length, end: puaPrefix.length + 16_384 * 4 },
+      { start: puaPrefix.length, end: puaPrefix.length + 16_384 * 4, closed: false },
     ]);
     expect(markdownRenderedFootnoteLines(puaPrefix + "[^a]: a\n".repeat(16_384))).toEqual([]);
   });
@@ -481,6 +481,12 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("> <!--\n> x\nvisible\n\nfoo --> bar")).toBe(
       "> \n\nvisible\n\nfoo --> bar",
     );
+    expect(markdownHtmlComments("> <!--\nvisible -->")).toEqual([
+      { start: 2, end: 18, closed: false },
+    ]);
+    expect(visibleMarkdownSource("> <!--\nvisible -->")).toBe("> \nvisible -->");
+    expect(markdownHtmlComments("<!-- ok -->")).toEqual([{ start: 0, end: 11, closed: true }]);
+    expect(visibleMarkdownSource("<!-- ok -->")).toBe("");
     expect(
       visibleMarkdownSource("> <!--\n> x\nvisible\n\n~~~\n-->\n~~~\n\n<!-->\n\nvisible2"),
     ).toBe("> \n\n\n\n\n\n\n\n\n\nvisible2");
@@ -583,6 +589,21 @@ describe("visibleMarkdownSource", () => {
     const spaceTabFootnote = "Intro[^a]\n\n[^a]: \tA &amp; B";
     expect(markdownRenderedFootnoteLines(spaceTabFootnote)).toEqual([2]);
     expect(visibleFootnoteSource(spaceTabFootnote, 2)).toBe("A & B");
+
+    const inlineTabFootnote = "ref[^a]\n\n[^a]: foo\tbar";
+    expect(markdownRenderedFootnoteLines(inlineTabFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(inlineTabFootnote, 2)).toBe("foo\tbar");
+
+    const refDefFirstLineFootnote = "ref[^a]\n\n[^a]: [x]: url\nnext";
+    expect(markdownRenderedFootnoteLines(refDefFirstLineFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(refDefFirstLineFootnote, 2)).toBe("\nnext");
+
+    const quotedRefDefFootnote = "> ref[^a]\n>\n> [^a]: [x]: url\n> next";
+    expect(markdownRenderedFootnoteLines(quotedRefDefFootnote)).toEqual([2]);
+    const listQuotedRefDefFootnote = "- ref[^a]\n\n  > [^a]: [x]: url\n  > next";
+    expect(markdownRenderedFootnoteLines(listQuotedRefDefFootnote)).toEqual([2]);
+    const emptyListFirstLineFootnote = "ref[^a]\n\n[^a]: -\nnext";
+    expect(markdownRenderedFootnoteLines(emptyListFirstLineFootnote)).toEqual([2]);
 
     const htmlBlockInFootnote =
       "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same";

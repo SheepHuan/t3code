@@ -1933,7 +1933,10 @@ function expandTabsFromCol(line: string, startCol: number): string {
   return out + line.slice(sliceStart);
 }
 
-function normalizeFootnoteFirstBodyLine(line: string, cand: FootnoteDefCandidate): string {
+function splitFootnoteFirstBodyLine(
+  line: string,
+  cand: FootnoteDefCandidate,
+): { readonly probe: string; readonly display: string } {
   const afterColon = line.slice(cand.afterColonOffset);
   let raw: string;
   let startCol: number;
@@ -1948,7 +1951,12 @@ function normalizeFootnoteFirstBodyLine(line: string, cand: FootnoteDefCandidate
     raw = afterColon;
     startCol = cand.afterColonCol;
   }
-  return expandTabsFromCol(raw, startCol);
+  const firstCols = leadingColumns(raw, startCol);
+  const trimmed = raw.trimStart();
+  return {
+    probe: expandTabsFromCol(raw, startCol),
+    display: firstCols >= 4 ? " ".repeat(firstCols) + trimmed : trimmed,
+  };
 }
 
 function scanFootnoteDefBody(
@@ -2051,8 +2059,8 @@ function collectFootnoteDefSpans(
     const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
     if (cand === null || isOffsetBlocked(lineStart + cand.bracketOffset)) continue;
 
-    const firstBodyLine = normalizeFootnoteFirstBodyLine(line, cand);
-    const endLine = scanFootnoteDefBody(lines, i, cand, firstBodyLine, {
+    const firstBody = splitFootnoteFirstBodyLine(line, cand);
+    const endLine = scanFootnoteDefBody(lines, i, cand, firstBody.probe, {
       isOffsetBlocked,
       lineStarts,
     });
@@ -2134,7 +2142,7 @@ function findUnclosedCommentEndInHtmlBlock(
 
 function clampCommentsToHtmlBlocks(
   normalized: string,
-  comments: readonly SelectionOffsetRange[],
+  comments: readonly { readonly start: number; readonly end: number; readonly closed: boolean }[],
   htmlBlocks: readonly SelectionOffsetRange[],
   lines: readonly string[],
   lineStarts: readonly number[],
@@ -2146,7 +2154,7 @@ function clampCommentsToHtmlBlocks(
   let lastCommentEnd = 0;
   let hbIdx = 0;
   for (const comment of comments) {
-    const isUnclosed = comment.end === normalized.length && !normalized.endsWith("-->");
+    const isUnclosed = !comment.closed;
     let end = comment.end;
     if (isUnclosed) {
       hitUnclosed = true;
@@ -2409,10 +2417,9 @@ export function visibleFootnoteProjection(
   const cand = scanFootnoteDefCandidate(startLine, structure.listIndents[defStartLine] ?? 0);
   if (cand === null) return null;
 
-  const firstBodyLine = normalizeFootnoteFirstBodyLine(startLine, cand);
-  const firstCols = leadingColumns(firstBodyLine, 0);
-  const extracted: string[] = [firstCols < 4 ? firstBodyLine.trimStart() : firstBodyLine];
-  scanFootnoteDefBody(lines, defStartLine, cand, firstBodyLine, {
+  const firstBody = splitFootnoteFirstBodyLine(startLine, cand);
+  const extracted: string[] = [firstBody.display];
+  scanFootnoteDefBody(lines, defStartLine, cand, firstBody.probe, {
     onContinuationLine: (text) => extracted.push(text),
   });
   while (extracted.length > 1 && extracted.at(-1) === "") extracted.pop();
