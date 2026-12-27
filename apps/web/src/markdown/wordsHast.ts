@@ -3161,14 +3161,18 @@ function openPrefixForContainers(containers: readonly FootnoteContainerStep[]): 
   for (const step of containers) {
     if (step.kind === "quote") {
       out += "> ";
-    } else if (step.width <= 4) {
-      out += `-${" ".repeat(Math.max(1, step.width - 1))}`;
-    } else {
-      const lead = Math.min(3, Math.max(0, step.width - 14));
-      const rem = step.width - lead;
-      const digits = Math.min(9, rem - 2);
-      const spaces = Math.max(1, rem - digits - 1);
-      out += `${" ".repeat(lead)}${"1".repeat(digits)}.${" ".repeat(spaces)}`;
+      continue;
+    }
+    let remaining = step.width;
+    while (remaining > 0) {
+      // Split cumulative list indents into valid CommonMark markers (width 2..11, never leaving 1).
+      const chunk = remaining <= 11 ? remaining : remaining - 11 === 1 ? 10 : 11;
+      if (chunk <= 4) {
+        out += `-${" ".repeat(Math.max(1, chunk - 1))}`;
+      } else {
+        out += `${"1".repeat(chunk - 2)}. `;
+      }
+      remaining -= chunk;
     }
   }
   return out;

@@ -2090,6 +2090,20 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L4",
       },
       {
+        contents: "- > 111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(17) + "[^a]: first\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- > 1111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(18) + "[^a]: first\nnext",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
         contents: "- `b\n    c` **target**\n\nb c target",
         selector: "li strong",
         matchIndex: 0,
@@ -2208,6 +2222,27 @@ describe("source file highlight quoting", () => {
       return last;
     });
     selectTextNode(lastParagraph, "A & B");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
+    });
+    window.getSelection()?.removeAllRanges();
+
+    // Selecting `**` in a cumulative 18-column nested footnote refuses ambiguity rather than mislocating to L3.
+    const wideAmbiguousContents =
+      "- > 1111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(18) + "[^a]: **first**\n`**`";
+    await using wideScreen = await render(
+      <div className="flex h-96 flex-col">
+        {markdownPreview(false, { contents: wideAmbiguousContents })}
+      </div>,
+    );
+    const codeTarget = await vi.waitFor(() => {
+      const code = wideScreen.container.querySelector<HTMLElement>(
+        "section[data-footnotes] > ol > li code",
+      );
+      expect(code?.textContent).toBe("**");
+      return code!;
+    });
+    selectTextNode(codeTarget, "**");
     await vi.waitFor(() => {
       expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
     });

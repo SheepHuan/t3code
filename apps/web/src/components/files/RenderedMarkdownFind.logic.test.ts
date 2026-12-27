@@ -626,6 +626,18 @@ describe("visibleMarkdownSource", () => {
       "100. x\n     > 10. ref[^a]\n     >\n     >     [^a]: next";
     expect(markdownRenderedFootnoteLines(wideListQuoteInnerListFootnote)).toEqual([3]);
     expect(visibleFootnoteSource(wideListQuoteInnerListFootnote, 3)).toBe("next");
+    const cumulative17IndentFootnote =
+      "- > 111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(17) + "[^a]: **first**\n`**`";
+    expect(markdownRenderedFootnoteLines(cumulative17IndentFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(cumulative17IndentFootnote, 2)).toBe("**first**\n`**`");
+    const cumulative18IndentFootnote =
+      "- > 1111111. 1234567. ref[^a]\n  >\n  > " + " ".repeat(18) + "[^a]: **first**\n`**`";
+    expect(markdownRenderedFootnoteLines(cumulative18IndentFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(cumulative18IndentFootnote, 2)).toBe("**first**\n`**`");
+    const cumulative30IndentFootnote =
+      "- > 11111111. 11111111. 11111111. ref[^a]\n  >\n  > " + " ".repeat(30) + "[^a]: first\nnext";
+    expect(markdownRenderedFootnoteLines(cumulative30IndentFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(cumulative30IndentFootnote, 2)).toBe("first\nnext");
     const lazyAcrossQuoteFootnote = "ref[^a]\n\n- > [^a]: note\nnext";
     expect(visibleFootnoteSource(lazyAcrossQuoteFootnote, 2)).toBe("note\nnext");
     expect(visibleMarkdownSource(lazyAcrossQuoteFootnote)).toBe("ref[^a]\n\n\n");
