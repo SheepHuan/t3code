@@ -48,7 +48,12 @@ import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useActiveBotTargets, useAllConnectedBotOverviews } from "../../state/bot";
+import {
+  useActiveBotTargets,
+  useAllConnectedBotOverviews,
+  useAllConnectedBotWatchdogs,
+  useAllConnectedBotWorkItems,
+} from "../../state/bot";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -525,11 +530,18 @@ export function BotMissionInspector(props: {
         })
       : null,
   );
+  const allConnectedWatchdogs = useAllConnectedBotWatchdogs(
+    props.activeTab === "fleet" && showAllMachines,
+  );
+  const allConnectedWorkItems = useAllConnectedBotWorkItems(
+    props.activeTab === "fleet" && showAllMachines,
+  );
   const projects = useProjects();
   const threadShells = useQuietThreadShells();
   const canCreateWorkItem = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(focusedEnvironmentId),
   );
+  const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
   const runWatchdogAction = useAtomCommand(serverEnvironment.botWatchdogAction, {
     reportFailure: false,
   });
@@ -569,11 +581,25 @@ export function BotMissionInspector(props: {
       return;
     }
     if (isMultiMachine) {
-      const atom = serverEnvironment.botRouterOverview({
+      const overviewAtom = serverEnvironment.botRouterOverview({
         environmentId: targetEnvironmentId,
         input: {},
       });
-      if (Atom.isAtom(atom)) appAtomRegistry.refresh(atom);
+      if (Atom.isAtom(overviewAtom)) appAtomRegistry.refresh(overviewAtom);
+      if (props.activeTab === "fleet") {
+        const watchdogAtom = serverEnvironment.botWatchdogSnapshot({
+          environmentId: targetEnvironmentId,
+          input: {},
+        });
+        if (Atom.isAtom(watchdogAtom)) appAtomRegistry.refresh(watchdogAtom);
+        if (serverConfigs.get(targetEnvironmentId)?.workItems === true) {
+          const workItemsAtom = serverEnvironment.workItemsLive({
+            environmentId: targetEnvironmentId,
+            input: { limit: 100 },
+          });
+          if (Atom.isAtom(workItemsAtom)) appAtomRegistry.refresh(workItemsAtom);
+        }
+      }
     }
   };
 
@@ -585,11 +611,25 @@ export function BotMissionInspector(props: {
     if (showAllMachines) {
       for (const target of connectedBotTargets) {
         if (target.environmentId === focusedEnvironmentId) continue;
-        const atom = serverEnvironment.botRouterOverview({
+        const overviewAtom = serverEnvironment.botRouterOverview({
           environmentId: target.environmentId,
           input: {},
         });
-        if (Atom.isAtom(atom)) appAtomRegistry.refresh(atom);
+        if (Atom.isAtom(overviewAtom)) appAtomRegistry.refresh(overviewAtom);
+        if (props.activeTab === "fleet") {
+          const watchdogAtom = serverEnvironment.botWatchdogSnapshot({
+            environmentId: target.environmentId,
+            input: {},
+          });
+          if (Atom.isAtom(watchdogAtom)) appAtomRegistry.refresh(watchdogAtom);
+          if (serverConfigs.get(target.environmentId)?.workItems === true) {
+            const workItemsAtom = serverEnvironment.workItemsLive({
+              environmentId: target.environmentId,
+              input: { limit: 100 },
+            });
+            if (Atom.isAtom(workItemsAtom)) appAtomRegistry.refresh(workItemsAtom);
+          }
+        }
       }
     }
   };
@@ -611,14 +651,12 @@ export function BotMissionInspector(props: {
     filterEnvironmentId: isMultiMachine ? validFilterEnvId : props.environmentId,
     onRefreshEnvironment: refreshEnvironment,
     onOpenThread: openThread,
+    onDismissSurface: closeInspectorSheet !== null ? () => closeInspectorSheet() : undefined,
     currentThreadId: props.currentThreadId ?? null,
     currentEnvironmentId: props.environmentId,
   });
 
   const watchdogData = watchdogQuery.data;
-  const rankedTargets = rankWatchdogTargets(watchdogData?.targets ?? []);
-  const allWatchdogTargets = withBotTarget(watchdogData?.botTarget ?? null, rankedTargets);
-  const attentionCount = countWatchdogAttention(allWatchdogTargets);
   const workItems = workItemsSupported ? (workItemsQuery.data?.items ?? []) : [];
 
   const fleetTargets: ReadonlyArray<ActiveBotTarget> = showAllMachines
@@ -630,6 +668,23 @@ export function BotMissionInspector(props: {
           settings: { ...DEFAULT_SERVER_SETTINGS, ...serverConfig?.settings },
         },
       ];
+
+  const watchdogSnapshotsByEnv = new Map(
+    fleetTargets.map((target) => {
+      const snapshot =
+        target.environmentId === focusedEnvironmentId && watchdogData != null
+          ? watchdogData
+          : (allConnectedWatchdogs.get(target.environmentId) ??
+            (target.environmentId === focusedEnvironmentId ? (watchdogData ?? null) : null));
+      return [target.environmentId, snapshot] as const;
+    }),
+  );
+
+  const allWatchdogTargets = fleetTargets.flatMap((target) => {
+    const snapshot = watchdogSnapshotsByEnv.get(target.environmentId) ?? null;
+    return withBotTarget(snapshot?.botTarget ?? null, rankWatchdogTargets(snapshot?.targets ?? []));
+  });
+  const attentionCount = countWatchdogAttention(allWatchdogTargets);
 
   const fleetSources: MobileMultiEnvFleetSource[] = fleetTargets.map((target) => {
     const rawOverview =
@@ -646,13 +701,22 @@ export function BotMissionInspector(props: {
       ...serverConfigs.get(target.environmentId)?.settings,
       ...target.settings,
     };
+    const envWatchdog = watchdogSnapshotsByEnv.get(target.environmentId) ?? null;
+    const envWatchdogTargets = withBotTarget(
+      envWatchdog?.botTarget ?? null,
+      rankWatchdogTargets(envWatchdog?.targets ?? []),
+    );
+    const envWorkItems =
+      target.environmentId === focusedEnvironmentId
+        ? workItems
+        : (allConnectedWorkItems.get(target.environmentId) ?? []);
     return {
       environmentId: target.environmentId,
       environmentLabel: target.label,
       settings,
       lanes: reconciled?.lanes ?? [],
-      watchdogTargets: target.environmentId === focusedEnvironmentId ? allWatchdogTargets : [],
-      workItems: target.environmentId === focusedEnvironmentId ? workItems : [],
+      watchdogTargets: envWatchdogTargets,
+      workItems: envWorkItems,
     };
   });
 
@@ -756,7 +820,12 @@ export function BotMissionInspector(props: {
   };
 
   const archiveTodo = async (targetEnvironmentId: EnvironmentId, item: WorkItemSummary) => {
-    if (!workItemsSupported || !canCreateWorkItem || rowBusyKey !== null) return;
+    const envSupportsWorkItems = serverConfigs.get(targetEnvironmentId)?.workItems === true;
+    const canArchive =
+      targetEnvironmentId === focusedEnvironmentId
+        ? canCreateWorkItem
+        : inbox.permissionsFor(targetEnvironmentId).canMutateWorkItem;
+    if (!envSupportsWorkItems || !canArchive || rowBusyKey !== null) return;
     setRowBusyKey(`${targetEnvironmentId}:${item.id}:archive`);
     const result = await mutateWorkItem({
       environmentId: targetEnvironmentId,
@@ -770,7 +839,7 @@ export function BotMissionInspector(props: {
     });
     setRowBusyKey(null);
     if (result._tag === "Success") {
-      if (workItemsSupported) workItemsQuery.refresh();
+      refreshEnvironment(targetEnvironmentId);
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
@@ -783,44 +852,75 @@ export function BotMissionInspector(props: {
       (project) => project.environmentId === targetEnvironmentId && project.id === projectId,
     )?.title ?? null;
 
-  const startTodo = (targetEnvironmentId: EnvironmentId, item: WorkItemSummary) => {
+  const startTodo = async (targetEnvironmentId: EnvironmentId, item: WorkItemSummary) => {
+    const startKey = `${targetEnvironmentId}:${item.id}:start`;
+    if (rowBusyKey !== null) return;
     const focusedOverview =
       targetEnvironmentId === focusedEnvironmentId
         ? overviewQuery.data
         : (allConnectedOverviews.get(targetEnvironmentId) ?? null);
-    const botThreadId =
+    let botThreadId =
       focusedOverview?.botThreadId ??
+      serverConfigs.get(targetEnvironmentId)?.settings.botThreadId ??
       (targetEnvironmentId === props.environmentId ? (props.currentThreadId ?? null) : null);
-    if (botThreadId !== null) {
-      const draftKey = scopedThreadKey({
-        environmentId: targetEnvironmentId,
-        threadId: botThreadId,
-      });
-      const existing = getComposerDraftSnapshot(draftKey).text;
-      const projectTitle = projectTitleFor(targetEnvironmentId, item.projectId);
-      const prompt = [
-        gt`Pick up this work item and drive it to delivery.`,
-        gt`Work item: ${{ title: item.title }}`,
-        gt`Work item id: ${{ workItemId: item.id }}`,
-        ...(projectTitle !== null ? [gt`Project: ${{ projectTitle }}`] : []),
-      ].join("\n");
-      appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
+    if (botThreadId === null) {
+      setRowBusyKey(startKey);
+      const ensured = await ensureBot({ environmentId: targetEnvironmentId, input: {} });
+      setRowBusyKey(null);
+      if (ensured._tag !== "Success") {
+        if (!isAtomCommandInterrupted(ensured)) {
+          fail(gt`Could not send task to Bot`, squashAtomCommandFailure(ensured));
+        }
+        return;
+      }
+      botThreadId = ensured.value.threadId;
+    }
+    const draftKey = scopedThreadKey({
+      environmentId: targetEnvironmentId,
+      threadId: botThreadId,
+    });
+    const existing = getComposerDraftSnapshot(draftKey).text;
+    const projectTitle = projectTitleFor(targetEnvironmentId, item.projectId);
+    const prompt = [
+      gt`Pick up this work item and drive it to delivery.`,
+      gt`Work item: ${{ title: item.title }}`,
+      gt`Work item id: ${{ workItemId: item.id }}`,
+      ...(projectTitle !== null ? [gt`Project: ${{ projectTitle }}`] : []),
+    ].join("\n");
+    appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
+    const needsNavigation =
+      targetEnvironmentId !== props.environmentId || botThreadId !== props.currentThreadId;
+    if (needsNavigation) {
+      openThread(botThreadId, targetEnvironmentId);
+      return;
     }
     if (closeInspectorSheet !== null) {
       closeInspectorSheet();
-      return;
-    }
-    if (
-      botThreadId !== null &&
-      (targetEnvironmentId !== props.environmentId || botThreadId !== props.currentThreadId)
-    ) {
-      openThread(botThreadId, targetEnvironmentId);
     }
   };
 
+  const probeEntries = fleetTargets.map((target) => {
+    const snapshot = watchdogSnapshotsByEnv.get(target.environmentId) ?? null;
+    return {
+      environmentId: target.environmentId,
+      label: target.label,
+      botTarget: snapshot?.botTarget ?? null,
+      updatedAt: snapshot?.updatedAt ?? null,
+    };
+  });
   const botTarget = watchdogData?.botTarget ?? null;
-  const lastChecked = botTarget?.lastCheckedAt ?? watchdogData?.updatedAt ?? null;
-  const effectiveNowMs = Math.max(nowMs, lastChecked !== null ? Date.parse(lastChecked) || 0 : 0);
+  let lastChecked: string | null = null;
+  let lastCheckedMs = 0;
+  for (const entry of probeEntries) {
+    const candidate = entry.botTarget?.lastCheckedAt ?? entry.updatedAt ?? null;
+    if (candidate === null) continue;
+    const parsed = Date.parse(candidate) || 0;
+    if (lastChecked === null || parsed >= lastCheckedMs) {
+      lastChecked = candidate;
+      lastCheckedMs = parsed;
+    }
+  }
+  const effectiveNowMs = Math.max(nowMs, lastCheckedMs);
   const checkedAge = formatMobileCompactAge(lastChecked, effectiveNowMs);
   const healthLabel =
     attentionCount > 0
@@ -970,15 +1070,30 @@ export function BotMissionInspector(props: {
             {gt`Other deliveries`}
           </Text>
           {fleet.unlinkedDeliveries.map((entry) => {
-            const { item } = entry;
+            const { item, environmentLabel } = entry;
             const provider = item.issue?.provider;
             const tracker =
               provider === "meituan" ? gt`ONES` : provider === "github" ? gt`GitHub` : null;
             return (
               <View key={entry.key} className="gap-0.5 border-b border-border/60 py-2">
-                <Text data-privacy="title" className="text-sm text-foreground" numberOfLines={1}>
-                  {item.title}
-                </Text>
+                <View className="flex-row items-center gap-1.5">
+                  {showAllMachines ? (
+                    <Text
+                      data-privacy="project"
+                      className="max-w-24 shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-foreground-muted"
+                      numberOfLines={1}
+                    >
+                      {environmentLabel}
+                    </Text>
+                  ) : null}
+                  <Text
+                    data-privacy="title"
+                    className="min-w-0 flex-1 text-sm text-foreground"
+                    numberOfLines={1}
+                  >
+                    {item.title}
+                  </Text>
+                </View>
                 <Text className="text-2xs text-foreground-muted">
                   {tracker !== null && item.issue !== undefined
                     ? `${tracker} #${item.issue.id}`
@@ -1035,22 +1150,39 @@ export function BotMissionInspector(props: {
       ) : (
         <ScrollView className="max-h-36" nestedScrollEnabled>
           {fleet.todos.map((entry) => {
-            const { item, environmentId } = entry;
+            const { item, environmentId, environmentLabel } = entry;
             const projectTitle = projectTitleFor(environmentId, item.projectId);
+            const startKey = `${environmentId}:${item.id}:start`;
             const archiveKey = `${environmentId}:${item.id}:archive`;
+            const canArchiveTodo =
+              serverConfigs.get(environmentId)?.workItems === true &&
+              (environmentId === focusedEnvironmentId
+                ? canCreateWorkItem
+                : inbox.permissionsFor(environmentId).canMutateWorkItem);
             return (
               <View
                 key={entry.key}
                 className="flex-row items-center gap-2 border-t border-border/50 py-1"
               >
                 <View className="min-w-0 flex-1 gap-0.5 py-1.5">
-                  <Text
-                    data-privacy="title"
-                    className="text-sm font-t3-medium text-foreground"
-                    numberOfLines={1}
-                  >
-                    {item.title}
-                  </Text>
+                  <View className="flex-row items-center gap-1.5">
+                    {showAllMachines ? (
+                      <Text
+                        data-privacy="project"
+                        className="max-w-24 shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-foreground-muted"
+                        numberOfLines={1}
+                      >
+                        {environmentLabel}
+                      </Text>
+                    ) : null}
+                    <Text
+                      data-privacy="title"
+                      className="min-w-0 flex-1 text-sm font-t3-medium text-foreground"
+                      numberOfLines={1}
+                    >
+                      {item.title}
+                    </Text>
+                  </View>
                   {projectTitle !== null ? (
                     <Text
                       data-privacy="project"
@@ -1066,9 +1198,11 @@ export function BotMissionInspector(props: {
                     label={gt`Start thread`}
                     size="inline"
                     tone="secondary"
-                    onPress={() => startTodo(environmentId, item)}
+                    loading={rowBusyKey === startKey}
+                    disabled={rowBusyKey !== null}
+                    onPress={() => void startTodo(environmentId, item)}
                   />
-                  {canCreateWorkItem ? (
+                  {canArchiveTodo ? (
                     <Button
                       label={gt`Archive`}
                       size="inline"
@@ -1089,39 +1223,83 @@ export function BotMissionInspector(props: {
 
   const probeStrip = probeOpen ? (
     <View className="mx-4 mt-2 gap-2 rounded-2xl border border-border/70 bg-card p-3">
-      <View className="flex-row items-center gap-2">
-        <View
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            botTarget === null
-              ? "bg-foreground-muted/30"
-              : WATCHDOG_TONE_DOT[watchdogTone(botTarget.healthStatus)],
-          )}
-        />
-        <Text className="text-xs font-t3-semibold text-foreground">{gt`Bot self-check`}</Text>
-        {botTarget !== null ? (
-          <Text className="text-xs text-foreground-muted">
-            {m(WATCHDOG_STATUS_LABELS[botTarget.healthStatus] ?? msg`Unknown`)}
-          </Text>
-        ) : null}
-      </View>
-      {botTarget !== null ? (
-        <>
-          <Text className="text-2xs text-foreground-muted tabular-nums">
-            {gt({ context: "watchdog recovery attempts label" })`Recovery`}{" "}
-            {`${botTarget.recoveryCount}/${botTarget.maxRecoveryAttempts}`} ·{" "}
-            {botTarget.circuitState === "open" ? gt`Auto-retry paused` : gt`Auto-retry active`}
-          </Text>
-          {botTarget.lastErrorSummary !== null ||
-          botTarget.confirmationReason !== null ||
-          (botTarget.tier2Summary ?? null) !== null ? (
-            <Text className="text-xs text-warning-foreground">
-              {botTarget.lastErrorSummary ?? botTarget.confirmationReason ?? botTarget.tier2Summary}
-            </Text>
-          ) : null}
-        </>
+      {showAllMachines ? (
+        probeEntries.map((entry) => {
+          const target = entry.botTarget;
+          return (
+            <View key={entry.environmentId} className="gap-1">
+              <View className="flex-row items-center gap-2">
+                <View
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    target === null
+                      ? "bg-foreground-muted/30"
+                      : WATCHDOG_TONE_DOT[watchdogTone(target.healthStatus)],
+                  )}
+                />
+                <Text
+                  data-privacy="project"
+                  className="text-xs font-t3-semibold text-foreground"
+                  numberOfLines={1}
+                >
+                  {entry.label}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {target !== null
+                    ? m(WATCHDOG_STATUS_LABELS[target.healthStatus] ?? msg`Unknown`)
+                    : gt`No self-check reported yet.`}
+                </Text>
+              </View>
+              {target !== null &&
+              (target.lastErrorSummary !== null ||
+                target.confirmationReason !== null ||
+                (target.tier2Summary ?? null) !== null) ? (
+                <Text className="pl-4 text-xs text-warning-foreground">
+                  {target.lastErrorSummary ?? target.confirmationReason ?? target.tier2Summary}
+                </Text>
+              ) : null}
+            </View>
+          );
+        })
       ) : (
-        <Text className="text-xs text-foreground-muted">{gt`No self-check reported yet.`}</Text>
+        <>
+          <View className="flex-row items-center gap-2">
+            <View
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                botTarget === null
+                  ? "bg-foreground-muted/30"
+                  : WATCHDOG_TONE_DOT[watchdogTone(botTarget.healthStatus)],
+              )}
+            />
+            <Text className="text-xs font-t3-semibold text-foreground">{gt`Bot self-check`}</Text>
+            {botTarget !== null ? (
+              <Text className="text-xs text-foreground-muted">
+                {m(WATCHDOG_STATUS_LABELS[botTarget.healthStatus] ?? msg`Unknown`)}
+              </Text>
+            ) : null}
+          </View>
+          {botTarget !== null ? (
+            <>
+              <Text className="text-2xs text-foreground-muted tabular-nums">
+                {gt({ context: "watchdog recovery attempts label" })`Recovery`}{" "}
+                {`${botTarget.recoveryCount}/${botTarget.maxRecoveryAttempts}`} ·{" "}
+                {botTarget.circuitState === "open" ? gt`Auto-retry paused` : gt`Auto-retry active`}
+              </Text>
+              {botTarget.lastErrorSummary !== null ||
+              botTarget.confirmationReason !== null ||
+              (botTarget.tier2Summary ?? null) !== null ? (
+                <Text className="text-xs text-warning-foreground">
+                  {botTarget.lastErrorSummary ??
+                    botTarget.confirmationReason ??
+                    botTarget.tier2Summary}
+                </Text>
+              ) : null}
+            </>
+          ) : (
+            <Text className="text-xs text-foreground-muted">{gt`No self-check reported yet.`}</Text>
+          )}
+        </>
       )}
       <View className="flex-row items-center gap-2">
         <Button

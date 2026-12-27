@@ -1,3 +1,4 @@
+import { parseCustomBotPetId } from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
@@ -13,8 +14,13 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
-import { useActiveBotName, useActiveBotPetStyle } from "../../../state/bot";
-import { botPetStyleNativeIosSfSymbol } from "../../bot/bot.logic";
+import {
+  useActiveBotName,
+  useActiveBotPendingCount,
+  useActiveBotPetStyle,
+} from "../../../state/bot";
+import { useCustomBotPetPack } from "../../../state/botPets";
+import { formatBotTabBadgeCount } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -26,7 +32,9 @@ const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     labels: Readonly<Record<string, string>>;
-    botSymbol?: string;
+    botPetStyle: "dewey" | "pixel_cat";
+    botCustomIconUri?: string | null;
+    botBadgeValue?: string | null;
     selectedTab: string;
     selectedColor: string;
     unselectedColor: string;
@@ -55,7 +63,16 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
   const botPetStyle = useActiveBotPetStyle();
-  const botSymbol = botPetStyleNativeIosSfSymbol(botPetStyle);
+  const nativeBotPetStyle = botPetStyle === "pixel_cat" ? "pixel_cat" : "dewey";
+  const customBotPetPack = useCustomBotPetPack(parseCustomBotPetId(botPetStyle));
+  const botCustomIconUri =
+    customBotPetPack !== null &&
+    customBotPetPack.format === "webp" &&
+    customBotPetPack.byState.idle !== undefined
+      ? customBotPetPack.byState.idle
+      : null;
+  const botPendingCount = useActiveBotPendingCount();
+  const botBadgeValue = formatBotTabBadgeCount(botPendingCount);
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
@@ -80,7 +97,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         ? nativeSidebarColumnWidth(layout)
         : windowWidth;
   // UIKit loses accessible names when updating nil-titled items in place.
-  const tabBarKey = `${tabs.join(":")}:${botName}:${botSymbol}`;
+  const tabBarKey = `${tabs.join(":")}:${botName}`;
   return (
     <View
       pointerEvents="box-none"
@@ -105,7 +122,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           settings: t("Settings"),
           newThread: t("New chat"),
         }}
-        botSymbol={botSymbol}
+        botPetStyle={nativeBotPetStyle}
+        botCustomIconUri={botCustomIconUri}
+        botBadgeValue={botBadgeValue}
         selectedTab={selectedNavigationTab(
           order,
           workspace.state.selectedTab,

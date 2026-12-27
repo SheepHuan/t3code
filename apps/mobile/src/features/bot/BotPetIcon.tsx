@@ -1,7 +1,6 @@
 import {
   DEFAULT_BOT_PET_STYLE,
   parseCustomBotPetId,
-  type BotIconId,
   type BotPetPackState,
   type BotPetStyle,
   type CustomBotPetId,
@@ -21,8 +20,6 @@ export type BotPetVisualState =
 
 export interface BotPetIconProps {
   readonly petStyle?: BotPetStyle | null | undefined;
-  /** @deprecated Legacy 9-icon prop kept for backward compatibility with older call sites. */
-  readonly icon?: BotIconId | null | undefined;
   readonly visualState?: BotPetVisualState | undefined;
   readonly size?: number | undefined;
   readonly color?: string | undefined;
@@ -263,7 +260,16 @@ function CustomBotPetGraphic({
   }
   return (
     <View style={{ width: size, height: size, opacity }}>
-      <SvgXml xml={frame} width={size} height={size} />
+      <SvgXml
+        xml={frame}
+        width={size}
+        height={size}
+        color={color}
+        onError={() => undefined}
+        fallback={
+          <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />
+        }
+      />
     </View>
   );
 }

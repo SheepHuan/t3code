@@ -1,16 +1,8 @@
 import { NAVIGATION_TAB_LABELS, selectedNavigationTab } from "./navigation-tab-order";
-import { requireNativeView } from "expo";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
-import {
-  Keyboard,
-  Pressable,
-  processColor,
-  useWindowDimensions,
-  View,
-  type NativeSyntheticEvent,
-  type ViewProps,
-} from "react-native";
+import { useEffect, useEffectEvent, useState } from "react";
+import { BackHandler, Keyboard, Pressable, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -51,8 +43,13 @@ import {
   floatingTabsPositionStyle,
 } from "./floating-workspace-tabs";
 
-// Matches RAIL_WIDTH in the native rail.
+// Material 3 compact rail dimensions matching Android adaptive workspace layout.
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
+const EXPANDED_RAIL_WIDTH = 240;
+const RAIL_INSET = 12;
+const RAIL_ITEM_HEIGHT = 48;
+const RAIL_FAB_SIZE = 48;
+const RAIL_ICON_SIZE = 24;
 
 // WeChat-style coral-red notification badge perched at the top-right corner of the Bot pet icon.
 const BOT_TAB_BADGE_BG = "#FA5151";
@@ -62,35 +59,6 @@ const ANDROID_TAB_SYMBOLS: Readonly<Record<AndroidWorkspaceNavigationTab, AppSym
   settings: "gearshape",
 };
 
-interface NativeNavigationProps extends ViewProps {
-  readonly rail: boolean;
-  readonly floating: boolean;
-  readonly tabs: readonly string[];
-  readonly labels: Readonly<Record<string, string>>;
-  readonly tabTitles: Readonly<Record<string, string>>;
-  readonly expandedTabTitles: Readonly<Record<string, string>>;
-  readonly newThreadTitle: string;
-  readonly selectedTab: AndroidWorkspaceNavigationTab | "";
-  readonly dark: boolean;
-  readonly textScale: number;
-  readonly newEnabled: boolean;
-  readonly botIcon?: string;
-  readonly safeAreaTop: number;
-  readonly safeAreaBottom: number;
-  readonly headerHeight: number;
-  readonly containerColor: number;
-  readonly selectedColor: number;
-  readonly indicatorColor: number;
-  readonly unselectedColor: number;
-  readonly actionColor: number;
-  readonly actionContentColor: number;
-  readonly onTabSelected: (
-    event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
-  ) => void;
-  readonly onNewThread: () => void;
-  readonly onOverlayChange: (event: NativeSyntheticEvent<{ readonly overlay: boolean }>) => void;
-}
-
 const TAB_TITLES = {
   ...NAVIGATION_TAB_LABELS,
   requirements: msg({
@@ -98,13 +66,6 @@ const TAB_TITLES = {
   })`Board`,
   settings: msg`Settings`,
 };
-
-const NativeNavigation = requireNativeView<NativeNavigationProps>("T3WorkspaceNavigation");
-
-function nativeColor(value: string) {
-  const color = processColor(value);
-  return typeof color === "number" ? color : 0;
-}
 
 function BotTabCornerBadge({
   text,
@@ -191,6 +152,28 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
+  const [railExpanded, setRailExpanded] = useState(false);
+  const notifyOverlayChange = useEffectEvent((overlay: boolean) => {
+    props.onOverlayChange?.(overlay);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- widens the host rail container while expanded and collapses on Android Back
+  useEffect(() => {
+    if (!rail) return;
+    notifyOverlayChange(railExpanded);
+    if (!railExpanded) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setRailExpanded(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [rail, railExpanded]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases host rail overlay if the rail unmounts while expanded (e.g. fold transition)
+  useEffect(
+    () => () => {
+      if (rail) notifyOverlayChange(false);
+    },
+    [rail],
+  );
   const tabs = androidWorkspaceNavigationTabs(order, hidden, rail, floating);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
@@ -245,48 +228,201 @@ export function AndroidWorkspaceNavigation(props: {
   };
 
   if (rail) {
+    const expanded = railExpanded;
+    const railWidth = expanded ? EXPANDED_RAIL_WIDTH : ANDROID_WORKSPACE_RAIL_WIDTH;
+    const itemWidth = expanded ? EXPANDED_RAIL_WIDTH - RAIL_INSET * 2 : RAIL_ITEM_HEIGHT;
+    const fabWidth = expanded ? EXPANDED_RAIL_WIDTH - RAIL_INSET * 2 : RAIL_FAB_SIZE;
     return (
       <View style={{ flex: 1 }}>
-        <NativeNavigation
-          rail
-          floating={false}
-          tabs={tabs}
-          labels={{
-            closeRail: t("Close navigation rail"),
-            collapseRail: t("Collapse navigation rail"),
-            expandRail: t("Expand navigation rail"),
+        {expanded ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Close navigation rail")}
+            onPress={() => setRailExpanded(false)}
+            style={{
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              backgroundColor: "rgba(0, 0, 0, 0.32)",
+            }}
+          />
+        ) : null}
+        <View
+          accessibilityRole="tablist"
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: railWidth,
+            backgroundColor: containerColor,
+            borderTopRightRadius: expanded ? 16 : 0,
+            borderBottomRightRadius: expanded ? 16 : 0,
+            elevation: expanded ? 6 : 0,
+            paddingTop: toolbar.paddingTop,
+            paddingBottom: insets.bottom + 12,
           }}
-          tabTitles={Object.fromEntries(
-            tabs.map((tab) => [tab, tab === "bot" ? botName : m(TAB_TITLES[tab])]),
+        >
+          <View
+            style={{
+              height: toolbar.height,
+              paddingLeft: RAIL_INSET,
+              justifyContent: "center",
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                expanded ? t("Collapse navigation rail") : t("Expand navigation rail")
+              }
+              accessibilityState={{ expanded }}
+              onPress={() => setRailExpanded((current) => !current)}
+              style={{
+                width: RAIL_ITEM_HEIGHT,
+                height: RAIL_ITEM_HEIGHT,
+                borderRadius: RAIL_ITEM_HEIGHT / 2,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <SymbolView
+                name="line.3.horizontal"
+                size={RAIL_ICON_SIZE}
+                tintColor={unselectedColor}
+              />
+            </Pressable>
+          </View>
+          {selectedTab === "threads" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`New thread`}
+              accessibilityState={{ disabled: !connectionState.hasConnections }}
+              disabled={!connectionState.hasConnections}
+              onPress={() => {
+                setRailExpanded(false);
+                Keyboard.dismiss();
+                props.onNewThread();
+              }}
+              style={{
+                marginLeft: RAIL_INSET,
+                marginTop: 12,
+                height: RAIL_FAB_SIZE,
+                width: fabWidth,
+                borderRadius: 16,
+                backgroundColor: colors["--color-primary"],
+                opacity: connectionState.hasConnections ? 1 : 0.4,
+                elevation: 3,
+                flexDirection: "row",
+                alignItems: "center",
+                paddingLeft: (RAIL_FAB_SIZE - RAIL_ICON_SIZE) / 2,
+                paddingRight: expanded ? 16 : 0,
+              }}
+            >
+              <SymbolView
+                name="square.and.pencil"
+                size={RAIL_ICON_SIZE}
+                tintColor={colors["--color-primary-foreground"]}
+              />
+              {expanded ? (
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flex: 1,
+                    marginLeft: 12,
+                    color: colors["--color-primary-foreground"],
+                    fontSize: 14 * scale,
+                    fontWeight: "600",
+                  }}
+                >
+                  {gt`New thread`}
+                </Text>
+              ) : null}
+            </Pressable>
+          ) : (
+            <View style={{ marginTop: 12, height: RAIL_FAB_SIZE }} />
           )}
-          expandedTabTitles={{
-            bot: botAccessibilityLabel,
-            requirements: m(NAVIGATION_TAB_LABELS.requirements),
-            pullRequests: gt`Pull requests`,
-          }}
-          newThreadTitle={gt`New thread`}
-          selectedTab={selectedTab}
-          dark={themeAppearance === "dark"}
-          textScale={scale}
-          newEnabled={connectionState.hasConnections}
-          botIcon="cat"
-          safeAreaTop={toolbar.paddingTop}
-          safeAreaBottom={insets.bottom}
-          headerHeight={toolbar.height}
-          containerColor={nativeColor(containerColor)}
-          selectedColor={nativeColor(selectedColor)}
-          indicatorColor={nativeColor(indicatorColor)}
-          unselectedColor={nativeColor(unselectedColor)}
-          actionColor={nativeColor(colors["--color-primary"])}
-          actionContentColor={nativeColor(colors["--color-primary-foreground"])}
-          onTabSelected={(event) => handleSelectTab(event.nativeEvent.tab)}
-          onNewThread={() => {
-            Keyboard.dismiss();
-            props.onNewThread();
-          }}
-          onOverlayChange={(event) => props.onOverlayChange?.(event.nativeEvent.overlay)}
-          style={{ flex: 1 }}
-        />
+          <View style={{ flex: 1, justifyContent: "center" }}>
+            {tabs.map((tab) => {
+              const selected = selectedTab === tab;
+              const tint = selected ? selectedColor : unselectedColor;
+              const expandedTitle =
+                tab === "bot"
+                  ? botName
+                  : tab === "requirements"
+                    ? m(NAVIGATION_TAB_LABELS.requirements)
+                    : tab === "pullRequests"
+                      ? gt`Pull requests`
+                      : m(TAB_TITLES[tab]);
+              const accessibilityLabel = tab === "bot" ? botAccessibilityLabel : expandedTitle;
+              return (
+                <Pressable
+                  key={tab}
+                  accessibilityRole="tab"
+                  accessibilityLabel={accessibilityLabel}
+                  accessibilityState={{ selected }}
+                  onPress={() => {
+                    setRailExpanded(false);
+                    handleSelectTab(tab);
+                  }}
+                  style={{
+                    marginLeft: RAIL_INSET,
+                    marginBottom: 4,
+                    height: RAIL_ITEM_HEIGHT,
+                    width: itemWidth,
+                    borderRadius: RAIL_ITEM_HEIGHT / 2,
+                    backgroundColor: selected ? indicatorColor : "transparent",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingLeft: (RAIL_ITEM_HEIGHT - RAIL_ICON_SIZE) / 2,
+                    paddingRight: expanded ? 16 : 0,
+                  }}
+                >
+                  <View
+                    style={{
+                      position: "relative",
+                      width: RAIL_ICON_SIZE,
+                      height: RAIL_ICON_SIZE,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {tab === "bot" ? (
+                      <BotPetIcon petStyle={botPetStyle} size={RAIL_ICON_SIZE} color={tint} />
+                    ) : (
+                      <SymbolView
+                        name={ANDROID_TAB_SYMBOLS[tab]}
+                        size={RAIL_ICON_SIZE}
+                        tintColor={tint}
+                      />
+                    )}
+                    {tab === "bot" && botBadgeText !== null ? (
+                      <BotTabCornerBadge
+                        text={botBadgeText}
+                        ringColor={selected ? indicatorColor : containerColor}
+                      />
+                    ) : null}
+                  </View>
+                  {expanded ? (
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        marginLeft: 12,
+                        color: tint,
+                        fontSize: 14 * scale,
+                        fontWeight: selected ? "600" : "500",
+                      }}
+                    >
+                      {expandedTitle}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
       </View>
     );
   }

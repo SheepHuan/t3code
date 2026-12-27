@@ -154,15 +154,6 @@ export function resolveEffectiveBotPetStyle(
   });
 }
 
-/** Symbol fallback when a native surface only accepts SF Symbol / Android drawable names. */
-export function botPetStyleSymbolName(_style?: BotPetStyle | null): BotSymbolName {
-  return "cat";
-}
-
-export function botPetStyleNativeIosSfSymbol(_style?: BotPetStyle | null): string {
-  return "cat";
-}
-
 /** Formats the unread/pending badge text for the Bot navigation tab (capped at 99+). */
 export function formatBotTabBadgeCount(count: number): string | null {
   if (!Number.isFinite(count) || count <= 0) return null;

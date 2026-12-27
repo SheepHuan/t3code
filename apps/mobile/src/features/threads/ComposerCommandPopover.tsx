@@ -28,7 +28,6 @@ import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
-import { botSymbolName } from "../bot/bot.logic";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { useEnvironmentBotPetStyle } from "../../state/bot";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -142,7 +141,7 @@ function itemIcon(item: ComposerCommandItem, resolve: MessageResolver): AppSymbo
     case "model":
       return null;
     case "thread":
-      return item.isBot ? botSymbolName(item.botIcon) : "text.bubble";
+      return item.isBot ? null : "text.bubble";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
   }

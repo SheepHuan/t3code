@@ -70,6 +70,33 @@ export function useEnvironmentSupportsBotPets(environmentId: EnvironmentId | nul
   return environmentId !== null && capableIds.includes(environmentId);
 }
 
+const EMPTY_ENVIRONMENT_BOT_PET_IDS: ReadonlySet<CustomBotPetId> = new Set();
+const EMPTY_ENVIRONMENT_BOT_PET_IDS_ATOM = Atom.make(EMPTY_ENVIRONMENT_BOT_PET_IDS).pipe(
+  Atom.withLabel("mobile-bot-pet-ids:empty"),
+);
+
+const environmentBotPetIdsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ReadonlySet<CustomBotPetId> => {
+    const snapshot = get(botPetAtoms.environmentBotPetsAtom({ environmentId, input: {} }));
+    if (!AsyncResult.isSuccess(snapshot)) return EMPTY_ENVIRONMENT_BOT_PET_IDS;
+    const ids = new Set<CustomBotPetId>();
+    for (const pack of snapshot.value.packs) {
+      if (pack.deletedAt === null) ids.add(pack.id);
+    }
+    return ids;
+  }).pipe(Atom.withLabel(`mobile-bot-pet-ids:${environmentId}`)),
+);
+
+export function useEnvironmentBotPetIds(
+  environmentId: EnvironmentId | null,
+): ReadonlySet<CustomBotPetId> {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_ENVIRONMENT_BOT_PET_IDS_ATOM
+      : environmentBotPetIdsAtom(environmentId),
+  );
+}
+
 export function useBotPetActions() {
   const upsert = useAtomCommand(botPetAtoms.upsert, { reportFailure: false });
   const remove = useAtomCommand(botPetAtoms.remove, { reportFailure: false });
@@ -173,7 +200,10 @@ export function useCustomBotPetPack(petId: CustomBotPetId | null): RenderedMobil
   const catalog = useMergedBotPetCatalog();
   const manifest = petId === null ? undefined : catalog.activeById.get(petId);
   const digest = manifest?.digest ?? null;
-  const sourceEnvId = digest === null ? undefined : catalog.sourceEnvIdByDigest.get(digest);
+  const sourceEnvId =
+    petId === null || digest === null
+      ? undefined
+      : (catalog.sourceEnvIdByPetId.get(petId) ?? catalog.sourceEnvIdByDigest.get(digest));
 
   const cachedPack = useSyncExternalStore(
     subscribePackCache,
@@ -194,7 +224,6 @@ export function useCustomBotPetPack(petId: CustomBotPetId | null): RenderedMobil
     }
 
     inFlightFetches.add(digest);
-    let cancelled = false;
     void runAtomCommand(
       appAtomRegistry,
       botPetAtoms.fetchPack,
@@ -203,7 +232,7 @@ export function useCustomBotPetPack(petId: CustomBotPetId | null): RenderedMobil
     ).then(
       (result) => {
         inFlightFetches.delete(digest);
-        if (cancelled || result._tag !== "Success") return;
+        if (result._tag !== "Success") return;
         materializeMobilePack(result.value);
         emitPackCacheChange();
       },
@@ -211,24 +240,26 @@ export function useCustomBotPetPack(petId: CustomBotPetId | null): RenderedMobil
         inFlightFetches.delete(digest);
       },
     );
-
-    return () => {
-      cancelled = true;
-    };
   }, [digest, petId, sourceEnvId]);
 
   return cachedPack;
 }
+
+const BRIDGE_SYNC_DEBOUNCE_MS = 250;
+const BRIDGE_SYNC_INITIAL_RETRY_MS = 2_000;
+const BRIDGE_SYNC_MAX_RETRY_MS = 30_000;
 
 /**
  * Automatically bridges custom Bot pet packs across all connected environments advertising
  * `capabilities.botPets` whenever 2+ machines are connected and their catalogs differ.
  */
 export function installBotPetBridgeSync(): () => void {
+  let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let rerunPending = false;
   let lastReconcileSignature = "";
+  let retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
 
   const computeSignature = (): { readonly readyCount: number; readonly signature: string } => {
     const envIds = appAtomRegistry.get(botPetCapableEnvironmentIdsAtom);
@@ -242,49 +273,94 @@ export function installBotPetBridgeSync(): () => void {
       if (!AsyncResult.isSuccess(snap)) continue;
       readyCount += 1;
       const items = snap.value.packs
-        .map((pack) => `${pack.id}@${pack.digest}:${pack.updatedAt}:${pack.deletedAt ?? ""}`)
+        .map(
+          (pack) =>
+            `${pack.id}@${pack.digest}:${pack.name}:${pack.updatedAt}:${pack.deletedAt ?? ""}`,
+        )
         .join(",");
       parts.push(`${envId}=[${items}]`);
     }
     return { readyCount, signature: parts.join("|") };
   };
 
+  const schedule = (delayMs = BRIDGE_SYNC_DEBOUNCE_MS) => {
+    if (disposed) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      runOnce();
+    }, delayMs);
+  };
+
   const runOnce = () => {
+    if (disposed) return;
     const { readyCount, signature } = computeSignature();
-    if (readyCount < 2 || signature === lastReconcileSignature) return;
+    if (readyCount < 2) {
+      lastReconcileSignature = "";
+      retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
+      return;
+    }
+    if (signature === lastReconcileSignature) return;
     if (running) {
       rerunPending = true;
       return;
     }
     running = true;
-    lastReconcileSignature = signature;
     void runAtomCommand(
       appAtomRegistry,
       botPetAtoms.reconcileConnected,
       {},
       { label: "reconcile connected bot pets", reportFailure: false },
-    ).finally(() => {
-      running = false;
-      if (rerunPending) {
-        rerunPending = false;
-        schedule();
-      }
-    });
+    )
+      .then(
+        (result) => {
+          const fullyReconciled =
+            result._tag === "Success" &&
+            result.value.failures.length === 0 &&
+            result.value.skippedEnvironmentIds.length === 0;
+          if (fullyReconciled) {
+            lastReconcileSignature = signature;
+            retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
+            return true;
+          }
+          lastReconcileSignature = "";
+          return false;
+        },
+        () => {
+          lastReconcileSignature = "";
+          return false;
+        },
+      )
+      .then((fullyReconciled) => {
+        running = false;
+        if (disposed) return;
+        if (rerunPending) {
+          rerunPending = false;
+          schedule(BRIDGE_SYNC_DEBOUNCE_MS);
+          return;
+        }
+        if (!fullyReconciled) {
+          const delay = retryDelayMs;
+          retryDelayMs = Math.min(retryDelayMs * 2, BRIDGE_SYNC_MAX_RETRY_MS);
+          schedule(delay);
+        }
+      });
   };
 
-  const schedule = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      runOnce();
-    }, 250);
+  const handleCatalogChange = () => {
+    retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
+    schedule(BRIDGE_SYNC_DEBOUNCE_MS);
   };
 
-  const unsubCatalog = appAtomRegistry.subscribe(botPetAtoms.mergedCatalogAtom, schedule);
-  const unsubEnvs = appAtomRegistry.subscribe(botPetCapableEnvironmentIdsAtom, schedule);
-  schedule();
+  const unsubCatalog = appAtomRegistry.subscribe(
+    botPetAtoms.mergedCatalogAtom,
+    handleCatalogChange,
+  );
+  const unsubEnvs = appAtomRegistry.subscribe(botPetCapableEnvironmentIdsAtom, handleCatalogChange);
+  schedule(BRIDGE_SYNC_DEBOUNCE_MS);
 
   return () => {
+    disposed = true;
     unsubCatalog();
     unsubEnvs();
     if (timer !== null) {

@@ -17,8 +17,6 @@ import { deriveCustomBotPetSyncCounts, slugifyMobileBotPetId } from "../../state
 import {
   BOT_SYMBOL_BY_ICON,
   botNativeIosSfSymbol,
-  botPetStyleNativeIosSfSymbol,
-  botPetStyleSymbolName,
   botSymbolName,
   formatBotTabBadgeCount,
   buildMobileBotSupervisionPatch,
@@ -386,7 +384,7 @@ describe("Bot icon mapping", () => {
     expect(botNativeIosSfSymbol("cat")).toBe("cat");
   });
 
-  it("resolves effective pet style with per-env > local device > env default precedence and cat symbol fallbacks", () => {
+  it("resolves effective pet style with per-env > local device > env default precedence", () => {
     const envA = "env-a" as EnvironmentId;
     const envB = "env-b" as EnvironmentId;
     expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("dewey");
@@ -399,12 +397,6 @@ describe("Bot icon mapping", () => {
     expect(
       resolveEffectiveBotPetStyle("dewey", "pixel_cat", { [envA]: "custom:mochi" }, envB),
     ).toBe("dewey");
-    expect(botPetStyleSymbolName("dewey")).toBe("cat");
-    expect(botPetStyleSymbolName("pixel_cat")).toBe("cat");
-    expect(botPetStyleSymbolName("custom:mochi")).toBe("cat");
-    expect(botPetStyleNativeIosSfSymbol("dewey")).toBe("cat");
-    expect(botPetStyleNativeIosSfSymbol("pixel_cat")).toBe("cat");
-    expect(botPetStyleNativeIosSfSymbol("custom:mochi")).toBe("cat");
   });
 
   it("formats WeChat-style Bot tab badge counts capped at 99+", () => {

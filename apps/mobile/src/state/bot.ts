@@ -5,14 +5,14 @@ import {
   type MultiEnvBotInboxAggregation,
 } from "@t3tools/client-runtime/bot-inbox";
 import {
-  DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
   effectiveBotName,
-  type BotIconId,
   type BotPetStyle,
   type BotRouterOverviewSnapshot,
+  type BotWatchdogSnapshot,
   type EnvironmentId,
   type ServerConfig,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -182,10 +182,6 @@ export const activeBotNameAtom = Atom.make((get): string => {
   return target !== null ? effectiveBotName(target.settings.botName) : DEFAULT_BOT_NAME;
 }).pipe(Atom.withLabel("mobile:active-bot-name"));
 
-export const activeBotIconAtom = Atom.make((get): BotIconId => {
-  return get(activeBotTargetAtom)?.settings.botIcon ?? DEFAULT_BOT_ICON;
-}).pipe(Atom.withLabel("mobile:active-bot-icon"));
-
 const EMPTY_BOT_PET_STYLE_OVERRIDES_BY_ENV: Readonly<Record<string, BotPetStyle>> = {};
 
 export const botPetStyleOverrideAtom = Atom.make((get): BotPetStyle | null => {
@@ -231,6 +227,57 @@ export const allConnectedBotOverviewsAtom = Atom.make(
   },
 ).pipe(Atom.withLabel("mobile:all-connected-bot-overviews"));
 
+/** Live Bot watchdog snapshots across every connected Bot-enabled environment. */
+export const allConnectedBotWatchdogsAtom = Atom.make(
+  (get): ReadonlyMap<EnvironmentId, BotWatchdogSnapshot | null> => {
+    const targets = get(activeBotTargetsAtom);
+    const entries = new Map<EnvironmentId, BotWatchdogSnapshot | null>();
+    for (const target of targets) {
+      const result = get(
+        serverEnvironment.botWatchdogSnapshot({ environmentId: target.environmentId, input: {} }),
+      );
+      entries.set(target.environmentId, AsyncResult.isSuccess(result) ? result.value : null);
+    }
+    return entries;
+  },
+).pipe(Atom.withLabel("mobile:all-connected-bot-watchdogs"));
+
+/** Live work items across connected Bot-enabled environments that support work items. */
+export const allConnectedBotWorkItemsAtom = Atom.make(
+  (get): ReadonlyMap<EnvironmentId, ReadonlyArray<WorkItemSummary>> => {
+    const targets = get(activeBotTargetsAtom);
+    const configs = get(environmentServerConfigsAtom);
+    const entries = new Map<EnvironmentId, ReadonlyArray<WorkItemSummary>>();
+    for (const target of targets) {
+      if (configs.get(target.environmentId)?.workItems !== true) continue;
+      const result = get(
+        serverEnvironment.workItemsLive({
+          environmentId: target.environmentId,
+          input: { limit: 100 },
+        }),
+      );
+      entries.set(target.environmentId, AsyncResult.isSuccess(result) ? result.value.items : []);
+    }
+    return entries;
+  },
+).pipe(Atom.withLabel("mobile:all-connected-bot-work-items"));
+
+const EMPTY_ACTIVE_BOT_TARGETS_ATOM = Atom.make<ReadonlyArray<ActiveBotTarget>>([]).pipe(
+  Atom.withLabel("mobile:active-bot-targets:empty"),
+);
+
+const EMPTY_CONNECTED_BOT_OVERVIEWS_ATOM = Atom.make<
+  ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null>
+>(new Map()).pipe(Atom.withLabel("mobile:all-connected-bot-overviews:empty"));
+
+const EMPTY_CONNECTED_BOT_WATCHDOGS_ATOM = Atom.make<
+  ReadonlyMap<EnvironmentId, BotWatchdogSnapshot | null>
+>(new Map()).pipe(Atom.withLabel("mobile:all-connected-bot-watchdogs:empty"));
+
+const EMPTY_CONNECTED_BOT_WORK_ITEMS_ATOM = Atom.make<
+  ReadonlyMap<EnvironmentId, ReadonlyArray<WorkItemSummary>>
+>(new Map()).pipe(Atom.withLabel("mobile:all-connected-bot-work-items:empty"));
+
 /** Multi-machine Bot inbox aggregation across every connected Bot-enabled environment. */
 export const allConnectedBotInboxAtom = Atom.make((get): MultiEnvBotInboxAggregation => {
   const targets = get(activeBotTargetsAtom);
@@ -249,8 +296,8 @@ export const allConnectedBotPendingCountAtom = Atom.make((get): number => {
   return get(allConnectedBotInboxAtom).totalPendingCount;
 }).pipe(Atom.withLabel("mobile:all-connected-bot-pending-count"));
 
-export function useActiveBotTargets(): ReadonlyArray<ActiveBotTarget> {
-  return useAtomValue(activeBotTargetsAtom);
+export function useActiveBotTargets(enabled = true): ReadonlyArray<ActiveBotTarget> {
+  return useAtomValue(enabled ? activeBotTargetsAtom : EMPTY_ACTIVE_BOT_TARGETS_ATOM);
 }
 
 export function useActiveBotTarget(): ActiveBotTarget | null {
@@ -263,10 +310,6 @@ export function useActiveBotEnabled(): boolean {
 
 export function useActiveBotName(): string {
   return useAtomValue(activeBotNameAtom);
-}
-
-export function useActiveBotIcon(): BotIconId {
-  return useAtomValue(activeBotIconAtom);
 }
 
 export function useBotPetStyleOverride(): BotPetStyle | null {
@@ -299,11 +342,22 @@ export function useEnvironmentBotPetStyle(environmentId: EnvironmentId | null): 
   return resolveEffectiveBotPetStyle(override, envPetStyle, overridesByEnv, environmentId);
 }
 
-export function useAllConnectedBotOverviews(): ReadonlyMap<
-  EnvironmentId,
-  BotRouterOverviewSnapshot | null
-> {
-  return useAtomValue(allConnectedBotOverviewsAtom);
+export function useAllConnectedBotOverviews(
+  enabled = true,
+): ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null> {
+  return useAtomValue(enabled ? allConnectedBotOverviewsAtom : EMPTY_CONNECTED_BOT_OVERVIEWS_ATOM);
+}
+
+export function useAllConnectedBotWatchdogs(
+  enabled = true,
+): ReadonlyMap<EnvironmentId, BotWatchdogSnapshot | null> {
+  return useAtomValue(enabled ? allConnectedBotWatchdogsAtom : EMPTY_CONNECTED_BOT_WATCHDOGS_ATOM);
+}
+
+export function useAllConnectedBotWorkItems(
+  enabled = true,
+): ReadonlyMap<EnvironmentId, ReadonlyArray<WorkItemSummary>> {
+  return useAtomValue(enabled ? allConnectedBotWorkItemsAtom : EMPTY_CONNECTED_BOT_WORK_ITEMS_ATOM);
 }
 
 export function useAllConnectedBotInbox(): MultiEnvBotInboxAggregation {

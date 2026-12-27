@@ -22,7 +22,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { View, type NativeSyntheticEvent } from "react-native";
+import { PixelRatio, View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -185,7 +185,12 @@ export function WorkspaceNativeTabs(props: {
     customBotPetPack.byState.idle !== undefined
       ? ({
           type: "imageSource",
-          imageSource: { uri: customBotPetPack.byState.idle },
+          imageSource: {
+            uri: customBotPetPack.byState.idle,
+            width: 24,
+            height: 24,
+            scale: PixelRatio.get(),
+          },
           renderingMode: "original",
         } as const)
       : ({

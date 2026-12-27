@@ -39,6 +39,8 @@ import {
   useMergedBotPetCatalog,
 } from "../../state/botPets";
 import { slugifyMobileBotPetId } from "../../state/botPets.logic";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 
 export { slugifyMobileBotPetId };
@@ -98,30 +100,47 @@ export async function pickAndResizeMobileBotPetPhoto(
       return { kind: "canceled" };
     }
     const asset = picked.assets[0]!;
-    const { manipulateAsync, SaveFormat } = await import("expo-image-manipulator");
-    for (const quality of [0.85, 0.7, 0.55]) {
-      const resized = await manipulateAsync(
-        asset.uri,
-        [{ resize: { width: BOT_PET_PACK_DIMENSION, height: BOT_PET_PACK_DIMENSION } }],
-        { compress: quality, format: SaveFormat.WEBP, base64: true },
-      );
-      if (resized.uri !== asset.uri) {
-        await removeTempManipulatedFile(resized.uri);
+    const { ImageManipulator, SaveFormat } = await import("expo-image-manipulator");
+    const context = ImageManipulator.manipulate(asset.uri, {
+      maxWidth: BOT_PET_PACK_DIMENSION * 2,
+      maxHeight: BOT_PET_PACK_DIMENSION * 2,
+    }).resize({
+      width: BOT_PET_PACK_DIMENSION,
+      height: BOT_PET_PACK_DIMENSION,
+    });
+    let image;
+    try {
+      image = await context.renderAsync();
+    } finally {
+      context.release();
+    }
+    try {
+      for (const quality of [0.85, 0.7, 0.55]) {
+        const resized = await image.saveAsync({
+          format: SaveFormat.WEBP,
+          compress: quality,
+          base64: true,
+        });
+        if (resized.uri !== asset.uri) {
+          await removeTempManipulatedFile(resized.uri);
+        }
+        const base64 = resized.base64?.trim() ?? "";
+        if (base64.length === 0) continue;
+        const sizeBytes = estimateBase64ByteSize(base64);
+        if (sizeBytes > 0 && sizeBytes <= BOT_PET_MAX_FRAME_BYTES) {
+          return {
+            kind: "picked",
+            photo: {
+              base64,
+              previewUri: `data:image/webp;base64,${base64}`,
+              sizeBytes,
+              fileName: asset.fileName?.trim() || null,
+            },
+          };
+        }
       }
-      const base64 = resized.base64?.trim() ?? "";
-      if (base64.length === 0) continue;
-      const sizeBytes = estimateBase64ByteSize(base64);
-      if (sizeBytes > 0 && sizeBytes <= BOT_PET_MAX_FRAME_BYTES) {
-        return {
-          kind: "picked",
-          photo: {
-            base64,
-            previewUri: `data:image/webp;base64,${base64}`,
-            sizeBytes,
-            fileName: asset.fileName?.trim() || null,
-          },
-        };
-      }
+    } finally {
+      image.release();
     }
     return {
       kind: "error",
@@ -176,6 +195,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
   const mergedCatalog = useMergedBotPetCatalog();
   const { upsert, reconcileConnected } = useBotPetActions();
   const fetchPack = useFetchCustomBotPetPack();
+  const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
 
   const editingPet = props.mode === "edit" ? props.pet : null;
   const [name, setName] = useState(editingPet?.name ?? "");
@@ -184,6 +204,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
   const [pickedPhoto, setPickedPhoto] = useState<MobilePickedBotPetPhoto | null>(null);
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [stylizing, setStylizing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [packLoadState, setPackLoadState] = useState<{
     readonly forKey: string;
@@ -193,7 +214,9 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
 
   const editSourceEnvId =
     editingPet !== null
-      ? (mergedCatalog.sourceEnvIdByDigest.get(editingPet.digest) ?? props.environmentId)
+      ? (mergedCatalog.sourceEnvIdByPetId.get(editingPet.id) ??
+        mergedCatalog.sourceEnvIdByDigest.get(editingPet.digest) ??
+        props.environmentId)
       : null;
 
   const packFetchKey =
@@ -276,6 +299,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
   const canSave =
     !picking &&
     !saving &&
+    !stylizing &&
     hasFramesToSave &&
     isBotPetName(trimmedName) &&
     isValidCustomBotPetId(effectiveId);
@@ -311,14 +335,30 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
     props.onClose();
   };
 
-  const handleStylizeWithBotSkill = () => {
-    if (props.botThreadId !== null) {
-      const prompt =
-        editingPet !== null
-          ? gt`/t3-bot-pet-creator Help me stylize or redraw my custom Bot pet "${{ name: trimmedName || editingPet.name }}" (${{ id: editingPet.id }}).`
-          : gt`/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.`;
-      setComposerDraftText(scopedThreadKey(props.environmentId, props.botThreadId), prompt);
+  const handleStylizeWithBotSkill = async () => {
+    if (saving || stylizing) return;
+    let botThreadId = props.botThreadId;
+    if (botThreadId === null) {
+      setStylizing(true);
+      setErrorMessage(null);
+      const ensured = await ensureBot({ environmentId: props.environmentId, input: {} });
+      setStylizing(false);
+      if (ensured._tag !== "Success") {
+        if (!isAtomCommandInterrupted(ensured)) {
+          setErrorMessage(
+            errorDisplayMessage(squashAtomCommandFailure(ensured), m) ??
+              gt`Could not send task to Bot`,
+          );
+        }
+        return;
+      }
+      botThreadId = ensured.value.threadId;
     }
+    const prompt =
+      editingPet !== null
+        ? gt`/t3-bot-pet-creator Help me stylize or redraw my custom Bot pet "${{ name: trimmedName || editingPet.name }}" (${{ id: editingPet.id }}).`
+        : gt`/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.`;
+    setComposerDraftText(scopedThreadKey(props.environmentId, botThreadId), prompt);
     setPreferredBotEnvironmentId(props.environmentId);
     props.onClose();
     navigation.dispatch(StackActions.push("Bot", { environmentId: props.environmentId }));
@@ -333,7 +373,12 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
         : gt`Square 128×128 static WebP, synced across connected machines.`;
 
   return (
-    <Sheet title={sheetTitle} onClose={props.onClose} dismissDisabled={saving} expanded>
+    <Sheet
+      title={sheetTitle}
+      onClose={props.onClose}
+      dismissDisabled={saving || stylizing}
+      expanded
+    >
       <ScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
@@ -367,7 +412,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
             size="inline"
             tone="secondary"
             loading={picking}
-            disabled={picking || saving}
+            disabled={picking || saving || stylizing}
             onPress={() => void handlePickPhoto()}
           />
         </View>
@@ -491,10 +536,16 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
           <Button
             label={gt`Stylize with Bot Skill`}
             tone="secondary"
-            disabled={saving}
-            onPress={handleStylizeWithBotSkill}
+            loading={stylizing}
+            disabled={saving || stylizing}
+            onPress={() => void handleStylizeWithBotSkill()}
           />
-          <Button label={gt`Cancel`} tone="text" disabled={saving} onPress={props.onClose} />
+          <Button
+            label={gt`Cancel`}
+            tone="text"
+            disabled={saving || stylizing}
+            onPress={props.onClose}
+          />
         </View>
       </ScrollView>
     </Sheet>

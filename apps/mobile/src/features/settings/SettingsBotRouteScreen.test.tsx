@@ -20,11 +20,18 @@ const { Children, mocks } = vi.hoisted(() => ({
     devicePetStyleOverride: null as BotPetStyle | null,
     devicePetStyleOverridesByEnv: {} as Readonly<Record<string, BotPetStyle>>,
     supportsBotPets: false,
+    writableEnvironmentIds: null as ReadonlySet<EnvironmentId> | null,
+    activeEnvPetIds: new Set<CustomBotPetId>(),
     customPets: [] as ReadonlyArray<BotPetPackManifest>,
+    sourceEnvIdByPetId: new Map<CustomBotPetId, EnvironmentId>(),
     customPetSyncCounts: new Map<
       CustomBotPetId,
       { readonly syncedCount: number; readonly totalCapableCount: number }
     >(),
+    ensureBot: vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: { threadId: "thread:ensured-bot" },
+    })),
     upsertCustomPet: vi.fn(async (input: { readonly input: { readonly id: CustomBotPetId } }) => ({
       _tag: "Success" as const,
       value: { id: input.input.id },
@@ -221,9 +228,11 @@ vi.mock("../../state/botPets", () => ({
     activePacks: mocks.customPets,
     allPacks: mocks.customPets,
     activeById: new Map(mocks.customPets.map((pack) => [pack.id, pack])),
+    sourceEnvIdByPetId: mocks.sourceEnvIdByPetId,
     sourceEnvIdByDigest: new Map(),
   }),
   useCustomBotPetSyncCounts: () => mocks.customPetSyncCounts,
+  useEnvironmentBotPetIds: () => mocks.activeEnvPetIds,
   useFetchCustomBotPetPack: () => mocks.fetchCustomPetPack,
   useEnvironmentSupportsBotPets: () => mocks.supportsBotPets,
   useBotPetActions: () => ({
@@ -242,18 +251,22 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
-    mutateWechat: { permissionAtom: () => "mock" },
-    ensureBot: { permissionAtom: () => "mock" },
+    mutateWechat: { kind: "mutateWechat", permissionAtom: () => "mock" },
+    ensureBot: { kind: "ensureBot", permissionAtom: () => "mock" },
   },
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: (targets: readonly SettingsTarget[]) =>
-    new Set(targets.map((entry) => entry.environmentId)),
-  readEnvironmentScope: () => true,
+    mocks.writableEnvironmentIds ?? new Set(targets.map((entry) => entry.environmentId)),
+  readEnvironmentScope: (environmentId: EnvironmentId) =>
+    mocks.writableEnvironmentIds === null || mocks.writableEnvironmentIds.has(environmentId),
 }));
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (resource: { readonly kind?: string }) =>
-    resource?.kind === "saveMobilePreferences" ? mocks.savePreferences : vi.fn(),
+  useAtomCommand: (resource: { readonly kind?: string }) => {
+    if (resource?.kind === "saveMobilePreferences") return mocks.savePreferences;
+    if (resource?.kind === "ensureBot") return mocks.ensureBot;
+    return vi.fn();
+  },
 }));
 vi.mock("../bot/BotPetIcon", () => ({ BotPetIcon: () => null }));
 vi.mock("./appearance/AppearancePreferencesProvider", () => ({
@@ -375,8 +388,12 @@ beforeEach(() => {
   mocks.devicePetStyleOverride = null;
   mocks.devicePetStyleOverridesByEnv = {};
   mocks.supportsBotPets = false;
+  mocks.writableEnvironmentIds = null;
+  mocks.activeEnvPetIds = new Set();
   mocks.customPets = [];
+  mocks.sourceEnvIdByPetId = new Map();
   mocks.customPetSyncCounts = new Map();
+  mocks.ensureBot.mockClear();
   mocks.upsertCustomPet.mockClear();
   mocks.fetchCustomPetPack.mockReset();
   mocks.fetchCustomPetPack.mockResolvedValue(null);
@@ -983,5 +1000,68 @@ describe("SettingsBotRouteScreen", () => {
       },
     });
     expect(mocks.reconcileCustomPets).toHaveBeenCalledWith({});
+  });
+
+  it("hides Create from photo without settings:write, routes unsynced deletion to owning sibling, strips all stale overrides, and ensures Bot for Bot Skill stylizing", async () => {
+    const mochiId = CustomBotPetId.make("mochi");
+    const mochiManifest: BotPetPackManifest = {
+      id: mochiId,
+      name: "Mochi",
+      format: "svg",
+      digest: "b".repeat(64) as never,
+      states: BOT_PET_PACK_STATES,
+      sizeBytes: 1024,
+      updatedAt: "2026-04-01T00:00:00.000Z" as never,
+      deletedAt: null,
+      updatedByEnvironmentId: id("b"),
+    };
+    mocks.availableTargets = [
+      target("a", "Machine A", { botEnabled: true, botName: "Alpha", botThreadId: null }),
+      machineB,
+    ];
+    mocks.selectedTargets = mocks.availableTargets;
+    mocks.supportsBotPets = true;
+    mocks.customPets = [mochiManifest];
+    mocks.sourceEnvIdByPetId = new Map([[mochiId, id("b")]]);
+    // Machine A lacks write permission -> Create from photo must be hidden.
+    mocks.writableEnvironmentIds = new Set([id("b")]);
+    renderScreen("a");
+    expect(buttonByLabel("Create from photo")).toBeUndefined();
+
+    // Grant write on both machines; Machine A does not own mochi yet (activeEnvPetIds is empty).
+    mocks.writableEnvironmentIds = new Set([id("a"), id("b")]);
+    mocks.devicePetStyleOverride = "custom:mochi";
+    mocks.devicePetStyleOverridesByEnv = {
+      a: "custom:mochi",
+      b: "custom:mochi",
+      c: "pixel_cat",
+    };
+    renderScreen("a");
+    expect(buttonByLabel("Create from photo")).toBeDefined();
+
+    await act(async () => iconButton("Delete Mochi")!.click());
+    expect(mocks.removeCustomPet).toHaveBeenCalledWith({
+      environmentId: id("b"),
+      input: { id: mochiId },
+    });
+    expect(mocks.savePreferences).toHaveBeenCalledTimes(1);
+    expect(mocks.savePreferences).toHaveBeenCalledWith({
+      botPetStyleOverride: null,
+      botPetStyleOverridesByEnv: { c: "pixel_cat" },
+    });
+
+    // Stylize with Bot Skill when botThreadId is null calls ensureBot before setting draft and pushing Bot.
+    act(() => buttonByLabel("Create from photo")!.click());
+    await act(async () => buttonByLabel("Stylize with Bot Skill")!.click());
+    expect(mocks.ensureBot).toHaveBeenCalledWith({ environmentId: id("a"), input: {} });
+    expect(mocks.setComposerDraftText).toHaveBeenCalledWith(
+      "a:thread:ensured-bot",
+      expect.stringContaining("/t3-bot-pet-creator"),
+    );
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      name: "Bot",
+      params: { environmentId: id("a") },
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { parseCustomBotPetId } from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
+import { PixelRatio } from "react-native";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
@@ -34,7 +35,16 @@ export function WorkspaceTabToolbarButtons() {
     customBotPetPack !== null &&
     customBotPetPack.format === "webp" &&
     customBotPetPack.byState.idle !== undefined
-      ? ({ type: "image", source: { uri: customBotPetPack.byState.idle }, tinted: false } as const)
+      ? ({
+          type: "image",
+          source: {
+            uri: customBotPetPack.byState.idle,
+            width: 24,
+            height: 24,
+            scale: PixelRatio.get(),
+          },
+          tinted: false,
+        } as const)
       : ({
           type: "image",
           source: botPetStyle === "pixel_cat" ? BOT_PET_PIXEL_CAT_ICON : BOT_PET_DEWEY_ICON,

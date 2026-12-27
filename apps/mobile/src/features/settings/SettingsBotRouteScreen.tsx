@@ -65,6 +65,7 @@ import {
 import {
   useBotPetActions,
   useCustomBotPetSyncCounts,
+  useEnvironmentBotPetIds,
   useEnvironmentSupportsBotPets,
   useMergedBotPetCatalog,
 } from "../../state/botPets";
@@ -74,7 +75,7 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { botPetStyleSymbolName, resolveEffectiveBotPetStyle } from "../bot/bot.logic";
+import { resolveEffectiveBotPetStyle } from "../bot/bot.logic";
 import { BotPetCreatorSheet } from "./BotPetCreatorSheet";
 import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -811,6 +812,7 @@ export function SettingsBotRouteScreen({
   const savePreferences = useAtomCommand(botPreferencesSaveCommand, { reportFailure: false });
   const mergedBotPetCatalog = useMergedBotPetCatalog();
   const customPetSyncCounts = useCustomBotPetSyncCounts();
+  const activeEnvPetIds = useEnvironmentBotPetIds(activeEnvironmentId);
   const supportsBotPets = useEnvironmentSupportsBotPets(activeEnvironmentId);
   const { remove: removeCustomPet, reconcileConnected: reconcileCustomPets } = useBotPetActions();
   const [deletingPetId, setDeletingPetId] = useState<CustomBotPetId | null>(null);
@@ -990,12 +992,24 @@ export function SettingsBotRouteScreen({
     void savePreferences({ botPetStyleOverridesByEnv: nextMap });
   };
 
-  const handleDeleteCustomPet = async (petId: CustomBotPetId) => {
+  const resolveDeleteTargetEnvId = (pet: BotPetPackManifest): EnvironmentId | null => {
+    if (activeEnvironmentId === null) return null;
+    if (activeEnvPetIds.has(pet.id)) return activeEnvironmentId;
+    return (
+      mergedBotPetCatalog.sourceEnvIdByPetId.get(pet.id) ??
+      mergedBotPetCatalog.sourceEnvIdByDigest.get(pet.digest) ??
+      activeEnvironmentId
+    );
+  };
+
+  const handleDeleteCustomPet = async (pet: BotPetPackManifest) => {
     if (activeEnvironmentId === null || deletingPetId !== null) return;
-    setDeletingPetId(petId);
+    const targetEnvId = resolveDeleteTargetEnvId(pet);
+    if (targetEnvId === null || !readEnvironmentScope(targetEnvId, AuthSettingsWriteScope)) return;
+    setDeletingPetId(pet.id);
     const result = await removeCustomPet({
-      environmentId: activeEnvironmentId,
-      input: { id: petId },
+      environmentId: targetEnvId,
+      input: { id: pet.id },
     });
     setDeletingPetId(null);
     if (result._tag !== "Success") {
@@ -1007,21 +1021,31 @@ export function SettingsBotRouteScreen({
       }
       return;
     }
-    const styleRef = customBotPetStyle(petId);
+    const styleRef = customBotPetStyle(pet.id);
     if (envPetStyle === styleRef && !disabledFor("botPetStyle")) {
       writeOptimistic({ botPetStyle: DEFAULT_BOT_PET_STYLE });
     }
-    if (devicePetStyleOverride === styleRef) {
-      void savePreferences({ botPetStyleOverride: null });
+    let overridesChanged = false;
+    const nextOverridesByEnv: Record<string, BotPetStyle> = {};
+    for (const [envKey, style] of Object.entries(devicePetStyleOverridesByEnv)) {
+      if (style === styleRef) {
+        overridesChanged = true;
+        continue;
+      }
+      nextOverridesByEnv[envKey] = style;
     }
-    if (envDevicePetStyleOverride === styleRef) {
-      updateEnvDevicePetStyleOverride(null);
+    const clearGlobalOverride = devicePetStyleOverride === styleRef;
+    if (clearGlobalOverride || overridesChanged) {
+      void savePreferences({
+        ...(clearGlobalOverride ? { botPetStyleOverride: null } : {}),
+        ...(overridesChanged ? { botPetStyleOverridesByEnv: nextOverridesByEnv } : {}),
+      });
     }
     void reconcileCustomPets({}).catch(() => undefined);
   };
 
   const openBotPetCreator = () => {
-    if (activeEnvironmentId === null) return;
+    if (activeEnvironmentId === null || !canWriteSettings) return;
     setPetCreatorSheet({ mode: "create", environmentId: activeEnvironmentId });
   };
   const effectiveEntryPlacement = normalizeBotEntryPlacement(
@@ -1130,7 +1154,7 @@ export function SettingsBotRouteScreen({
           <>
             <SettingsSection title={gt`Bot`} footer={managed("botEnabled")}>
               <SettingsSwitchRow
-                icon={botPetStyleSymbolName(effectivePetStyle)}
+                icon="cat"
                 label={gt`Enable Bot`}
                 subtitle={managedSubtitle(
                   "botEnabled",
@@ -1157,7 +1181,7 @@ export function SettingsBotRouteScreen({
                     <View className="gap-2">
                       <View className="flex-row items-center justify-between gap-2">
                         <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Pet style`}</Text>
-                        {supportsBotPets ? (
+                        {supportsBotPets && canWriteSettings ? (
                           <Button
                             label={gt`Create from photo`}
                             size="inline"
@@ -1223,6 +1247,11 @@ export function SettingsBotRouteScreen({
                             const selected = envPetStyle === pet.style;
                             const deleting = deletingPetId === pet.id;
                             const syncCount = customPetSyncCounts.get(pet.id);
+                            const deleteTargetEnvId = resolveDeleteTargetEnvId(pet.manifest);
+                            const canDeletePet =
+                              deleteTargetEnvId !== null &&
+                              writableEnvironments.has(deleteTargetEnvId);
+                            const canEditPet = supportsBotPets && canWriteSettings;
                             return (
                               <View
                                 key={pet.style}
@@ -1278,42 +1307,45 @@ export function SettingsBotRouteScreen({
                                     </Text>
                                   </View>
                                 </Pressable>
-                                {supportsBotPets &&
-                                canWriteSettings &&
+                                {(canEditPet || (supportsBotPets && canDeletePet)) &&
                                 activeEnvironmentId !== null ? (
                                   <View className="shrink-0 flex-row items-center gap-1.5">
-                                    <Button
-                                      label={gt`Edit`}
-                                      accessibilityLabel={gt`Edit ${{ name: pet.name }}`}
-                                      size="inline"
-                                      tone="secondary"
-                                      disabled={deletingPetId !== null}
-                                      onPress={() =>
-                                        setPetCreatorSheet({
-                                          mode: "edit",
-                                          environmentId: activeEnvironmentId,
-                                          pet: pet.manifest,
-                                        })
-                                      }
-                                    />
-                                    <Button
-                                      label={deleting ? gt`Deleting…` : gt`Delete`}
-                                      accessibilityLabel={gt`Delete ${{ name: pet.name }}`}
-                                      size="inline"
-                                      tone="secondary"
-                                      disabled={deletingPetId !== null}
-                                      onPress={() => {
-                                        Dialog.confirm({
-                                          title: gt`Delete custom pet?`,
-                                          message: gt`Remove “${{ name: pet.name }}” from this environment and synced machines.`,
-                                          confirmText: gt`Delete`,
-                                          destructive: true,
-                                          onConfirm: () => {
-                                            void handleDeleteCustomPet(pet.id);
-                                          },
-                                        });
-                                      }}
-                                    />
+                                    {canEditPet ? (
+                                      <Button
+                                        label={gt`Edit`}
+                                        accessibilityLabel={gt`Edit ${{ name: pet.name }}`}
+                                        size="inline"
+                                        tone="secondary"
+                                        disabled={deletingPetId !== null}
+                                        onPress={() =>
+                                          setPetCreatorSheet({
+                                            mode: "edit",
+                                            environmentId: activeEnvironmentId,
+                                            pet: pet.manifest,
+                                          })
+                                        }
+                                      />
+                                    ) : null}
+                                    {supportsBotPets && canDeletePet ? (
+                                      <Button
+                                        label={deleting ? gt`Deleting…` : gt`Delete`}
+                                        accessibilityLabel={gt`Delete ${{ name: pet.name }}`}
+                                        size="inline"
+                                        tone="secondary"
+                                        disabled={deletingPetId !== null}
+                                        onPress={() => {
+                                          Dialog.confirm({
+                                            title: gt`Delete custom pet?`,
+                                            message: gt`Remove “${{ name: pet.name }}” from this environment and synced machines.`,
+                                            confirmText: gt`Delete`,
+                                            destructive: true,
+                                            onConfirm: () => {
+                                              void handleDeleteCustomPet(pet.manifest);
+                                            },
+                                          });
+                                        }}
+                                      />
+                                    ) : null}
                                   </View>
                                 ) : null}
                               </View>

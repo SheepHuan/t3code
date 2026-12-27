@@ -16,8 +16,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { formatMobileCompactAge } from "./bot.logic";
-import type { MobileBotSettledReceipt } from "./useMobileBotInboxActions";
-import type { MobileBotInboxCardActions } from "./useMobileMultiEnvBotInboxActions";
+import type {
+  MobileBotInboxCardActions,
+  MobileBotSettledReceipt,
+} from "./useMobileMultiEnvBotInboxActions";
 
 const KIND_PILL_CLASS: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
   watchdog_circuit_open: "bg-danger/15 text-danger-foreground",

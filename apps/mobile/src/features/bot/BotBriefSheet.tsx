@@ -13,6 +13,7 @@ import {
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -21,6 +22,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { useActiveBotTargets, useAllConnectedBotOverviews } from "../../state/bot";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
@@ -134,6 +136,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
 
   const targets = useActiveBotTargets();
   const overviewsByEnv = useAllConnectedBotOverviews();
@@ -196,6 +199,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   const inbox = useMobileMultiEnvBotInboxActions({
     filterEnvironmentId: validFilterEnvId,
     onOpenThread: openThreadAndClose,
+    onDismissSurface: props.onClose,
     currentThreadId: props.currentThreadId ?? null,
     currentEnvironmentId: props.activeEnvironmentId,
   });
@@ -349,8 +353,11 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
 
   return (
     <Sheet title={gt`Daily Brief`} onClose={props.onClose} expanded>
-      <View className="flex-1">
-        <View className="gap-2.5 border-b border-border/50 px-5 pt-3 pb-2.5">
+      <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
+        <View
+          className="gap-2.5 border-b border-border/50 px-5 pb-2.5"
+          style={{ paddingTop: barOverlap + 12 }}
+        >
           {isMultiMachine ? (
             <ScrollView
               horizontal
@@ -713,7 +720,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
           )}
         </SheetScrollView>
         {toolbar}
-      </View>
+      </KeyboardAvoidingView>
     </Sheet>
   );
 }

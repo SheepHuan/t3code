@@ -38,8 +38,8 @@ export function useBotQueueSummary(
   enabled: boolean,
 ): MobileBotQueueSummary {
   const querying = enabled && environmentId !== null;
-  const botTargets = useActiveBotTargets();
-  const allConnectedOverviews = useAllConnectedBotOverviews();
+  const botTargets = useActiveBotTargets(querying);
+  const allConnectedOverviews = useAllConnectedBotOverviews(querying);
   const threadShells = useQuietThreadShells(querying);
   const overviewQuery = useEnvironmentQuery(
     querying && environmentId !== null

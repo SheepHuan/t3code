@@ -7,6 +7,7 @@ import {
   upsertSettledReceipt,
   visibleSettledReceipts,
   type BotInboxActionKind,
+  type BotInboxPrimaryActionKind,
   type BotInboxPrimaryPermissions,
   type BotRouterUpdateGroup,
   type ScopedBotRouterInboxItem,
@@ -56,10 +57,26 @@ export {
   type DerivedMobileMultiEnvInbox,
   type MobileMultiEnvFallbackEnvironment,
 };
-import type {
-  MobileBotPrimaryInboxAction,
-  MobileBotSettledReceipt,
-} from "./useMobileBotInboxActions";
+
+/** One in-place confirmation left in the stream after a decision is taken. */
+export interface MobileBotSettledReceipt {
+  readonly id: string;
+  readonly itemId: string;
+  readonly actionLabel: string;
+  readonly subject: string;
+  readonly settledAt: number;
+  readonly environmentLabel?: string | undefined;
+}
+
+export interface MobileBotPrimaryInboxAction {
+  readonly kind: BotInboxPrimaryActionKind;
+  readonly label: string;
+  /** Spins only when this exact primary action is the one running. */
+  readonly busy: boolean;
+  /** Disables every button on the card while any action on that card is running. */
+  readonly disabled: boolean;
+  readonly run: () => void;
+}
 
 const MAX_SETTLED_RECEIPTS = 24;
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -131,63 +148,6 @@ export interface MobileBotInboxCardActions {
   ) => MobileBotPrimaryInboxAction | null;
 }
 
-function readPermissionAtom(atom: Atom.Atom<boolean> | undefined): boolean {
-  if (atom === undefined) return false;
-  return Boolean(appAtomRegistry.get(atom));
-}
-
-function readMultiEnvPermissionsSnapshot(
-  environmentId: EnvironmentId,
-  fallbackAllow: boolean,
-): MobileMultiEnvBotInboxPermissions {
-  const canRespond =
-    typeof readEnvironmentScope === "function"
-      ? readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
-      : fallbackAllow;
-  if (fallbackAllow) {
-    return {
-      canAct: true,
-      canDismiss: true,
-      canMutateWorkItem: true,
-      canRefreshDelivery: true,
-      canCreateMcm: true,
-      canSkipRelease: true,
-      canConfirmIssueCreate: true,
-      canActOnTriage: true,
-      canRespondToRuntimeRequest: canRespond,
-      canManageSupervision: true,
-    };
-  }
-  return {
-    canAct: readPermissionAtom(serverEnvironment.botWatchdogAction?.permissionAtom(environmentId)),
-    canDismiss: readPermissionAtom(
-      serverEnvironment.botRouterDismissInboxItem?.permissionAtom(environmentId),
-    ),
-    canMutateWorkItem: readPermissionAtom(
-      serverEnvironment.mutateWorkItem?.permissionAtom(environmentId, { type: "confirm_scope" }),
-    ),
-    canRefreshDelivery: readPermissionAtom(
-      serverEnvironment.refreshWorkItemDelivery?.permissionAtom(environmentId),
-    ),
-    canCreateMcm: readPermissionAtom(
-      serverEnvironment.createWorkItemMcmPlan?.permissionAtom(environmentId),
-    ),
-    canSkipRelease: readPermissionAtom(
-      serverEnvironment.mutateWorkItem?.permissionAtom(environmentId, { type: "skip_release" }),
-    ),
-    canConfirmIssueCreate: readPermissionAtom(
-      serverEnvironment.botRouterConfirmIssueCreate?.permissionAtom(environmentId),
-    ),
-    canActOnTriage: readPermissionAtom(
-      serverEnvironment.botRouterActOnTriage?.permissionAtom(environmentId),
-    ),
-    canRespondToRuntimeRequest: canRespond,
-    canManageSupervision: readPermissionAtom(
-      serverEnvironment.updateSettings?.permissionAtom(environmentId),
-    ),
-  };
-}
-
 const multiEnvPermissionsByIdsAtom = Atom.family((idsKey: string) => {
   const ids = idsKey === "" ? [] : (idsKey.split("\n") as EnvironmentId[]);
   return Atom.make((get): ReadonlyMap<EnvironmentId, MobileMultiEnvBotInboxPermissions> => {
@@ -255,6 +215,7 @@ export interface UseMobileMultiEnvBotInboxActionsOptions {
   readonly filterEnvironmentId?: EnvironmentId | null;
   readonly onRefreshEnvironment?: (environmentId: EnvironmentId) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onDismissSurface?: (() => void) | undefined;
   readonly currentThreadId?: ThreadId | null;
   readonly currentEnvironmentId?: EnvironmentId | null;
 }
@@ -282,12 +243,7 @@ export function useMobileMultiEnvBotInboxActions(options: UseMobileMultiEnvBotIn
   });
 
   const sortedEnvIdsKey = [...new Set(derived.environmentIds)].sort().join("\n");
-  const permissionsValue: unknown = useAtomValue(multiEnvPermissionsByIdsAtom(sortedEnvIdsKey));
-  const permissionsMap =
-    permissionsValue instanceof Map
-      ? (permissionsValue as ReadonlyMap<EnvironmentId, MobileMultiEnvBotInboxPermissions>)
-      : null;
-  const fallbackAllowPermissions = permissionsMap === null && permissionsValue === true;
+  const permissionsMap = useAtomValue(multiEnvPermissionsByIdsAtom(sortedEnvIdsKey));
 
   const runAction = useAtomCommand(serverEnvironment.botWatchdogAction, { reportFailure: false });
   const respondApproval = useAtomCommand(threadEnvironment.respondToApproval, {
@@ -328,21 +284,12 @@ export function useMobileMultiEnvBotInboxActions(options: UseMobileMultiEnvBotIn
     [],
   );
 
-  const permissionsFor = (environmentId: EnvironmentId): MobileMultiEnvBotInboxPermissions => {
-    if (permissionsMap !== null) {
-      return permissionsMap.get(environmentId) ?? NO_PERMISSIONS;
-    }
-    return readMultiEnvPermissionsSnapshot(environmentId, fallbackAllowPermissions);
-  };
+  const permissionsFor = (environmentId: EnvironmentId): MobileMultiEnvBotInboxPermissions =>
+    permissionsMap.get(environmentId) ?? NO_PERMISSIONS;
 
-  const canOperateOn = (environmentId: EnvironmentId): boolean => {
-    const perms = permissionsFor(environmentId);
-    if (!perms.canRespondToRuntimeRequest) return false;
-    if (permissionsMap !== null && typeof readEnvironmentScope === "function") {
-      return readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-    }
-    return true;
-  };
+  const canOperateOn = (environmentId: EnvironmentId): boolean =>
+    permissionsFor(environmentId).canRespondToRuntimeRequest &&
+    readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
   const refreshEnvironment = (environmentId: EnvironmentId) => {
     if (options.onRefreshEnvironment !== undefined) {
@@ -846,7 +793,11 @@ export function useMobileMultiEnvBotInboxActions(options: UseMobileMultiEnvBotIn
           (options.currentEnvironmentId === undefined ||
             options.currentEnvironmentId === null ||
             options.currentEnvironmentId === environmentId);
-        if (!alreadyOnBotThread) options.onOpenThread(botThreadId, environmentId);
+        if (alreadyOnBotThread) {
+          options.onDismissSurface?.();
+        } else {
+          options.onOpenThread(botThreadId, environmentId);
+        }
         return;
       }
       if (action === "add_todo") {
