@@ -1724,4 +1724,101 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }).pipe(Effect.provide(dependencies));
       }),
   );
+
+  it.effect(
+    "skips branch lookups for non-checkout thread.metadata-updated events while honoring branch changes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        let currentThread = makeThread("metadata-thread", {
+          branch: "feature/initial",
+          title: "Initial title",
+        });
+        const project = defaultProject({ id: currentThread.projectId });
+        const metadataEvent = (
+          suffix: string,
+          payload: OrchestrationV2AppThread,
+        ): OrchestrationV2DomainEvent => ({
+          type: "thread.metadata-updated",
+          id: EventId.make(`event:${payload.id}:metadata:${suffix}`),
+          threadId: payload.id,
+          providerInstanceId: payload.providerInstanceId,
+          occurredAt: NOW,
+          payload,
+        });
+        const sweeps = yield* Queue.unbounded<void>();
+        const releaseMetadata = yield* Deferred.make<void>();
+        const nonCheckoutHandled = yield* Deferred.make<void>();
+        const releaseBranchChange = yield* Deferred.make<void>();
+        const branchChangeHandled = yield* Deferred.make<void>();
+        const lookedUpBranches: Array<string> = [];
+        const renamedThread = {
+          ...currentThread,
+          title: "Renamed title",
+          lastVisitedAt: NOW,
+        };
+        const switchedBranchThread = {
+          ...renamedThread,
+          branch: "feature/switched",
+        };
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [currentThread],
+          getPullRequestSnapshot: () =>
+            Effect.sync(() => ({
+              snapshotSequence: 1,
+              threads: [currentThread],
+              archivedThreads: [],
+            })).pipe(Effect.tap(() => Queue.offer(sweeps, undefined))),
+          domainEvents: Stream.fromEffectDrain(Deferred.await(releaseMetadata)).pipe(
+            Stream.concat(Stream.make(metadataEvent("rename", renamedThread))),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Deferred.succeed(nonCheckoutHandled, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseBranchChange)),
+                ),
+              ),
+            ),
+            Stream.concat(
+              Stream.fromEffectDrain(
+                Effect.sync(() => {
+                  currentThread = switchedBranchThread;
+                }),
+              ),
+            ),
+            Stream.concat(Stream.make(metadataEvent("branch", switchedBranchThread))),
+            Stream.concat(Stream.fromEffectDrain(Deferred.succeed(branchChangeHandled, undefined))),
+            Stream.concat(Stream.never),
+          ),
+          gitManager: {
+            branchPullRequest: (input) =>
+              Effect.sync(() => {
+                lookedUpBranches.push(input.branch);
+                return null;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial"]);
+
+          yield* Deferred.succeed(releaseMetadata, undefined);
+          yield* Deferred.await(nonCheckoutHandled);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial"]);
+
+          yield* Deferred.succeed(releaseBranchChange, undefined);
+          yield* Deferred.await(branchChangeHandled);
+          yield* service.drain;
+          expect(lookedUpBranches).toEqual(["feature/initial", "feature/switched"]);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
 });
