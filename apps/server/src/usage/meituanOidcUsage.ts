@@ -146,6 +146,7 @@ const fetchAuthorizedJson = Effect.fn("meituanOidcUsage.fetchAuthorizedJson")(fu
   readonly appName: string;
   readonly baseUrl: string;
   readonly url: string;
+  readonly forceRefresh?: boolean;
 }) {
   const executeDirect = (token: string) =>
     input.http
@@ -196,6 +197,7 @@ const fetchAuthorizedJson = Effect.fn("meituanOidcUsage.fetchAuthorizedJson")(fu
     baseUrl: input.baseUrl,
     authHeaderName: "access-token",
     headers: { "x-requested-with": "XMLHttpRequest" },
+    ...(input.forceRefresh ? { bypassFailureCooldown: true } : {}),
   });
   if (viaMtcurl) {
     return { _tag: "ok" as const, status: viaMtcurl.status, body: viaMtcurl.body };
@@ -207,6 +209,7 @@ const readCatpawOidcAccount = Effect.fn("meituanOidcUsage.readCatpaw")(function*
   readonly http: HttpClient.HttpClient;
   readonly oidc: MeituanOidcServiceShape;
   readonly baseUrl?: string;
+  readonly forceRefresh?: boolean;
 }) {
   const id = "catpaw-personal";
   const label = "CatPaw Console";
@@ -218,6 +221,7 @@ const readCatpawOidcAccount = Effect.fn("meituanOidcUsage.readCatpaw")(function*
     appName: "catpaw-console",
     baseUrl,
     url: `${baseUrl}/api/console/credit-hub/personal/quota`,
+    ...(input.forceRefresh ? { forceRefresh: true } : {}),
   });
   if (response._tag === "needsAuth") return needsAuthAccount(id, label);
   if (response._tag === "networkError") {
@@ -275,6 +279,7 @@ const readFridayOidcAccount = Effect.fn("meituanOidcUsage.readFriday")(function*
   readonly http: HttpClient.HttpClient;
   readonly oidc: MeituanOidcServiceShape;
   readonly baseUrl?: string;
+  readonly forceRefresh?: boolean;
 }) {
   const id = "friday-personal";
   const label = "FRIDAY";
@@ -301,6 +306,7 @@ const readFridayOidcAccount = Effect.fn("meituanOidcUsage.readFriday")(function*
       appName: "friday",
       baseUrl,
       url: `${baseUrl}/cockpit/personalTenant/personalInfo`,
+      ...(input.forceRefresh ? { forceRefresh: true } : {}),
     });
     if (tenantRes._tag === "needsAuth") {
       tenantByBaseUrl.delete(baseUrl);
@@ -357,6 +363,7 @@ const readFridayOidcAccount = Effect.fn("meituanOidcUsage.readFriday")(function*
       appName: "friday",
       baseUrl,
       url: `${baseUrl}/cockpit/usage/user/info?tenantId=${encodeURIComponent(tenantId)}`,
+      ...(input.forceRefresh ? { forceRefresh: true } : {}),
     });
 
   let resolved = yield* resolveTenantId(false);
@@ -455,6 +462,7 @@ export const readMeituanOidcAccounts = Effect.fn("meituanOidcUsage.readAccounts"
     readonly oidc: MeituanOidcServiceShape;
     readonly catpawBaseUrl?: string;
     readonly fridayBaseUrl?: string;
+    readonly forceRefresh?: boolean;
   }) {
     return yield* Effect.all(
       [
@@ -462,11 +470,13 @@ export const readMeituanOidcAccounts = Effect.fn("meituanOidcUsage.readAccounts"
           http: input.http,
           oidc: input.oidc,
           ...(input.catpawBaseUrl ? { baseUrl: input.catpawBaseUrl } : {}),
+          ...(input.forceRefresh ? { forceRefresh: true } : {}),
         }),
         readFridayOidcAccount({
           http: input.http,
           oidc: input.oidc,
           ...(input.fridayBaseUrl ? { baseUrl: input.fridayBaseUrl } : {}),
+          ...(input.forceRefresh ? { forceRefresh: true } : {}),
         }),
       ],
       { concurrency: "unbounded" },
