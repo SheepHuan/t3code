@@ -208,6 +208,7 @@ describe("parseApksimNodes & ApksimNodeTree", () => {
     expect(nodes).toEqual([
       {
         bounds: [40, 200, 300, 260],
+        hitBounds: [0, 100, 800, 400],
         tap: [400, 250],
         clickable: true,
         field: false,

@@ -13,11 +13,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
-import type {
-  ApksimControlError,
-  ApksimControlSession,
-  ApksimFrame,
-  ApksimNode,
+import {
+  parseApksimWaitingPermissions,
+  type ApksimControlError,
+  type ApksimControlSession,
+  type ApksimFrame,
+  type ApksimNode,
 } from "./ApksimControlClient.ts";
 
 const SEMU_MAGIC = 0x53454d55;
@@ -61,13 +62,14 @@ export class ApksimBridgeError extends Schema.TaggedError<ApksimBridgeError>()(
 
 const APK_EXTENSION_RE = /\.(?:apk|apks|xapk|apkm)$/i;
 const REF_ARG_RE = /^(?:@.+|e\d+(?:~.*)?)$/;
-const PERMISSION_NAME_RE = /^[A-Za-z0-9_.]+$/;
+const FULL_PERMISSION_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$/;
+const SHORT_PERMISSION_NAME_RE = /^[A-Z][A-Z0-9_]+$/;
 const LOCALE_TAG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
 const ANDROID_RESOURCE_ID_RE = /^[\w.]+:id\/[\w.-]+$/i;
-const WAITING_PERMISSIONS_RE = /^waiting:\s*([^;]+)/i;
 
 const AUDIT_RECOMMENDED_DP = 48;
 const AUDIT_SIZE_TOLERANCE_DP = 0.5;
+const INPUT_AUDIT_ROLES = new Set(["text-field", "search-field", "combobox"]);
 
 const AUDIT_ROLE_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
   ["radiobutton", "radio"],
@@ -88,29 +90,35 @@ const AUDIT_ROLE_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
   ["combobox", "combobox"],
 ];
 
-const AUDIT_GUIDANCE: Readonly<Record<string, string>> = {
-  "small-target":
+const AUDIT_GUIDANCE: ReadonlyMap<string, string> = new Map([
+  [
+    "small-target",
     "Material recommends 48×48dp. Enlarge the touch area with padding, a minimum size, or hitSlop.",
-  "missing-name":
-    "Set an accessibility label (iOS accessibilityLabel, Android contentDescription, React Native accessibilityLabel).",
-  "ambiguous-name":
-    'Give each control a unique label that names its target, for example "Save Lemon Herb Rice".',
-};
-
-const SETTINGS_PERMISSION_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
-  camera: ["android.permission.CAMERA"],
-  microphone: ["android.permission.RECORD_AUDIO"],
-  photos: ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_EXTERNAL_STORAGE"],
-  contacts: ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"],
-  calendar: ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"],
-  location: [
-    "android.permission.ACCESS_FINE_LOCATION",
-    "android.permission.ACCESS_COARSE_LOCATION",
   ],
-  notifications: ["android.permission.POST_NOTIFICATIONS"],
-  motion: ["android.permission.ACTIVITY_RECOGNITION"],
-  "local-network": ["android.permission.ACCESS_LOCAL_NETWORK"],
-};
+  [
+    "missing-name",
+    "Set an accessibility label (iOS accessibilityLabel, Android contentDescription, React Native accessibilityLabel).",
+  ],
+  [
+    "ambiguous-name",
+    'Give each control a unique label that names its target, for example "Save Lemon Herb Rice".',
+  ],
+]);
+
+const SETTINGS_PERMISSION_ALIASES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  ["camera", ["android.permission.CAMERA"]],
+  ["microphone", ["android.permission.RECORD_AUDIO"]],
+  ["photos", ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_EXTERNAL_STORAGE"]],
+  ["contacts", ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"]],
+  ["calendar", ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"]],
+  [
+    "location",
+    ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
+  ],
+  ["notifications", ["android.permission.POST_NOTIFICATIONS"]],
+  ["motion", ["android.permission.ACTIVITY_RECOGNITION"]],
+  ["local-network", ["android.permission.ACCESS_LOCAL_NETWORK"]],
+]);
 
 const SETTINGS_PERMISSION_USAGE =
   "Usage: settings permission [status|allow|deny|reset] | settings permission <grant|revoke> <name>\n";
@@ -118,37 +126,37 @@ const SETTINGS_PERMISSION_USAGE =
 const NO_APK_STDERR =
   "No APK is loaded in this apksim device yet. Run `install <path-to-apk>` or pass `apkPath` to `device_open` first.\n";
 
-const ANDROID_KEYCODE_MAP: Readonly<Record<number, string>> = {
-  19: "DPAD_UP",
-  20: "DPAD_DOWN",
-  21: "DPAD_LEFT",
-  22: "DPAD_RIGHT",
-  61: "TAB",
-  66: "ENTER",
-  67: "DEL",
-  92: "PAGE_UP",
-  93: "PAGE_DOWN",
-  112: "FORWARD_DEL",
-  122: "MOVE_HOME",
-  123: "MOVE_END",
-};
+const ANDROID_KEYCODE_MAP: ReadonlyMap<number, string> = new Map([
+  [19, "DPAD_UP"],
+  [20, "DPAD_DOWN"],
+  [21, "DPAD_LEFT"],
+  [22, "DPAD_RIGHT"],
+  [61, "TAB"],
+  [66, "ENTER"],
+  [67, "DEL"],
+  [92, "PAGE_UP"],
+  [93, "PAGE_DOWN"],
+  [112, "FORWARD_DEL"],
+  [122, "MOVE_HOME"],
+  [123, "MOVE_END"],
+]);
 
-const TEXT_SIZE_SCALE: Readonly<Record<string, string>> = {
-  small: "0.85",
-  default: "1.0",
-  large: "1.15",
-  "extra-large": "1.3",
-};
+const TEXT_SIZE_SCALE: ReadonlyMap<string, string> = new Map([
+  ["small", "0.85"],
+  ["default", "1.0"],
+  ["large", "1.15"],
+  ["extra-large", "1.3"],
+]);
 
-const ORIENTATION_ROTATE_MAP: Readonly<Record<string, string>> = {
-  portrait: "portrait",
-  portrait_upside_down: "portrait",
-  landscape: "landscape",
-  landscape_left: "landscape",
-  landscape_right: "landscape",
-  left: "left",
-  right: "right",
-};
+const ORIENTATION_ROTATE_MAP: ReadonlyMap<string, string> = new Map([
+  ["portrait", "portrait"],
+  ["portrait_upside_down", "portrait"],
+  ["landscape", "landscape"],
+  ["landscape_left", "landscape"],
+  ["landscape_right", "landscape"],
+  ["left", "left"],
+  ["right", "right"],
+]);
 
 const AGENT_COMMAND_SCHEMA = Schema.Struct({
   deviceId: Schema.String.check(Schema.isMinLength(1)),
@@ -205,8 +213,14 @@ export interface ApksimBridgeDeviceHandle {
     Error
   >;
   readonly getRecentLogs: (limit?: number) => ReadonlyArray<string>;
-  readonly getPendingPermissions?: () => ReadonlyArray<string>;
-  readonly clearPendingPermissions?: () => void;
+  readonly getPendingPermissionsState?: () => {
+    readonly permissions: ReadonlyArray<string>;
+    readonly generation: number;
+  };
+  readonly syncPendingPermissions?: (
+    permissions: ReadonlyArray<string>,
+    expectedGeneration: number,
+  ) => void;
   readonly runCompat: (apkPath: string) => Effect.Effect<string | null>;
   readonly closeSession?: () => Effect.Effect<void>;
 }
@@ -302,7 +316,7 @@ export const encodeSemuPacket = (frame: {
 };
 
 export const translateAndroidKeycodeToApksim = (keycode: number): string | null =>
-  ANDROID_KEYCODE_MAP[keycode] ?? null;
+  ANDROID_KEYCODE_MAP.get(keycode) ?? null;
 
 const clamp01 = (value: number): number => (value < 0 ? 0 : value > 1 ? 1 : value);
 
@@ -459,15 +473,6 @@ const formatCompactNodes = (
   return `${body}Note: apksim is waiting for a headless permission request: ${pendingPermissions.join(", ")}. Run \`settings permission allow\` or \`settings permission deny\`.\n`;
 };
 
-const parseWaitingPermissionsReply = (reply: string): ReadonlyArray<string> => {
-  const match = WAITING_PERMISSIONS_RE.exec(reply.trim());
-  if (!match) return [];
-  return match[1]!
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0 && entry.toLowerCase() !== "none");
-};
-
 const normalizeAuditRole = (node: ApksimNode): string | undefined => {
   const rawRole = node.role.trim();
   if (rawRole.length > 0) {
@@ -482,8 +487,12 @@ const normalizeAuditRole = (node: ApksimNode): string | undefined => {
   return undefined;
 };
 
-const auditAccessibleName = (node: ApksimNode): string | undefined => {
-  for (const candidate of [node.desc, node.text, node.hint]) {
+const auditAccessibleName = (node: ApksimNode, role?: string): string | undefined => {
+  // Exclude user-entered field text so form values are not audited as accessible names.
+  const isInput =
+    node.field || node.password || (role !== undefined && INPUT_AUDIT_ROLES.has(role));
+  const candidates = isInput ? [node.desc, node.hint] : [node.desc, node.text, node.hint];
+  for (const candidate of candidates) {
     const trimmed = candidate.trim();
     if (trimmed.length > 0 && !ANDROID_RESOURCE_ID_RE.test(trimmed)) {
       return trimmed;
@@ -497,10 +506,11 @@ const nodeBoundsToRect = (
 ):
   | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
   | undefined => {
-  const width = node.bounds[2] - node.bounds[0];
-  const height = node.bounds[3] - node.bounds[1];
+  const [left, top, right, bottom] = node.hitBounds ?? node.bounds;
+  const width = right - left;
+  const height = bottom - top;
   if (width <= 0 || height <= 0) return undefined;
-  return { x: node.bounds[0], y: node.bounds[1], width, height };
+  return { x: left, y: top, width, height };
 };
 
 const formatRawSnapshotNode = (node: ApksimNode, index: number) => {
@@ -513,7 +523,7 @@ const formatRawSnapshotNode = (node: ApksimNode, index: number) => {
         ? "android.widget.Button"
         : "android.widget.TextView");
   const role = normalizeAuditRole(node) ?? formatCompactRole(node);
-  const label = auditAccessibleName(node);
+  const label = auditAccessibleName(node, role);
   const text = node.text.trim();
   const desc = node.desc.trim();
   const id = node.id.trim();
@@ -571,10 +581,11 @@ const runApksimAudit = (input: {
   }> = [];
 
   for (const node of input.nodes) {
+    if (!(node.clickable || node.field)) continue;
     const role = normalizeAuditRole(node);
     const rect = nodeBoundsToRect(node);
     if (role === undefined || rect === undefined) continue;
-    evaluated.push({ node, role, name: auditAccessibleName(node), rect });
+    evaluated.push({ node, role, name: auditAccessibleName(node, role), rect });
   }
 
   const nameCounts = new Map<string, number>();
@@ -640,8 +651,8 @@ const runApksimAudit = (input: {
 
   const guidance: Record<string, string> = {};
   for (const finding of findings) {
-    const note = AUDIT_GUIDANCE[finding.kind];
-    if (note !== undefined && guidance[finding.kind] === undefined) {
+    const note = AUDIT_GUIDANCE.get(finding.kind);
+    if (note !== undefined && !Object.hasOwn(guidance, finding.kind)) {
       guidance[finding.kind] = note;
     }
   }
@@ -878,17 +889,17 @@ const parseSettingsControlCommand = (args: ReadonlyArray<string>): ParsedSetting
           stderr: "Usage: settings text-size <small|default|large|extra-large|0.5..5.0>\n",
         };
       }
-      const mapped = TEXT_SIZE_SCALE[value];
+      const mapped = TEXT_SIZE_SCALE.get(value);
       if (mapped !== undefined) {
         return { ok: true, line: `fontscale ${mapped}`, kind: "standard" };
       }
       const numeric = Number(value);
-      if (Number.isFinite(numeric) && numeric > 0 && numeric <= 5) {
+      if (Number.isFinite(numeric) && numeric >= 0.5 && numeric <= 5) {
         return { ok: true, line: `fontscale ${value}`, kind: "standard" };
       }
       return {
         ok: false,
-        stderr: `Invalid text-size "${rest[0]}". Expected small, default, large, extra-large, or a scale in (0, 5].\n`,
+        stderr: `Invalid text-size "${rest[0]}". Expected small, default, large, extra-large, or a scale between 0.5 and 5.0.\n`,
       };
     }
     case "permission": {
@@ -907,7 +918,7 @@ const parseSettingsControlCommand = (args: ReadonlyArray<string>): ParsedSetting
       }
       const name = rest[1]?.trim();
       if ((action === "grant" || action === "revoke") && rest.length === 2 && name) {
-        const aliased = SETTINGS_PERMISSION_ALIASES[name.toLowerCase()];
+        const aliased = SETTINGS_PERMISSION_ALIASES.get(name.toLowerCase());
         if (aliased !== undefined) {
           return {
             ok: true,
@@ -915,7 +926,7 @@ const parseSettingsControlCommand = (args: ReadonlyArray<string>): ParsedSetting
             kind: "standard",
           };
         }
-        if (PERMISSION_NAME_RE.test(name)) {
+        if (FULL_PERMISSION_NAME_RE.test(name) || SHORT_PERMISSION_NAME_RE.test(name)) {
           return { ok: true, line: `permission ${action} ${name}`, kind: "standard" };
         }
       }
@@ -940,7 +951,7 @@ const parseSettingsControlCommand = (args: ReadonlyArray<string>): ParsedSetting
     }
     case "orientation": {
       const value = rest[0]?.trim().toLowerCase();
-      const mapped = value ? ORIENTATION_ROTATE_MAP[value] : undefined;
+      const mapped = value ? ORIENTATION_ROTATE_MAP.get(value) : undefined;
       if (rest.length === 1 && mapped !== undefined) {
         return { ok: true, line: `rotate ${mapped}`, kind: "standard" };
       }
@@ -1388,16 +1399,19 @@ export const startApksimBridgeServer: Effect.Effect<
         return { ok: true, exitCode: 0, stdout: `Opened ${url}\n` };
       };
 
+      // Treat apksim's live `permission` control query as authoritative; fall back to stderr cache only if querying fails.
       const readPendingPermissions = async (
         control: ApksimControlSession,
-        nodeCount: number,
       ): Promise<ReadonlyArray<string>> => {
-        const cached = state.handle.getPendingPermissions?.() ?? [];
-        if (cached.length > 0) return cached;
-        if (nodeCount > 0) return [];
-        const permExit = await runPromiseExit(control.command("permission"));
-        if (Exit.isFailure(permExit)) return [];
-        return parseWaitingPermissionsReply(permExit.value);
+        const stateBefore = state.handle.getPendingPermissionsState?.();
+        const permExit = await runPromiseExit(control.pendingPermissions());
+        if (Exit.isSuccess(permExit)) {
+          if (stateBefore !== undefined) {
+            state.handle.syncPendingPermissions?.(permExit.value, stateBefore.generation);
+          }
+          return permExit.value;
+        }
+        return state.handle.getPendingPermissionsState?.().permissions ?? [];
       };
 
       const settleAndSnapshot = async (
@@ -1426,7 +1440,7 @@ export const startApksimBridgeServer: Effect.Effect<
         }
         const refreshed = await runControl(control.nodes());
         if (!refreshed.ok) return refreshed.response;
-        const pendingPermissions = await readPendingPermissions(control, refreshed.value.length);
+        const pendingPermissions = await readPendingPermissions(control);
         const filtered = interactiveOnly
           ? refreshed.value.filter((node) => node.clickable || node.field)
           : refreshed.value;
@@ -1580,10 +1594,7 @@ export const startApksimBridgeServer: Effect.Effect<
           const filtered = interactiveOnly
             ? nodesResult.value.filter((node) => node.clickable || node.field)
             : nodesResult.value;
-          const pendingPermissions = await readPendingPermissions(
-            control,
-            nodesResult.value.length,
-          );
+          const pendingPermissions = await readPendingPermissions(control);
 
           if (jsonOutput && rawOutput) {
             const density = infoResult.value.density > 0 ? infoResult.value.density : 1;
@@ -1641,10 +1652,7 @@ export const startApksimBridgeServer: Effect.Effect<
           if (!infoResult.ok) return infoResult.response;
           const nodesResult = await runControl(control.nodes());
           if (!nodesResult.ok) return nodesResult.response;
-          const pendingPermissions = await readPendingPermissions(
-            control,
-            nodesResult.value.length,
-          );
+          const pendingPermissions = await readPendingPermissions(control);
 
           const auditResult = runApksimAudit({
             nodes: nodesResult.value,
@@ -1878,10 +1886,17 @@ export const startApksimBridgeServer: Effect.Effect<
           if (!parsed.ok) {
             return { ok: false, exitCode: 1, stderr: parsed.stderr };
           }
+          const permStateBefore = state.handle.getPendingPermissionsState?.();
           const res = await runControl(control.command(parsed.line));
           if (!res.ok) return res.response;
           const reply = res.value.trim();
           if (parsed.kind === "permission_status") {
+            if (permStateBefore !== undefined) {
+              state.handle.syncPendingPermissions?.(
+                parseApksimWaitingPermissions(reply),
+                permStateBefore.generation,
+              );
+            }
             return {
               ok: true,
               exitCode: 0,
@@ -1890,15 +1905,25 @@ export const startApksimBridgeServer: Effect.Effect<
           }
           if (parsed.kind === "permission_answer") {
             if (reply !== "ok") {
+              if (
+                permStateBefore !== undefined &&
+                /no permission request is waiting/i.test(reply)
+              ) {
+                state.handle.syncPendingPermissions?.([], permStateBefore.generation);
+              }
               return {
                 ok: false,
                 exitCode: 1,
                 stderr: `${reply || "No permission request is waiting."}\n`,
               };
             }
-            state.handle.clearPendingPermissions?.();
+            if (permStateBefore !== undefined) {
+              state.handle.syncPendingPermissions?.([], permStateBefore.generation);
+            }
           } else if (parsed.kind === "permission_reset") {
-            state.handle.clearPendingPermissions?.();
+            if (permStateBefore !== undefined) {
+              state.handle.syncPendingPermissions?.([], permStateBefore.generation);
+            }
           }
           return { ok: true, exitCode: 0, stdout: "ok\n" };
         }
@@ -2051,19 +2076,22 @@ export const startApksimBridgeServer: Effect.Effect<
               clickable: false,
               bounds: { left: 0, top: 0, right: width, bottom: height },
             },
-            ...nodesExit.value.map((node) => ({
-              id: node.id || node.ref,
-              text: node.text,
-              contentDescription: node.desc || node.hint,
-              className: node.role || (node.field ? "EditText" : "View"),
-              clickable: node.clickable || node.field,
-              bounds: {
-                left: node.bounds[0],
-                top: node.bounds[1],
-                right: node.bounds[2],
-                bottom: node.bounds[3],
-              },
-            })),
+            ...nodesExit.value.map((node) => {
+              const effectiveBounds = node.hitBounds ?? node.bounds;
+              return {
+                id: node.id || node.ref,
+                text: node.text,
+                contentDescription: node.desc || node.hint,
+                className: node.role || (node.field ? "EditText" : "View"),
+                clickable: node.clickable || node.field,
+                bounds: {
+                  left: effectiveBounds[0],
+                  top: effectiveBounds[1],
+                  right: effectiveBounds[2],
+                  bottom: effectiveBounds[3],
+                },
+              };
+            }),
           ],
         });
         return;

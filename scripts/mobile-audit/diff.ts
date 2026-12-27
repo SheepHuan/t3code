@@ -208,6 +208,8 @@ export function findingSignature(finding: AuditFinding): string {
 }
 
 function roleMatchesNode(role: string, node: RawSnapshotNode): boolean {
+  const normalizedRole = node.role?.trim().toLowerCase();
+  if (normalizedRole === role.toLowerCase()) return true;
   const type = (node.type ?? "").toLowerCase();
   switch (role) {
     case "button":

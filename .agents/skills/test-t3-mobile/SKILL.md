@@ -55,6 +55,22 @@ against Metro). Without a cached build for this checkout it builds first, which 
 outlast the lease, so run `vp run mobile:install <ios|android> --prepare` (with
 the same `--abi`) before you open the device.
 
+For `apksim` (`hostId: "apksim"`), `vp run mobile:install android <device-id>`
+does not apply because `apksim` instances use `apksim:run:...` IDs rather than
+ADB serials and return empty `targetArgs: []`. Instead, prepare the host-ABI
+build first (`--abi arm64-v8a` on Apple Silicon / Linux arm64, or `--abi x86_64`
+on Linux x86_64):
+
+```bash
+vp run mobile:install android --prepare --abi arm64-v8a
+```
+
+It prints the ready `fingerprint`; pass the cached APK at
+`~/.cache/t3code/native-clients/artifacts/android/development-<abi>/<fingerprint>/app-debug.apk`
+as `apkPath` to `device_open` (or load it after opening with
+`"$agent_device_command" install <apk-path>`), then launch Metro and open the
+dev-client URL below.
+
 Start `vp run dev:client` from `apps/mobile`, or reuse a healthy Metro belonging
 to this checkout. Open its printed development-client URL with AgentDevice
 `open com.t3tools.t3code.dev <url>` and all returned target arguments.

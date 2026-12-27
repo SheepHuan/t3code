@@ -145,7 +145,7 @@ const server = net.createServer((socket) => {
             : "com.example.demo.MainActivity";
           socket.write(pkg + "\\n");
         } else if (verb === "nodes") {
-          if (waitingPermission) {
+          if (waitingPermission && process.env.FAKE_APKSIM_WAIT_WITH_NODES !== "1") {
             socket.write("\\n");
           } else {
             socket.write(
@@ -990,41 +990,52 @@ describe("ApksimDeviceHost", () => {
   );
 
   it.live(
-    "surfaces pending headless permission requests on snapshot and clears them on allow",
+    "surfaces pending headless permission requests on empty and non-empty screens and clears them on allow",
     () =>
       Effect.gen(function* () {
-        const f = yield* makeFixture({
-          extraEnv: { FAKE_APKSIM_WAIT_PERMISSION: "ACCESS_LOCAL_NETWORK" },
-        });
-        const ready = yield* f.host.ensureAgentReady(() => Effect.void);
-        const preset = (yield* ready.devices.list).devices[0]!;
-        const instanceId = yield* ready.devices.boot(preset, {
-          workspaceRoot: f.workspaceDir,
-          apkPath: f.apkPath,
-        });
-        const launcherCmd = yield* ready.devices.bindAgentLauncher!({
-          stateDir: f.stateDir,
-          session: "t3-apksim-perm",
-          deviceId: instanceId,
-        });
+        for (const withNodes of [false, true]) {
+          const f = yield* makeFixture({
+            extraEnv: {
+              FAKE_APKSIM_WAIT_PERMISSION: "ACCESS_LOCAL_NETWORK",
+              ...(withNodes ? { FAKE_APKSIM_WAIT_WITH_NODES: "1" } : {}),
+            },
+          });
+          const ready = yield* f.host.ensureAgentReady(() => Effect.void);
+          const preset = (yield* ready.devices.list).devices[0]!;
+          const instanceId = yield* ready.devices.boot(preset, {
+            workspaceRoot: f.workspaceDir,
+            apkPath: f.apkPath,
+          });
+          const launcherCmd = yield* ready.devices.bindAgentLauncher!({
+            stateDir: f.stateDir,
+            session: withNodes ? "t3-apksim-perm-nodes" : "t3-apksim-perm",
+            deviceId: instanceId,
+          });
 
-        const waitingSnap = yield* Effect.promise(() =>
-          execFile(launcherCmd, ["snapshot"], { cwd: f.workspaceDir }),
-        );
-        expect(waitingSnap.stdout).toContain("(no nodes)");
-        expect(waitingSnap.stdout).toContain("ACCESS_LOCAL_NETWORK");
-        expect(waitingSnap.stdout).toContain("settings permission allow");
+          const waitingSnap = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["snapshot", ...(withNodes ? ["-i"] : [])], {
+              cwd: f.workspaceDir,
+            }),
+          );
+          if (withNodes) {
+            expect(waitingSnap.stdout).toContain('@e1 [button] "Sign In"');
+          } else {
+            expect(waitingSnap.stdout).toContain("(no nodes)");
+          }
+          expect(waitingSnap.stdout).toContain("ACCESS_LOCAL_NETWORK");
+          expect(waitingSnap.stdout).toContain("settings permission allow");
 
-        const allowed = yield* Effect.promise(() =>
-          execFile(launcherCmd, ["settings", "permission", "allow"], { cwd: f.workspaceDir }),
-        );
-        expect(allowed.stdout).toBe("ok\n");
+          const allowed = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["settings", "permission", "allow"], { cwd: f.workspaceDir }),
+          );
+          expect(allowed.stdout).toBe("ok\n");
 
-        const unblockedSnap = yield* Effect.promise(() =>
-          execFile(launcherCmd, ["snapshot", "-i"], { cwd: f.workspaceDir }),
-        );
-        expect(unblockedSnap.stdout).toContain('@e1 [button] "Sign In"');
-        expect(unblockedSnap.stdout).not.toContain("ACCESS_LOCAL_NETWORK");
+          const unblockedSnap = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["snapshot", "-i"], { cwd: f.workspaceDir }),
+          );
+          expect(unblockedSnap.stdout).toContain('@e1 [button] "Sign In"');
+          expect(unblockedSnap.stdout).not.toContain("ACCESS_LOCAL_NETWORK");
+        }
       }).pipe(Effect.scoped, Effect.provide(testLayers)),
   );
 

@@ -83,6 +83,8 @@ it("resets to Home instead of returning to NotFound after auto-connect succeeds 
       { key: "connections-new", name: "ConnectionsNew" },
     ],
   };
+  const dispatched = Promise.withResolvers<void>();
+  harness.dispatch.mockImplementation(() => dispatched.resolve());
   harness.pair.mockResolvedValue({ ok: true, error: null });
   vi.stubGlobal("__DEV__", true);
 
@@ -94,7 +96,7 @@ it("resets to Home instead of returning to NotFound after auto-connect succeeds 
       },
     ],
   });
-  await vi.waitFor(() => expect(harness.dispatch).toHaveBeenCalledTimes(1));
+  await dispatched.promise;
 
   expect(harness.goBack).not.toHaveBeenCalled();
   expect(harness.dispatch).toHaveBeenCalledWith({

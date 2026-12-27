@@ -11,6 +11,7 @@ import {
   AgentDeviceEnvelopeSchema,
   AuditPayloadSchema,
   RawSnapshotDataSchema,
+  diffAuditCaptures,
 } from "../../../../scripts/mobile-audit/diff.ts";
 
 const decodeEnvelopeJson = Schema.decodeEffect(Schema.fromJsonString(AgentDeviceEnvelopeSchema));
@@ -18,6 +19,7 @@ const decodeRawSnapshot = Schema.decodeUnknownEffect(RawSnapshotDataSchema);
 const decodeAuditPayload = Schema.decodeUnknownEffect(AuditPayloadSchema);
 import {
   ApksimControlError,
+  parseApksimNodes,
   type ApksimControlSession,
   type ApksimFrame,
   type ApksimInfo,
@@ -144,8 +146,10 @@ interface FakeControlHarness {
   readonly subscriptions: Array<FakeStreamSubscription>;
   info: ApksimInfo;
   nodes: ReadonlyArray<ApksimNode>;
+  pendingPermissions: ReadonlyArray<string>;
   screenshotBytes: Uint8Array;
   onCommand?: (line: string) => Effect.Effect<string, ApksimControlError>;
+  onPendingPermissions?: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
   waitForCommands: (count: number) => Promise<void>;
   waitForSubscription: (index: number) => Promise<FakeStreamSubscription>;
   waitForSubscriptionClose: (index: number) => Promise<void>;
@@ -155,8 +159,10 @@ interface FakeControlHarness {
 const makeFakeControl = (options?: {
   readonly info?: Partial<ApksimInfo>;
   readonly nodes?: ReadonlyArray<ApksimNode>;
+  readonly pendingPermissions?: ReadonlyArray<string>;
   readonly screenshotBytes?: Uint8Array;
   readonly onCommand?: (line: string) => Effect.Effect<string, ApksimControlError>;
+  readonly onPendingPermissions?: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
 }): FakeControlHarness => {
   const commands: Array<string> = [];
   const subscriptions: Array<FakeStreamSubscription> = [];
@@ -183,10 +189,14 @@ const makeFakeControl = (options?: {
       ...options?.info,
     },
     nodes: options?.nodes ?? [],
+    pendingPermissions: options?.pendingPermissions ?? [],
     screenshotBytes:
       options?.screenshotBytes ??
       Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef),
     ...(options?.onCommand ? { onCommand: options.onCommand } : {}),
+    ...(options?.onPendingPermissions
+      ? { onPendingPermissions: options.onPendingPermissions }
+      : {}),
     waitForCommands: (count) => {
       if (commands.length >= count) return Promise.resolve();
       const deferred = Promise.withResolvers<void>();
@@ -225,6 +235,10 @@ const makeFakeControl = (options?: {
       },
       info: () => Effect.succeed(harness.info),
       nodes: () => Effect.succeed(harness.nodes),
+      pendingPermissions: () =>
+        harness.onPendingPermissions
+          ? harness.onPendingPermissions()
+          : Effect.succeed(harness.pendingPermissions),
       resolveRef: (rawRef) => {
         const normalized = rawRef.trim().replace(/^@/, "").split("~")[0];
         return harness.nodes.find((node) => node.ref === normalized);
@@ -287,6 +301,8 @@ interface DeviceHarness {
   readonly compatPaths: Array<string>;
   compatReport: string | null;
   closedCount: number;
+  setCachedPendingPermissions: (permissions: ReadonlyArray<string>) => void;
+  getCachedPendingPermissions: () => ReadonlyArray<string>;
 }
 
 const makeDeviceHarness = (options?: {
@@ -300,7 +316,8 @@ const makeDeviceHarness = (options?: {
   readonly pendingPermissions?: Array<string>;
   readonly omitCloseSession?: boolean;
 }): DeviceHarness => {
-  const pendingPermissions = [...(options?.pendingPermissions ?? [])];
+  let pendingPermissions = [...(options?.pendingPermissions ?? [])];
+  let pendingPermissionsGeneration = 0;
   const harness: DeviceHarness = {
     control: options?.control ?? null,
     loadedApk: options?.loadedApk ?? null,
@@ -311,6 +328,11 @@ const makeDeviceHarness = (options?: {
     compatPaths: [],
     compatReport: options?.compatReport ?? null,
     closedCount: 0,
+    setCachedPendingPermissions: (next) => {
+      pendingPermissions = [...next];
+      pendingPermissionsGeneration += 1;
+    },
+    getCachedPendingPermissions: () => [...pendingPermissions],
     handle: {
       id: options?.id ?? "apksim:default",
       getControl: () => harness.control?.session ?? null,
@@ -329,9 +351,14 @@ const makeDeviceHarness = (options?: {
         }),
       getRecentLogs: (limit) =>
         limit !== undefined ? harness.logs.slice(-limit) : [...harness.logs],
-      getPendingPermissions: () => [...pendingPermissions],
-      clearPendingPermissions: () => {
-        pendingPermissions.length = 0;
+      getPendingPermissionsState: () => ({
+        permissions: [...pendingPermissions],
+        generation: pendingPermissionsGeneration,
+      }),
+      syncPendingPermissions: (next, expectedGeneration) => {
+        if (pendingPermissionsGeneration !== expectedGeneration) return;
+        pendingPermissions = [...next];
+        pendingPermissionsGeneration += 1;
       },
       runCompat: (apkPath) =>
         Effect.sync(() => {
@@ -1455,6 +1482,8 @@ describe("ApksimBridgeServer", () => {
             }
             return Effect.succeed("ok");
           },
+          onPendingPermissions: () =>
+            Effect.succeed(permissionPending ? ["ACCESS_LOCAL_NETWORK"] : []),
         });
         const device = makeDeviceHarness({
           id: "apksim:audit",
@@ -1606,6 +1635,178 @@ describe("ApksimBridgeServer", () => {
         expect(noOpClose.ok).toBe(true);
         expect(noOpClose.stdout).toContain("device_close");
         expect(noOpClose.stdout).not.toBe("Closed session.\n");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "uses folded hit bounds, excludes input values and non-interactive nodes, reconciles live permissions, matches TextBox diffs, and rejects prototype keys",
+    () =>
+      Effect.gen(function* () {
+        const bridge = yield* startApksimBridgeServer;
+        const withRefs = (raw: string): ReadonlyArray<ApksimNode> =>
+          parseApksimNodes(raw).map((node, index) => ({
+            ...node,
+            ref: `e${index + 1}`,
+          }));
+
+        const parsedFolded = withRefs(
+          [
+            "[0,100,800,400] clickable",
+            '[35,338,787,309] text="Scrolled past top"',
+            '[40,200,300,260] text="Visible item" id="row_visible"',
+            '[0,420,200,520] field text="abcd" hint="Login" role="TextBox"',
+            '[0,540,200,640] field text="abcd" role="TextBox"',
+            '[0,660,40,680] role="Button" text="Visible item"',
+          ].join("; "),
+        );
+
+        let livePermissions: ReadonlyArray<string> = [];
+        const device = makeDeviceHarness({
+          id: "apksim:review-regressions",
+          pendingPermissions: ["CAMERA"],
+        });
+        const control = makeFakeControl({
+          info: {
+            width: 822,
+            height: 1782,
+            density: 2,
+            packageName: "com.t3tools.t3code.dev",
+            activity: "com.t3tools.t3code.dev/.MainActivity",
+          },
+          nodes: parsedFolded,
+          onPendingPermissions: () => Effect.succeed(livePermissions),
+          onCommand: (line) => {
+            if (line === "permission allow") {
+              // Simulate a newer permission request arriving on stderr before the allow reply lands.
+              device.setCachedPendingPermissions(["POST_NOTIFICATIONS"]);
+              return Effect.succeed("ok");
+            }
+            return Effect.succeed("ok");
+          },
+        });
+        device.control = control;
+        bridge.attachDevice(device.handle);
+
+        const runCmd = (
+          command: string,
+          args: ReadonlyArray<string> = [],
+        ): Promise<ApksimAgentCommandResponse> =>
+          httpRequest(bridge.origin, "/agent/command", {
+            method: "POST",
+            token: bridge.token,
+            body: { deviceId: device.handle.id, session: "review-session", command, args },
+          }).then((reply) => {
+            expect(reply.status).toBe(200);
+            return reply.json() as ApksimAgentCommandResponse;
+          });
+
+        // 1. Folded wrapper uses parent's 800x300px (400x150dp) hitBounds; input field values are not names;
+        //    non-interactive Button is excluded; stale CAMERA cache is cleared by authoritative empty live query.
+        const rawRes = yield* Effect.promise(() => runCmd("snapshot", ["--raw", "--json"]));
+        expect(rawRes.ok).toBe(true);
+        const rawEnvelope = yield* decodeEnvelopeJson(rawRes.stdout ?? "");
+        const rawData = yield* decodeRawSnapshot(rawEnvelope.data);
+        expect(rawData.nodes[0]).toMatchObject({
+          identifier: "row_visible",
+          rect: { x: 0, y: 100, width: 800, height: 300 },
+          hittable: true,
+        });
+        expect(rawData.nodes[1]).toMatchObject({
+          type: "TextBox",
+          role: "text-field",
+          label: "Login",
+          text: "abcd",
+        });
+        expect(rawData.nodes[2]).toMatchObject({
+          type: "TextBox",
+          role: "text-field",
+          text: "abcd",
+        });
+        expect(rawData.nodes[2]?.label).toBeUndefined();
+
+        const auditRes = yield* Effect.promise(() => runCmd("audit", ["--json"]));
+        expect(auditRes.ok).toBe(true);
+        const auditEnvelope = yield* decodeEnvelopeJson(auditRes.stdout ?? "");
+        const auditData = yield* decodeAuditPayload(auditEnvelope.data);
+        expect(auditData.findings).toEqual([
+          {
+            ref: "@e3",
+            kind: "missing-name",
+            severity: "warning",
+            role: "text-field",
+            rect: { x: 0, y: 540, width: 200, height: 100 },
+          },
+        ]);
+        expect(auditData.limitations?.some((line) => line.includes("CAMERA"))).toBe(false);
+        expect(device.getCachedPendingPermissions()).toEqual([]);
+
+        // 2. Live pending permission surfaces even when screen has non-empty nodes and cache is empty.
+        livePermissions = ["ACCESS_LOCAL_NETWORK"];
+        const snapLivePerm = yield* Effect.promise(() => runCmd("snapshot", ["-i"]));
+        expect(snapLivePerm.ok).toBe(true);
+        expect(snapLivePerm.stdout).toContain("ACCESS_LOCAL_NETWORK");
+        expect(device.getCachedPendingPermissions()).toEqual(["ACCESS_LOCAL_NETWORK"]);
+
+        // 3. Stale permission allow completion does not wipe a newer queued permission in stderr cache.
+        const allowRace = yield* Effect.promise(() => runCmd("settings", ["permission", "allow"]));
+        expect(allowRace).toMatchObject({ ok: true, stdout: "ok\n" });
+        expect(device.getCachedPendingPermissions()).toEqual(["POST_NOTIFICATIONS"]);
+
+        // 4. diffAuditCaptures matches fixed TextBox nodes via normalized role="text-field".
+        const beforeTextBoxNodes = withRefs('[0,100,200,160] field hint="Login" role="TextBox"');
+        const afterTextBoxNodes = withRefs('[0,100,200,200] field hint="Login" role="TextBox"');
+        livePermissions = [];
+        control.nodes = beforeTextBoxNodes;
+        const beforeAuditEnv = yield* decodeEnvelopeJson(
+          (yield* Effect.promise(() => runCmd("audit", ["--json"]))).stdout ?? "",
+        );
+        const beforeAudit = yield* decodeAuditPayload(beforeAuditEnv.data);
+
+        control.nodes = afterTextBoxNodes;
+        const afterAuditEnv = yield* decodeEnvelopeJson(
+          (yield* Effect.promise(() => runCmd("audit", ["--json"]))).stdout ?? "",
+        );
+        const afterAudit = yield* decodeAuditPayload(afterAuditEnv.data);
+        const afterRawEnv = yield* decodeEnvelopeJson(
+          (yield* Effect.promise(() => runCmd("snapshot", ["--raw", "--json"]))).stdout ?? "",
+        );
+        const afterRaw = yield* decodeRawSnapshot(afterRawEnv.data);
+
+        const diff = diffAuditCaptures({
+          before: {
+            platform: "android",
+            screen: "login",
+            pixelDensity: 2,
+            findings: [...(beforeAudit.findings ?? [])],
+          },
+          after: {
+            platform: "android",
+            screen: "login",
+            pixelDensity: 2,
+            findings: [...(afterAudit.findings ?? [])],
+          },
+          afterRaw,
+        });
+        expect(diff.fixed).toHaveLength(1);
+        expect(diff.fixed[0]?.afterNode?.role).toBe("text-field");
+        expect(diff.fixed[0]?.afterMeasurement).toBe("50dp ✓");
+
+        // 5. Prototype property names and out-of-range text-size return Usage errors instead of HTTP 500.
+        for (const badSettings of [
+          ["permission", "grant", "constructor"],
+          ["permission", "revoke", "__proto__"],
+          ["orientation", "constructor"],
+          ["text-size", "toString"],
+          ["text-size", "0.1"],
+        ]) {
+          const reply = yield* Effect.promise(() => runCmd("settings", badSettings));
+          expect(reply.ok).toBe(false);
+          expect(reply.exitCode).toBe(1);
+        }
+
+        const minScale = yield* Effect.promise(() => runCmd("settings", ["text-size", "0.5"]));
+        expect(minScale).toMatchObject({ ok: true, stdout: "ok\n" });
+        expect(control.commands).toContain("fontscale 0.5");
       }).pipe(Effect.scoped),
   );
 });
