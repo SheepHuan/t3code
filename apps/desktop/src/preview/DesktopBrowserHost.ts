@@ -259,8 +259,8 @@ interface AttachedTab {
   ) => void;
   /** True while Chromium holds a JS dialog open on this tab. */
   dialogOpen: boolean;
-  /** Waiters notified as soon as a JS dialog opens on this tab. */
-  readonly dialogWaiters: Set<() => void>;
+  /** In-flight fastPageOp evaluations cancelled on JS dialog, relay release, or tab detach. */
+  readonly fastEvalWaiters: Set<(reason: "dialogPending" | "released" | "detached") => void>;
   /** Cached per-frame isolated world executionContextId for direct pipe snapshot bundles. */
   readonly isolatedWorlds: Map<string, number>;
   /** Stops waiting for the first page; set until the tab is announced. */
@@ -595,10 +595,20 @@ export const make = Effect.gen(function* () {
     syncPainting(tab);
   };
 
+  const cancelFastEvaluations = (
+    tab: AttachedTab,
+    reason: "dialogPending" | "released" | "detached",
+  ) => {
+    const waiters = [...tab.fastEvalWaiters];
+    tab.fastEvalWaiters.clear();
+    for (const cancel of waiters) cancel(reason);
+  };
+
   const dropRelay = (tab: AttachedTab) => {
     tab.relay = null;
+    tab.leave = null;
     tab.dialogOpen = false;
-    tab.dialogWaiters.clear();
+    cancelFastEvaluations(tab, "released");
     tab.downloadCompletions.clear();
     tab.screencasts.clear();
     tab.agentUsed = false;
@@ -943,8 +953,9 @@ export const make = Effect.gen(function* () {
     const announced = tab.stopWaiting === null;
     tab.stopWaiting?.();
     tab.relay = null;
+    tab.leave = null;
     tab.dialogOpen = false;
-    tab.dialogWaiters.clear();
+    cancelFastEvaluations(tab, "detached");
     tab.downloadCompletions.clear();
     tab.debuggee.debugger.off("message", tab.onMessage);
     tab.debuggee.webContents.off("before-mouse-event", tab.onLocalInput);
@@ -1021,8 +1032,7 @@ export const make = Effect.gen(function* () {
           if ((params as { type?: unknown } | undefined)?.type !== "beforeunload") tab.leave = null;
           else if (tab.leave?.state === "approved") return;
           tab.dialogOpen = true;
-          for (const wake of tab.dialogWaiters) wake();
-          tab.dialogWaiters.clear();
+          cancelFastEvaluations(tab, "dialogPending");
         }
         if (method === "Page.javascriptDialogClosed") {
           if (tab.leave?.state === "blocked") return;
@@ -1058,7 +1068,7 @@ export const make = Effect.gen(function* () {
         tab.leave = null;
       },
       dialogOpen: false,
-      dialogWaiters: new Set(),
+      fastEvalWaiters: new Set(),
       // A screenshot pending when the page loads a new document, a reload included, can
       // stay unanswered. A crashed page lands here once it reloads, well after its renderer died.
       onNewDocument: () => {
@@ -1644,7 +1654,7 @@ export const make = Effect.gen(function* () {
         } as const),
       ),
     );
-    const dialogInterrupted = Effect.callback<
+    const evaluationInterrupted = Effect.callback<
       Extract<DesktopBrowserEventType, { type: "fastPageOpResult" }>
     >((resume) => {
       if (tab.dialogOpen) {
@@ -1652,19 +1662,34 @@ export const make = Effect.gen(function* () {
         resume(Effect.succeed(dialogPendingResult));
         return;
       }
-      const onDialog = () => {
+      const onCancel = (reason: "dialogPending" | "released" | "detached") => {
         abandoned = true;
-        resume(Effect.succeed(dialogPendingResult));
+        resume(
+          Effect.succeed(
+            reason === "dialogPending"
+              ? dialogPendingResult
+              : {
+                  type: "fastPageOpResult",
+                  requestId: command.requestId,
+                  ok: false,
+                  errorTag: "PreviewAutomationExecutionError",
+                  error:
+                    reason === "detached"
+                      ? "Desktop tab was detached."
+                      : "Desktop browser relay was released.",
+                },
+          ),
+        );
       };
-      tab.dialogWaiters.add(onDialog);
+      tab.fastEvalWaiters.add(onCancel);
       return Effect.sync(() => {
-        tab.dialogWaiters.delete(onDialog);
+        tab.fastEvalWaiters.delete(onCancel);
       });
     });
     const result =
       evaluateTimeoutMs === undefined
         ? yield* baseEffect
-        : yield* Effect.raceFirst(baseEffect, dialogInterrupted).pipe(
+        : yield* Effect.raceFirst(baseEffect, evaluationInterrupted).pipe(
             Effect.timeoutOption(Duration.millis(evaluateTimeoutMs)),
             Effect.map((maybe) =>
               Option.getOrElse(maybe, () => {
