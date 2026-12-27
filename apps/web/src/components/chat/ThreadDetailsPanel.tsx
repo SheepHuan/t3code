@@ -10,7 +10,12 @@ import type { ProjectScriptActionResult } from "../ProjectScriptsControl";
 import type { ThreadDetailsUsageInput } from "./ThreadDetailsUsage";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { WorkspaceRecoveryControl } from "./WorkspaceRecoveryControl";
-import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import {
+  useProject,
+  useQuietThreadProjection,
+  useQuietThreadShell,
+  useServerConfigs,
+} from "../../state/entities";
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
@@ -26,6 +31,7 @@ import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
+import { canThreadInitializeGit } from "../GitActionsControl.logic";
 import ProjectScriptsControl from "../ProjectScriptsControl";
 import { useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
@@ -120,10 +126,13 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
   const t = useUiTranslation();
   const showTerminalButton = useClientSettings((settings) => settings.showRepositoryTerminalButton);
   const project = useProject({ environmentId: props.environmentId, projectId: props.projectId });
-  const thread = useQuietThreadShell({
-    environmentId: props.environmentId,
-    threadId: props.threadId,
-  });
+  const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
+  const threadShell = useQuietThreadShell(activeThreadRef);
+  const threadProjection = useQuietThreadProjection(
+    threadShell === null && props.isServerThread ? activeThreadRef : null,
+  );
+  const thread = threadShell ?? threadProjection?.projection.thread ?? null;
+  const allowInitializeGit = canThreadInitializeGit(thread);
   const workspace = thread?.workspace;
   const configuredRoots = (
     thread?.workspaceConfiguration ?? project?.workspaceConfig
@@ -140,7 +149,6 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
     props.environmentId,
     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
   );
-  const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const terminals = useThreadTerminalActions(workspace ? null : activeThreadRef);
   const serverConfig = useServerConfigs().get(props.environmentId);
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
@@ -239,11 +247,12 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
           branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
           pullRequests: !(offersGit && folderIsRepo) && visible.branch,
-          // A plain folder that tracks repositories is not asked to become one itself.
+          // A plain folder that tracks repositories, or a read-only/subagent thread, is not asked
+          // to initialize a Git repository in place.
           git:
             offersGit &&
             props.activeProjectName !== undefined &&
-            (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
+            (folderIsRepo || (!tracksFolders && taskFolder === null && allowInitializeGit)) &&
             (visible.gitActions || (showChanges && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
@@ -260,7 +269,13 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
         } satisfies ComponentProps<typeof BranchToolbar>;
         const showWorkspace =
           show.workspace && (!props.envLocked || !show.environment || !offersGit);
-        const editorInMachineRow = scratch && show.environment;
+        const hasEditor = show.openIn && !workspace;
+        const showSummary =
+          !workspace &&
+          offersGit &&
+          folderIsRepo &&
+          props.gitCwd !== null &&
+          (show.branch || show.git || hasEditor);
         const scripts =
           show.scripts && props.activeProjectScripts ? (
             <ProjectScriptsControl
@@ -279,41 +294,37 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
               onDeleteScript={props.onDeleteProjectScript}
             />
           ) : null;
-        const editor =
-          show.openIn && !workspace ? (
-            <OpenInPicker
-              keybindings={props.keybindings}
-              environmentId={props.environmentId}
-              availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
-              enableShortcut={props.openInShortcutEnabled}
-              displayMode="panel"
-              overflow
-              canOpenTerminal={terminals.canWrite()}
-              onOpenTerminal={
-                showTerminalButton && props.gitCwd
-                  ? () => {
-                      if (!props.gitCwd) return;
-                      const launched = terminals.launchTerminal({
-                        location: {
-                          cwd: props.gitCwd,
-                          worktreePath: props.worktreePath,
-                        },
-                        place: (terminalId) =>
-                          useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId),
-                      });
-                      if (launched) void launched.result;
-                    }
-                  : undefined
-              }
-            />
-          ) : null;
-        const showSummary =
-          !workspace &&
-          offersGit &&
-          folderIsRepo &&
-          props.gitCwd !== null &&
-          (show.branch || show.git || Boolean(editor));
+        // Keep the icon-only editor menu on the machine row whenever no repository header hosts it.
+        const editorInMachineRow =
+          !workspace && !showSummary && (show.environment || Boolean(scripts));
+        const editor = hasEditor ? (
+          <OpenInPicker
+            keybindings={props.keybindings}
+            environmentId={props.environmentId}
+            availableEditors={props.availableEditors}
+            openInCwd={props.gitCwd}
+            enableShortcut={props.openInShortcutEnabled}
+            displayMode="panel"
+            overflow={showSummary || editorInMachineRow}
+            canOpenTerminal={terminals.canWrite()}
+            onOpenTerminal={
+              showTerminalButton && props.gitCwd
+                ? () => {
+                    if (!props.gitCwd) return;
+                    const launched = terminals.launchTerminal({
+                      location: {
+                        cwd: props.gitCwd,
+                        worktreePath: props.worktreePath,
+                      },
+                      place: (terminalId) =>
+                        useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId),
+                    });
+                    if (launched) void launched.result;
+                  }
+                : undefined
+            }
+          />
+        ) : null;
         const summaryGit =
           showSummary && show.git
             ? {
@@ -388,7 +399,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   </div>
                 ) : null}
                 {showEnvironmentRow ? (
-                  <div className="flex min-w-0 items-center pe-1">
+                  <div className="flex min-w-0 flex-nowrap items-center pe-1">
                     {workspace && props.activeProjectName ? (
                       <div className="flex min-w-0 flex-1 items-center gap-2 ps-2.5 text-sm font-semibold">
                         <LayersIcon className="size-4 shrink-0" aria-hidden />
@@ -412,8 +423,12 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                         />
                       </div>
                     ) : null}
-                    {scripts}
-                    {editorInMachineRow ? editor : null}
+                    {scripts || (editorInMachineRow && editor) ? (
+                      <div className="flex shrink-0 flex-nowrap items-center">
+                        {scripts}
+                        {editorInMachineRow ? editor : null}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -582,7 +597,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                 ) : null}
               </div>
               {thread?.workspaceConfiguration &&
-              (workspace !== undefined || thread.runtime?.status !== "preparing") ? (
+              (workspace !== undefined || threadShell?.runtime?.status !== "preparing") ? (
                 <WorkspaceRecoveryControl
                   key={`${props.environmentId}:${props.threadId}:${workspace?.id ?? "preparation"}`}
                   threadRef={activeThreadRef}

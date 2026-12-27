@@ -695,6 +695,153 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* readIndex, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect(
+    "migration 223 repairs cross-project subagent workspace roots without touching moved root threads",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 222 });
+        const now = "2026-12-28T00:00:00.000Z";
+        const targetWorkspaceConfig = {
+          version: 1,
+          roots: [
+            {
+              id: "r1",
+              alias: "app",
+              sourcePath: "/work/multi",
+              description: "App repository",
+              defaultSelected: true,
+              accessIntent: "write",
+            },
+          ],
+        };
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at, workspace_config_json
+          ) VALUES
+            ('proj-scratch', 'No project', '/tmp/scratch', '[]', ${now}, ${now}, NULL),
+            ('proj-repo', 'T3code', '/work/t3code', '[]', ${now}, ${now}, NULL),
+            ('proj-null-cfg', 'NullCfg', '/work/null-cfg', '[]', ${now}, ${now}, 'null'),
+            ('proj-multi', 'Multi', '/work/multi', '[]', ${now}, ${now}, ${JSON.stringify(targetWorkspaceConfig)})
+        `;
+        const insertThread = (
+          threadId: string,
+          projectId: string,
+          payload: Record<string, unknown>,
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, payload_json
+            ) VALUES (
+              ${threadId}, ${projectId}, ${threadId}, 'codex', 'full-access', 'default',
+              ${now}, ${now}, ${JSON.stringify(payload)}
+            )
+          `;
+
+        yield* insertThread("bot-parent", "proj-scratch", {
+          id: "bot-parent",
+          projectId: "proj-scratch",
+          projectWorkspaceRoot: "/tmp/scratch",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "bot-parent" },
+        });
+        // Corrupted cross-project subagent targeting single-repo project (leaked parent root + config).
+        yield* insertThread("child-single", "proj-repo", {
+          id: "child-single",
+          projectId: "proj-repo",
+          projectWorkspaceRoot: "/tmp/scratch",
+          workspaceConfiguration: { version: 1, roots: [] },
+          lineage: {
+            parentThreadId: "bot-parent",
+            relationshipToParent: "subagent",
+            rootThreadId: "bot-parent",
+          },
+        });
+        // Nested grandchild/native subagent that inherited the corrupted scratch root via child-single.
+        yield* insertThread("grandchild-native", "proj-repo", {
+          id: "grandchild-native",
+          projectId: "proj-repo",
+          projectWorkspaceRoot: "/tmp/scratch",
+          lineage: {
+            parentThreadId: "child-single",
+            relationshipToParent: "subagent",
+            rootThreadId: "bot-parent",
+          },
+        });
+        // Corrupted cross-project subagent targeting a project whose workspace_config_json is 'null'.
+        yield* insertThread("child-null-cfg", "proj-null-cfg", {
+          id: "child-null-cfg",
+          projectId: "proj-null-cfg",
+          projectWorkspaceRoot: "/tmp/scratch",
+          workspaceConfiguration: { version: 1, roots: [] },
+          lineage: {
+            parentThreadId: "bot-parent",
+            relationshipToParent: "subagent",
+            rootThreadId: "bot-parent",
+          },
+        });
+        // Corrupted cross-project subagent targeting multi-repo project (unbound).
+        yield* insertThread("child-multi", "proj-multi", {
+          id: "child-multi",
+          projectId: "proj-multi",
+          projectWorkspaceRoot: "/tmp/scratch",
+          lineage: {
+            parentThreadId: "bot-parent",
+            relationshipToParent: "subagent",
+            rootThreadId: "bot-parent",
+          },
+        });
+        // Cross-project subagent with an already-bound multi-repo workspace must stay untouched.
+        yield* insertThread("child-bound-workspace", "proj-multi", {
+          id: "child-bound-workspace",
+          projectId: "proj-multi",
+          projectWorkspaceRoot: "/tmp/scratch",
+          workspace: { id: "ws-1" },
+          lineage: {
+            parentThreadId: "bot-parent",
+            relationshipToParent: "subagent",
+            rootThreadId: "bot-parent",
+          },
+        });
+        // Non-subagent thread with legitimately pinned legacy root after a project directory move.
+        yield* insertThread("moved-root", "proj-repo", {
+          id: "moved-root",
+          projectId: "proj-repo",
+          projectWorkspaceRoot: "/work/old-t3code",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "moved-root" },
+        });
+
+        yield* runMigrations({ toMigrationInclusive: 223 });
+
+        const rows = yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
+          SELECT thread_id, payload_json
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id IN (
+            'child-single',
+            'grandchild-native',
+            'child-null-cfg',
+            'child-multi',
+            'child-bound-workspace',
+            'moved-root'
+          )
+          ORDER BY thread_id
+        `;
+        const byId = new Map(rows.map((row) => [row.thread_id, JSON.parse(row.payload_json)]));
+        assert.strictEqual(byId.get("child-single").projectWorkspaceRoot, "/work/t3code");
+        assert.isUndefined(byId.get("child-single").workspaceConfiguration);
+        assert.strictEqual(byId.get("grandchild-native").projectWorkspaceRoot, "/work/t3code");
+        assert.strictEqual(byId.get("child-null-cfg").projectWorkspaceRoot, "/work/null-cfg");
+        assert.isFalse("workspaceConfiguration" in byId.get("child-null-cfg"));
+        assert.strictEqual(byId.get("child-multi").projectWorkspaceRoot, "/work/multi");
+        assert.deepStrictEqual(
+          byId.get("child-multi").workspaceConfiguration,
+          targetWorkspaceConfig,
+        );
+        assert.strictEqual(byId.get("child-bound-workspace").projectWorkspaceRoot, "/tmp/scratch");
+        assert.strictEqual(byId.get("moved-root").projectWorkspaceRoot, "/work/old-t3code");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

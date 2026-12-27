@@ -239,6 +239,7 @@ import Migration0219 from "./Migrations/219_ResumingMessageIndex.ts";
 import Migration0220 from "./Migrations/220_RunningNativeSubagentIndex.ts";
 import Migration0221 from "./Migrations/221_RefreshMultilineInlineCodeSearchText.ts";
 import Migration0222 from "./Migrations/222_WorkItemThreadIndex.ts";
+import Migration0223 from "./Migrations/223_RepairCrossProjectSubagentWorkspaceRoot.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -466,6 +467,7 @@ const migrationEntries = [
   [220, "RunningNativeSubagentIndex", Migration0220],
   [221, "RefreshMultilineInlineCodeSearchText", Migration0221],
   [222, "WorkItemThreadIndex", Migration0222],
+  [223, "RepairCrossProjectSubagentWorkspaceRoot", Migration0223],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

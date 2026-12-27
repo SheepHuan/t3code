@@ -438,7 +438,7 @@ export function GroupedBranchIssuesPanel({
       data-branch-issues-panel
       className={cn("min-w-0", separate && "dropdown-glass shrink-0 rounded-2xl p-2")}
     >
-      <div className="flex items-center gap-1 pe-1">
+      <div className="flex min-w-0 items-center gap-1 pe-1">
         <ThreadDetailsControl
           part="row"
           className="flex-1"

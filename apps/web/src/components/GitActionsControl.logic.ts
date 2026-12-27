@@ -735,3 +735,28 @@ export function resolveChangesTotals(
         : null,
   };
 }
+
+/** Subagents (local or remotely delegated), read-only workspaces, and side chats must not run git init. */
+export function canThreadInitializeGit(
+  thread:
+    | {
+        readonly lineage?:
+          | {
+              readonly relationshipToParent?: string | null | undefined;
+              readonly readOnlyWorkspace?: boolean | undefined;
+              readonly sideChat?: boolean | undefined;
+            }
+          | null
+          | undefined;
+        readonly delegatedFrom?: unknown;
+      }
+    | null
+    | undefined,
+): boolean {
+  return !(
+    thread?.lineage?.relationshipToParent === "subagent" ||
+    thread?.lineage?.readOnlyWorkspace === true ||
+    thread?.lineage?.sideChat === true ||
+    thread?.delegatedFrom != null
+  );
+}

@@ -3,6 +3,7 @@ import { resolveAutoFeatureBranchName } from "@t3tools/shared/git";
 import { assert, describe, it } from "vite-plus/test";
 import {
   buildMenuItems,
+  canThreadInitializeGit,
   requiresDefaultBranchConfirmation,
   resolveChangesTotals,
   resolveLiveThreadBranchUpdate,
@@ -234,6 +235,27 @@ describe("resolveChangesTotals", () => {
         }),
       ),
       { insertions: 7, deletions: 2, baseRef: null, breakdown: null },
+    );
+  });
+});
+
+describe("canThreadInitializeGit", () => {
+  it("allows regular threads and blocks local/remote subagents, read-only workspaces, and side chats", () => {
+    assert.isTrue(canThreadInitializeGit(null));
+    assert.isTrue(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        delegatedFrom: undefined,
+      }),
+    );
+    assert.isFalse(canThreadInitializeGit({ lineage: { relationshipToParent: "subagent" } }));
+    assert.isFalse(canThreadInitializeGit({ lineage: { readOnlyWorkspace: true } }));
+    assert.isFalse(canThreadInitializeGit({ lineage: { sideChat: true } }));
+    assert.isFalse(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        delegatedFrom: { environmentId: "env-remote", threadId: "parent" },
+      }),
     );
   });
 });

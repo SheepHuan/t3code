@@ -30,6 +30,14 @@ const state = vi.hoisted(() => ({
   branch: null as string | null,
   workspace: null as unknown,
   workspaceConfig: undefined as unknown,
+  lineage: {
+    parentThreadId: null as string | null,
+    relationshipToParent: null as "subagent" | "fork" | null,
+    rootThreadId: "thread",
+    readOnlyWorkspace: undefined as boolean | undefined,
+    sideChat: undefined as boolean | undefined,
+  },
+  delegatedFrom: undefined as unknown,
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
@@ -92,6 +100,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           worktreePath: state.folder,
           workspace: state.workspace,
           branch: state.branch,
+          lineage: state.lineage,
+          ...(state.delegatedFrom !== undefined ? { delegatedFrom: state.delegatedFrom } : {}),
           runtime: null,
           source: { pendingRuntimeRequest: null },
           pullRequests: state.pullRequests,
@@ -270,6 +280,8 @@ function setup(input: {
   folder: string;
   pullRequests?: ThreadPullRequestLink[];
   issues?: ThreadIssueLink[];
+  lineage?: Partial<typeof state.lineage>;
+  delegatedFrom?: unknown;
   configLoaded?: boolean;
   hasServerThread?: boolean;
   repo?: {
@@ -288,6 +300,15 @@ function setup(input: {
   state.folder = input.folder;
   state.workspace = null;
   state.workspaceConfig = undefined;
+  state.lineage = {
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: "thread",
+    readOnlyWorkspace: undefined,
+    sideChat: undefined,
+    ...input.lineage,
+  };
+  state.delegatedFrom = input.delegatedFrom;
   state.pullRequests = input.pullRequests ?? [];
   state.branch = input.repo?.currentBranch ?? null;
   state.issues = input.issues ?? [];
@@ -371,6 +392,9 @@ function Panel({
   offersWorkspaceModes = false,
   forceNewWorktree = false,
   onMachines = false,
+  machineLabel,
+  showOpenInPicker,
+  placementWidth = placement.width,
   withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
@@ -382,10 +406,19 @@ function Panel({
   offersWorkspaceModes?: boolean;
   forceNewWorktree?: boolean;
   onMachines?: boolean;
+  machineLabel?: string;
+  showOpenInPicker?: boolean;
+  placementWidth?: number;
   withScripts?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
+  const resolvedPlacement = { ...placement, width: placementWidth };
+  const resolvedMachines = machineLabel
+    ? [{ ...machines[0]!, label: machineLabel }]
+    : onMachines
+      ? machines
+      : [];
   return (
     <ChatCanvasContext
       value={{
@@ -395,8 +428,8 @@ function Panel({
         previewKey: null,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
-        preferredDetailsCard: placement,
-        detailsCardPlacement: placement,
+        preferredDetailsCard: resolvedPlacement,
+        detailsCardPlacement: resolvedPlacement,
       }}
     >
       <ThreadDetailsPanel
@@ -420,7 +453,7 @@ function Panel({
         preferredScriptId={null}
         keybindings={[]}
         availableEditors={[]}
-        showOpenInPicker={state.workspaceRoot === SCRATCH_ROOT}
+        showOpenInPicker={showOpenInPicker ?? state.workspaceRoot === SCRATCH_ROOT}
         openInShortcutEnabled={false}
         gitCwd={state.folder}
         workspaceMutationId={null}
@@ -428,7 +461,7 @@ function Panel({
         offersWorkspaceModes={offersWorkspaceModes}
         forceNewWorktree={forceNewWorktree}
         envLocked={draftEnvMode === undefined}
-        availableEnvironments={onMachines ? machines : []}
+        availableEnvironments={resolvedMachines}
         {...(onMachines ? { onEnvironmentChange: noop } : {})}
         onEnvModeChange={noop}
         envMode={draftEnvMode ?? "local"}
@@ -446,17 +479,119 @@ function Panel({
   );
 }
 
-it("keeps scratch script and editor menus on the same machine row", async () => {
-  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
-  await using _screen = await render(
-    <Panel fixture={fixture} worktreePath={null} withScripts onMachines />,
+it("keeps script and editor menus on the same machine row for scratch and narrow non-git panels", async () => {
+  using scratchFixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using scratchScreen = await render(
+    <Panel fixture={scratchFixture} worktreePath={null} withScripts onMachines />,
   );
-  const scripts = page.getByRole("button", { name: "Project scripts" });
-  const editor = page.getByRole("button", { name: "Open in editor" });
+  const scratchScripts = page.getByRole("button", { name: "Project scripts" });
+  const scratchEditor = page.getByRole("button", { name: "Open in editor" });
+  await expect.element(scratchEditor).toBeVisible();
+  expect(scratchEditor.element().getBoundingClientRect().top).toBe(
+    scratchScripts.element().getBoundingClientRect().top,
+  );
+  await scratchScreen.unmount();
+
+  using nonGitFixture = setup({ workspaceRoot: "/work/notes", folder: "/work/notes" });
+  await using screen = await render(
+    <Panel
+      fixture={nonGitFixture}
+      worktreePath={null}
+      withScripts
+      showOpenInPicker
+      machineLabel="GM5pro-very-long-workstation-hostname"
+      placementWidth={240}
+    />,
+  );
+  const card = screen.container.querySelector<HTMLElement>("[data-thread-details-card]")!;
+  const viewport = card.querySelector<HTMLElement>("[data-slot='scroll-area-viewport']")!;
+  const scripts = screen.getByRole("button", { name: "Project scripts" });
+  const editor = screen.getByRole("button", { name: "Open in editor" });
+
   await expect.element(editor).toBeVisible();
   expect(editor.element().getBoundingClientRect().top).toBe(
     scripts.element().getBoundingClientRect().top,
   );
+  expect(editor.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    card.getBoundingClientRect().right,
+  );
+  expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+  await expect.element(screen.getByRole("button", { name: "Initialize Git" })).toBeVisible();
+});
+
+it("suppresses Initialize Git on delegated non-git threads while showing repo details on git repos", async () => {
+  const subagentLineage = { parentThreadId: "bot", relationshipToParent: "subagent" as const };
+  using nonGitFixture = setup({
+    workspaceRoot: "/work/notes",
+    folder: "/work/notes",
+    lineage: subagentLineage,
+  });
+  await using nonGitScreen = await render(
+    <Panel
+      fixture={nonGitFixture}
+      worktreePath={null}
+      withScripts
+      showOpenInPicker
+      machineLabel="GM5pro"
+    />,
+  );
+  await expect
+    .element(nonGitScreen.getByRole("button", { name: "Initialize Git" }))
+    .not.toBeInTheDocument();
+  await nonGitScreen.unmount();
+
+  // Also verify GitActionsControl directly suppresses Initialize Git for remotely delegated threads.
+  using _remoteDelegatedFixture = setup({
+    workspaceRoot: "/work/notes",
+    folder: "/work/notes",
+    delegatedFrom: { environmentId: "remote-env", threadId: "bot-parent" },
+  });
+  await using directGitScreen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: "/work/notes", cwd: "/work/notes", name: "notes" }}
+        threadRef={threadRef}
+      />
+    </RegistryContext.Provider>,
+  );
+  await expect
+    .element(directGitScreen.getByRole("button", { name: "Initialize Git" }))
+    .not.toBeInTheDocument();
+  await directGitScreen.unmount();
+
+  using gitFixture = setup({
+    workspaceRoot: "/work/t3code",
+    folder: "/work/t3code",
+    lineage: subagentLineage,
+    repo: {
+      currentBranch: "lg/fix-repo-tags-acceptance",
+      refs: [
+        {
+          name: "lg/fix-repo-tags-acceptance",
+          current: true,
+          isDefault: false,
+          worktreePath: "/work/t3code",
+        },
+      ],
+    },
+  });
+  await using gitScreen = await render(
+    <Panel
+      fixture={gitFixture}
+      worktreePath={null}
+      isGitRepo
+      offersWorkspaceModes
+      withScripts
+      showOpenInPicker
+      machineLabel="GM5pro"
+    />,
+  );
+  const repo = gitScreen.getByRole("region", { name: "plain" });
+  await expect.element(repo.getByRole("combobox")).toBeVisible();
+  await expect.element(repo.getByRole("button", { name: "Open in editor" })).toBeVisible();
+  await expect
+    .element(gitScreen.getByRole("button", { name: "Initialize Git" }))
+    .not.toBeInTheDocument();
 });
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
