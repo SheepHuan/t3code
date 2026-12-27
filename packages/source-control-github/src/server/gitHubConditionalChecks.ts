@@ -165,6 +165,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
                 operation: "revalidateChecks",
                 path: endpoint,
                 ...(previous?.etag ? { ifNoneMatch: previous.etag } : {}),
+                ...(kind === undefined ? { discardSuccessBody: true } : {}),
               }),
             ).pipe(
               Effect.map((ok) => ({ _tag: "ok" as const, response: ok })),

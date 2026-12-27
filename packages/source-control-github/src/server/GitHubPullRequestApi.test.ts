@@ -854,17 +854,30 @@ it.effect(
             if (ifNoneMatch) {
               return HttpClientResponse.fromWeb(request, new Response(null, { status: 304 }));
             }
-            const body = url.pathname.endsWith("/pulls/7")
-              ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
-              : url.pathname.endsWith("/actions/runs")
-                ? workflowRuns([10])
-                : {};
+            if (url.pathname.endsWith("/pulls/7") || url.pathname.endsWith("/actions/runs")) {
+              const body = url.pathname.endsWith("/pulls/7")
+                ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
+                : workflowRuns([10]);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(encodeJson(body), {
+                  status: 200,
+                  headers: { "content-type": "application/json", etag: 'W/"checks-v1"' },
+                }),
+              );
+            }
             return HttpClientResponse.fromWeb(
               request,
-              new Response(encodeJson(body), {
-                status: 200,
-                headers: { "content-type": "application/json", etag: 'W/"checks-v1"' },
-              }),
+              new Response(
+                new ReadableStream({
+                  start: (controller) =>
+                    controller.error(new Error("Unused revalidation body should not be read")),
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json", etag: 'W/"checks-v1"' },
+                },
+              ),
             );
           }),
         ),
