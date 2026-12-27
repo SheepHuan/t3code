@@ -6,6 +6,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
+  IsoDateTime,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -742,6 +743,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
   Effect.gen(function* () {
     const pulled: string[] = [];
+    const remoteReads: string[] = [];
     const workingTreeReads: string[] = [];
     const remoteFacts = (cwd: string) =>
       remoteStatusDetails({
@@ -751,10 +753,12 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         behindCount: cwd === "/current" ? 0 : 1,
       });
     const git = layerGitVcsDriver({
-      statusDetailsRemote: (cwd: string) =>
+      statusDetailsRemote: (cwd: string, options) =>
         Effect.gen(function* () {
           // Ahead/behind must come from the fetch this pass waits for, not old references.
           assert.isTrue(yield* GitVcsDriver.AwaitStatusFetch);
+          assert.isTrue(options?.refreshUpstreamOnlyOnDefaultBranch);
+          remoteReads.push(cwd);
           return remoteFacts(cwd);
         }),
       // The working-tree scan is the expensive part, so only a behind checkout may pay for it.
@@ -783,9 +787,10 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         FileSystem.layerNoop({ realPath: Effect.succeed }),
       ]),
     );
-    const project = (workspaceRoot: string) => ({
+    const project = (workspaceRoot: string, archivedAt?: IsoDateTime | null) => ({
       id: ProjectId.make(workspaceRoot),
       workspaceRoot,
+      ...(archivedAt === undefined ? {} : { archivedAt }),
     });
     const overrides = (entries: Record<string, boolean>) => ({
       ...DEFAULT_SERVER_SETTINGS,
@@ -806,6 +811,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         project("/feature"),
         project("/switched"),
         project("/disabled"),
+        project("/archived", IsoDateTime.make("2026-01-01T00:00:00.000Z")),
       ],
       overrides({
         "/clean": true,
@@ -815,18 +821,28 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         "/feature": true,
         "/switched": true,
         "/disabled": false,
+        "/archived": true,
       }),
     ).pipe(Effect.provide([git, workflow]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
     assert.deepStrictEqual(workingTreeReads, ["/clean", "/dirty", "/switched"]);
+    assert.isFalse(remoteReads.includes("/archived"));
+    assert.isFalse(remoteReads.includes("/disabled"));
 
     pulled.length = 0;
+    remoteReads.length = 0;
     yield* ServerRuntimeStartup.autoPullProjects(
-      [project("/inherited"), project("/opted-out"), project("/dirty")],
+      [
+        project("/inherited"),
+        project("/opted-out"),
+        project("/dirty"),
+        project("/archived-inherited", IsoDateTime.make("2026-01-01T00:00:00.000Z")),
+      ],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
     ).pipe(Effect.provide([git, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
+    assert.isFalse(remoteReads.includes("/archived-inherited"));
   }),
 );
 

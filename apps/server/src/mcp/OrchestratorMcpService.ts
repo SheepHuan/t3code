@@ -125,6 +125,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as BotMemoryService from "../assistant/BotMemoryService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -171,6 +172,7 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   callerThread,
   clientModeCeiling,
+  isBotCaller,
   type McpInvocationScope,
   type McpThreadInvocationScope,
   requireThreadScope,
@@ -1800,6 +1802,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const tagService = yield* Effect.serviceOption(TagService.TagService);
+  const botMemory = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const serverIdentity = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity);
   const repositoryIdentityResolver = yield* Effect.serviceOption(
@@ -4195,6 +4198,26 @@ const make = Effect.gen(function* () {
       const inheritedTagIds = isCrossProject
         ? []
         : yield* resolveParentInheritedTagIds(parent.thread);
+      // Optional automatic memory handoff when Router Bot delegates a child task in auto mode.
+      let delegatedTaskText = taskPrompt(input);
+      if (
+        delegatedTaskText.trim().length > 0 &&
+        isBotCaller(scope) &&
+        !delegatedTaskText.includes("<bot_memory_handoff") &&
+        Option.isSome(botMemory)
+      ) {
+        const packed = yield* botMemory.value
+          .packForHandoff({
+            query: delegatedTaskText,
+            projectId: targetProjectId,
+            tagIds: inheritedTagIds.length === 0 ? undefined : inheritedTagIds,
+            mode: "auto",
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (packed !== null && packed.block.length > 0) {
+          delegatedTaskText = `${packed.block}\n\n${delegatedTaskText}`;
+        }
+      }
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -4213,7 +4236,7 @@ const make = Effect.gen(function* () {
               parentNodeId,
               ...(isCrossProject ? { projectId: targetProjectId } : {}),
               ...(inheritedTagIds.length === 0 ? {} : { inheritedTagIds }),
-              task: taskPrompt(input),
+              task: delegatedTaskText,
               ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
@@ -5157,6 +5180,7 @@ const make = Effect.gen(function* () {
         scope.client?.linked === true
           ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
           : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
+      yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,

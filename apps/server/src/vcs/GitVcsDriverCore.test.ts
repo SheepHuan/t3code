@@ -1239,6 +1239,59 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "skips remote fetch on known non-default branches when refreshUpstreamOnlyOnDefaultBranch is enabled",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch } = yield* cloneBehindRemote;
+        yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+        yield* git(cwd, ["checkout", "-b", "feature/wip"]);
+        yield* git(cwd, ["push", "-u", "origin", "feature/wip"]);
+
+        const driver = yield* makeGitVcsDriverCore();
+        let statusFetchCalls = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") {
+              statusFetchCalls += 1;
+            }
+            return span;
+          },
+        });
+
+        const featureStatus = yield* driver
+          .statusDetailsRemote(cwd, {
+            includeAheadOfDefault: false,
+            refreshUpstreamOnlyOnDefaultBranch: true,
+          })
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(featureStatus.branch, "feature/wip");
+        assert.equal(featureStatus.defaultBranch, initialBranch);
+        assert.equal(featureStatus.isDefaultBranch, false);
+        assert.equal(featureStatus.hasUpstream, true);
+        assert.equal(statusFetchCalls, 0);
+
+        yield* git(cwd, ["checkout", initialBranch]);
+        const defaultStatus = yield* driver
+          .statusDetailsRemote(cwd, {
+            includeAheadOfDefault: false,
+            refreshUpstreamOnlyOnDefaultBranch: true,
+          })
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(defaultStatus.branch, initialBranch);
+        assert.equal(defaultStatus.isDefaultBranch, true);
+        assert.equal(defaultStatus.behindCount, 1);
+        assert.equal(statusFetchCalls, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -3387,6 +3440,56 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.deepInclude(error, { reason: expectedReason });
           assert.include(error.message, expectedText);
         }),
+    );
+
+    it.effect.each([
+      {
+        label: "HTTPS DNS failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': Could not resolve host: example.com",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl timeout",
+        stderr:
+          "error: RPC failed; curl 28 Operation too slow. Less than 1000 bytes/sec transferred",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "remote hook spoofed curl timeout",
+        stderr: "remote: error: RPC failed; curl 28 Operation timed out",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS HTTP 403 refusal",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 403",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS certificate failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': SSL certificate problem: self signed certificate",
+        expectedReason: undefined,
+      },
+    ])("classifies $label on fetchRemoteTrackingBranch", ({ stderr, expectedReason }) =>
+      Effect.gen(function* () {
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) {
+            return Effect.die("expected Git command");
+          }
+          if (command.args[0] !== "fetch") return Effect.succeed(makeNonRepositoryHandle());
+          return Effect.succeed(makeFailedHandle(stderr));
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const cwd = yield* makeTmpDir();
+        const error = yield* driver
+          .fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: "main" })
+          .pipe(Effect.flip);
+        assert.equal(error.reason, expectedReason);
+      }),
     );
 
     it.effect("recovers a structurally identified missing cwd as a non-repository", () =>

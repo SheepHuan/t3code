@@ -483,6 +483,30 @@ describe("WebExtensionBackend", () => {
     ),
   );
 
+  it.effect("rejects unsupported script methods locally without sending a bridge request", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend, registration } = yield* openExtensionTab;
+        const exit = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "run",
+            input: {
+              script: 'await page.resize({ mode: "fill" });',
+              timeoutMs: 2_000,
+            },
+            agentSessionId: "agent-1",
+            timeoutMs: 5_000,
+          })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(exit)).toBe(true);
+        const queued = yield* Queue.clear(registration.messages);
+        expect(queued.filter((message) => message.type === "bridge.request")).toEqual([]);
+      }),
+    ),
+  );
+
   it.effect("rejects operations the extension protocol does not carry", () =>
     program(
       Effect.gen(function* () {

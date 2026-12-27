@@ -34,7 +34,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { isMainOrMasterBranch, parseGitRemoteRepository } from "@t3tools/shared/git";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -52,6 +52,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import type { PlatformError } from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -289,6 +290,10 @@ function cleanupFailureReason(error: { readonly message: string }) {
   return isGitCommandError(error)
     ? `${error.command}: ${error.detail.split(/\r?\n/)[0]}${error.reason ? ` (${error.reason})` : ""}`
     : (error.message.split(/\r?\n/)[0] ?? error.message);
+}
+
+function isRemoteUnavailableGitError(error: GitCommandError): boolean {
+  return error.reason === "remote_unreachable" || error.detail.toLowerCase().includes("timed out");
 }
 
 function reclaimableFileBytes(stat: FileSystem.File.Info) {
@@ -619,7 +624,8 @@ const make = Effect.gen(function* () {
   const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
   // Default remote-tracking ref refreshes shared by branch and worktree cleanup within one sweep.
   // Failures are cached too, so one broken repository costs one fetch per sweep.
-  const sweepRefreshedDefaultRefs = new Map<string, Exit.Exit<void, GitCommandError>>();
+  const sweepRefreshedDefaultRefs = new Map<string, Result.Result<void, GitCommandError>>();
+  const sweepFailedRemotes = new Map<string, GitCommandError>();
   const sweepRemoteHeads = new Map<string, string>();
   const nextPrBranch = new Map<string, string>();
   const sweepMergedCommitsByBase = new Map<string, ReadonlySet<string>>();
@@ -659,6 +665,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly branches: ReadonlySet<string>;
       readonly truncated: boolean;
@@ -2361,6 +2368,7 @@ const make = Effect.gen(function* () {
           branch ??= sweepRemoteHeads.get(`${pathKey(repositoryCwd)}\0${remote}`) ?? null;
           if (branch === null) {
             const remoteCacheKey = `${pathKey(repositoryCwd)}\0${remote}`;
+            if (sweepFailedRemotes.has(remoteCacheKey)) return null;
             const cached =
               trigger !== "manual" ? remoteDefaultBranchCache.get(remoteCacheKey) : undefined;
             if (cached !== undefined && cached.checkedAt <= now && now < cached.expiresAt) {
@@ -2413,15 +2421,23 @@ const make = Effect.gen(function* () {
           const existing = sweepRefreshedDefaultRefs.get(refreshKey);
           if (existing !== undefined) return existing;
           const { repositoryCwd, remote, branch } = refreshDefaultRefInputs.get(refreshKey)!;
-          const refresh = yield* Effect.exit(
+          const remoteCacheKey = `${pathKey(repositoryCwd)}\0${remote}`;
+          const failedRemote = sweepFailedRemotes.get(remoteCacheKey);
+          if (failedRemote !== undefined) {
+            remoteDefaultBranchCache.delete(remoteCacheKey);
+            const failed = Result.fail(failedRemote);
+            sweepRefreshedDefaultRefs.set(refreshKey, failed);
+            return failed;
+          }
+          const refresh = yield* Effect.result(
             git.fetchRemoteTrackingBranch({
               cwd: repositoryCwd,
               remoteName: remote,
               remoteBranch: branch,
             }),
           );
-          if (Exit.isFailure(refresh)) {
-            remoteDefaultBranchCache.delete(`${pathKey(repositoryCwd)}\0${remote}`);
+          if (Result.isFailure(refresh)) {
+            remoteDefaultBranchCache.delete(remoteCacheKey);
           }
           sweepRefreshedDefaultRefs.set(refreshKey, refresh);
           return refresh;
@@ -2436,7 +2452,7 @@ const make = Effect.gen(function* () {
     ) => {
       const refreshKey = `${pathKey(repositoryCwd)}\0${defaultRef}`;
       refreshDefaultRefInputs.set(refreshKey, { repositoryCwd, remote, branch });
-      return Cache.get(refreshDefaultRefCache, refreshKey).pipe(Effect.flatten);
+      return Cache.get(refreshDefaultRefCache, refreshKey);
     };
     const mergedCommitsByBaseInputs = new Map<
       string,
@@ -2660,7 +2676,13 @@ const make = Effect.gen(function* () {
         branch = yield* resolveDefaultBranch(repositoryCwd, remote);
         if (branch === null) return { eligible: false, reason: "default branch is unavailable" };
         defaultRef = `refs/remotes/${remote}/${branch}`;
-        yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
+        const refreshed = yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
+        if (Result.isFailure(refreshed)) {
+          if (isRemoteUnavailableGitError(refreshed.failure)) {
+            return { eligible: false, reason: "remote default branch is unavailable" };
+          }
+          return yield* refreshed.failure;
+        }
       }
       const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
       const rememberIntegratedBranch = (cacheKey: string, value: boolean) => {
@@ -3296,6 +3318,7 @@ const make = Effect.gen(function* () {
               projectIds: [...new Set(automaticCandidates.map((member) => member.projectId))],
               threadIds: new Set(automaticCandidates.map((member) => member.id)),
               skipBlockedInspection: true,
+              skipStatusInspection: true,
               skipSubmoduleInspection: true,
               resolveKeepWhen: (projectId) =>
                 resolveWorktreeCleanup(serverSettings, projectId).worktreeKeepWhen,
@@ -3350,8 +3373,8 @@ const make = Effect.gen(function* () {
           if (!workspaceGroup || handledWorkspaces.has(workspaceGroup.id)) continue;
           handledWorkspaces.add(workspaceGroup.id);
           if (workspaceGroup.resources.every((resource) => !resource.present)) continue;
-          // `ManagedWorktrees.list` already evaluated local-file blockers against each group's
-          // strictest `worktreeKeepWhen`, so any blocked or failed status here is final.
+          // `ManagedWorktrees.list` already evaluated structural and occupancy blockers, so any
+          // blocked or failed status here is final; local-file checks run only on due groups below.
           const blocker = workspaceGroup.reason;
           if (
             (workspaceGroup.status === "blocked" || workspaceGroup.status === "failed") &&
@@ -5119,7 +5142,36 @@ const make = Effect.gen(function* () {
       : uniqueTargets;
     let prLookups = 0;
     let prDeferred = 0;
-    const repoOutcomes = yield* Effect.forEach(
+    type MergedPrBranchListing = {
+      readonly branches: ReadonlySet<string>;
+      readonly truncated: boolean;
+    };
+    const sweepMergedPrListings = new Map<string, MergedPrBranchListing>();
+    const inFlightMergedPrListings = new Map<
+      string,
+      Deferred.Deferred<MergedPrBranchListing | null>
+    >();
+    const resolveSingleRepoCanonicalKey = Effect.fnUntraced(function* (
+      project: (typeof enabledProjects)[number],
+      cwd: string,
+      remote: string | null,
+    ) {
+      if (remote === null) return null;
+      const isSingleRepository =
+        (project.trackedFolders?.length ?? 0) === 0 &&
+        (project.workspaceConfig?.roots.length ?? 0) <= 1;
+      if (!isSingleRepository) return null;
+      const remoteUrl = yield* git
+        .readConfigValue(cwd, `remote.${remote}.url`)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (remoteUrl === null || parseGitRemoteRepository(remoteUrl) === null) return null;
+      const canonical = sourceControlDefinitions
+        .canonicalRepositoryKey(sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl))
+        .trim()
+        .toLowerCase();
+      return canonical.length > 0 ? canonical : null;
+    });
+    const runTargets = Effect.forEach(
       targets,
       ({ project, cwd, cwds, owners, common, projectEntry, repoEntries }) => {
         const repoSessionWaitTargets: CleanupWaitTarget[] = [];
@@ -5135,6 +5187,41 @@ const make = Effect.gen(function* () {
             nextPrBranch.delete(common);
           }
           if (candidates.length === 0) return;
+          const projectRootCandidates = new Map<string, boolean>();
+          const isProjectRootCandidate = Effect.fnUntraced(function* (
+            branch: (typeof candidates)[number],
+          ) {
+            const cached = projectRootCandidates.get(branch.name);
+            if (cached !== undefined) return cached;
+            const result =
+              branch.worktreePath !== null &&
+              (yield* containsProjectRoot(
+                yield* worktreePaths(branch.worktreePath),
+                projects,
+                projectRealPathCache,
+              ));
+            projectRootCandidates.set(branch.name, result);
+            return result;
+          });
+          // Skip remote Git and PR probes when every non-main branch is checked out in a project root.
+          let hasNonProjectRootCandidate = false;
+          for (const branch of candidates) {
+            if (!(yield* isProjectRootCandidate(branch))) {
+              hasNonProjectRootCandidate = true;
+              break;
+            }
+          }
+          if (!hasNonProjectRootCandidate) {
+            for (const branch of candidates) {
+              repoEntries.push({
+                ...projectEntry,
+                outcome: "kept",
+                path: branch.name,
+                reason: sentence("contains a project checkout"),
+              });
+            }
+            return;
+          }
           const remote = yield* git
             .resolvePrimaryRemoteName(cwd)
             .pipe(Effect.orElseSucceed(() => null));
@@ -5148,59 +5235,94 @@ const make = Effect.gen(function* () {
             if (mergedPrListChecked) return;
             mergedPrListChecked = true;
             if (typeof pullRequests.list !== "function") return;
-            const commonKey = pathKey(common);
+            const canonicalKey = yield* resolveSingleRepoCanonicalKey(project, cwd, remote);
+            const mergedPrCacheKey =
+              canonicalKey !== null ? `repo:${canonicalKey}` : `common:${pathKey(common)}`;
+            const sweepCached = sweepMergedPrListings.get(mergedPrCacheKey);
+            if (sweepCached !== undefined) {
+              mergedPrBranches = sweepCached.branches;
+              mergedPrListTruncated = sweepCached.truncated;
+              return;
+            }
             if (trigger !== "manual") {
-              const cached = mergedPrBranchesCache.get(commonKey);
+              const cached = mergedPrBranchesCache.get(mergedPrCacheKey);
               if (cached !== undefined && cached.checkedAt <= now && now < cached.expiresAt) {
                 mergedPrBranches = cached.branches;
                 mergedPrListTruncated = cached.truncated;
                 return;
               }
             }
-            const listed = yield* pullRequests
-              .list(
-                {
-                  state: "merged",
-                  projectId: project.id,
-                  limit: trigger === "manual" ? 500 : 99,
-                  brief: true,
-                },
-                cwd,
-              )
-              .pipe(Effect.option);
-            if (Option.isNone(listed)) return;
-            const result = listed.value;
-            if (
-              result.errors.length > 0 ||
-              !result.providers.some((provider) => provider.configured)
-            )
-              return;
-            const branches = new Set(
-              result.entries
-                .filter(
-                  (entry) => entry.state === "merged" && isMainOrMasterBranch(entry.baseBranch),
-                )
-                .map((entry) => entry.headBranch),
-            );
-            mergedPrBranches = branches;
-            mergedPrListTruncated =
-              result.truncated || Object.keys(result.nextCursors ?? {}).length > 0;
-            if (trigger !== "manual") {
-              // Re-insert to keep the entry newest, and evict the oldest when full.
-              mergedPrBranchesCache.delete(commonKey);
-              if (mergedPrBranchesCache.size >= MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES) {
-                const oldest = mergedPrBranchesCache.keys().next().value;
-                if (oldest !== undefined) mergedPrBranchesCache.delete(oldest);
+            const inFlight = yield* Deferred.make<MergedPrBranchListing | null>();
+            const existingInFlight = inFlightMergedPrListings.get(mergedPrCacheKey);
+            if (existingInFlight !== undefined) {
+              const shared = yield* Deferred.await(existingInFlight);
+              if (shared !== null) {
+                mergedPrBranches = shared.branches;
+                mergedPrListTruncated = shared.truncated;
               }
-              mergedPrBranchesCache.set(commonKey, {
-                common,
-                projectId: project.id,
-                branches,
-                truncated: mergedPrListTruncated,
-                checkedAt: now,
-                expiresAt: now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
-              });
+              return;
             }
+            inFlightMergedPrListings.set(mergedPrCacheKey, inFlight);
+            let resolved: MergedPrBranchListing | null = null;
+            yield* Effect.gen(function* () {
+              const listed = yield* pullRequests
+                .list(
+                  {
+                    state: "merged",
+                    projectId: project.id,
+                    limit: trigger === "manual" ? 500 : 99,
+                    brief: true,
+                  },
+                  cwd,
+                )
+                .pipe(Effect.option);
+              if (Option.isNone(listed)) return;
+              const result = listed.value;
+              if (
+                result.errors.length > 0 ||
+                !result.providers.some((provider) => provider.configured)
+              )
+                return;
+              const branches = new Set(
+                result.entries
+                  .filter(
+                    (entry) => entry.state === "merged" && isMainOrMasterBranch(entry.baseBranch),
+                  )
+                  .map((entry) => entry.headBranch),
+              );
+              const truncated =
+                result.truncated || Object.keys(result.nextCursors ?? {}).length > 0;
+              resolved = { branches, truncated };
+              mergedPrBranches = branches;
+              mergedPrListTruncated = truncated;
+              sweepMergedPrListings.set(mergedPrCacheKey, resolved);
+              if (trigger !== "manual") {
+                // Re-insert to keep the entry newest, and evict the oldest when full.
+                mergedPrBranchesCache.delete(mergedPrCacheKey);
+                if (mergedPrBranchesCache.size >= MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES) {
+                  const oldest = mergedPrBranchesCache.keys().next().value;
+                  if (oldest !== undefined) mergedPrBranchesCache.delete(oldest);
+                }
+                mergedPrBranchesCache.set(mergedPrCacheKey, {
+                  common,
+                  canonicalKey,
+                  projectId: project.id,
+                  branches,
+                  truncated,
+                  checkedAt: now,
+                  expiresAt: now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
+                });
+              }
+            }).pipe(
+              Effect.ensuring(
+                Effect.gen(function* () {
+                  if (inFlightMergedPrListings.get(mergedPrCacheKey) === inFlight) {
+                    inFlightMergedPrListings.delete(mergedPrCacheKey);
+                  }
+                  yield* Deferred.succeed(inFlight, resolved).pipe(Effect.ignore);
+                }),
+              ),
+            );
           });
           const baseSet = new Set<string>();
           for (const branch of branches) {
@@ -5273,22 +5395,6 @@ const make = Effect.gen(function* () {
           for (const base of baseSet) {
             yield* inspectMergedIntoBase(base);
           }
-          const projectRootCandidates = new Map<string, boolean>();
-          const isProjectRootCandidate = Effect.fnUntraced(function* (
-            branch: (typeof candidates)[number],
-          ) {
-            const cached = projectRootCandidates.get(branch.name);
-            if (cached !== undefined) return cached;
-            const result =
-              branch.worktreePath !== null &&
-              (yield* containsProjectRoot(
-                yield* worktreePaths(branch.worktreePath),
-                projects,
-                projectRealPathCache,
-              ));
-            projectRootCandidates.set(branch.name, result);
-            return result;
-          });
           const baseRefs: string[] = [];
           if (remote !== null) {
             const remoteHeadsKey = `${pathKey(common)}\0${remote}`;
@@ -5386,20 +5492,30 @@ const make = Effect.gen(function* () {
                 defaultHead = cachedHeads.defaultHead;
                 remoteHeads = cachedHeads.remoteHeads;
               } else {
-                const heads = yield* git.execute({
-                  operation: "StorageCleanup.mainBranches",
-                  cwd,
-                  args: [
-                    "ls-remote",
-                    "--symref",
-                    "--",
-                    remote,
-                    "HEAD",
-                    "refs/heads/main",
-                    "refs/heads/master",
-                  ],
-                  timeoutMs: 20_000,
-                });
+                const heads = yield* git
+                  .execute({
+                    operation: "StorageCleanup.mainBranches",
+                    cwd,
+                    args: [
+                      "ls-remote",
+                      "--symref",
+                      "--",
+                      remote,
+                      "HEAD",
+                      "refs/heads/main",
+                      "refs/heads/master",
+                    ],
+                    timeoutMs: 20_000,
+                  })
+                  .pipe(
+                    Effect.tapError((error) =>
+                      Effect.sync(() => {
+                        for (const targetCwd of cwds) {
+                          sweepFailedRemotes.set(`${pathKey(targetCwd)}\0${remote}`, error);
+                        }
+                      }),
+                    ),
+                  );
                 if (heads.stdoutTruncated) return false;
                 defaultHead = /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(heads.stdout)?.[1];
                 const parsedHeads = new Map<string, string | null>();
@@ -5431,7 +5547,7 @@ const make = Effect.gen(function* () {
               if (defaultHead) sweepRemoteHeads.set(`${pathKey(cwd)}\0${remote}`, defaultHead);
               const recordRefreshedDefaultRef = (
                 trackingRef: string,
-                refresh: Exit.Exit<void, GitCommandError>,
+                refresh: Result.Result<void, GitCommandError>,
               ) => {
                 for (const targetCwd of cwds) {
                   sweepRefreshedDefaultRefs.set(`${pathKey(targetCwd)}\0${trackingRef}`, refresh);
@@ -5452,15 +5568,15 @@ const make = Effect.gen(function* () {
                 const localSha =
                   remoteSha === null ? undefined : localTrackingRefs.get(trackingRef);
                 if (localSha !== undefined && localSha.toLowerCase() === remoteSha) {
-                  recordRefreshedDefaultRef(trackingRef, Exit.void);
+                  recordRefreshedDefaultRef(trackingRef, Result.succeed(undefined));
                   baseSet.add(localSha);
                   continue;
                 }
-                const refreshExit = yield* Effect.exit(
+                const refreshResult = yield* Effect.result(
                   git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: name }),
                 );
-                recordRefreshedDefaultRef(trackingRef, refreshExit);
-                yield* refreshExit;
+                recordRefreshedDefaultRef(trackingRef, refreshResult);
+                if (Result.isFailure(refreshResult)) return yield* refreshResult.failure;
                 baseRefs.push(trackingRef);
               }
               return true;
@@ -5974,6 +6090,9 @@ const make = Effect.gen(function* () {
       },
       { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
     );
+    const repoOutcomes = yield* typeof pullRequests.withSharedProjectReads === "function"
+      ? pullRequests.withSharedProjectReads(runTargets)
+      : runTargets;
     yield* Effect.annotateCurrentSpan({
       "cleanup.repositories": targets.length,
       "cleanup.automaticPrLookups": prLookups,
@@ -7112,6 +7231,7 @@ const make = Effect.gen(function* () {
     // cross-sweep negative cache so the user sees fresh answers.
     sweepPullRequests.clear();
     sweepRefreshedDefaultRefs.clear();
+    sweepFailedRemotes.clear();
     sweepRemoteHeads.clear();
     sweepMergedCommitsByBase.clear();
     if (trigger === "manual") {
@@ -7496,6 +7616,8 @@ const make = Effect.gen(function* () {
         return;
       }
       const commonKey = pathKey(common);
+      const mergedCanonicalKey =
+        GitManager.pullRequestRepositoryKey(merge.url)?.toLowerCase() ?? null;
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
           (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) &&
@@ -7505,7 +7627,11 @@ const make = Effect.gen(function* () {
         }
       }
       for (const [key, entry] of mergedPrBranchesCache) {
-        if (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) {
+        if (
+          pathKey(entry.common) === commonKey ||
+          entry.projectId === merge.projectId ||
+          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+        ) {
           mergedPrBranchesCache.delete(key);
         }
       }

@@ -302,6 +302,7 @@ export const make = Effect.gen(function* () {
       repositoryTags: true,
       botPets: true,
       skillSync: true,
+      skillMarketplace: true,
       projectConfigurationImport: true,
       threadPullRequestWatch: true,
       threadPullRequestAutoMerge: true,

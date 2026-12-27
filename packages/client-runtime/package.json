@@ -576,6 +576,10 @@
       "types": "./src/state/skills.ts",
       "default": "./src/state/skills.ts"
     },
+    "./state/skillsMarketplace": {
+      "types": "./src/state/skillsMarketplace.ts",
+      "default": "./src/state/skillsMarketplace.ts"
+    },
     "./state/skillsSync": {
       "types": "./src/state/skillsSync.ts",
       "default": "./src/state/skillsSync.ts"
@@ -983,6 +987,10 @@
     "./pull-request-query": {
       "types": "./src/pullRequestQuery.ts",
       "default": "./src/pullRequestQuery.ts"
+    },
+    "./pull-request-grouping": {
+      "types": "./src/pullRequestGrouping.ts",
+      "default": "./src/pullRequestGrouping.ts"
     },
     "./pull-request-list": {
       "types": "./src/pullRequestList.ts",

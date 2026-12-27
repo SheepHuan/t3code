@@ -27,6 +27,12 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import {
+  BotMemoryEmbeddingMode,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
+  DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
+} from "./botMemory.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
@@ -1756,6 +1762,33 @@ export const BotActivityWindow = Schema.Literals(BOT_ACTIVITY_WINDOWS);
 export type BotActivityWindow = typeof BotActivityWindow.Type;
 export const DEFAULT_BOT_ACTIVITY_WINDOW: BotActivityWindow = "7d";
 
+export const BOT_THREAD_MEMORY_HANDOFF_MODES = ["off", "router_decides", "auto"] as const;
+export const BotThreadMemoryHandoffMode = Schema.Literals(BOT_THREAD_MEMORY_HANDOFF_MODES);
+export type BotThreadMemoryHandoffMode = typeof BotThreadMemoryHandoffMode.Type;
+export const DEFAULT_BOT_THREAD_MEMORY_HANDOFF: BotThreadMemoryHandoffMode = "router_decides";
+
+export const BotMemoryEmbeddingSettings = Schema.Struct({
+  mode: BotMemoryEmbeddingMode.pipe(Schema.withDecodingDefault(Effect.succeed("off" as const))),
+  localModelId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL)),
+  ),
+  apiBaseUrl: Schema.String.check(Schema.isMaxLength(512)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL)),
+  ),
+  apiModel: Schema.String.check(Schema.isMaxLength(160)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL)),
+  ),
+  apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
+});
+export type BotMemoryEmbeddingSettings = typeof BotMemoryEmbeddingSettings.Type;
+export const DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS: BotMemoryEmbeddingSettings = {
+  mode: "off",
+  localModelId: DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
+  apiBaseUrl: DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL,
+  apiModel: DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
+  apiKey: "",
+};
+
 export function botActivityWindowDurationMs(window: BotActivityWindow): number | null {
   switch (window) {
     case "1h":
@@ -1978,6 +2011,11 @@ export const ServerSettings = Schema.Struct({
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  apksimBinaryPath: TrimmedString.check(
+    Schema.isMaxLength(4_096),
+    Schema.isPattern(/^[^\0\r\n]*$/),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2266,6 +2304,18 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Read-only pre-triage of newly assigned issues; on by default once Bot and a tracker watermark are active. */
   botAutoTriageNewIssues: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Controls whether scoped Bot memories can be passed to threads launched by Router Bot. */
+  botThreadMemoryHandoff: BotThreadMemoryHandoffMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_THREAD_MEMORY_HANDOFF)),
+  ),
+  /** Background Perception Gate capture, pre-compaction flush, and Dream consolidation for Bot memory. */
+  botAutoMemoryCapture: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Opt-in cross-machine sync for portable (global/tag/repo) Bot memories; disabled by default. */
+  botMemorySyncEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Optional semantic embedding backend (local quantized ONNX or OpenAI-compatible/Ollama API) for Bot memory hybrid recall. */
+  botMemoryEmbedding: BotMemoryEmbeddingSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS)),
+  ),
   botCustomInstructions: Schema.String.check(Schema.isMaxLength(16000)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
@@ -2360,6 +2410,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "observability",
   "sourceControlWritingStyle",
   "zenCookieAutoSync",
+  "botMemoryEmbedding",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2929,6 +2980,10 @@ export const ServerSettingsPatch = Schema.Struct({
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
+  apksimEnabled: Schema.optionalKey(Schema.Boolean),
+  apksimBinaryPath: Schema.optionalKey(
+    TrimmedString.check(Schema.isMaxLength(4_096), Schema.isPattern(/^[^\0\r\n]*$/)),
+  ),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
@@ -3114,6 +3169,18 @@ export const ServerSettingsPatch = Schema.Struct({
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
   botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
   botAutoTriageNewIssues: Schema.optionalKey(Schema.Boolean),
+  botThreadMemoryHandoff: Schema.optionalKey(BotThreadMemoryHandoffMode),
+  botAutoMemoryCapture: Schema.optionalKey(Schema.Boolean),
+  botMemorySyncEnabled: Schema.optionalKey(Schema.Boolean),
+  botMemoryEmbedding: Schema.optionalKey(
+    Schema.Struct({
+      mode: Schema.optionalKey(BotMemoryEmbeddingMode),
+      localModelId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+      apiBaseUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+      apiModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+      apiKey: Schema.optionalKey(SettingsSecretValue),
+    }),
+  ),
   botCustomInstructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16000))),
   botExcludedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   botWatchedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -3167,6 +3234,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
       key === "mcpServers" ||
+      // Custom executable path spawned on the host, like a provider binary.
+      key === "apksimBinaryPath" ||
       // Opting into cross-environment skill sync widens the trust boundary for executable packages.
       key === "skillSyncBridgeOptIn"
     ) {

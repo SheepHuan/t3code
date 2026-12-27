@@ -149,6 +149,7 @@ const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
   readonly requirementCollapsedGroups?: readonly string[];
+  readonly pullRequestCollapsedRepositories?: readonly string[];
   readonly branchIssuesVisible?: boolean;
   readonly branchIssuesExpanded?: boolean;
   readonly branchIssuesShowEmpty?: boolean;
@@ -294,6 +295,7 @@ const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     requirementCollapsedGroups?: readonly string[];
+    pullRequestCollapsedRepositories?: readonly string[];
     branchIssuesVisible?: boolean;
     branchIssuesExpanded?: boolean;
     branchIssuesShowEmpty?: boolean;
@@ -390,6 +392,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (Array.isArray(parsed.requirementCollapsedGroups)) {
     preferences.requirementCollapsedGroups = parsed.requirementCollapsedGroups.filter(
+      (value): value is string => typeof value === "string",
+    );
+  }
+  if (Array.isArray(parsed.pullRequestCollapsedRepositories)) {
+    preferences.pullRequestCollapsedRepositories = parsed.pullRequestCollapsedRepositories.filter(
       (value): value is string => typeof value === "string",
     );
   }

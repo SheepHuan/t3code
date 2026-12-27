@@ -14,6 +14,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [voice-cleanup](voice-cleanup/)               | Whether optional dictation cleanup edits only the spoken text and preserves its meaning.             |
 | [work-item-drafts](work-item-drafts/)         | Whether editable drafts preserve language and constraints without inventing delivery facts.          |
 | [test-signal](test-signal/)                   | Whether a cheap model running the test-signal check flags low-signal tests.                          |
+| [bot-memory](bot-memory/)                     | Scoped Bot memory recall, CJK/code matching, scope isolation, supersession, abstention, and budget.  |
 | [workflow-authoring](workflow-authoring/)     | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 
 ## Run an eval

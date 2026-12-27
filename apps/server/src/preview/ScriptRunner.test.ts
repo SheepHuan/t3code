@@ -83,6 +83,10 @@ const baseHost = (calls: Array<{ method: string; args: Array<unknown> }>): Scrip
       accessibilityTree: '- button "Send invite" [ref=e2]',
       isDiff: false,
     }),
+    hover: record("hover", null),
+    resize: record("resize", null),
+    setAppearance: record("setAppearance", null),
+    url: record("url", "https://example.test/"),
     click: record("click", null),
     fill: record("fill", null),
     press: record("press", null),
@@ -95,6 +99,38 @@ const baseHost = (calls: Array<{ method: string; args: Array<unknown> }>): Scrip
 };
 
 describe("ScriptRunner", () => {
+  it("exposes cancellable numeric timers and the page controls", async () => {
+    const calls: Array<{ method: string; args: Array<unknown> }> = [];
+    const result = await runScript({
+      host: baseHost(calls),
+      script: `
+      const id = setTimeout(() => log("cancelled"), 0);
+      clearTimeout(id);
+      await sleep(0);
+      await page.sleep(0);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await page.hover("#item");
+      await page.resize({mode:"fill"});
+      await page.setAppearance("dark");
+      return [typeof id, await page.url()];`,
+    });
+    expect(result).toEqual({ value: ["number", "https://example.test/"], logs: [] });
+    expect(calls.map((call) => call.method)).toEqual(["hover", "resize", "setAppearance", "url"]);
+    await expect(
+      runScript({ host: baseHost([]), script: "return document.title" }),
+    ).rejects.toThrow(/page.eval/);
+  });
+
+  it("identifies the blocked step without exposing fill text", async () => {
+    const host = { ...baseHost([]), fill: () => new Promise<never>(() => {}) };
+    const run = runScript({
+      host,
+      script: 'await page.url(); await page.fill("#name", "secret")',
+      timeoutMs: 1000,
+    });
+    await expect(run).rejects.toThrow(/step #2 page.fill\("#name"\)\.$/);
+  });
+
   it("runs a multi-step script and returns its value and logs", async () => {
     const calls: Array<{ method: string; args: Array<unknown> }> = [];
     const result = await runScript({
@@ -270,6 +306,7 @@ describe("ScriptRunner", () => {
   it("runs the hidden worker entry under NODE_OPTIONS permissions and blocks escapes", async () => {
     const result = await runWorkerProcess(
       `
+        await page.sleep(0);
         log("worker");
         const blocked = (() => {
           try {

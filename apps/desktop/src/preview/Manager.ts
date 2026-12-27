@@ -298,8 +298,13 @@ const flattenOntoWhite = (image: Electron.NativeImage) => {
   return nativeImage.createFromBitmap(bitmap, { ...image.getSize(), scaleFactor: 1 });
 };
 
+const isOpaquePng = (bytes: Buffer) =>
+  bytes.length > 25 && bytes[0] === 0x89 && (bytes[25] === 0 || bytes[25] === 2);
+
 const flattenScreenshotOntoWhite = (pngBase64: string) => {
-  const image = nativeImage.createFromBuffer(Buffer.from(pngBase64, "base64"));
+  const bytes = Buffer.from(pngBase64, "base64");
+  if (isOpaquePng(bytes)) return pngBase64;
+  const image = nativeImage.createFromBuffer(bytes);
   const flattened = flattenOntoWhite(image);
   return flattened === image ? pngBase64 : flattened.toPNG().toString("base64");
 };
@@ -312,10 +317,13 @@ const resizeScreenshotWithNativeImage = (
     readonly maxWidth?: number;
     readonly maxHeight?: number;
     readonly fullScreenshot?: boolean;
+    readonly inlineFormat?: "png" | "jpeg";
   },
 ) => {
-  const raw = nativeImage.createFromBuffer(Buffer.from(base64, "base64"));
-  const flattened = options.format === "png" ? flattenOntoWhite(raw) : raw;
+  const bytes = Buffer.from(base64, "base64");
+  const raw = nativeImage.createFromBuffer(bytes);
+  const flattened = options.format === "png" && !isOpaquePng(bytes) ? flattenOntoWhite(raw) : raw;
+  const inlineFormat = options.inlineFormat ?? options.format;
   const fullSize = flattened.getSize();
   const maxW = options.maxWidth ?? fullSize.width;
   const maxH = options.maxHeight ?? fullSize.height;
@@ -324,10 +332,10 @@ const resizeScreenshotWithNativeImage = (
       ? Math.min(1, maxW / fullSize.width, maxH / fullSize.height)
       : 1;
   const encode = (img: Electron.NativeImage) =>
-    options.format === "jpeg"
+    inlineFormat === "jpeg"
       ? img.toJPEG(Math.max(1, Math.min(100, options.quality ?? 80))).toString("base64")
       : img.toPNG().toString("base64");
-  if (scale >= 1) {
+  if (scale >= 1 && inlineFormat === options.format) {
     const data = flattened === raw ? base64 : encode(flattened);
     return {
       data,
@@ -337,7 +345,10 @@ const resizeScreenshotWithNativeImage = (
   }
   const targetWidth = Math.max(1, Math.round(fullSize.width * scale));
   const targetHeight = Math.max(1, Math.round(fullSize.height * scale));
-  const resized = flattened.resize({ width: targetWidth, height: targetHeight, quality: "better" });
+  const resized =
+    scale >= 1
+      ? flattened
+      : flattened.resize({ width: targetWidth, height: targetHeight, quality: "better" });
   const resizedSize = resized.getSize();
   return {
     data: encode(resized),
@@ -345,7 +356,7 @@ const resizeScreenshotWithNativeImage = (
     height: resizedSize.height,
     ...(options.fullScreenshot === true
       ? {
-          fullData: flattened === raw ? base64 : encode(flattened),
+          fullData: flattened === raw ? base64 : flattened.toPNG().toString("base64"),
           fullWidth: fullSize.width,
           fullHeight: fullSize.height,
         }
@@ -664,6 +675,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   // Optional: the service is absent in builds and tests without cookie import. Capture it here
   // rather than depending on an ambient runtime context at each navigation.
   const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
+  const syncCookiesBeforeNavigation = Option.match(cookieAutoSync, {
+    onNone: () => Effect.void,
+    onSome: (service) => service.syncBeforeNavigate(),
+  });
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -1804,8 +1819,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         event.preventDefault();
         runFork(
           leaveBusyPage(wc).pipe(
+            Effect.andThen(syncCookiesBeforeNavigation),
             Effect.andThen(
               attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => {
+                if (wc.isDestroyed()) return;
                 leavingGuests.add(wc.id);
                 wc.reload();
               }),
@@ -2227,10 +2244,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ) {
       // The guest attached after the first navigation started; refresh the opt-in cookie sync
       // before its pending page reads sign-in state. Best-effort, exactly like `navigate`.
-      yield* Option.match(cookieAutoSync, {
-        onNone: () => Effect.void,
-        onSome: (service) => service.syncBeforeNavigate(),
-      }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+      yield* syncCookiesBeforeNavigation;
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
           wc.loadURL(pendingUrl),
@@ -2416,10 +2430,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     browserHost.personTookPage(wc);
     // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
     // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
-    yield* Option.match(cookieAutoSync, {
-      onNone: () => Effect.void,
-      onSome: (service) => service.syncBeforeNavigate(),
-    }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+    yield* syncCookiesBeforeNavigation;
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),
@@ -2465,9 +2476,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     operation: string,
     tabId: string,
     use: (wc: Electron.WebContents) => void,
+    options?: { readonly syncCookies?: boolean },
   ) {
     const wc = yield* requireWebContents(tabId);
     yield* leaveBusyPage(wc);
+    if (options?.syncCookies) yield* syncCookiesBeforeNavigation;
+    if (wc.isDestroyed()) return;
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => {
       leavingGuests.add(wc.id);
       browserHost.personTookPage(wc);
@@ -2485,10 +2499,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
       else leavingGuests.delete(wc.id);
     });
-  const refresh = (tabId: string) => leavePage("refresh", tabId, (wc) => wc.reload());
+  const refresh = (tabId: string) =>
+    leavePage("refresh", tabId, (wc) => wc.reload(), { syncCookies: true });
   const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
   const hardReload = (tabId: string) =>
-    leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache());
+    leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache(), { syncCookies: true });
   const findInPage = (
     tabId: string,
     text: string,
@@ -2838,7 +2853,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         browserHost.attach(afterAttach.serverTab, {
           webContents: wc,
           debugger: control.debugger,
-          cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
+          cookiesCleared: () =>
+            runPromise(
+              browserSession.cookiesCleared(wc.session).pipe(
+                Effect.ensuring(
+                  Option.match(cookieAutoSync, {
+                    onNone: () => Effect.void,
+                    onSome: (service) => service.invalidateCookies({ session: wc.session }),
+                  }),
+                ),
+              ),
+            ),
           annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
           flattenScreenshot: flattenScreenshotOntoWhite,
           resizeScreenshot: resizeScreenshotWithNativeImage,
@@ -4420,6 +4445,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const browserSession = yield* BrowserSession.BrowserSession;
   const browserHost = yield* DesktopBrowserHost.DesktopBrowserHost;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
   const downloadSessions = new WeakSet<Electron.Session>();
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -4518,13 +4544,16 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     openDevTools: operations.openDevTools,
     closeDevTools: operations.closeDevTools,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
-      yield* browserSession
-        .clearCookies(partitions)
-        .pipe(
-          Effect.mapError(
-            (cause) => new PreviewOperationError({ operation: "clearCookies", cause }),
-          ),
-        );
+      yield* browserSession.clearCookies(partitions).pipe(
+        Effect.ensuring(
+          Option.match(cookieAutoSync, {
+            onNone: () => Effect.void,
+            onSome: (service) =>
+              service.invalidateCookies(partitions === undefined ? undefined : { partitions }),
+          }),
+        ),
+        Effect.mapError((cause) => new PreviewOperationError({ operation: "clearCookies", cause })),
+      );
     }),
     clearCache: Effect.fn("PreviewManager.clearCache")(function* (partitions) {
       yield* browserSession

@@ -72,6 +72,8 @@ export interface SettingsSearchItem {
   readonly botOnly?: boolean;
   /** Shown only where some environment has Meituan integration on. */
   readonly meituanIntegrationOnly?: boolean;
+  /** Shown only where some environment has apksim enabled. */
+  readonly apksimOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -106,6 +108,7 @@ export interface SettingsSearchAvailability {
   readonly hasSecretProvidersEnvironment?: boolean;
   readonly hasBotEnvironment?: boolean;
   readonly hasMeituanIntegrationEnvironment?: boolean;
+  readonly hasApksimEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -734,6 +737,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
+    id: "apksim-beta",
+    title: msg("apksim Android simulator"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("beta experimental apksim android apk apks xapk lightweight simulator runtime"),
+      "实验 apksim android apk 模拟器 运行时",
+    ],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -882,6 +895,54 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("bot auto remediate fix ci checks merge conflicts review"),
       "自动修复 唤醒 汇报",
+    ],
+  },
+  {
+    id: "bot-thread-memory-handoff",
+    title: msg("Thread memory handoff"),
+    to: "/settings/bot",
+    targetId: "bot-thread-memory-handoff",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot memory handoff thread context router decides automatic off"),
+      "记忆 传递 上下文 线程 注入",
+    ],
+  },
+  {
+    id: "bot-auto-memory-capture",
+    title: msg("Auto-learn & consolidate memories"),
+    to: "/settings/bot",
+    targetId: "bot-auto-memory-capture",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot auto memory capture dream consolidation flush lesson learning"),
+      "自动 记忆 提取 整理 自我迭代 学习",
+    ],
+  },
+  {
+    id: "bot-memory-sync-enabled",
+    title: msg("Cross-machine memory sync"),
+    to: "/settings/bot",
+    targetId: "bot-memory-sync-enabled",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot cross machine memory sync peer portable opt in"),
+      "跨机器 记忆 同步 对等",
+    ],
+  },
+  {
+    id: "bot-memory-embedding",
+    title: msg("Semantic memory recall"),
+    to: "/settings/bot",
+    targetId: "bot-memory-embedding",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot semantic memory embedding vector local onnx openai ollama recall"),
+      "语义 记忆 向量 嵌入 本地 离线 召回",
     ],
   },
   {
@@ -1625,7 +1686,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/devices",
     searchTerms: [
       msg(
-        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators",
+        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
       ),
     ],
   },
@@ -1661,6 +1722,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Maximum local simulator instances"),
     to: "/settings/devices",
     targetId: "local-devices",
+  },
+  {
+    id: "apksim-binary-path",
+    title: msg("Executable path"),
+    to: "/settings/devices",
+    targetId: "apksim",
+    apksimOnly: true,
+    searchTerms: [
+      msg("apksim custom executable binary path cli brew"),
+      "apksim 二进制 可执行文件 路径",
+    ],
   },
   {
     id: "browser-profiles",
@@ -2281,7 +2353,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true),
+      (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true) &&
+      (!item.apksimOnly || availability.hasApksimEnvironment === true),
   );
 }
 

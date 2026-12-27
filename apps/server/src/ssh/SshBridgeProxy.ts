@@ -826,7 +826,7 @@ const makeHandler = Effect.fn("SshBridgeProxy.handle")(function* (
   if (upgrade) {
     const wsUrl = `${upstream.wsBaseUrl.replace(/\/+$/u, "")}${parsed.innerPath}${search}`;
     let upgraded = false;
-    const response = yield* proxyWebSocket(
+    return yield* proxyWebSocket(
       request,
       wsUrl,
       forwardedHeaders,
@@ -835,11 +835,13 @@ const makeHandler = Effect.fn("SshBridgeProxy.handle")(function* (
       () => {
         upgraded = true;
       },
+    ).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          upgraded ? Effect.annotateCurrentSpan("t3.trace.long_lived", true) : Effect.void,
+        ),
+      ),
     );
-    if (upgraded) {
-      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
-    }
-    return response;
   }
   const httpUrl = `${upstream.httpBaseUrl.replace(/\/+$/u, "")}${parsed.innerPath}${search}`;
   let longPoll = false;

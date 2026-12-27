@@ -6509,14 +6509,7 @@
   "521642b9445bb6f1": "Show linked items",
   "1157f537c401b4c1": "Show subagents",
   "75568720b45735bd": "Delivery ledger",
-  "9ef6843220b21902": "Daily brief overview",
-  "9dbb1980b891edfd": "Needs your call now",
-  "bee3ca526db00489": "Focus review",
-  "4fefddedf8aaf5bf": "All caught up: no approvals, questions, or blockers waiting right now.",
-  "20fac084e25bd255": "Background progress",
-  "b35acd3b0669c043": "No supervised threads, active deliveries, or queued todos right now.",
   "2253c87f462cc888": "New external issue",
-  "ea05ee75b4b6ae07": ["Toggle ", ["name"], " floating panel"],
   "b7fc3c8b11777d62": ["Open ", ["name"]],
   "1fa3bde3cf81b2ea": ["Review ", ["name"], " pending decisions"],
   "c4a57796810f295b": "Open workflows",
@@ -7315,6 +7308,7 @@
   "cdf3e0b86fa4f6c9": ["Hold ", ["shortcut"], " or press twice to quit"],
   "d71dae2d1974f886": ["Press ", ["shortcut"], " again to quit"],
   "95edd468c7119d8f": "Could not reopen view",
+  "5d94b106c774f467": ["Choose repositories in #", ["name"]],
   "bd64f274f3a7c225": "Browser previews are only available in the T3 Code desktop app.",
   "0391227db64b87f9": "Terminal surfaces are only available from a project thread.",
   "102c7f0fb471514a": "Files are only available when a project is open.",
@@ -7499,6 +7493,7 @@
   "34a59f5a86403a52": "Could not turn thread into a project",
   "c20515b04d978265": ["Failed to update ", ["name"], " supervision"],
   "2713f967f437f01d": "Failed to delete thread",
+  "30ac9aec361f4b01": "Choose repositories…",
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "783b07af89f80cc1": "No threads found",
@@ -7527,6 +7522,8 @@
   "2c9a9539e606d4fd": "No threads in the selected environments",
   "067beea7d8f6e2c9": "Show all environments",
   "c07e952ac796cc4b": "Show all repositories",
+  "89d35f96068fbc93": "Clear selection",
+  "32a1664ea1bd1766": "Multi-repository workspaces are unavailable on the selected environment.",
   "6392f9e0f61ae70c": "No projects yet",
   "19df05d390e2c3ae": "Show all projects",
   "84fa7d3765db7e84": "No threads yet",
@@ -8980,7 +8977,6 @@
   "984c25ffcae69300": "Add backend",
   "08570ee0982df89d": "Pairing...",
   "3bbae7c96b6cbfc3": "Open app",
-  "210a46b88d2986db": "Recovery paused",
   "8802e6b9ae8df7b9": [
     [
       "count",
@@ -9001,77 +8997,6 @@
       }
     ]
   ],
-  "be092f98340f5e81": [
-    ["name"],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " pending"],
-        "other": [["count"], " pending"]
-      }
-    ]
-  ],
-  "7049422039b18067": [["name"], " · Recovery paused"],
-  "07b0e39047e619e5": [
-    ["name"],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " active"],
-        "other": [["count"], " active"]
-      }
-    ]
-  ],
-  "e8d72b453f6c9cc3": [["name"], " · Working"],
-  "886c7a58ec042052": [["name"], " · All caught up"],
-  "bdfc705b068e6607": [["name"], " · Offline"],
-  "1ebfad3d6d3ac9d7": "Bot floating panel",
-  "9675d761554ebee8": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " active"],
-        "other": [["count"], " active"]
-      }
-    ],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " waiting for your call"],
-        "other": [["count"], " waiting for your call"]
-      }
-    ]
-  ],
-  "21d65e9b758e7d0d": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision waiting for your call"],
-        "other": [["count"], " decisions waiting for your call"]
-      }
-    ]
-  ],
-  "4c21ebf4d0f3f7f3": [
-    "All clear · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised thread running"],
-        "other": [["count"], " supervised threads running"]
-      }
-    ]
-  ],
-  "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
-  "6aca0706c938f114": "Needs call",
   "08ef1a7f3bc1e938": "Show in Bot details",
   "1ae0f59f32d82ff4": "Reset to default",
   "cff83f587a9f214b": "Customize",
@@ -9243,12 +9168,6 @@
   "27dd210566cf50d3": "Edit standing instructions",
   "751b75e18218e6c0": "Auto-remediate on",
   "1eebe6d4278c0299": "Ask before fixing",
-  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
-  "80e5560a0128bca9": "Auto-remediate",
-  "bc8acc6a37e1df58": "Command approvals",
-  "6ef66fb46a69b476": "Always requires your approval",
-  "b7141133b21b574b": "MEMORY.md preview",
-  "763a490c5901c32b": "Open in brief",
   "ff2e239bd64ffa08": "Add standing rules for how Bot coordinates threads and deliveries…",
   "97979066245a093e": ["Show ", ["count"], " more"],
   "5d5b2941d2d6dddf": "No custom instructions yet.",
@@ -9265,9 +9184,6 @@
   "cab5ed22d0643853": "Expand contract",
   "a62a36833be4d506": "Could not start supervision",
   "dacf5e91681c0bf1": "Back",
-  "77b412babfa42110": "All machines",
-  "9d8b2c5046f4c25a": "Bot view mode",
-  "e2db01cec7ce378d": "Brief",
   "27015ebfa2b3dc76": "This supervision session has not started yet.",
   "e5cd3f018875d00d": "Give supervision its first instruction to open a clean single-thread timeline bound to this task.",
   "8133231ea27d79ab": "First instruction for supervision…",
@@ -9275,7 +9191,6 @@
   "d3dd33e8b9152c0b": "Start supervision",
   "aa5f46699bdddcc1": "This connection cannot start supervision.",
   "9f6c523d5c8281ea": "In progress",
-  "dc4a285f7683986d": "Brain & routines",
   "5664e5b41918f53b": "In review",
   "512c0fd8ae5f4b68": "Archived",
   "40e87b26054f143d": "Close panel",
@@ -9313,16 +9228,54 @@
   "980cddc08be28c48": [["count"], " older items hidden. Include history."],
   "76b63f4fcd986e04": "Memory & instructions",
   "e749183a72c72396": "Memory and instructions",
+  "201fc6ceef9cd6fd": "Global",
+  "59d202489d34097f": "Local",
+  "d99c8edeb5ad9292": "Preference",
+  "ff69785f6e7135fa": "Fact",
+  "c7167622316c44fb": "Lesson",
+  "1d655ec9ae61ad10": "Episode",
   "11bb353b70461541": "Memory",
   "14b7df4c939f4784": "Could not save memory note",
+  "3b4d61b813efa968": "Could not update memory",
+  "19a24977d937fc02": "Memory changed elsewhere. Review the latest content and try again.",
+  "2d873d9c3dac7eee": "Could not delete memory",
+  "a956511b4b62ccec": "Memory consolidated",
+  "e373254ff67db148": [
+    "Merged ",
+    ["merged"],
+    ", promoted ",
+    ["promoted"],
+    ", archived ",
+    ["archived"],
+    "."
+  ],
+  "fd83dd4835d318f4": "Memories are already clean.",
+  "43824d37b162ab38": "Could not consolidate memory",
+  "1a31a461a75073e0": "Could not reindex memory",
   "6878cea65f1d7cbd": "Could not update Bot memory",
+  "a9b7dc3e3139b9cc": "All",
+  "091cc6252d93576a": "Project",
+  "66a7acd65a88554d": "Tag",
   "114765cb2e0986c8": "Add memory note",
+  "1f8d33bff6645798": "Consolidate memories",
   "c926a2c4934610fb": "Edit MEMORY.md",
   "46e81ea785a740b7": "Remember a preference, convention, or constraint…",
   "55577e4e9a4e0694": "New memory note",
+  "07bfa593206ab1ca": "Memory scope",
+  "a5e227771eebdf8b": "Memory kind",
   "67c703301167df00": "Add",
+  "6fd57036eedbeb0e": "Search memories…",
+  "00c70cca91282195": "Search memories",
+  "6d9fb25943db4a31": "Filter memories by scope",
+  "3b2899028d662baa": ["Suggested skills (", ["count"], ")"],
+  "0fca89d9bf2ef7ed": ["Semantic index: ", ["indexed"], "/", ["total"]],
+  "7cda897e98067056": "Indexing…",
+  "c5f68c97473d77fa": ["Error: ", ["error"]],
   "0031633220e30c99": "Loading memory…",
   "b427b56752cbd453": "Could not load memory.",
+  "bfbf992f83b4405f": "Edit memory summary",
+  "f6d29f7d47661a58": "Optional details or search keywords…",
+  "71187fe2291723a1": "Edit memory detail",
   "73ccfb64b1106c0d": "No memory notes yet.",
   "c3f88f524b3248ce": "Bot memory",
   "f4011b5a369c0608": "Persistent notes saved in MEMORY.md for Bot to recall across conversations.",
@@ -9339,73 +9292,6 @@
   "bdd6eaf3cddc8c35": ["PR #", ["number"], " · Closed"],
   "67dee8b6acc1781f": ["PR #", ["number"], " · Draft"],
   "1a3a682adce2dfc2": ["PR #", ["number"], " · Open"],
-  "94e0e59538e22bcd": [
-    "Moving ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread"],
-        "other": [["count"], " threads"]
-      }
-    ],
-    " forward, with ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision"],
-        "other": [["count"], " decisions"]
-      }
-    ],
-    " waiting for your sign-off."
-  ],
-  "97933c30e5348ed9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision waiting for your sign-off."],
-        "other": [["count"], " decisions waiting for your sign-off."]
-      }
-    ]
-  ],
-  "0fff7f26216ea2d9": [
-    "All decisions cleared. ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread"],
-        "other": [["count"], " threads"]
-      }
-    ],
-    " moving quietly in the background."
-  ],
-  "69f53a09ced9f3a8": [
-    "Nothing needs your call. ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread"],
-        "other": [["count"], " threads"]
-      }
-    ],
-    " moving quietly in the background."
-  ],
-  "4bcfd926b9e465d4": ["All decisions cleared. ", ["name"], " is standing by."],
-  "3e2cd8e85ee5a7b4": ["Everything is quiet. ", ["name"], " is standing by."],
-  "11c12ad43f813652": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " machine connected"],
-        "other": [["count"], " machines connected"]
-      }
-    ]
-  ],
   "667686c3802f6fdc": [["tracker"], " #", ["issueId"]],
   "3a5b9fc9f564899a": [["tracker"], " #", ["issueId"], " · PR ", ["merged"], "/", ["required"]],
   "e92dfeb97c2a385e": "Mission panel",
@@ -9422,15 +9308,6 @@
   "c84191ffb0cdb01a": "No approvals, questions, or blockers need your decision right now.",
   "b5989e8622fbd8b1": "Recent updates",
   "5984337e1afa96de": "Dismiss update",
-  "667cd62d560b4418": "No supervised threads running",
-  "85a13f5707cbcef8": [
-    "Threads supervised by ",
-    ["name"],
-    " across your connected machines will appear here."
-  ],
-  "b88b311fbef74019": "Supervised",
-  "e9d859fbe3015402": "Log",
-  "948dc536cbe5b2ce": "Could not update Bot settings",
   "e1f2224190b2e80d": "This question asks for multiple selections. Open the thread to answer.",
   "16fbe62fd6c2f9e3": [["count"], " questions in this request. Open the thread to answer."],
   "1da28759a8a75f98": "This question can no longer be answered here. Open the thread to continue.",
@@ -9512,7 +9389,6 @@
   "5f6677bb0fcc46da": "New todo",
   "9271f6464e102e5a": "Start thread",
   "8a0bcfd0b4616b9f": "Bot is turned off",
-  "e13c1c3e4c7cab95": "Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.",
   "24a55cd14f407625": "Open Labs settings",
   "6a8ef2400391c706": "No active supervision sessions",
   "51f60f0ac356c266": [
@@ -9647,9 +9523,6 @@
   "2c40da806a5376e4": "Open supervision lane",
   "f33394d811e7d388": "Watchdog",
   "34a6f0228697698b": "Supervised threads",
-  "c3fd681502db6612": "Pull request deliveries",
-  "ee93f85a12894877": ["PR ", ["merged"], "/", ["required"]],
-  "6701111ad2a9c010": "Ready to hand off",
   "fc34d6862d1c4697": "No active threads to supervise.",
   "2e082100bad0e2a6": [
     "No supervised threads yet. Mention @",
@@ -9665,6 +9538,7 @@
   "2207485cfa957513": "Stagnant",
   "3621b68bdaed7854": "Skipped",
   "921e608e5fef7ef6": "Error",
+  "f3b2cbe5b15627a9": "Reindex",
   "1a6a31cf9802944c": "Probe",
   "4db5e947a52e6b23": "Auto resume",
   "b9be345afc9f33f0": "Auto-retry resumed",
@@ -9746,7 +9620,6 @@
   "3547e6caee2b94cb": "Saved to the Delivery ledger Todo list.",
   "24de1a7b17d98490": "Issue ignored",
   "f52c17681e1de219": "It will not be proposed again.",
-  "d6ed8c212dd7edc0": "You can resume supervision anytime from Bot settings or the Watching panel.",
   "4ece402ab42212cd": [["seconds"], "s"],
   "8e4c1631604e90ae": [["minutes"], "m ", ["seconds"], "s"],
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
@@ -10011,9 +9884,18 @@
   "8e06c110d8bdbf7b": ["Use ", ["model"]],
   "2609a5de095121e5": "Dismiss fallback model notice",
   "31451e5eb9f7d327": "Search repositories or #tags…",
-  "861a6e21a86d725d": "Filter by tag",
-  "d7f2e3ff24324436": "More tags",
   "819a8bbfd17f717a": ["No repositories in #", ["name"], "."],
+  "8738fbeb3a1cf5db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " selected"],
+        "other": [["count"], " selected"]
+      }
+    ]
+  ],
+  "1d712cbfb1c36bc6": "Group name",
   "b3e05febafc1d4c9": "Add tag",
   "90f531e74be9f1ea": ["What should we build in ", ["project"], "?"],
   "2c283e575bd29741": "Media",
@@ -10286,16 +10168,6 @@
   "a5d211c810f56b07": "Decline",
   "37369a29116b293b": "Back to subagents",
   "10da7d087cc8511f": "Close",
-  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
-  "74e6bbfce3a29f8c": ["Hand off a task or question to ", ["name"], "…"],
-  "f1e655aece4f638c": ["Command for ", ["name"]],
-  "0acd6ee8b3fb042c": ["Send to ", ["name"]],
-  "3c1b66a2c683daa3": "Send",
-  "91ca5195ae29ced4": "Pop out companion window",
-  "f962f0505cf7e726": "Open brief",
-  "3a54ed70472440d9": "Close companion window",
-  "e6c49804d4de09e6": "Close floating panel",
-  "ada7ab0d7427b14e": "Context detached",
   "7899725805bcb962": "The original parent thread is unavailable.",
   "5469a6d5a9a022fa": "Available when the main thread is idle.",
   "b5693089aafc77a2": "Available after a finished reply.",
@@ -11443,10 +11315,21 @@
   "96a9111bc3fa6cef": "London",
   "29ffdc53eef2674d": "Stockholm",
   "897ab4f1eaf1f32a": "Tokyo",
+  "802e37aaea2a56aa": "Loaded APK",
+  "3878956d6619b8e4": "Path to .apk, .apks, or .xapk",
+  "c6ae2e4e60ec3f4e": "Switch APK",
   "abf353ad9fc0ef97": "Unknown",
   "3c36a7c887389a2b": "Screenshot capture failed. Try again.",
+  "df806f8ff13c57af": ["Launch ", ["name"]],
+  "86b8d49ae3a04201": "APK path",
+  "24251f6189e270d8": "Launch an Android APK",
+  "fa1a435287eb745a": "This apksim instance is ready to launch an Android APK. Choose a workspace build or enter the path to an APK package.",
+  "8c5074464155d478": "Workspace APKs",
+  "e0e542bc687568e3": "Launch",
+  "be003bcffbebd924": "Launch APK",
   "d42b8c628ac8a27d": "Unexpected Android fold response.",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
+  "6e53cefea84a5b53": "Android APKs can run locally with apksim.",
   "1d693f240f41851d": "Quote",
   "f3722f25e8b86480": "Delete comment",
   "af7899e312a4e8a6": "Add a comment…",
@@ -12832,6 +12715,27 @@
   "336454176dc64618": "Draft",
   "724d858915fac684": "Review",
   "0437621fc311ddec": "Checks",
+  "10c71b830b432399": "Focus",
+  "7fbaa7be6a057182": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " to review"],
+        "other": [["count"], " to review"]
+      }
+    ]
+  ],
+  "afdce33d6b82769d": ["Focus ", ["repository"]],
+  "7f05240b4ad4da2d": "Relevant to you",
+  "afc3969c9af141ca": [
+    "Latest",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "981bf38a0194ba8d": "Open issue",
   "f685b6f885e3b148": "Back to chat",
   "628f5a2b4d213790": ["Review (", ["count"], ")"],
@@ -12864,6 +12768,9 @@
   "abfc2d0b78393de8": "Couldn't search the host",
   "c697fb7652f28276": "No matching issues or change requests",
   "5bbcf39f010d35cd": [["reaction"], ", ", ["count"]],
+  "3e856c7815b1b0d0": "Filter by repository",
+  "b9f013faa0494d8b": "Expand all",
+  "62b21aa03339236f": "Collapse all",
   "c2debe4f557551bb": "The conversation could not be updated",
   "0a1e46afca4b6be6": "Unresolve",
   "fa70d2a49fb3a393": "Resolve",
@@ -12902,6 +12809,7 @@
   "c4da46c1c7f9360f": "Review required",
   "8bab2d861adc005b": "Ready to merge",
   "6b283ade3bc91978": "Checks passing",
+  "c1ddf63af776f8ce": "Authored",
   "e11c623ba869d152": "No merge method is available for this repository.",
   "4a136718f03dfa56": "Close",
   "38164fb184cc3c21": ["Close #", ["number"]],
@@ -13199,6 +13107,9 @@
   "c91dc386a8716928": "The host refused the new title.",
   "4414a8cc89aee2a4": "Filter by state",
   "f2fd6e03515d9abc": "Filter by involvement",
+  "cc9ec44bfc79dea6": "Group pull requests",
+  "fb7c965bab9e01e1": "By repository",
+  "222987ddb84639e7": "By involvement",
   "a29603c0eaad2794": "Search pull requests, or label:bug",
   "15ee8bc75c1646fe": "Select a pull request first",
   "534ca1f3a56c84db": "Open settings",
@@ -13811,6 +13722,15 @@
   "e72c1b0a9ef2ff0c": "Full",
   "d8b7199edb364a4e": "Standard",
   "d35e3d78db4d3e28": "Advanced (one environment)",
+  "ff557bff954fce92": "Off (keyword + synonym)",
+  "1474bd10b8b0aa11": "Local offline (~118 MB on demand)",
+  "0d1e72ab054693a0": "OpenAI-compatible / Ollama API",
+  "9eb69fe8e5a9012c": "Download & index",
+  "bd46e4c861ec55dc": "Semantic memory recall",
+  "3ad330c8d294508a": "Blend vector similarity with keyword recall when searching scoped memories.",
+  "85d967f6b58fd0c9": "Reset semantic memory recall to default",
+  "c9d2917dba17ecce": "Local model ID",
+  "08fa8e71e77379df": "Downloads ~118 MB of quantized ONNX weights on demand into local state.",
   "f7f2d487262facf6": "Connect an environment to configure the assistant.",
   "c22c6a20316ceaa5": ["Could not enable ", ["name"]],
   "26fc519f4118cf99": [
@@ -13838,28 +13758,7 @@
   "5e0152383b441891": "Reset name to default",
   "a5268f63b73fdad7": "Assistant name",
   "054d9bc74d78a225": "Pet style",
-  "f361432577ac8e6f": [
-    "Choose the default pet style for ",
-    ["name"],
-    " on this environment. Custom pets sync automatically across connected machines."
-  ],
-  "f5c37e2d365f5e7d": "Reset pet style to default",
-  "dc84aef04475098c": "Create from photo",
-  "4642f57224814b2f": "Custom pets",
-  "7b145218a17370b7": "Synced across linked peers and connected machines.",
-  "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
-  "d6d07f117cd44831": "Pet style on this device",
-  "08262e83274896ab": [
-    "Override ",
-    ["name"],
-    "'s pet style across every environment on this client."
-  ],
-  "0c5ed79ca8f5ed9c": "Reset device pet style to follow environment",
-  "d43dde52998dfeed": ["Follow environment (", ["style"], ")"],
   "60889c1f65056321": "Pixel cat",
-  "3a38879cd4d5dac5": "Could not delete custom pet",
-  "9c4f233b1d2d0ed5": "Dewey",
-  "165c1e4b646c24e6": "Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.",
   "c64ab020a8d1c210": "Model",
   "49ee7a3938fe801e": [
     "Choose a dedicated model for ",
@@ -13886,7 +13785,6 @@
   "dfe2a4f6a996f025": "Supervision scope",
   "40db74a7474e7f34": "Supervise all active threads",
   "9843153505d93ac0": "Only threads I @-mention",
-  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
   "bf57517c9501d227": "Automatically supervise every active thread on this environment.",
   "6932ec76c72d59ce": ["Supervise threads you @-mention or threads started by ", ["name"], "."],
   "871c766bd858d8db": "Background watchdog",
@@ -13907,11 +13805,21 @@
   "452bc12ca1b9cf8a": ["Add custom instructions for ", ["name"], "…"],
   "8da2cb2319c96a81": "Discard",
   "1f61542aae3d271a": "Entry position",
-  "3558f59d22c297ae": ["Choose where ", ["name"], " appears in chat."],
   "eb9cb5c4e4b97254": "Reset entry position to default",
-  "3c78564a78f7f5c0": "Top bar capsule",
-  "5a1d126a9f849d3d": "Bottom-right corner pet",
-  "651ec02ac944d951": "Composer pet (default)",
+  "265850dde9dd6b7a": "Thread memory handoff",
+  "cc544d8222b655e6": [
+    "Control whether scoped memories are passed to threads launched by ",
+    ["name"],
+    ". Router decides keeps context lean by attaching only selected items when relevant."
+  ],
+  "24ecfa1fb79fdda8": "Reset memory handoff mode to default",
+  "26d9fdf40eb20509": "Off",
+  "a2c23354d3e87e6b": "Automatic",
+  "19d302ac8185e6b4": "Router decides",
+  "49af3f304ee2e775": "Auto-learn & consolidate memories",
+  "96711870a9128f83": "Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.",
+  "2c7ee0d9513a8da3": "Cross-machine memory sync",
+  "cdb6396d9a3f78f2": "Opt-in sync for portable global, tag, and Git repository memories across trusted peers. Local environment notes and raw episodes always stay on this machine.",
   "8030a993864dc034": "Semantic stall inspection",
   "12cc5bfc81f0d166": "Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.",
   "7df866bcbeaac25a": "Pre-triage newly assigned issues",
@@ -13968,43 +13876,6 @@
   "770713af6d0e5777": "Reset Bot details to default",
   "d1527cd24143b053": ["Bot details: ", ["enabled"], " of ", ["total"], " on"],
   "951641cc8515a07a": [["enabled"], " of ", ["total"], " on"],
-  "7b79d961477d4e6b": "Attention",
-  "2e9e06dff0460b3a": "Stuck",
-  "7c0dcfb04c5dc320": "Celebrate",
-  "64d88b4bd822b109": "Could not load custom pet frames.",
-  "720a25f89b1bac8a": "Could not generate pet frames from this photo.",
-  "14fbe77d7fae6b19": "My Pet",
-  "d753327bbbf4bd99": [
-    "Could not encode this state as ",
-    ["format"],
-    ". Replace the full photo instead."
-  ],
-  "63def787367abec1": "Could not save custom Bot pet.",
-  "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
-  "242bfeb54c201195": "Edit custom Bot pet",
-  "f8d4f104ed1c0769": "Create custom Bot pet from photo",
-  "4e9111ac2d3695ef": "Rename this pet, inspect all 5 visual states, click any state tile to replace that frame, or upload a new photo to regenerate the pack.",
-  "dd670d1b0fbe40a8": "Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.",
-  "d84fe85902dabc0f": "Regenerate all 5 states from a new photo",
-  "204f5d35427b2acc": "Choose a photo (PNG, JPEG, or WebP)",
-  "a0e4e4a60d2680ff": [["format"], " · 5 states · ", ["size"]],
-  "b1ff7223fff8fbbb": "Best with a clear centered subject on a simple background.",
-  "ee029c326c2dab2c": "Replace photo",
-  "0605bce73f87939e": "Upload photo",
-  "364129bd8b51b457": "Style",
-  "51919facd0c48c0f": "Custom pet generation style",
-  "5eb5c4216a7d46be": "Sticker (WebP)",
-  "af87981015b053ad": "Pixel art (SVG)",
-  "9ce4d9de33a36d00": "Loading 5 pet states…",
-  "3265f726f24d1ffb": "Generating 5 pet states…",
-  "fbea356f83c4934e": ["Click to replace ", ["state"], " frame"],
-  "7d88c8796a3aece7": ["Replace ", ["state"], " frame"],
-  "0263f8d7d3971db8": "Click any state above to replace just that frame.",
-  "edba9adaa9e24170": "Pet name",
-  "b42e67e2943ed5ce": "Mochi",
-  "24291cb0bcc3a7e8": "Pet ID",
-  "c9842910aa606f5f": "Stylize with Bot Skill",
-  "23c72800ee4f2b24": "Save & use pet",
   "f9808ed6776e5b04": "Static prefix",
   "902116e86a4329e5": "Semantic prefix",
   "72d96966cdca1181": "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.",
@@ -14356,6 +14227,9 @@
   "73dca59d0f6bef83": "failed",
   "fb297f2e39e7f83f": "Connected or already available locally on each selected environment.",
   "cbc8c349c33c0b8b": "More",
+  "8e5060cafd4475b5": ["Lightweight local Android APK simulator (", ["version"], ")."],
+  "fb53d5d2416031c1": "Lightweight Android APK simulator on each environment's machine.",
+  "16694d1e736bef9d": "Lightweight Android APK simulator on this environment's machine.",
   "ac96ea66e02257ee": "Testing connection",
   "49fbb69dc6e9af91": "Can't connect",
   "9c72ac25f8113732": "Available",
@@ -14789,10 +14663,14 @@
   "ff8198064377737e": "Refresh to find local devices.",
   "f1d9d30100b3aeb9": "Local devices",
   "86abc2f93a297307": "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
-  "241c959b3ca61aa3": "min",
   "3f6dd89a56ef1f7c": "Limits how many local simulators can run or start at once. Enter 0 for no limit.",
   "f2fd4b38b4524fa9": "Device inventory",
   "de1814af610b6b67": "Some devices could not be listed.",
+  "2d8185ffc9e351ce": "Leave empty to search PATH and Homebrew.",
+  "13553ae67c0b285b": "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
+  "7a7d4dc2429f37c3": "apksim Android simulator",
+  "75d2f7c5d1fa8b4f": "Reset apksim binary path to default",
+  "5442fc26954b6bd2": "apksim binary path",
   "62017ef7b25bf4cd": "Device settings not saved on all environments",
   "1fa14cc049b3d8bc": ["Could not update ", ["environments"], "."],
   "02115dc63dd76d95": "Reset default browser access to default",
@@ -14805,6 +14683,25 @@
   "4a823c3b43732ace": "New profile",
   "12ba7656499a5d7b": ["Rename ", ["name"]],
   "dffcdfb797dc8a95": [["name"], " options"],
+  "c8c166309ae64365": [
+    "Detected ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2c44c267d0fa7b8f": "Detected on this environment.",
+  "208d7ad14780f768": "Turn on device support to detect apksim.",
+  "b3812f5cfed21a47": [
+    "Not detected. Install with ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "brew install aglose/apksim/apksim"
+    },
+    "."
+  ],
   "862a3e2e99dfadb6": [
     "Open simulators and emulators in the Device panel. Hub:",
     " ",
@@ -14851,8 +14748,6 @@
   "356ea4cc1804d63c": "Preview & diff",
   "6e5333e2ae0c75fd": "Appearance",
   "4b286598d9c558e5": "Other",
-  "550ab663ec51fd1c": "Bot: Toggle Floating Panel",
-  "b73fb556773cfb9d": "Bot: Open Daily Brief",
   "13aa523ca765bf2e": "Open Requirements Board",
   "4a8e8711b4bc9801": "Composer: Opposite Queue or Steer Action",
   "e576e5296c0e150a": "Composer: Start in Background",
@@ -14984,6 +14879,16 @@
       "t": "Link",
       "i": 1,
       "c": "Configure name, icon, model, and supervision"
+    },
+    "."
+  ],
+  "f38b703ef6daf0a9": [
+    "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Configure in Devices"
     },
     "."
   ],
@@ -15183,6 +15088,10 @@
   "1577e7c2cdf90b54": "Max concurrent threads",
   "07c9b56774358138": "Max concurrent threads must be a whole number between 1 and 32.",
   "b35f3e01cce70c76": "Reset",
+  "43f1e517b0d8f644": "API base URL",
+  "fe098645a7d669c6": [["url"], " or http://127.0.0.1:11434/v1"],
+  "e93a2e4a53108c47": "Embedding model",
+  "8d90279a2295d13b": "API key (optional for local Ollama)",
   "b98758fde5f1896b": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
   "8f3543ce0f2efc8f": "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
   "ef17f1556922239b": "Notifications are unavailable in this browser. Sound only is still available.",
@@ -15256,6 +15165,8 @@
   "78f6d1e1dbb5b986": "Emoji",
   "094ddd39c2536c8d": "Monogram",
   "b0cbc9acb4698e63": "Color",
+  "4c67dcaaac41ba4d": "New thread default",
+  "8c77bd239a8ec768": "Bind repositories to this tag in Settings first.",
   "236f83dec2ef4eba": "Letters",
   "cd2acbace965052d": "One or two letters or numbers.",
   "19fd1473d84aba97": "Choose project icon",
@@ -15525,6 +15436,7 @@
   "7fd508716da071e1": "Compact idle threads",
   "50528e41401a698f": "Sign-in method",
   "e1a304bf7c2b8eb1": "API key",
+  "80d5fd529885598b": "Optional for local Ollama",
   "5c23fb5b38762b09": "GCP project",
   "fddda8ab066bb6b8": "GCP location",
   "ec1c7c1a84bb3b28": "ACP source",
@@ -15955,6 +15867,13 @@
   "5c31830a0107114a": ["Delete \"", ["title"], "\"?"],
   "916cac37cfe13e64": "This cannot be undone.",
   "93efe2d31392f93f": "Paused",
+  "ea49315a6c681cb1": "Edit memory",
+  "2aa8bc04a390177f": "Unpin memory",
+  "7b01aacba7a5e6cd": "Pin memory",
+  "2a16b188e087c33f": "Resume memory",
+  "b5771757cccffec8": "Pause memory",
+  "4828e3bbefa21cf6": "Delete memory",
+  "75a36817a6766a0e": "No matching memories.",
   "1c4e8f979f5fe1f0": "Listening",
   "ee29435a561b86a5": "Not scheduled",
   "7434809c62781474": "Queued",
@@ -16413,6 +16332,7 @@
   "639d46eea3c9242d": "Unable to load this file.",
   "cf39e31e00f6a3d7": "View files",
   "91494405330d7299": "Auto-syncs new locations",
+  "7fba25c1e4fdcb86": "Marketplace catalog",
   "85206a0434b9308d": "Edit & retry",
   "89b799a81490b781": "All usage locations",
   "260ca0b6f6e1840f": [["name"], " (unavailable)"],
@@ -16638,6 +16558,10 @@
   "2843b5e02c1d158e": "Main view",
   "e79128045796685d": "Side panel",
   "d81dc62319ba223e": "Main view",
+  "64ad0ef71bd10427": "Default: Always ask",
+  "ccd37f629ce74639": "Default: No repository",
+  "24f3298400f06ae5": ["Default: ", ["repository"]],
+  "f60f508163a444bf": ["Default: ", ["count"], " repositories"],
   "d359c0e820b71a1f": "Traces endpoint",
   "e3c9ceb7fbf1f7e7": "Metrics endpoint",
   "92331a279d905231": "Logs endpoint",
@@ -16742,7 +16666,6 @@
   "e0b808b15d869b20": "Search matches",
   "4afab85ec995a8cb": "Current match",
   "5933fca88a9e6e44": "Context",
-  "a6b521cce2970309": "Detach thread context",
   "a304b478ac9d5bd6": "Sidebar background",
   "93bcc448d9f131d0": "Sidebar controls",
   "5351d8c32e601f49": "Sidebar selection",
@@ -17131,10 +17054,6 @@
   "cbf46839bd191a3b": "After 1 hour",
   "0387aace40c65bee": ["Stop using your ", ["name"], " file; the file stays on disk"],
   "d810ec7c6078968a": ["Delete ", ["name"]],
-  "68a9d7f116e7a002": "Pet style for this environment on this device",
-  "4d77c20500acf108": "Show a different pet for this environment on this device without changing other devices.",
-  "ddd5cf2703b8701c": "Reset environment device pet override",
-  "27a5a2941ef5f601": "Follow device or environment",
   "2f66d69eba48ff4c": "Faster",
   "f354124cf85736d0": "More accurate",
   "d6680863aecd5aad": "Balanced accuracy and speed for your selected languages on Handy’s reference benchmarks.",
@@ -17422,17 +17341,6 @@
   "c8a2c3a7d2405635": "WeChat & channels",
   "34470f8c3ca0e791": "Watchdog diagnostics",
   "18cbbfcdac8c0c40": "Bot settings",
-  "4a72f95448f6c722": "Autonomy boundaries",
-  "3cd0c3ec69c24550": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ]
-  ],
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
   "e3c934558953f8ae": "Sharing & access",
@@ -17523,13 +17431,10 @@
   "8d64869059ad6f90": "Guest links",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
+  "8b9983110c5e659f": "beta experimental apksim android apk apks xapk lightweight simulator runtime",
   "0601149630bdfde3": "beta bot assistant pet coordinator supervise fleet pull requests threads",
   "70c4276eea57cad1": "Bot name",
   "2b903c50e700cfb4": "bot name nickname display mention",
-  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
-  "5ab4f7226fc8001a": "bot pet style per environment device override custom",
-  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
-  "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
   "d76f19fd9cb818b4": "bot details card panel customize show hide lineage agent tasks machine load supervised threads",
   "9c7cd9ccf2084bcf": "bot subagent side chat history time range window last hour day week all",
   "132539b8ef83b8b7": "bot wechat connection enable toggle remote chat",
@@ -17538,6 +17443,10 @@
   "967c8b7c2fbbe80f": "bot supervision model lane lightweight fast background remediation",
   "9d85741d528e228e": "bot global supervision watch all threads mention pause",
   "138ff29de3c70130": "bot auto remediate fix ci checks merge conflicts review",
+  "4be58986b68e185b": "bot memory handoff thread context router decides automatic off",
+  "f966d5149d6d763a": "bot auto memory capture dream consolidation flush lesson learning",
+  "f8d2f4e4dc9c664b": "bot cross machine memory sync peer portable opt in",
+  "817f416bacb89706": "bot semantic memory embedding vector local onnx openai ollama recall",
   "745032b87c98266d": "bot watchdog tier 2 semantic stall model inspection",
   "3f955e8c86eb527a": "bot incremental new issue triage read-only proposal inbox watermark",
   "35a028f1868729a1": "bot custom instructions persona agents.md prompt",
@@ -17671,7 +17580,7 @@
   "b5b5a05a41937584": "import mcp servers claude codex grok cursor antigravity config",
   "9218dce2812c9f0d": "allow disable enable open drive preview tools sessions project override",
   "b29f24537a1881ef": "Device sources",
-  "81aca3de1b2118ca": "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators",
+  "71c41218b5993fc7": "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
   "13af20be1cca2a7e": "Agents can use devices",
   "6acc981c55b72099": "allow simulator emulator ios android drive tools sessions",
   "d619bbb1d51bb16b": "Use devices",
@@ -17680,6 +17589,8 @@
   "1b2f5a8deec6762f": "simulator support xcode android studio sdk avd runtime",
   "78936a86248645f6": "Idle shutdown (minutes)",
   "ff2938c0ac223ce9": "Maximum local simulator instances",
+  "1b694a111f04b226": "Executable path",
+  "a89e8ff8080eb6e1": "apksim custom executable binary path cli brew",
   "57f4ae0cbcf14d19": "Browser profiles",
   "6ab3d09cfcebe160": "Browsing",
   "dde823a184dc8596": "Default browser profile",
@@ -18402,11 +18313,69 @@
     " again from the update button."
   ],
   "9e415f0ae5ad30e1": "Provider update interrupted",
+  "a0ba8f9573f29c6a": "Meituan mtskills",
+  "0373b02574e6f68f": "Tencent SkillHub",
+  "52ee652d9d5dec9f": "Safe",
+  "757d376bb86f6109": "Could not load a preview for this skill.",
+  "558f3f297f08986b": ["Installed ", ["name"]],
+  "4fb8be757e0c9d97": "Could not install this skill.",
+  "a960dc9fc2e166f1": "Could not install skill",
+  "f9486b6e65bc81f8": "Notify",
+  "bad8d825cfbc6c4c": "Auto",
+  "bdb0172de0cb07b2": "Pin version",
+  "273265319e634022": ["Files (", ["count"], ")"],
+  "098b9e2f07fce0ea": "Verified",
+  "3832c0c9763881d4": "Locked to this previewed content digest",
+  "12d0f1579b612103": "Upstream",
+  "3b4898f66a3a5b0a": [
+    "Digest locked to ",
+    ["digest"],
+    " · installation verifies exact package integrity."
+  ],
+  "204245d39d3653a6": ["Already installed on ", ["environment"], "."],
+  "179db04308f55068": "Already installed on another environment.",
+  "0a214de0e31b672d": "View in My Skills",
+  "cbdb7eeda277d715": [
+    "Provider management permission is required on ",
+    ["environment"],
+    " to preview and install marketplace skills."
+  ],
+  "03ace7a11cbb4a69": "Loading digest-locked package preview...",
+  "fd59dbad883c1554": "Security & capabilities",
+  "7381259a8e34a797": "Security warning",
+  "5754011733108730": "Review scripts/hooks",
+  "648f062a793af0e9": "Low risk",
+  "c9f96c1fc8b77635": "Tencent TRACE",
+  "b5f38fffc322a66a": "ClawHub Moderation",
+  "e4e071829618784c": ["Score ", ["score"]],
+  "1e1cdf27bdb984b9": "View dimension details",
+  "01d3aec1d8203af0": [
+    "Contains ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " executable script"],
+        "other": [["count"], " executable scripts"]
+      }
+    ],
+    ". Review package files before installing."
+  ],
+  "1b7e3e718b25fd1a": "Contains executable scripts. Review package files before installing.",
+  "211b9eed2b8f485a": "Executable scripts",
   "cd2406f5e18c98d5": "Scope updated",
   "571871aa6bb846db": "Could not update skill scope",
   "c6bba3d7c036320f": "Propagation policy",
+  "7edf8303b1fc7a2e": "Only this environment",
   "7e9756c206a36d27": "Local only",
   "f36bbdbc29ab1e79": "Selected environments",
+  "f3276cf7dfe2ef78": "All trusted environments",
+  "64ee03b21a1c6b60": [
+    "Stays isolated on ",
+    ["environment"],
+    " and will not propagate to other environments."
+  ],
+  "db892c2f2612ff86": "Select at least one environment for propagation.",
   "84b6f85d5647816e": "All trusted",
   "b379988bb2cf82b0": [["environment"], " (offline)"],
   "4d799f87d4922523": "Select at least one environment for selected-environments propagation.",
@@ -18417,9 +18386,49 @@
   "f8b3f2e302dc515d": "Environment scope",
   "06bd129e80b77a63": "No environments selected; this skill will stay inactive until at least one environment is chosen.",
   "407bb130f1945eef": "Tag group scope",
+  "a3a73f7262628c6b": "No tag groups selected; this skill will stay inactive until a tag group is chosen.",
   "2a2714241a93ff0b": "All tags",
   "4593a77ba17c6072": "No tag groups selected; this skill fails closed and will not activate in any session.",
   "bfcfcc0085e2ba92": "Update policy",
+  "94fb3c25dbfcb4c0": "Preview content",
+  "7fb87fc961772d17": "SKILL.md preview truncated for length.",
+  "e526fb6129f44c58": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ],
+    " · ",
+    ["size"]
+  ],
+  "10dd299ab951138d": "Script",
+  "589ab460fbdede3b": "The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.",
+  "427b31f74abef5e3": "Reload preview",
+  "ef382c37cc750b48": [
+    "Installed ",
+    ["name"],
+    " on ",
+    ["environment"],
+    ". Reload preview to install again with different settings."
+  ],
+  "90af14e4c69bfb18": ["Target: ", ["environment"], " · ", ["digest"]],
+  "5e59d41fc9df8456": "Reinstall / Update",
+  "bf15992106123d37": "Confirm install",
+  "e12b131a38612f83": [
+    "Requested tools:",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "69f0fda991cd799a": "Full provider management access is required to change scope or propagation.",
   "e7ce638062fb1eb4": "Scope is up to date",
   "0a9329ecdd07ae0d": "Saving...",
@@ -18469,6 +18478,8 @@
   "82696f472f8391f5": "Scripts",
   "926e7b91c75f13d4": "References",
   "730ad93daf52a148": "Hooks",
+  "5d206c50e9c19d19": "Standard prompt instructions (no executable scripts or hooks detected).",
+  "b7ff337d9d19435d": "Install configuration",
   "36c9a07875e3ef79": "Manual invocation only",
   "62faaeab964090b2": "Agent only",
   "5f52bf4c2e46a72f": "Standard prompt instructions",
@@ -18487,6 +18498,23 @@
   "b0d11ed06458a0c9": "Skill details",
   "548aaf47a2ff1ba1": "This skill is set to local-only and stays isolated on its origin environment.",
   "bdd9d29335cb297f": "No skill-sync capable environments are currently connected.",
+  "0c69ebe980fd9c6c": "Marketplace JSON",
+  "90a42517eff26d7c": "Enter a name for this source.",
+  "beeb548d22a78cf6": "Enter a Git repository URL or marketplace.json URL.",
+  "fba290adc1774d1d": "Enter a valid HTTPS, SSH, or localhost HTTP URL with a safe optional #ref.",
+  "0c84f36ea25fc0c5": ["Added source ", ["name"]],
+  "a57c744b90d9ce32": "Could not save custom marketplace source.",
+  "8b0547fcb77cd0f8": "Add custom source",
+  "2d99bda95e63ddf8": [
+    "Connect a Git repository or marketplace.json catalog on ",
+    ["environment"],
+    "."
+  ],
+  "81f1564f41246bd3": "Source name",
+  "02d39f49945eb2af": "e.g. Team Skills",
+  "6ea96c5db100794b": "Source URL",
+  "909b803254b4e9ae": "Supports Git repository URLs (HTTPS/SSH, optional #branch) or marketplace.json URLs.",
+  "168a928798175c5e": "Source type",
   "de7f446026fe37da": [
     [
       "count",
@@ -18497,6 +18525,19 @@
       }
     ]
   ],
+  "cff4e173b028a3f9": "Loading marketplace skills...",
+  "981ac372f6eb6f86": "No matching marketplace skills",
+  "839eb1474e4df07b": "No marketplace skills available",
+  "65697389e9e85967": "Try another keyword, source, or turn off Verified only.",
+  "adda9905c73bd91c": "Refresh or add a custom Git repository or marketplace.json source.",
+  "34d3e322be10a349": "Reset filters",
+  "c0c8ba3e4acc128c": "Marketplace skills",
+  "ad8421dcb11e2d77": "Installed elsewhere",
+  "191edcd812474f6f": "Loading more...",
+  "d39f4427827563b3": "Load more",
+  "2f04a057140716e2": "Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.",
+  "05ff86a385968301": "Marketplace discovery requires a newer server",
+  "908484304564a296": "Connect or upgrade an environment server with skill marketplace support to browse sources, inspect digest-locked previews, and install skills.",
   "8c8283a5cd8c1d79": "No matching skills",
   "c9a869e3fbaae7e6": "No synced skills yet",
   "7fc6ab44dc0a9d9e": "Adjust your search or filters to see other skills.",
@@ -18510,6 +18551,22 @@
   "5fbf6f305c3ee350": "Sync & logs",
   "069b6cfcc5f09a83": "Manage skills",
   "39d9f5a0c41e84c7": "Target environment",
+  "b8e78444797ef2fb": "Search marketplace skills",
+  "112178345efb8421": "Sort skills",
+  "3626e86f5d2eb46e": "Verified only",
+  "993efcacb5364bc3": "Refresh marketplace",
+  "1409177b8b064f9f": [
+    "Provider management permission is required on ",
+    ["environment"],
+    " to browse, add sources, or install skills from the marketplace."
+  ],
+  "35ce3381dcf48329": "Marketplace sources",
+  "cc61c0e08d01bcfe": "All",
+  "f9ee0e9ca1025026": [["source"], " (Disabled)"],
+  "ab8b99fc67ddcb25": ["Remove source ", ["name"]],
+  "4600f0e50ad6051b": "Some marketplace sources returned partial errors:",
+  "616b20eeb3d3e790": [["source"], ": ", ["message"]],
+  "d45987d8c58d3b53": "Searching marketplace...",
   "2012dbbec43be157": "Skill management sections",
   "38ece6b132ef13b5": "Cross-environment client bridge",
   "cd27fe7f0b8685d6": "Syncing...",
@@ -18530,6 +18587,14 @@
   "18688ebbddc1a1b0": "Skills could not be loaded for this environment.",
   "ce8a1a586afc3b6b": "Loading environment skills...",
   "025d5fcc1a524acf": "Add source",
+  "b1155a1be6b349e3": "Could not load marketplace sources.",
+  "b2e28b44e7cc9ae2": "Could not load marketplace skills.",
+  "aaa29e2b22b0748b": "Could not load more skills",
+  "9eebec7226b124b8": ["Remove custom marketplace source ", ["name"], "?"],
+  "034b9e6bfe0d23d0": ["Removed source ", ["name"]],
+  "000a5bf35de0ca53": "Could not remove source",
+  "35950e21f808a253": "Popular",
+  "ac29b0467dc525e8": "Recent",
   "77d0a14c1c5a4b2e": "Local CLI targets",
   "3c4d9d6cc8bc7ac0": ["Remove target ", ["name"]],
   "5d014ba3dc1bd0d9": ["Enable target ", ["name"]],
@@ -18564,38 +18629,12 @@
   "6020eee942ef7e7b": "Discover",
   "368eb73a01ecd1b4": "Sync",
   "86a99c2fdac34df7": "Manage",
-  "da783d68992e95e8": "Brain & autonomy boundaries",
-  "7de5e681d2cb7dc4": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " machine"],
-        "other": [["count"], " machines"]
-      }
-    ]
-  ],
-  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
-  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
-  "2df69a8962204a35": "Command execution",
-  "f9eb3067ae4bb2a8": "MEMORY.md",
-  "70e8f735504fe53d": "View & edit",
-  "66cb6e2231059100": "None active",
-  "8236b82e12043256": "Semantic check on",
-  "9b20686f86e54e54": "Basic check",
-  "7b49068216386b6c": "Command preview is truncated. Direct approval is disabled to prevent blind approval. Inspect the full command in the original thread first.",
-  "6c60051077909a67": "This request cannot be approved directly from this view. Open the original thread to inspect or continue.",
   "7008e11eb1cfa3ca": [
     "Upgrade server on ",
     ["environments"],
     " to enable cross-environment skill sync."
   ],
   "531e210b7726057a": "Open legacy settings",
-  "90ba6166c9162c51": "Skill marketplace coming in Phase 2",
-  "fdb8bef72ede867c": "Phase 2",
-  "1e1969745bafe180": "Built-in discovery, digest-locked security inspection, and one-click distribution across Tencent SkillHub, mtskills, skills.sh, ClawHub, and custom Git repositories will arrive in Phase 2.",
-  "9cd00aaa87a15933": "Custom Git",
-  "40636acf7d975395": "Install from configured source",
   "56b74515b80d312a": "Search skills",
   "144c36399c2bc6d0": "Filter by environment",
   "3b0c5231dea5471b": "Filter by tag group",
@@ -18629,8 +18668,6 @@
   "9ab246ee32e66160": ["What should ", ["name"], " track?"],
   "579aee6d3c03fabd": "Target project",
   "9ef7fc9ce17c3a92": "Hand off",
-  "e4053a11fa662875": ["Assign a note or task to ", ["name"], "…"],
-  "b68dd852cbf4fd9e": ["Assign a task to ", ["name"]],
   "8a097ea6d349b8f5": ["Paused (", ["count"], ")"],
   "69c48a5d233ba2e0": "Notifications",
   "d714369829c86fd6": "Dismiss notification",
@@ -19435,14 +19472,6 @@
   "cabc718fa1a5c436": "Value",
   "34aabf4a37fed1e5": "Add a secret",
   "6b9a9acebe42c1e4": "Attach",
-  "c102ee2a41677577": "Across all connected workspaces",
-  "d0ac2ff90b2a5867": "Filter by machine",
-  "6c79ad6f0a56ba14": ["All machines (", ["count"], ")"],
-  "518e0d32f6cf4bd4": "Bot panel sections",
-  "c8b1f3c9ef3e91f6": "j / k to navigate",
-  "6ec109003b7d9e99": "Loading decisions…",
-  "34850565758a2ed0": "No decisions waiting",
-  "5d8615847602bb1c": "Approvals, questions, and delivery checks from every connected machine appear here.",
   "e5c66582b2bd9e12": "Attach files or a secret",
   "faa1b39d65f7cb62": "Secret…",
   "d081e3732b61a373": "Add a key or password, kept out of chat",
@@ -19456,6 +19485,7 @@
   "527be028ac4c4156": "Switch sidebar to flat list",
   "7e116602c21c5f36": "Requirements & deliveries",
   "8635a6ab1cd3aecd": ["New thread in #", ["name"]],
+  "36ab1fcfd7366db9": "Select 0, 1, or multiple repositories for this draft.",
   "5279f7365b589632": ["Select repositories, or start without one to pre-fill #", ["name"], "."],
   "42c30fa4199c366b": "Select 0, 1, or multiple repositories to start a thread.",
   "442f0b28549f1847": "Search repositories…",
@@ -19464,17 +19494,23 @@
   "157c35337e21c7b6": "This machine",
   "f5065ffe02812006": "Remote",
   "99a646af07e96ea9": "Save tags",
+  "849a52f98591ca07": "Auto (direct when 1 repository)",
+  "b1832c065fed0f48": "Specific repositories",
+  "ea65d62bf7fd0bec": "No repository",
+  "eae9326573d40595": "Always ask",
   "1618eb9eabefe88d": "Edit tag",
   "f5f8c03e18405e44": "New tag",
-  "9f57e799f0f40ebf": "Rename this tag or pick a different color.",
+  "f50f070a36dd27e9": "Update this tag's name, color, and default new-thread scope.",
   "2d54686e4ba00170": "Create a tag to group repositories and scratch threads.",
   "628d0461438442ca": "e.g. T3code",
   "3532f9d742578b92": "Tag name",
+  "92beda1a69c0e207": "New thread default",
+  "a1d3aa660a94d7cc": "Default repositories",
   "b38f93331f18d47b": "This thread's tags are determined by its bound repositories. Adjust tags in repository settings.",
   "ba24d96765a7a9bc": "Failed to update tags",
   "113d5057ce7da851": "Unpin tag",
   "97a84ccdc8d2fb00": "Pin tag",
-  "891088fa17c02ba4": "Rename & color…",
+  "a2fe2e57e7d9f804": "Edit tag…",
   "59549afed6672581": "Delete tag…",
   "3a793664fef5b5c4": "Failed to update tag",
   "e9880a7a4383c220": [
@@ -19522,7 +19558,7 @@
   "f8cf91e003dedb27": "Failed to update repository tags",
   "41ea012f50a9d8c8": "Failed to create tag",
   "da17a66c46e4fb54": "Failed to reorder tags",
-  "a6facfbf3f80e3a5": ["Pinned · ", ["count"], " bound repositories"],
+  "5d951bbad16901a1": "Pinned",
   "79beb266c329416b": [["count"], " bound repositories"],
   "6edcccc09b3cec57": ["Move #", ["name"], " up"],
   "c50d480a4e3ef7b4": ["Move #", ["name"], " down"],
@@ -19542,6 +19578,16 @@
   "9694e2d0ecae5b5f": "Show all repositories",
   "2b14c69068233450": ["Start in #", ["name"], " (No repo)"],
   "1848ff3b0cb52b7b": "Start without repository",
+  "281461b5bf089f6a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Use ", ["count"], " repository"],
+        "other": ["Use ", ["count"], " repositories"]
+      }
+    ]
+  ],
   "fbccbec67fc29f23": [
     [
       "count",
@@ -19567,6 +19613,14 @@
   "b81fd1ad62b019ae": "No matching repositories.",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
   "0835c108d19201de": "Run on",
+  "ab4333d57e1658f8": [
+    "Use",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "0976b640a7e8201a": [
     "Start in",
     " ",
@@ -19582,5 +19636,301 @@
   "54f5e8078c35dae8": "Pinned tag",
   "84ec3a4f442055df": ["New thread in ", ["name"]],
   "e3dfebc5528f7afa": "Sidebar view options",
-  "7bc860e0e3025f5d": "Group by"
+  "7bc860e0e3025f5d": "Group by",
+  "9ef6843220b21902": "Daily brief overview",
+  "9dbb1980b891edfd": "Needs your call now",
+  "bee3ca526db00489": "Focus review",
+  "4fefddedf8aaf5bf": "All caught up: no approvals, questions, or blockers waiting right now.",
+  "20fac084e25bd255": "Background progress",
+  "b35acd3b0669c043": "No supervised threads, active deliveries, or queued todos right now.",
+  "ea05ee75b4b6ae07": ["Toggle ", ["name"], " floating panel"],
+  "210a46b88d2986db": "Recovery paused",
+  "be092f98340f5e81": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pending"],
+        "other": [["count"], " pending"]
+      }
+    ]
+  ],
+  "7049422039b18067": [["name"], " · Recovery paused"],
+  "07b0e39047e619e5": [
+    ["name"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ]
+  ],
+  "e8d72b453f6c9cc3": [["name"], " · Working"],
+  "886c7a58ec042052": [["name"], " · All caught up"],
+  "bdfc705b068e6607": [["name"], " · Offline"],
+  "1ebfad3d6d3ac9d7": "Bot floating panel",
+  "9675d761554ebee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " waiting for your call"],
+        "other": [["count"], " waiting for your call"]
+      }
+    ]
+  ],
+  "21d65e9b758e7d0d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your call"],
+        "other": [["count"], " decisions waiting for your call"]
+      }
+    ]
+  ],
+  "4c21ebf4d0f3f7f3": [
+    "All clear · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " supervised thread running"],
+        "other": [["count"], " supervised threads running"]
+      }
+    ]
+  ],
+  "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
+  "6aca0706c938f114": "Needs call",
+  "7184197a7f542d22": "Allow background recovery on stalled runs before escalating.",
+  "80e5560a0128bca9": "Auto-remediate",
+  "bc8acc6a37e1df58": "Command approvals",
+  "6ef66fb46a69b476": "Always requires your approval",
+  "b7141133b21b574b": "MEMORY.md preview",
+  "763a490c5901c32b": "Open in brief",
+  "77b412babfa42110": "All machines",
+  "9d8b2c5046f4c25a": "Bot view mode",
+  "e2db01cec7ce378d": "Brief",
+  "dc4a285f7683986d": "Brain & routines",
+  "94e0e59538e22bcd": [
+    "Moving ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " forward, with ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision"],
+        "other": [["count"], " decisions"]
+      }
+    ],
+    " waiting for your sign-off."
+  ],
+  "97933c30e5348ed9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting for your sign-off."],
+        "other": [["count"], " decisions waiting for your sign-off."]
+      }
+    ]
+  ],
+  "0fff7f26216ea2d9": [
+    "All decisions cleared. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "69f53a09ced9f3a8": [
+    "Nothing needs your call. ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " moving quietly in the background."
+  ],
+  "4bcfd926b9e465d4": ["All decisions cleared. ", ["name"], " is standing by."],
+  "3e2cd8e85ee5a7b4": ["Everything is quiet. ", ["name"], " is standing by."],
+  "11c12ad43f813652": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine connected"],
+        "other": [["count"], " machines connected"]
+      }
+    ]
+  ],
+  "667cd62d560b4418": "No supervised threads running",
+  "85a13f5707cbcef8": [
+    "Threads supervised by ",
+    ["name"],
+    " across your connected machines will appear here."
+  ],
+  "b88b311fbef74019": "Supervised",
+  "e9d859fbe3015402": "Log",
+  "948dc536cbe5b2ce": "Could not update Bot settings",
+  "e13c1c3e4c7cab95": "Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.",
+  "c3fd681502db6612": "Pull request deliveries",
+  "ee93f85a12894877": ["PR ", ["merged"], "/", ["required"]],
+  "6701111ad2a9c010": "Ready to hand off",
+  "d6ed8c212dd7edc0": "You can resume supervision anytime from Bot settings or the Watching panel.",
+  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
+  "74e6bbfce3a29f8c": ["Hand off a task or question to ", ["name"], "…"],
+  "f1e655aece4f638c": ["Command for ", ["name"]],
+  "0acd6ee8b3fb042c": ["Send to ", ["name"]],
+  "3c1b66a2c683daa3": "Send",
+  "91ca5195ae29ced4": "Pop out companion window",
+  "f962f0505cf7e726": "Open brief",
+  "3a54ed70472440d9": "Close companion window",
+  "e6c49804d4de09e6": "Close floating panel",
+  "ada7ab0d7427b14e": "Context detached",
+  "f361432577ac8e6f": [
+    "Choose the default pet style for ",
+    ["name"],
+    " on this environment. Custom pets sync automatically across connected machines."
+  ],
+  "f5c37e2d365f5e7d": "Reset pet style to default",
+  "dc84aef04475098c": "Create from photo",
+  "4642f57224814b2f": "Custom pets",
+  "7b145218a17370b7": "Synced across linked peers and connected machines.",
+  "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
+  "d6d07f117cd44831": "Pet style on this device",
+  "08262e83274896ab": [
+    "Override ",
+    ["name"],
+    "'s pet style across every environment on this client."
+  ],
+  "0c5ed79ca8f5ed9c": "Reset device pet style to follow environment",
+  "d43dde52998dfeed": ["Follow environment (", ["style"], ")"],
+  "3a38879cd4d5dac5": "Could not delete custom pet",
+  "9c4f233b1d2d0ed5": "Dewey",
+  "165c1e4b646c24e6": "Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.",
+  "ffa63d98daac97da": ["Controls which threads ", ["name"], " watches automatically."],
+  "3558f59d22c297ae": ["Choose where ", ["name"], " appears in chat."],
+  "3c78564a78f7f5c0": "Top bar capsule",
+  "5a1d126a9f849d3d": "Bottom-right corner pet",
+  "651ec02ac944d951": "Composer pet (default)",
+  "7b79d961477d4e6b": "Attention",
+  "2e9e06dff0460b3a": "Stuck",
+  "7c0dcfb04c5dc320": "Celebrate",
+  "64d88b4bd822b109": "Could not load custom pet frames.",
+  "720a25f89b1bac8a": "Could not generate pet frames from this photo.",
+  "14fbe77d7fae6b19": "My Pet",
+  "d753327bbbf4bd99": [
+    "Could not encode this state as ",
+    ["format"],
+    ". Replace the full photo instead."
+  ],
+  "63def787367abec1": "Could not save custom Bot pet.",
+  "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
+  "242bfeb54c201195": "Edit custom Bot pet",
+  "f8d4f104ed1c0769": "Create custom Bot pet from photo",
+  "4e9111ac2d3695ef": "Rename this pet, inspect all 5 visual states, click any state tile to replace that frame, or upload a new photo to regenerate the pack.",
+  "dd670d1b0fbe40a8": "Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.",
+  "d84fe85902dabc0f": "Regenerate all 5 states from a new photo",
+  "204f5d35427b2acc": "Choose a photo (PNG, JPEG, or WebP)",
+  "a0e4e4a60d2680ff": [["format"], " · 5 states · ", ["size"]],
+  "b1ff7223fff8fbbb": "Best with a clear centered subject on a simple background.",
+  "ee029c326c2dab2c": "Replace photo",
+  "0605bce73f87939e": "Upload photo",
+  "364129bd8b51b457": "Style",
+  "51919facd0c48c0f": "Custom pet generation style",
+  "5eb5c4216a7d46be": "Sticker (WebP)",
+  "af87981015b053ad": "Pixel art (SVG)",
+  "9ce4d9de33a36d00": "Loading 5 pet states…",
+  "3265f726f24d1ffb": "Generating 5 pet states…",
+  "fbea356f83c4934e": ["Click to replace ", ["state"], " frame"],
+  "7d88c8796a3aece7": ["Replace ", ["state"], " frame"],
+  "0263f8d7d3971db8": "Click any state above to replace just that frame.",
+  "edba9adaa9e24170": "Pet name",
+  "b42e67e2943ed5ce": "Mochi",
+  "24291cb0bcc3a7e8": "Pet ID",
+  "c9842910aa606f5f": "Stylize with Bot Skill",
+  "23c72800ee4f2b24": "Save & use pet",
+  "550ab663ec51fd1c": "Bot: Toggle Floating Panel",
+  "b73fb556773cfb9d": "Bot: Open Daily Brief",
+  "a6b521cce2970309": "Detach thread context",
+  "68a9d7f116e7a002": "Pet style for this environment on this device",
+  "4d77c20500acf108": "Show a different pet for this environment on this device without changing other devices.",
+  "ddd5cf2703b8701c": "Reset environment device pet override",
+  "27a5a2941ef5f601": "Follow device or environment",
+  "4a72f95448f6c722": "Autonomy boundaries",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
+  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
+  "5ab4f7226fc8001a": "bot pet style per environment device override custom",
+  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
+  "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
+  "da783d68992e95e8": "Brain & autonomy boundaries",
+  "7de5e681d2cb7dc4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine"],
+        "other": [["count"], " machines"]
+      }
+    ]
+  ],
+  "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
+  "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
+  "2df69a8962204a35": "Command execution",
+  "f9eb3067ae4bb2a8": "MEMORY.md",
+  "70e8f735504fe53d": "View & edit",
+  "66cb6e2231059100": "None active",
+  "8236b82e12043256": "Semantic check on",
+  "9b20686f86e54e54": "Basic check",
+  "7b49068216386b6c": "Command preview is truncated. Direct approval is disabled to prevent blind approval. Inspect the full command in the original thread first.",
+  "6c60051077909a67": "This request cannot be approved directly from this view. Open the original thread to inspect or continue.",
+  "e4053a11fa662875": ["Assign a note or task to ", ["name"], "…"],
+  "b68dd852cbf4fd9e": ["Assign a task to ", ["name"]],
+  "c102ee2a41677577": "Across all connected workspaces",
+  "d0ac2ff90b2a5867": "Filter by machine",
+  "6c79ad6f0a56ba14": ["All machines (", ["count"], ")"],
+  "518e0d32f6cf4bd4": "Bot panel sections",
+  "c8b1f3c9ef3e91f6": "j / k to navigate",
+  "6ec109003b7d9e99": "Loading decisions…",
+  "34850565758a2ed0": "No decisions waiting",
+  "5d8615847602bb1c": "Approvals, questions, and delivery checks from every connected machine appear here."
 }

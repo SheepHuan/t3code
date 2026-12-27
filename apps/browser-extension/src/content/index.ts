@@ -53,6 +53,7 @@ const snapshotOptionsOf = (value: unknown): SnapshotOptions => {
     ...(typeof input.includeVisibleText === "boolean"
       ? { includeVisibleText: input.includeVisibleText }
       : {}),
+    ...(typeof input.diff === "boolean" ? { diff: input.diff } : {}),
   };
 };
 

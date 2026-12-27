@@ -169,9 +169,13 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
-  // Branches whose saved branchPullRequest was already verified terminal share the idle-backoff
-  // schedule until their saved PR changes or a non-terminal PR appears.
-  const terminalBranchPullRequests = new Map<string, ThreadLinkedPullRequest>();
+  // Branches whose per-thread branchPullRequest was verified terminal (including threads kept null
+  // when a terminal PR predates them) share the idle-backoff schedule until membership or any
+  // saved PR changes, or a non-terminal PR appears.
+  const terminalBranchPullRequests = new Map<
+    string,
+    ReadonlyMap<ThreadId, ThreadLinkedPullRequest | null>
+  >();
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -349,7 +353,14 @@ export const make = Effect.gen(function* () {
             const recordedTerminal = terminalBranchPullRequests.get(key);
             return (
               recordedTerminal !== undefined &&
-              group.every((thread) => samePullRequest(thread.branchPullRequest, recordedTerminal))
+              group.every(
+                (thread) =>
+                  recordedTerminal.has(thread.id) &&
+                  samePullRequest(
+                    thread.branchPullRequest,
+                    recordedTerminal.get(thread.id) ?? null,
+                  ),
+              )
             );
           }),
     );
@@ -426,23 +437,8 @@ export const make = Effect.gen(function* () {
             first.branch !== null &&
             group.some(isHistoricalFor) &&
             !(yield* git.checkedOutPullRequest({ cwd, branch: first.branch, url: detected.url }));
-          if (first.branch !== null) {
-            const alreadyLinkedTerminal =
-              detected !== null &&
-              detected.state !== "open" &&
-              detectedReference !== null &&
-              group.every((thread) => samePullRequest(thread.branchPullRequest, detectedReference));
-            if (alreadyLinkedTerminal) {
-              terminalBranchPullRequests.set(key, detectedReference);
-              noPullRequestRechecks.record(key, nowMs, false);
-            } else {
-              terminalBranchPullRequests.delete(key);
-              const hasUsableDetection =
-                detected !== null && !(dropsHistorical && group.every(isHistoricalFor));
-              noPullRequestRechecks.record(key, nowMs, hasUsableDetection);
-            }
-          }
 
+          let planFailed = false;
           const plans = yield* Effect.forEach(group, (thread) =>
             Effect.gen(function* () {
               let branchPullRequest =
@@ -495,13 +491,37 @@ export const make = Effect.gen(function* () {
                     threadId: thread.id,
                     cause: Cause.pretty(cause),
                   }).pipe(
-                    Effect.tap(() => Effect.sync(() => failBackfill([thread]))),
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        planFailed = true;
+                        failBackfill([thread]);
+                      }),
+                    ),
                     Effect.as(null),
                   ),
               ),
             ),
           );
           const updates = plans.filter((plan) => plan !== null);
+          if (first.branch !== null) {
+            const alreadySettledTerminal =
+              !planFailed &&
+              updates.length === 0 &&
+              (detected === null || detected.state !== "open") &&
+              group.some((thread) => thread.branchPullRequest != null);
+            if (alreadySettledTerminal) {
+              terminalBranchPullRequests.set(
+                key,
+                new Map(group.map((thread) => [thread.id, thread.branchPullRequest ?? null])),
+              );
+              noPullRequestRechecks.record(key, nowMs, false);
+            } else {
+              terminalBranchPullRequests.delete(key);
+              const hasUsableDetection =
+                detected !== null && !(dropsHistorical && group.every(isHistoricalFor));
+              noPullRequestRechecks.record(key, nowMs, hasUsableDetection);
+            }
+          }
           if (updates.length === 0) return;
 
           if (detected !== null && first.branch !== null) {

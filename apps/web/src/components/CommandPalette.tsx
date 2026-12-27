@@ -936,7 +936,7 @@ function OpenCommandPaletteDialog(props: {
       logicalProjectKey: resolved.logicalProjectKey,
       envMode: "worktree",
       selectedProjectIds: resolved.selectedProjectIds,
-      groupTitle: resolved.title,
+      groupTitle: null,
     });
   };
 

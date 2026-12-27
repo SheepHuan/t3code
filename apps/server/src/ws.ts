@@ -21,6 +21,7 @@ import {
   type AssetCreateUrlInput,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  SkillManagerError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -280,6 +281,7 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as SkillBlobTransfer from "./skills/SkillBlobTransfer.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
+import * as SkillMarketplaceService from "./skills/SkillMarketplaceService.ts";
 import * as SkillSyncService from "./skills/SkillSyncService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
@@ -355,6 +357,8 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
+import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "./assistant/BotMemoryService.ts";
 import * as BotService from "./assistant/BotService.ts";
 import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
@@ -1422,6 +1426,10 @@ const SKILLS_WS_RPC_TAGS = [
   WS_METHODS.skillsBlobWriteChunk,
   WS_METHODS.skillsBlobAbortTransfer,
   WS_METHODS.skillsReadPackageFile,
+  WS_METHODS.skillsMarketplaceCatalog,
+  WS_METHODS.skillsMarketplaceSearch,
+  WS_METHODS.skillsMarketplacePreview,
+  WS_METHODS.skillsMarketplaceInstall,
 ] as const;
 export const SkillsWsRpcGroup = pickServerWsRpcGroup(SKILLS_WS_RPC_TAGS);
 
@@ -3682,6 +3690,23 @@ export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
     const skillManager = yield* SkillManager.SkillManager;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
+    const skillMarketplaceOption = yield* Effect.serviceOption(
+      SkillMarketplaceService.SkillMarketplaceService,
+    );
+    const withSkillMarketplace = <A>(
+      run: (
+        service: SkillMarketplaceService.SkillMarketplaceService["Service"],
+      ) => Effect.Effect<A, SkillManagerError>,
+    ): Effect.Effect<A, SkillManagerError> =>
+      Option.isSome(skillMarketplaceOption)
+        ? run(skillMarketplaceOption.value)
+        : Effect.fail(
+            new SkillManagerError({
+              operation: "marketplace",
+              reason: "not-found",
+              diagnostics: "Skill marketplace service is not initialized.",
+            }),
+          );
     return {
       [WS_METHODS.skillsSubscribe]: () => skillManager.changes,
       [WS_METHODS.skillsSyncSubscribe]: () => skillManager.syncedChanges,
@@ -3711,6 +3736,14 @@ export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
       [WS_METHODS.skillsBlobAbortTransfer]: (input) =>
         skillBlobTransfer.abortBlobTransfer(input.transferId),
       [WS_METHODS.skillsReadPackageFile]: (input) => skillManager.readPackageFile(input),
+      [WS_METHODS.skillsMarketplaceCatalog]: () =>
+        withSkillMarketplace((service) => service.catalog),
+      [WS_METHODS.skillsMarketplaceSearch]: (input) =>
+        withSkillMarketplace((service) => service.search(input)),
+      [WS_METHODS.skillsMarketplacePreview]: (input) =>
+        withSkillMarketplace((service) => service.preview(input)),
+      [WS_METHODS.skillsMarketplaceInstall]: (input) =>
+        withSkillMarketplace((service) => service.install(input)),
     };
   }),
 );
@@ -3948,6 +3981,8 @@ const layerWsRpc = (
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const bot = yield* BotService.BotService;
+        const botMemory = yield* BotMemoryService.BotMemoryService;
+        const botMemoryEvolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
         const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
         const botLane = yield* BotLaneStateStore.BotLaneStateStore;
         const botSupervision = yield* BotSupervisionLaneService.BotSupervisionLaneService;
@@ -4739,8 +4774,10 @@ const layerWsRpc = (
           [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
           [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
           [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
-          [WS_METHODS.peerLinksList]: (_input) =>
-            peerLinks.list.pipe(Effect.map((links) => ({ links }))),
+          [WS_METHODS.peerLinksList]: (input) =>
+            (input.skipProbe === true ? peerLinks.listStored : peerLinks.list).pipe(
+              Effect.map((links) => ({ links })),
+            ),
           [WS_METHODS.peerLinksNames]: (_input) =>
             peerLinks.names.pipe(Effect.map((links) => ({ links }))),
           [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
@@ -5444,7 +5481,12 @@ const layerWsRpc = (
                 ),
           [WS_METHODS.deviceOpen]: (input) =>
             threadWorkspaceRoot(input.threadId).pipe(
-              Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
+              Effect.flatMap((workspaceRoot) =>
+                deviceService.open(input, {
+                  workspaceRoot,
+                  ...(input.apkPath === undefined ? {} : { apkPath: input.apkPath }),
+                }),
+              ),
             ),
           [WS_METHODS.deviceClose]: (input) =>
             deviceService.close(input).pipe(
@@ -5534,6 +5576,17 @@ const layerWsRpc = (
           [WS_METHODS.botRouterActOnTriage]: (input) => botSupervision.actOnTriageProposal(input),
           [WS_METHODS.botMemoryRead]: () => bot.readMemory(),
           [WS_METHODS.botMemoryUpdate]: (input) => bot.updateMemory(input),
+          [WS_METHODS.botMemoryList]: (input) => botMemory.list(input),
+          [WS_METHODS.botMemoryMutate]: (input) =>
+            input.action === "dream"
+              ? botMemoryEvolution.runDream({ force: input.force ?? true }).pipe(
+                  Effect.map((dream) => ({
+                    item: null,
+                    dream,
+                    affectedCount: dream.mergedCount + dream.promotedCount + dream.archivedCount,
+                  })),
+                )
+              : botMemory.mutate(input),
           [WS_METHODS.wechatSubscribe]: () => wechat.subscribe,
           [WS_METHODS.wechatMutate]: (input) => wechat.mutate(input),
           [WS_METHODS.usageLimitLogin]: (input) => usageLimitLogin.mutate(input, currentSessionId),
@@ -5763,6 +5816,7 @@ export const layer = Layer.unwrap(
     const botPetService = yield* BotPetService.BotPetService;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
+    const skillMarketplaceService = yield* SkillMarketplaceService.SkillMarketplaceService;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -5795,6 +5849,7 @@ export const layer = Layer.unwrap(
       Layer.succeed(BotPetService.BotPetService, botPetService),
       Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),
       Layer.succeed(SkillBlobTransfer.SkillBlobTransfer, skillBlobTransfer),
+      Layer.succeed(SkillMarketplaceService.SkillMarketplaceService, skillMarketplaceService),
       Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
       Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
       Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),

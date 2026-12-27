@@ -122,6 +122,8 @@ export const DesktopBrowserCommand = Schema.Union([
     maxWidth: Schema.optional(Schema.Int),
     maxHeight: Schema.optional(Schema.Int),
     fullScreenshot: Schema.optional(Schema.Boolean),
+    fullOnly: Schema.optional(Schema.Boolean),
+    inlineFormat: Schema.optional(Schema.Literals(["png", "jpeg"])),
   }),
   /** Collects layout metrics, page state, and dotted password values across frames in one pipe hop. */
   Schema.Struct({

@@ -470,8 +470,22 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const httpSpan = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
+    const parentMarkLongPoll = yield* NoisePeerLongPoll;
+    const markLongPoll = (value = true) => {
+      if (
+        value &&
+        request.method === "POST" &&
+        httpSpan !== undefined &&
+        (httpSpan.name === "POST" || httpSpan.attributes.get("http.request.method") === "POST")
+      ) {
+        httpSpan.attribute("t3.trace.long_poll", true);
+      }
+      parentMarkLongPoll?.(value);
+    };
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(NoisePeerLongPoll, markLongPoll),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -493,7 +507,7 @@ const layerMcpAuthMiddleware = HttpRouter.middleware<{
 
 /** Claude Code spills oversized results to files, losing locators; bound both text and its preferred structuredContent. */
 export const MAX_SNAPSHOT_TEXT_BYTES = 20_000;
-const DEFAULT_SNAPSHOT_SPILL_BYTES = 6_000;
+const DEFAULT_SNAPSHOT_SPILL_BYTES = 14_000;
 const MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD = 5;
 const MAX_SNAPSHOT_VISIBLE_TEXT_CHARS = 8_000;
 // Page text and the ARIA tree both shrink to this before either drops below it.
@@ -570,7 +584,7 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     title: cutText(metadata.title, MAX_SNAPSHOT_IDENTIFIER_CHARS),
     consoleEntries: tail(metadata.consoleEntries, "console entries"),
     networkEntries: tail(metadata.networkEntries, "network entries"),
-    actionTimeline: tail(metadata.actionTimeline, "action timeline entries"),
+    actionTimeline: tail(metadata.actionTimeline.slice(-5), "action timeline entries"),
   };
 
   // Per-field character caps can still exceed the total byte ceiling.
@@ -693,16 +707,33 @@ const saveSnapshotTree = Effect.fn("McpHttpServer.saveSnapshotTree")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const threadSegment = toSafeThreadAttachmentSegment(threadId) ?? "thread";
   const dir = path.join(config.browserArtifactsDir, "snapshots", threadSegment);
-  const unique = (yield* random.uuidV4()).slice(0, 8);
-  const fileName = `snapshot-${millis.toString(36).padStart(9, "0")}-${screenshotSiteSlug(pageUrl)}-${unique}.yaml`;
-  const snapshotFilePath = path.join(dir, fileName);
+  const normalized = tree.replace(/\[ref=g[a-z0-9]+e\d+\]/g, "[ref]");
+  const digest = Buffer.from(
+    yield* Effect.promise(() =>
+      crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)),
+    ),
+  )
+    .toString("hex")
+    .slice(0, 16);
   yield* fileSystem.makeDirectory(dir, { recursive: true });
-  yield* fileSystem.writeFileString(snapshotFilePath, tree);
-  // Keep only the newest snapshots per thread directory so disk stays bounded.
   const entries = yield* fileSystem
     .readDirectory(dir)
     .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
   const yamlFiles = entries.filter((entry) => entry.endsWith(".yaml")).toSorted();
+  const last = yamlFiles.at(-1);
+  const unique = (yield* random.uuidV4()).slice(0, 8);
+  const fileName = last?.endsWith("-" + digest + ".yaml")
+    ? last
+    : [
+        "snapshot",
+        millis.toString(36).padStart(9, "0"),
+        screenshotSiteSlug(pageUrl),
+        unique,
+        digest,
+      ].join("-") + ".yaml";
+  const snapshotFilePath = path.join(dir, fileName);
+  yield* fileSystem.writeFileString(snapshotFilePath, tree);
+  if (last !== fileName) yamlFiles.push(fileName);
   if (yamlFiles.length > MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD) {
     const stale = yamlFiles.slice(0, yamlFiles.length - MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD);
     yield* Effect.forEach(
@@ -892,7 +923,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const snapshot = encodedResult as SnapshotMetadata & {
                 readonly url: string;
                 readonly screenshot: {
-                  readonly mimeType?: "image/png";
+                  readonly mimeType?: "image/png" | "image/jpeg";
                   readonly data?: string;
                   readonly width: number;
                   readonly height: number;
@@ -902,25 +933,23 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const { screenshot, fullScreenshot, ...page } = snapshot;
               const includeImage = payload?.includeImage === true;
               const needsPixels = payload?.save === true || includeImage;
-              if (needsPixels && (screenshot.mimeType !== "image/png" || !screenshot.data)) {
+              const png =
+                fullScreenshot?.data ??
+                (screenshot.mimeType === "image/png" ? screenshot.data : undefined);
+              if (
+                (needsPixels && (!screenshot.mimeType || !screenshot.data)) ||
+                (payload?.save && !png)
+              ) {
                 return yield* new OrchestratorMcpFailure({
                   code: "invalid_request",
-                  message: "Preview snapshot did not contain requested PNG pixels.",
+                  message: "Preview snapshot did not contain the requested pixels.",
                 });
               }
-              const png =
-                needsPixels && screenshot.data
-                  ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
-                  : undefined;
               const screenshotPath =
-                payload?.save === true && png
-                  ? yield* saveScreenshot(
-                      snapshot.url,
-                      fullScreenshot
-                        ? new Uint8Array(Buffer.from(fullScreenshot.data, "base64"))
-                        : png,
-                    )
+                payload?.save && png
+                  ? yield* saveScreenshot(snapshot.url, Buffer.from(png, "base64"))
                   : undefined;
+              const mimeType = screenshot.mimeType ?? "image/png";
               // Providers replay images on later requests, and some reject them; include images only when requested.
               if (screenshotPath !== undefined && !includeImage) {
                 const saved = {
@@ -969,7 +998,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                 ...(shapedTree === undefined ? {} : { accessibilityTree: shapedTree }),
                 ...spilledMeta,
                 screenshot: {
-                  mimeType: "image/png" as const,
+                  mimeType,
                   width: screenshot.width,
                   height: screenshot.height,
                 },
@@ -1006,8 +1035,14 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                           text: `Snapshot text was bounded. Omitted: ${omitted.join("; ")}.`,
                         },
                       ]),
-                  ...(includeImage && png
-                    ? [{ type: "image" as const, data: png, mimeType: "image/png" as const }]
+                  ...(includeImage && screenshot.data
+                    ? [
+                        {
+                          type: "image" as const,
+                          data: new Uint8Array(Buffer.from(screenshot.data, "base64")),
+                          mimeType,
+                        },
+                      ]
                     : []),
                 ],
               });
@@ -1342,7 +1377,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
               payload !== null &&
               "mode" in payload &&
               payload.mode === "wait");
-          return Effect.useSpan(
+          const invoke = Effect.useSpan(
             `mcp.tool.${name}`,
             {
               attributes: {
@@ -1359,6 +1394,17 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                     return options.handle(payload);
                   })
                 : options.handle(payload),
+          );
+          if (!isLongPoll) return invoke;
+          return Effect.option(Effect.currentSpan).pipe(
+            Effect.tap((parentSpan) =>
+              Effect.sync(() => {
+                if (Option.isSome(parentSpan) && parentSpan.value.name.startsWith("tools/call ")) {
+                  parentSpan.value.attribute("t3.trace.long_poll", true);
+                }
+              }),
+            ),
+            Effect.andThen(invoke),
           );
         },
       });

@@ -48,6 +48,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.skillsBlobWriteChunk]: AuthProvidersManageScope,
   [WS_METHODS.skillsBlobAbortTransfer]: AuthProvidersManageScope,
   [WS_METHODS.skillsReadPackageFile]: AuthProvidersManageScope,
+  [WS_METHODS.skillsMarketplaceCatalog]: AuthProvidersManageScope,
+  [WS_METHODS.skillsMarketplaceSearch]: AuthProvidersManageScope,
+  [WS_METHODS.skillsMarketplacePreview]: AuthProvidersManageScope,
+  [WS_METHODS.skillsMarketplaceInstall]: AuthProvidersManageScope,
   [WS_METHODS.tagsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.tagsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.tagsDelete]: AuthOrchestrationOperateScope,
@@ -160,6 +164,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Confirming a proposal creates an external issue, as `workItems.createIssue` does.
   [WS_METHODS.botRouterConfirmIssueCreate]: AuthSourceControlWriteScope,
   [WS_METHODS.botMemoryUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botMemoryMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsCreateIssue]: AuthSourceControlWriteScope,

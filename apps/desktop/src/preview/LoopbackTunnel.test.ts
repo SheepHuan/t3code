@@ -546,6 +546,7 @@ it.effect(
       expect(yield* tunnel.forwards).toEqual([]);
 
       access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+      yield* TestClock.adjust(Duration.seconds(15));
       const forward = yield* tunnel.forward({ environmentId, remotePort });
       expect(yield* exchange(forward.localPort, Uint8Array.of(9))).toEqual([0xee, 9]);
     }),
@@ -575,7 +576,7 @@ it.effect("reuses the sharesLoopback answer for thirty minutes, then probes agai
   }),
 );
 
-it.effect("does not cache a sharesLoopback miss while the environment is unreachable", () =>
+it.effect("caches a sharesLoopback miss for only fifteen seconds", () =>
   Effect.gen(function* () {
     const endpoint = yield* listenEndpoint;
     let access: string | null = null;
@@ -585,8 +586,12 @@ it.effect("does not cache a sharesLoopback miss while the environment is unreach
     const unavailable = yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip);
     expect(unavailable._tag).toBe("LoopbackTunnelUnavailableError");
 
-    // The failure must not stick: once the tunnel is reachable the very next ask probes again.
     access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+    yield* TestClock.adjust(Duration.seconds(14));
+    expect((yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip))._tag).toBe(
+      "LoopbackTunnelUnavailableError",
+    );
+    yield* TestClock.adjust(Duration.seconds(1));
     expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
   }),
 );

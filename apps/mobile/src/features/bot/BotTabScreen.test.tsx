@@ -268,6 +268,8 @@ vi.mock("../../state/server", () => {
       updateSettings: token("updateSettings"),
       botMemory: () => token("botMemory"),
       botMemoryUpdate: token("botMemoryUpdate"),
+      botMemoryList: () => token("botMemoryList"),
+      botMemoryMutate: token("botMemoryMutate"),
       botRouterOverview: () => token("overview"),
     },
   };
@@ -277,6 +279,9 @@ vi.mock("../../state/entities", () => ({
   useQuietThreadShells: (enabled = true) => (enabled ? mocks.threadShells : []),
   useProjects: () => [],
   useServerConfigs: () => new Map(),
+}));
+vi.mock("../../state/tags", () => ({
+  useMergedTagRegistry: () => ({ tags: [], repositoryTags: [] }),
 }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
@@ -484,6 +489,7 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../../state/tags mock puts this legacy mocked harness one call over its maxOccurrences cap.
 vi.mock("./BotMissionInspector", () => ({
   BotMissionInspector: ({
     activeTab,

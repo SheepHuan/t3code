@@ -8,7 +8,9 @@ import {
   type ZenCookieAutoSyncSettings,
 } from "@t3tools/contracts";
 import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
+import { PREVIEW_JSON_RESULT } from "@t3tools/shared/preview";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -93,6 +95,7 @@ export interface DesktopBrowserTabDebugger {
       readonly maxWidth?: number;
       readonly maxHeight?: number;
       readonly fullScreenshot?: boolean;
+      readonly inlineFormat?: "png" | "jpeg";
     },
   ) => {
     readonly data: string;
@@ -320,7 +323,9 @@ export const make = Effect.gen(function* () {
     readonly key: DesktopBrowserTabKey;
     readonly size: { readonly width: number; readonly height: number } | null;
   }>();
-  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const context = yield* Effect.context<never>();
+  const runFork = Effect.runForkWith(context);
+  const runPromise = Effect.runPromiseWith(context);
   const tabs = new Map<string, AttachedTab>();
   /** Threads whose agent turn runs, by the server's account. */
   const agentTurns = new Set<string>();
@@ -708,7 +713,24 @@ export const make = Effect.gen(function* () {
           }
           return {};
         }
-        if (LEAVE_METHODS.has(method)) tab.leave = { method, params, state: "sent" };
+        if (LEAVE_METHODS.has(method)) {
+          if (
+            (method === "Page.navigate" || method === "Page.reload") &&
+            Option.isSome(cookieAutoSync)
+          ) {
+            await runPromise(cookieAutoSync.value.syncBeforeNavigate());
+            if (
+              tab.relay !== relay ||
+              webContents.isDestroyed() ||
+              (owner !== undefined && detachedOwners.has(owner))
+            ) {
+              throw new Error(
+                "The preview changed before it could navigate. Check the page before retrying.",
+              );
+            }
+          }
+          tab.leave = { method, params, state: "sent" };
+        }
       }
       const result = await (method === "Page.getFrameTree" && received !== undefined
         ? debuggee.sendCommand(method, params, sessionId).then((result) => {
@@ -1182,6 +1204,31 @@ export const make = Effect.gen(function* () {
     return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
   };
 
+  const readJpegSize = (base64: string) => {
+    const bytes = Buffer.from(base64, "base64");
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return { width: 0, height: 0 };
+    let offset = 2;
+    while (offset + 9 <= bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      const marker = bytes[offset + 1]!;
+      offset += 2;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (offset + 2 > bytes.length) break;
+      const length = bytes.readUInt16BE(offset);
+      if (length < 2 || offset + length > bytes.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
+      }
+      offset += length;
+    }
+    return { width: 0, height: 0 };
+  };
+
   const getTabIsolatedWorld = async (tab: AttachedTab, frameId: string): Promise<number> => {
     const existing = tab.isolatedWorlds.get(frameId);
     if (existing !== undefined) return existing;
@@ -1193,196 +1240,243 @@ export const make = Effect.gen(function* () {
     return world.executionContextId;
   };
 
-  const handleCaptureScaledScreenshot = (
-    tab: AttachedTab,
-    command: Extract<DesktopBrowserCommand, { readonly type: "captureScaledScreenshot" }>,
-  ) => {
-    const { debugger: debuggee, flattenScreenshot, resizeScreenshot } = tab.debuggee;
-    const params: Record<string, unknown> = {
-      format: command.format,
-      ...(command.quality === undefined ? {} : { quality: command.quality }),
-    };
-    const run = async () => {
-      const captured = (await paintUntilAnswered(tab, () =>
-        holdFocus(tab, undefined, undefined, () =>
-          debuggee.sendCommand("Page.captureScreenshot", params),
-        ),
-      )) as { readonly data?: string };
-      const rawData = captured?.data;
-      if (typeof rawData !== "string") {
-        throw new Error("Desktop screenshot capture returned no image data.");
-      }
-      if (resizeScreenshot) {
-        const resized = resizeScreenshot(rawData, {
-          format: command.format,
-          ...(command.quality === undefined ? {} : { quality: command.quality }),
-          ...(command.maxWidth === undefined ? {} : { maxWidth: command.maxWidth }),
-          ...(command.maxHeight === undefined ? {} : { maxHeight: command.maxHeight }),
-          ...(command.fullScreenshot === undefined
-            ? {}
-            : { fullScreenshot: command.fullScreenshot }),
-        });
-        emit({
+  const handleCaptureScaledScreenshot = Effect.fn("DesktopBrowserHost.captureScaledScreenshot")(
+    function* (
+      tab: AttachedTab,
+      command: Extract<DesktopBrowserCommand, { readonly type: "captureScaledScreenshot" }>,
+    ) {
+      const { debugger: debuggee, flattenScreenshot, resizeScreenshot } = tab.debuggee;
+      // Electron <webview> guests have a transparent base; capture PNG whenever nativeImage
+      // will resize/encode so alpha is flattened onto white instead of turning black in JPEG.
+      const captureFormat: "png" | "jpeg" =
+        command.format === "jpeg" && resizeScreenshot && !command.fullOnly ? "png" : command.format;
+      const params: Record<string, unknown> = {
+        format: captureFormat,
+        ...(captureFormat !== "jpeg" || command.quality === undefined
+          ? {}
+          : { quality: command.quality }),
+      };
+      const run = async (): Promise<
+        Extract<DesktopBrowserEventType, { type: "scaledScreenshotResult" }>
+      > => {
+        const captured = (await paintUntilAnswered(tab, () =>
+          holdFocus(tab, undefined, undefined, () =>
+            debuggee.sendCommand("Page.captureScreenshot", params),
+          ),
+        )) as { readonly data?: string };
+        const rawData = captured?.data;
+        if (typeof rawData !== "string") {
+          throw new Error("Desktop screenshot capture returned no image data.");
+        }
+        if (resizeScreenshot && !command.fullOnly) {
+          const inlineFormat =
+            command.inlineFormat ?? (command.format === "jpeg" ? "jpeg" : undefined);
+          const resized = resizeScreenshot(rawData, {
+            format: captureFormat,
+            ...(inlineFormat ? { inlineFormat } : {}),
+            ...(command.quality === undefined ? {} : { quality: command.quality }),
+            ...(command.maxWidth === undefined ? {} : { maxWidth: command.maxWidth }),
+            ...(command.maxHeight === undefined ? {} : { maxHeight: command.maxHeight }),
+            ...(command.fullScreenshot === undefined
+              ? {}
+              : { fullScreenshot: command.fullScreenshot }),
+          });
+          return {
+            type: "scaledScreenshotResult",
+            requestId: command.requestId,
+            ok: true,
+            data: resized.data,
+            width: resized.width,
+            height: resized.height,
+            ...(resized.fullData === undefined ? {} : { fullData: resized.fullData }),
+            ...(resized.fullWidth === undefined ? {} : { fullWidth: resized.fullWidth }),
+            ...(resized.fullHeight === undefined ? {} : { fullHeight: resized.fullHeight }),
+          };
+        }
+        const data =
+          captureFormat === "png" && flattenScreenshot ? flattenScreenshot(rawData) : rawData;
+        const size = captureFormat === "png" ? readPngSize(data) : readJpegSize(data);
+        return {
           type: "scaledScreenshotResult",
           requestId: command.requestId,
           ok: true,
-          data: resized.data,
-          width: resized.width,
-          height: resized.height,
-          ...(resized.fullData === undefined ? {} : { fullData: resized.fullData }),
-          ...(resized.fullWidth === undefined ? {} : { fullWidth: resized.fullWidth }),
-          ...(resized.fullHeight === undefined ? {} : { fullHeight: resized.fullHeight }),
-        });
-        return;
-      }
-      const data =
-        command.format === "png" && flattenScreenshot ? flattenScreenshot(rawData) : rawData;
-      const size = command.format === "png" ? readPngSize(data) : { width: 0, height: 0 };
-      emit({
-        type: "scaledScreenshotResult",
-        requestId: command.requestId,
-        ok: true,
-        data,
-        width: size.width,
-        height: size.height,
-      });
-    };
-    void run().catch((cause: unknown) => {
-      emit({
-        type: "scaledScreenshotResult",
-        requestId: command.requestId,
-        ok: false,
-        error: cause instanceof Error ? cause.message : String(cause),
-      });
-    });
-  };
-
-  const handleCollectSnapshotBundle = (
-    tab: AttachedTab,
-    command: Extract<DesktopBrowserCommand, { readonly type: "collectSnapshotBundle" }>,
-  ) => {
-    const debuggee = tab.debuggee.debugger;
-    const evalInIsolatedWorld = async <A>(frameId: string, expression: string): Promise<A> => {
-      const hadCached = tab.isolatedWorlds.has(frameId);
-      const exec = async () => {
-        const contextId = await getTabIsolatedWorld(tab, frameId);
-        const reply = (await debuggee.sendCommand("Runtime.evaluate", {
-          contextId,
-          expression,
-          returnByValue: true,
-        })) as {
-          readonly result: { readonly value?: A };
-          readonly exceptionDetails?: { readonly text?: string };
-        };
-        if (reply.exceptionDetails) {
-          throw new Error(reply.exceptionDetails.text ?? "Isolated world evaluation failed.");
-        }
-        return reply.result.value as A;
-      };
-      try {
-        return await exec();
-      } catch (cause) {
-        if (!hadCached) throw cause;
-        tab.isolatedWorlds.delete(frameId);
-        return await exec();
-      }
-    };
-    const run = async () => {
-      const { frameTree } = (await debuggee.sendCommand("Page.getFrameTree")) as {
-        readonly frameTree: {
-          readonly frame: { readonly id: string };
-          readonly childFrames?: ReadonlyArray<unknown>;
+          data,
+          width: size.width,
+          height: size.height,
         };
       };
-      const collectIds = (node: {
-        readonly frame: { readonly id: string };
-        readonly childFrames?: ReadonlyArray<unknown>;
-      }): Array<string> => [
-        node.frame.id,
-        ...(node.childFrames ?? []).flatMap((child) =>
-          collectIds(
-            child as {
-              readonly frame: { readonly id: string };
-              readonly childFrames?: ReadonlyArray<unknown>;
-            },
-          ),
-        ),
-      ];
-      const frameIds = collectIds(frameTree);
-      const mainFrameId = frameTree.frame.id;
-      const metaExpression = command.includeVisibleText
-        ? `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: document.body?.innerText || "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`
-        : `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`;
-      let layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
-        readonly cssVisualViewport: { readonly zoom?: number };
-      };
-      let meta:
-        | {
-            readonly url: string;
-            readonly title: string;
-            readonly loading: boolean;
-            readonly visibleText: string;
-            readonly ratio: number;
-            readonly width: number;
-            readonly height: number;
-          }
-        | undefined;
-      let zoom = layout.cssVisualViewport.zoom ?? 1;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const beforeZoom = layout.cssVisualViewport.zoom ?? 1;
-        meta = await evalInIsolatedWorld(mainFrameId, metaExpression);
-        layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
-          readonly cssVisualViewport: { readonly zoom?: number };
-        };
-        if ((layout.cssVisualViewport.zoom ?? 1) === beforeZoom) {
-          zoom = beforeZoom;
-          break;
-        }
-        meta = undefined;
-      }
-      if (!meta) {
-        throw new Error(
-          "The page's zoom kept changing while the snapshot read its size. Try the snapshot again.",
-        );
-      }
-      const dottedLists = await Promise.all(
-        frameIds.map((frameId) =>
-          evalInIsolatedWorld<ReadonlyArray<string>>(frameId, command.dottedScript),
+      const result = yield* Effect.tryPromise({
+        try: run,
+        catch: (cause) => ({ _tag: "DesktopBrowserCommandFailed" as const, cause }),
+      }).pipe(
+        Effect.catch(({ cause }) =>
+          Effect.succeed({
+            type: "scaledScreenshotResult",
+            requestId: command.requestId,
+            ok: false,
+            error: cause instanceof Error ? cause.message : String(cause),
+          } as const),
         ),
       );
-      emit({
-        type: "snapshotBundleResult",
-        requestId: command.requestId,
-        ok: true,
-        url: meta.url,
-        title: meta.title,
-        loading: meta.loading,
-        visibleText: meta.visibleText,
-        ratio: meta.ratio,
-        width: meta.width,
-        height: meta.height,
-        zoom,
-        dottedValues: [...new Set(dottedLists.flat())],
-        frameCount: frameIds.length,
-      });
-    };
-    void run().catch((cause: unknown) => {
-      emit({
-        type: "snapshotBundleResult",
-        requestId: command.requestId,
-        ok: false,
-        error: cause instanceof Error ? cause.message : String(cause),
-      });
-    });
-  };
+      yield* Effect.annotateCurrentSpan({ fastPath: true, ok: result.ok, format: command.format });
+      emit(result);
+    },
+  );
 
-  const handleFastPageOp = (
+  const handleCollectSnapshotBundle = Effect.fn("DesktopBrowserHost.collectSnapshotBundle")(
+    function* (
+      tab: AttachedTab,
+      command: Extract<DesktopBrowserCommand, { readonly type: "collectSnapshotBundle" }>,
+    ) {
+      const debuggee = tab.debuggee.debugger;
+      const evalInIsolatedWorld = async <A>(frameId: string, expression: string): Promise<A> => {
+        const hadCached = tab.isolatedWorlds.has(frameId);
+        const exec = async () => {
+          const contextId = await getTabIsolatedWorld(tab, frameId);
+          const reply = (await debuggee.sendCommand("Runtime.evaluate", {
+            contextId,
+            expression,
+            returnByValue: true,
+          })) as {
+            readonly result: { readonly value?: A };
+            readonly exceptionDetails?: { readonly text?: string };
+          };
+          if (reply.exceptionDetails) {
+            throw new Error(reply.exceptionDetails.text ?? "Isolated world evaluation failed.");
+          }
+          return reply.result.value as A;
+        };
+        try {
+          return await exec();
+        } catch (cause) {
+          if (!hadCached) throw cause;
+          tab.isolatedWorlds.delete(frameId);
+          return await exec();
+        }
+      };
+      const run = async (): Promise<
+        Extract<DesktopBrowserEventType, { type: "snapshotBundleResult" }>
+      > => {
+        const { frameTree } = (await debuggee.sendCommand("Page.getFrameTree")) as {
+          readonly frameTree: {
+            readonly frame: { readonly id: string };
+            readonly childFrames?: ReadonlyArray<unknown>;
+          };
+        };
+        const collectIds = (node: {
+          readonly frame: { readonly id: string };
+          readonly childFrames?: ReadonlyArray<unknown>;
+        }): Array<string> => [
+          node.frame.id,
+          ...(node.childFrames ?? []).flatMap((child) =>
+            collectIds(
+              child as {
+                readonly frame: { readonly id: string };
+                readonly childFrames?: ReadonlyArray<unknown>;
+              },
+            ),
+          ),
+        ];
+        const frameIds = collectIds(frameTree);
+        const mainFrameId = frameTree.frame.id;
+        const metaExpression = command.includeVisibleText
+          ? `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: document.body?.innerText || "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`
+          : `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`;
+        let layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
+          readonly cssVisualViewport: { readonly zoom?: number };
+        };
+        let meta:
+          | {
+              readonly url: string;
+              readonly title: string;
+              readonly loading: boolean;
+              readonly visibleText: string;
+              readonly ratio: number;
+              readonly width: number;
+              readonly height: number;
+            }
+          | undefined;
+        let zoom = layout.cssVisualViewport.zoom ?? 1;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const beforeZoom = layout.cssVisualViewport.zoom ?? 1;
+          meta = await evalInIsolatedWorld(mainFrameId, metaExpression);
+          layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
+            readonly cssVisualViewport: { readonly zoom?: number };
+          };
+          if ((layout.cssVisualViewport.zoom ?? 1) === beforeZoom) {
+            zoom = beforeZoom;
+            break;
+          }
+          meta = undefined;
+        }
+        if (!meta) {
+          throw new Error(
+            "The page's zoom kept changing while the snapshot read its size. Try the snapshot again.",
+          );
+        }
+        const dottedLists = await Promise.all(
+          frameIds.map((frameId) =>
+            evalInIsolatedWorld<ReadonlyArray<string>>(frameId, command.dottedScript),
+          ),
+        );
+        return {
+          type: "snapshotBundleResult",
+          requestId: command.requestId,
+          ok: true,
+          url: meta.url,
+          title: meta.title,
+          loading: meta.loading,
+          visibleText: meta.visibleText,
+          ratio: meta.ratio,
+          width: meta.width,
+          height: meta.height,
+          zoom,
+          dottedValues: [...new Set(dottedLists.flat())],
+          frameCount: frameIds.length,
+        };
+      };
+      const result = yield* Effect.tryPromise({
+        try: run,
+        catch: (cause) => ({ _tag: "DesktopBrowserCommandFailed" as const, cause }),
+      }).pipe(
+        Effect.catch(({ cause }) =>
+          Effect.succeed({
+            type: "snapshotBundleResult",
+            requestId: command.requestId,
+            ok: false,
+            error: cause instanceof Error ? cause.message : String(cause),
+          } as const),
+        ),
+      );
+      yield* Effect.annotateCurrentSpan({
+        fastPath: true,
+        ok: result.ok,
+        frameCount: "frameCount" in result ? (result.frameCount ?? 0) : 0,
+      });
+      emit(result);
+    },
+  );
+
+  const handleFastPageOp = Effect.fn("DesktopBrowserHost.fastPageOp")(function* (
     tab: AttachedTab,
     command: Extract<DesktopBrowserCommand, { readonly type: "fastPageOp" }>,
-  ) => {
+  ) {
     const debuggee = tab.debuggee.debugger;
-    const run = async () => {
-      if (command.op === "insertText" || command.op === "press") {
+    let timedOut = false;
+    const run = async (): Promise<
+      Extract<DesktopBrowserEventType, { type: "fastPageOpResult" }>
+    > => {
+      if (command.op === "press") {
+        // Bare CDP Input.dispatchKeyEvent lacks keycodes, text, edit commands, and iframe routing;
+        // let the caller fall back to Playwright's full keyboard implementation.
+        return {
+          type: "fastPageOpResult",
+          requestId: command.requestId,
+          ok: false,
+          error: "Press fast-path is disabled; fall back to Playwright keyboard.press.",
+        };
+      }
+      if (command.op === "insertText") {
         if (tab.debuggee.annotating?.() === true) {
           throw new Error(ANNOTATING_MESSAGE);
         }
@@ -1398,8 +1492,7 @@ export const make = Effect.gen(function* () {
       }
       if (command.op === "insertText") {
         await debuggee.sendCommand("Input.insertText", { text: command.text ?? "" });
-        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
-        return;
+        return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null };
       }
       if (command.op === "scroll") {
         const dx = command.deltaX ?? 0;
@@ -1408,53 +1501,19 @@ export const make = Effect.gen(function* () {
           expression: `scrollBy(${dx}, ${dy})`,
           returnByValue: true,
         });
-        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
-        return;
-      }
-      if (command.op === "press") {
-        const key = command.key ?? "";
-        const modifiersMask = (command.modifiers ?? []).reduce(
-          (mask, mod) =>
-            mask |
-            (mod === "Alt"
-              ? 1
-              : mod === "Control"
-                ? 2
-                : mod === "Meta"
-                  ? 4
-                  : mod === "Shift"
-                    ? 8
-                    : 0),
-          0,
-        );
-        tab.relayedPresses += 1;
-        try {
-          await debuggee.sendCommand("Input.dispatchKeyEvent", {
-            type: "keyDown",
-            key,
-            modifiers: modifiersMask,
-          });
-        } finally {
-          tab.relayedPresses -= 1;
-        }
-        await debuggee.sendCommand("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key,
-          modifiers: modifiersMask,
-        });
-        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
-        return;
+        return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null };
       }
       // evaluate
       const expression = command.expression ?? "";
       const params = {
         expression,
         awaitPromise: command.awaitPromise ?? true,
-        returnByValue: true,
+        returnByValue: false,
       };
       const evalOnce = async (opts: typeof params & { replMode?: true }) => {
-        const reply = (await debuggee.sendCommand("Runtime.evaluate", opts)) as {
+        let reply = (await debuggee.sendCommand("Runtime.evaluate", opts)) as {
           readonly result: {
+            readonly type?: string;
             readonly value?: unknown;
             readonly description?: string;
             readonly objectId?: string;
@@ -1470,6 +1529,23 @@ export const make = Effect.gen(function* () {
             };
           };
         };
+        if (
+          !timedOut &&
+          !reply.exceptionDetails &&
+          reply.result.objectId &&
+          reply.result.type === "object"
+        ) {
+          const objectId = reply.result.objectId;
+          try {
+            reply = (await debuggee.sendCommand("Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: PREVIEW_JSON_RESULT,
+              returnByValue: true,
+            })) as typeof reply;
+          } finally {
+            void debuggee.sendCommand("Runtime.releaseObject", { objectId }).catch(() => {});
+          }
+        }
         for (const objectId of new Set([
           reply.result.objectId,
           reply.exceptionDetails?.exception?.objectId,
@@ -1487,11 +1563,11 @@ export const make = Effect.gen(function* () {
         failure.scriptId !== undefined &&
         failure.stackTrace === undefined;
       const finalReply =
-        unparsed && expression.includes("await")
+        !timedOut && unparsed && expression.includes("await")
           ? await evalOnce({ ...params, replMode: true })
           : classic;
       if (finalReply.exceptionDetails) {
-        emit({
+        return {
           type: "fastPageOpResult",
           requestId: command.requestId,
           ok: false,
@@ -1500,8 +1576,7 @@ export const make = Effect.gen(function* () {
             finalReply.exceptionDetails.exception?.description ??
             finalReply.exceptionDetails.text ??
             "Evaluation failed.",
-        });
-        return;
+        };
       }
       const value =
         "value" in finalReply.result
@@ -1509,28 +1584,56 @@ export const make = Effect.gen(function* () {
           : (finalReply.result.description ?? null);
       const actualBytes = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
       if (actualBytes > FAST_EVAL_MAX_BYTES) {
-        emit({
+        return {
           type: "fastPageOpResult",
           requestId: command.requestId,
           ok: false,
           errorTag: "PreviewAutomationResultTooLargeError",
           error: `Evaluation result is ${actualBytes} bytes; the limit is ${FAST_EVAL_MAX_BYTES}.`,
           detail: { maximumBytes: FAST_EVAL_MAX_BYTES },
-        });
-        return;
+        };
       }
-      emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value });
+      return { type: "fastPageOpResult", requestId: command.requestId, ok: true, value };
     };
-    void run().catch((cause: unknown) => {
-      emit({
-        type: "fastPageOpResult",
-        requestId: command.requestId,
-        ok: false,
-        errorTag: "PreviewAutomationExecutionError",
-        error: cause instanceof Error ? cause.message : String(cause),
-      });
-    });
-  };
+    const evaluateTimeoutMs =
+      command.op === "evaluate" ? Math.max(1, command.timeoutMs ?? 15_000) : undefined;
+    const baseEffect = Effect.tryPromise({
+      try: run,
+      catch: (cause) => ({ _tag: "DesktopBrowserCommandFailed" as const, cause }),
+    }).pipe(
+      Effect.catch(({ cause }) =>
+        Effect.succeed({
+          type: "fastPageOpResult",
+          requestId: command.requestId,
+          ok: false,
+          errorTag: "PreviewAutomationExecutionError",
+          error: cause instanceof Error ? cause.message : String(cause),
+        } as const),
+      ),
+    );
+    const result =
+      evaluateTimeoutMs === undefined
+        ? yield* baseEffect
+        : yield* baseEffect.pipe(
+            Effect.timeoutOption(Duration.millis(evaluateTimeoutMs)),
+            Effect.map((maybe) =>
+              Option.getOrElse(maybe, () => {
+                timedOut = true;
+                // Terminate expired page scripts so a hung loop cannot lock the guest renderer.
+                void debuggee.sendCommand("Runtime.terminateExecution").catch(() => {});
+                return {
+                  type: "fastPageOpResult",
+                  requestId: command.requestId,
+                  ok: false,
+                  errorTag: "PreviewAutomationTimeoutError",
+                  error: `Evaluation did not finish within ${evaluateTimeoutMs}ms and was stopped.`,
+                } as const;
+              }),
+            ),
+          );
+    yield* Effect.annotateCurrentSpan({ fastPath: true, ok: result.ok, op: command.op });
+    emit(result);
+  });
 
   const handleCommandLine = (line: string) =>
     Effect.sync(() => {
@@ -1578,15 +1681,15 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (command.value.type === "captureScaledScreenshot") {
-        handleCaptureScaledScreenshot(tab, command.value);
+        runFork(handleCaptureScaledScreenshot(tab, command.value));
         return;
       }
       if (command.value.type === "collectSnapshotBundle") {
-        handleCollectSnapshotBundle(tab, command.value);
+        runFork(handleCollectSnapshotBundle(tab, command.value));
         return;
       }
       if (command.value.type === "fastPageOp") {
-        handleFastPageOp(tab, command.value);
+        runFork(handleFastPageOp(tab, command.value));
         return;
       }
       if (command.value.type === "pointer") {

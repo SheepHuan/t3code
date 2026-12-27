@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as BotLaneStateStore from "../assistant/BotLaneStateStore.ts";
+import * as BotMemoryEvolutionService from "../assistant/BotMemoryEvolutionService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -85,6 +86,9 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const laneStore = yield* Effect.serviceOption(BotLaneStateStore.BotLaneStateStore);
+  const memoryEvolution = yield* Effect.serviceOption(
+    BotMemoryEvolutionService.BotMemoryEvolutionService,
+  );
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
@@ -228,6 +232,24 @@ export const make = Effect.gen(function* () {
                 ),
               );
           }
+        }
+        // Flush Router Bot's recent unsaved preferences/decisions before compaction drops context.
+        if (
+          Option.isSome(memoryEvolution) &&
+          current.botEnabled &&
+          current.botAutoMemoryCapture &&
+          current.botThreadId === threadId
+        ) {
+          yield* memoryEvolution.value.flushBeforeBotCompaction(threadId).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Bot memory flush before idle compaction failed", {
+                    threadId,
+                    cause,
+                  }),
+            ),
+          );
         }
         // An owed wake is about to start its own run; a /compact now would get ahead of it.
         if (window.hasNativeBackgroundWork) {

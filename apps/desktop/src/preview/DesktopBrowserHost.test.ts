@@ -1416,6 +1416,7 @@ describe("DesktopBrowserHost", () => {
             Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, {
               configure,
               syncBeforeNavigate,
+              invalidateCookies: () => Effect.void,
               syncNow: () =>
                 Effect.succeed({
                   imported: 0,
@@ -1479,6 +1480,127 @@ describe("DesktopBrowserHost", () => {
           "https://console.catpaw.sankuai.com/": "sso=zen-fresh",
         },
       });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refreshes opt-in cookie sync before CDP Page.navigate and Page.reload commands", () =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const syncBeforeNavigate = vi.fn(() =>
+        Effect.sync(() => {
+          order.push("syncBeforeNavigate");
+        }),
+      );
+      const host = yield* DesktopBrowserHost.make.pipe(
+        Effect.provideService(ZenCookieAutoSync.ZenCookieAutoSync, {
+          configure: () => Effect.void,
+          syncBeforeNavigate,
+          invalidateCookies: () => Effect.void,
+          syncNow: () =>
+            Effect.succeed({
+              imported: 0,
+              totalSynced: 0,
+              skipped: 0,
+              syncedAt: "2026-12-11T00:00:00.000Z",
+            }),
+          getStatus: Effect.succeed({
+            enabled: true,
+            syncing: false,
+            lastSyncedAt: null,
+            lastImported: 0,
+            totalSynced: 0,
+            lastError: null,
+          }),
+        }),
+      );
+      const debuggee = makeDebuggee();
+      const rawSend = debuggee.tab.debugger.sendCommand;
+      debuggee.tab.debugger.sendCommand = vi.fn(async (method, params, sessionId) => {
+        if (method === "Page.navigate") order.push("Page.navigate");
+        return rawSend(method, params, sessionId);
+      });
+      const rawReload = debuggee.tab.webContents.reload;
+      debuggee.tab.webContents.reload = vi.fn(() => {
+        order.push("Page.reload");
+        rawReload();
+      });
+      host.attach(key, debuggee.tab);
+      yield* Effect.yieldNow;
+
+      const raw = (message: Record<string, unknown>) =>
+        host.handleCommandLine(encodeJson({ type: "cdp", ...key, message: encodeJson(message) }));
+      yield* raw({ id: 1, method: "Target.setAutoAttach", params: {} });
+      yield* raw({ id: 2, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
+      yield* settle;
+
+      yield* raw({
+        id: 3,
+        method: "Page.navigate",
+        params: { url: "https://github.com/" },
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+
+      yield* raw({
+        id: 4,
+        method: "Page.reload",
+        params: {},
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+
+      expect(order).toEqual([
+        "syncBeforeNavigate",
+        "Page.navigate",
+        "syncBeforeNavigate",
+        "Page.reload",
+      ]);
+
+      // If the guest closes while cookie sync is awaiting, Page.reload aborts before touching it.
+      const cdpReplies = yield* Queue.unbounded<{
+        readonly id?: number;
+        readonly error?: { readonly message?: string };
+      }>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) => {
+          const event = decodeEvent(new TextDecoder().decode(line));
+          if (event.type !== "cdp") return Effect.void;
+          return Queue.offer(
+            cdpReplies,
+            JSON.parse(event.message) as {
+              readonly id?: number;
+              readonly error?: { readonly message?: string };
+            },
+          );
+        }),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      let destroyed = false;
+      debuggee.tab.webContents.isDestroyed = () => destroyed;
+      syncBeforeNavigate.mockImplementationOnce(() =>
+        Effect.sync(() => {
+          destroyed = true;
+          order.push("syncThenDestroy");
+        }),
+      );
+      yield* raw({
+        id: 5,
+        method: "Page.reload",
+        params: {},
+        sessionId: "t3-preview-page",
+      });
+      yield* settle;
+      expect(order).toEqual([
+        "syncBeforeNavigate",
+        "Page.navigate",
+        "syncBeforeNavigate",
+        "Page.reload",
+        "syncThenDestroy",
+      ]);
+      const reply = yield* Queue.take(cdpReplies);
+      expect(reply.id).toBe(5);
+      expect(reply.error?.message).toContain("preview changed");
     }).pipe(Effect.scoped),
   );
 
@@ -1560,7 +1682,7 @@ describe("DesktopBrowserHost", () => {
         debuggee.tab.debugger.sendCommand = vi.fn(
           async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
             if (method === "Page.captureScreenshot") {
-              return { data: Buffer.from("RAW-PNG").toString("base64") };
+              return { data: Buffer.from("RAW-PNG".padEnd(24, "0")).toString("base64") };
             }
             if (method === "Page.getFrameTree") {
               return { frameTree: { frame: { id: "main-frame" } } };
@@ -1597,7 +1719,7 @@ describe("DesktopBrowserHost", () => {
           },
         );
         const resizeScreenshot = vi.fn(() => ({
-          data: Buffer.from("SCALED-PNG").toString("base64"),
+          data: Buffer.from("SCALED-JPEG").toString("base64"),
           width: 1280,
           height: 800,
           fullData: Buffer.from("FULL-PNG").toString("base64"),
@@ -1622,6 +1744,8 @@ describe("DesktopBrowserHost", () => {
           encodeJson({
             type: "captureScaledScreenshot",
             requestId: "req-shot",
+            inlineFormat: "jpeg",
+            quality: 82,
             ...key,
             format: "png",
             maxWidth: 1280,
@@ -1629,12 +1753,36 @@ describe("DesktopBrowserHost", () => {
           }),
         );
         const shotEvent = yield* Queue.take(events);
+        expect(resizeScreenshot).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            format: "png",
+            inlineFormat: "jpeg",
+            quality: 82,
+            fullScreenshot: true,
+          }),
+        );
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "captureScaledScreenshot",
+            requestId: "req-full",
+            ...key,
+            format: "png",
+            fullOnly: true,
+          }),
+        );
+        expect(yield* Queue.take(events)).toMatchObject({
+          type: "scaledScreenshotResult",
+          requestId: "req-full",
+          ok: true,
+          data: Buffer.from("RAW-PNG".padEnd(24, "0")).toString("base64"),
+        });
         expect(resizeScreenshot).toHaveBeenCalledTimes(1);
         expect(shotEvent).toEqual({
           type: "scaledScreenshotResult",
           requestId: "req-shot",
           ok: true,
-          data: Buffer.from("SCALED-PNG").toString("base64"),
+          data: Buffer.from("SCALED-JPEG").toString("base64"),
           width: 1280,
           height: 800,
           fullData: Buffer.from("FULL-PNG").toString("base64"),
@@ -1670,6 +1818,49 @@ describe("DesktopBrowserHost", () => {
 
         yield* host.handleCommandLine(
           encodeJson({
+            type: "captureScaledScreenshot",
+            requestId: "req-inline-jpeg",
+            ...key,
+            format: "jpeg",
+            quality: 82,
+            maxWidth: 1280,
+          }),
+        );
+        const inlineJpegEvent = yield* Queue.take(events);
+        expect(inlineJpegEvent).toMatchObject({
+          type: "scaledScreenshotResult",
+          requestId: "req-inline-jpeg",
+          ok: true,
+        });
+        expect(resizeScreenshot).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            format: "png",
+            inlineFormat: "jpeg",
+            quality: 82,
+          }),
+        );
+        expect(debuggee.tab.debugger.sendCommand).toHaveBeenCalledWith("Page.captureScreenshot", {
+          format: "png",
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "fastPageOp",
+            requestId: "req-press",
+            ...key,
+            op: "press",
+            key: "Enter",
+          }),
+        );
+        expect(yield* Queue.take(events)).toMatchObject({
+          type: "fastPageOpResult",
+          requestId: "req-press",
+          ok: false,
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
             type: "fastPageOp",
             requestId: "req-eval",
             ...key,
@@ -1685,5 +1876,63 @@ describe("DesktopBrowserHost", () => {
           value: 42,
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.live("terminates page execution when fastPageOp evaluate exceeds timeoutMs", () =>
+    Effect.gen(function* () {
+      const host = yield* DesktopBrowserHost.make;
+      const debuggee = makeDebuggee();
+      const key = { threadId: "t1", tabId: "tab1" };
+      let terminated = false;
+      let resolveHungEval: ((value: unknown) => void) | undefined;
+      const rawSend = debuggee.tab.debugger.sendCommand;
+      debuggee.tab.debugger.sendCommand = vi.fn(
+        async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+          if (method === "Runtime.evaluate") {
+            return await new Promise((resolve) => {
+              resolveHungEval = resolve;
+            });
+          }
+          if (method === "Runtime.terminateExecution") {
+            terminated = true;
+            resolveHungEval?.({
+              result: { type: "undefined" },
+              exceptionDetails: { text: "Execution was terminated" },
+            });
+            return {};
+          }
+          return rawSend(method, params, sessionId);
+        },
+      );
+      host.attach(key, { ...debuggee.tab, fastPath: true });
+      const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) =>
+          Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* Queue.take(events)).toEqual({ type: "attached", ...key, fastPath: true });
+
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "fastPageOp",
+          requestId: "req-hung",
+          ...key,
+          op: "evaluate",
+          expression: "while (true) {}",
+          timeoutMs: 40,
+        }),
+      );
+      const timedOutEvent = yield* Queue.take(events);
+      expect(timedOutEvent).toMatchObject({
+        type: "fastPageOpResult",
+        requestId: "req-hung",
+        ok: false,
+        errorTag: "PreviewAutomationTimeoutError",
+      });
+      expect(terminated).toBe(true);
+    }).pipe(Effect.scoped),
   );
 });

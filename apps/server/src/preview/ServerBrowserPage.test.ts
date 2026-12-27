@@ -149,8 +149,9 @@ describe("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = () =>
+  const takeSnapshot = (diff = false) =>
     ServerBrowserPage.snapshot({
+      diff,
       page,
       cdp,
       renderScale: 1,
@@ -288,6 +289,20 @@ describe("server browser element refs", () => {
     expect(await page.locator("#sent").inputValue()).toBe("");
   });
 
+  it("inserts into an initially unfocused empty dialog combobox", async () => {
+    await page.setContent(
+      '<dialog open><button autofocus>Close</button><input role="combobox"></dialog>',
+    );
+    await page.locator("button").focus();
+    await ServerBrowserPage.type(page, {
+      locator: "input",
+      text: "Ada",
+      clear: true,
+      inputMode: "insert",
+    });
+    expect(await page.locator("input").inputValue()).toBe("Ada");
+  });
+
   it("clears just the targeted paragraph while the editor holds focus", async () => {
     await page.setContent("<div contenteditable><p id=p>old</p><p>keep</p><input value=old></div>");
     await ServerBrowserPage.type(page, { locator: "#p", clear: true, text: "new" });
@@ -402,6 +417,28 @@ describe("server browser element refs", () => {
     expect(tree).toContain('/url: "\\"data:text/plain,relative"');
   });
 
+  it("retains live native refs across diffs and revokes removed or navigated controls", async () => {
+    await page.setContent(
+      '<button onclick="this.remove()">Remove</button><button onclick="document.title=123">Keep</button><button>Other</button><button>Last</button>',
+    );
+    const native = async () => buttonLocator(await page.ariaSnapshot({ mode: "ai" }), "Keep");
+    const original = await native();
+    const first = (await takeSnapshot()).accessibilityTree;
+    const keep = buttonLocator(first, "Keep");
+    const remove = buttonLocator(first, "Remove");
+    await ServerBrowserPage.click(page, { locator: remove });
+    expect(await native()).toBe(original);
+    expect((await takeSnapshot(true)).accessibilityTree).not.toContain("Keep");
+    expect((await takeSnapshot(true)).accessibilityTree).toContain("no changes");
+    await ServerBrowserPage.click(page, { locator: keep });
+    expect(await page.title()).toBe("123");
+    await expect(ServerBrowserPage.click(page, { locator: remove })).rejects.toMatchObject({
+      detail: { staleRef: true },
+    });
+    await page.goto("data:text/html,<button>Keep</button>");
+    await expect(ServerBrowserPage.click(page, { locator: keep })).rejects.toThrow(/stale/);
+  });
+
   it("revokes refs after navigation even when labels are identical", async () => {
     await page.goto("data:text/html,<button>continue</button>");
     const locator = buttonLocator((await takeSnapshot()).accessibilityTree, "continue");
@@ -456,6 +493,20 @@ describe("server browser element refs", () => {
       5_000,
     );
     expect(result).toBe("Ready");
+    expect(
+      await ServerBrowserPage.evaluate(
+        cdp,
+        { expression: "await Promise.resolve(); ({rects:[new DOMRect(1,2,3,4)]})" },
+        5000,
+      ),
+    ).toMatchObject({ rects: [{ x: 1, y: 2, width: 3, height: 4, right: 4, bottom: 6 }] });
+    expect(
+      await ServerBrowserPage.evaluate(
+        cdp,
+        { expression: "({ toJSON() { return undefined; } })" },
+        5000,
+      ),
+    ).toBeNull();
   });
 
   it("returns object contents even when a legacy caller asks for a remote reference", async () => {
@@ -611,6 +662,32 @@ describe("server browser snapshot screenshot", () => {
   it("captures a plain page at the shrunk size with its content in place", async () => {
     const { screenshot, fullScreenshot, pixels, input } = await screenshotOf(halves(""));
     const metadata = await ServerBrowserPage.snapshotMetadata(input);
+    const both = await ServerBrowserPage.snapshot({ ...input, inlineFormat: "jpeg" });
+    expect(both.screenshot).toMatchObject({
+      mimeType: "image/jpeg",
+      width: 1280,
+      height: 800,
+      data: expect.stringMatching(/^\/9j\//),
+    });
+    expect(both.fullScreenshot).toMatchObject({
+      width: 2560,
+      height: 1600,
+      data: expect.stringMatching(/^iVBOR/),
+    });
+    const inline = await ServerBrowserPage.snapshot({
+      ...input,
+      fullScreenshot: false,
+      inlineFormat: "jpeg",
+    });
+    expect(inline.screenshot).toMatchObject({ mimeType: "image/jpeg", width: 1280, height: 800 });
+    expect(inline.fullScreenshot).toBeUndefined();
+    const saved = await ServerBrowserPage.snapshot({
+      ...input,
+      fullScreenshot: false,
+      fullOnly: true,
+    });
+    expect(saved.screenshot).toMatchObject({ mimeType: "image/png", width: 2560, height: 1600 });
+    expect(saved.fullScreenshot).toBeUndefined();
 
     expect({
       size: [screenshot.width, screenshot.height],

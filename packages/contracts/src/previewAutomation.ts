@@ -166,7 +166,34 @@ export const PreviewAutomationDialogInput = Schema.Struct({
 });
 export type PreviewAutomationDialogInput = typeof PreviewAutomationDialogInput.Type;
 
+export const BrowserNavigationTarget = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("url"),
+    url: BoundedUrl.annotate({
+      description: `Website URL. ${URL_GUIDANCE}`,
+    }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("environment-port"),
+    port: Schema.Int.check(Schema.isGreaterThan(0))
+      .check(Schema.isLessThan(65_536))
+      .annotate({ description: "Dev-server port here." }),
+    protocol: Schema.optional(
+      Schema.Literals(["http", "https"]).annotate({
+        description: "Default http.",
+      }),
+    ),
+    path: Schema.optional(
+      Schema.String.annotate({
+        description: "Path, query, and fragment, such as /settings?tab=account.",
+      }),
+    ),
+  }),
+]);
+export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
+
 export const PreviewAutomationOpenInput = Schema.Struct({
+  target: Schema.optional(BrowserNavigationTarget),
   ...PreviewAutomationTabTargetFields,
   url: Schema.optional(BoundedUrl).annotate({
     description: `First page URL. ${URL_GUIDANCE} Omit to open a blank tab.`,
@@ -197,32 +224,6 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   ),
 );
 export type PreviewAutomationOpenInput = typeof PreviewAutomationOpenInput.Type;
-
-export const BrowserNavigationTarget = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("url"),
-    url: BoundedUrl.annotate({
-      description: `Website URL. ${URL_GUIDANCE}`,
-    }),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("environment-port"),
-    port: Schema.Int.check(Schema.isGreaterThan(0))
-      .check(Schema.isLessThan(65_536))
-      .annotate({ description: "Dev-server port here." }),
-    protocol: Schema.optional(
-      Schema.Literals(["http", "https"]).annotate({
-        description: "Default http.",
-      }),
-    ),
-    path: Schema.optional(
-      Schema.String.annotate({
-        description: "Path, query, and fragment, such as /settings?tab=account.",
-      }),
-    ),
-  }),
-]);
-export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
 
 export const PreviewAutomationNavigateInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
@@ -659,7 +660,7 @@ export const PreviewAutomationSnapshot = Schema.Struct({
   networkEntries: Schema.Array(PreviewAutomationNetworkEntry),
   actionTimeline: Schema.Array(PreviewAutomationActionEvent),
   screenshot: Schema.Struct({
-    mimeType: Schema.Literal("image/png"),
+    mimeType: Schema.Literals(["image/png", "image/jpeg"]),
     data: Schema.String,
     width: Schema.Int,
     height: Schema.Int,
@@ -709,6 +710,8 @@ const SnapshotScopeFields = {
 // pixelsRequired is false when the caller discards the screenshot; hosts that ignore it still return a PNG.
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   fullScreenshot: Schema.optional(Schema.Boolean),
+  fullOnly: Schema.optional(Schema.Boolean),
+  inlineFormat: Schema.optional(Schema.Literals(["png", "jpeg"])),
   pixelsRequired: Schema.optional(Schema.Boolean),
   ...SnapshotScopeFields,
 }).check(

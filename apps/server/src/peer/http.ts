@@ -14,6 +14,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as BotMemoryService from "../assistant/BotMemoryService.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -43,6 +44,7 @@ export const layer = HttpApiBuilder.group(
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const issuer = yield* PeerClientPairing.PeerClientPairingIssuer;
     const tagServiceOption = yield* Effect.serviceOption(TagService.TagService);
+    const botMemoryServiceOption = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
     const botPetServiceOption = yield* Effect.serviceOption(BotPetService.BotPetService);
     const skillSyncServiceOption = yield* Effect.serviceOption(SkillSyncService.SkillSyncService);
     const serverEnvironmentOption = yield* Effect.serviceOption(
@@ -228,6 +230,46 @@ export const layer = HttpApiBuilder.group(
                   new EnvironmentHttpInternalServerError({
                     message: error.message,
                   }),
+              ),
+            );
+        }),
+      )
+      .handle(
+        "botMemorySync",
+        Effect.fn("environment.peerLink.botMemorySync")(function* (args) {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const caller = yield* authorizeFullAccessPeer(
+            request,
+            "Only a full-access linked environment may sync Bot memories here.",
+          );
+          if (Option.isNone(botMemoryServiceOption)) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Bot memory sync is unavailable on this environment.",
+            });
+          }
+          const rawHeader = request.headers[PEER_SYNC_SOURCE_HEADER];
+          const headerSourceEnvironmentId = readSourceEnvironmentId(request);
+          if (
+            caller.peerEnvironmentId !== undefined &&
+            rawHeader !== undefined &&
+            headerSourceEnvironmentId !== caller.peerEnvironmentId
+          ) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "x-t3-source-environment-id header does not match the authenticated peer.",
+            });
+          }
+          const sourceEnvironmentId = caller.peerEnvironmentId ?? headerSourceEnvironmentId;
+          return yield* botMemoryServiceOption.value
+            .applyRemoteSync(args.payload, sourceEnvironmentId)
+            .pipe(
+              Effect.mapError((error) =>
+                error.reason === "disabled"
+                  ? new EnvironmentHttpForbiddenError({
+                      message: "Cross-machine bot memory sync is disabled on this environment.",
+                    })
+                  : new EnvironmentHttpInternalServerError({
+                      message: error.message,
+                    }),
               ),
             );
         }),

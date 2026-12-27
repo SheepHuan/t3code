@@ -450,12 +450,19 @@ export const awaitSubscriptionAtomValue = <A, E>(
   atomRegistry: AtomRegistry.AtomRegistry,
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
   timeoutMs: number,
+  options?: { readonly waitForSettled?: boolean },
 ): Effect.Effect<A | undefined> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const waitForSettled = options?.waitForSettled === true;
+      const isReadySuccess = (
+        result: AsyncResult.AsyncResult<A, E>,
+      ): result is AsyncResult.Success<A> =>
+        AsyncResult.isSuccess(result) && (!waitForSettled || !result.waiting);
+
       yield* AtomRegistry.mount(atomRegistry, atom);
       const initial = atomRegistry.get(atom);
-      if (AsyncResult.isSuccess(initial)) {
+      if (isReadySuccess(initial)) {
         return initial.value;
       }
       if (AsyncResult.isFailure(initial) && !initial.waiting) {
@@ -463,7 +470,7 @@ export const awaitSubscriptionAtomValue = <A, E>(
       }
       const settled = yield* Effect.callback<A | undefined>((resume) => {
         const current = atomRegistry.get(atom);
-        if (AsyncResult.isSuccess(current)) {
+        if (isReadySuccess(current)) {
           resume(Effect.succeed(current.value));
           return;
         }
@@ -472,7 +479,7 @@ export const awaitSubscriptionAtomValue = <A, E>(
           return;
         }
         const unsubscribe = atomRegistry.subscribe(atom, (next) => {
-          if (AsyncResult.isSuccess(next)) {
+          if (isReadySuccess(next)) {
             unsubscribe();
             resume(Effect.succeed(next.value));
           } else if (AsyncResult.isFailure(next) && !next.waiting) {
@@ -488,12 +495,15 @@ export const awaitSubscriptionAtomValue = <A, E>(
 
 export interface CreateSkillAtomsOptions {
   readonly skillSyncEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly marketplaceEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly legacyEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly connectedEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly getEnvironmentCapabilities?: (
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
-  ) => Pick<ExecutionEnvironmentCapabilities, "repositoryTags" | "skillSync"> | undefined;
+  ) =>
+    | Pick<ExecutionEnvironmentCapabilities, "repositoryTags" | "skillSync" | "skillMarketplace">
+    | undefined;
   readonly getTagSnapshot?: (
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -614,10 +624,47 @@ export function createSkillAtoms<R, E>(
     label: "environment-data:skills:blob-abort-transfer",
     tag: WS_METHODS.skillsBlobAbortTransfer,
   });
+  const marketplaceCatalog = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:skills:marketplace-catalog",
+    tag: WS_METHODS.skillsMarketplaceCatalog,
+  });
+  const marketplaceSearch = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:skills:marketplace-search",
+    tag: WS_METHODS.skillsMarketplaceSearch,
+  });
+  const marketplacePreview = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:skills:marketplace-preview",
+    tag: WS_METHODS.skillsMarketplacePreview,
+  });
+  const marketplaceInstall = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:skills:marketplace-install",
+    tag: WS_METHODS.skillsMarketplaceInstall,
+    concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+  });
 
   const providersManagePermissions = createCommandPermissions(runtime, WS_METHODS.skillsSyncApply);
   const tagWritePermissions = createCommandPermissions(runtime, WS_METHODS.tagsSyncApply);
   const sessionAtoms = createEnvironmentSessionAtoms(runtime);
+  const marketplaceEnvironmentIdsAtom =
+    options?.marketplaceEnvironmentIdsAtom ??
+    Atom.make((get): ReadonlyArray<EnvironmentId> => {
+      const candidateIds =
+        options?.connectedEnvironmentIdsAtom !== undefined
+          ? get(options.connectedEnvironmentIdsAtom)
+          : options !== undefined
+            ? get(options.skillSyncEnvironmentIdsAtom)
+            : [];
+      if (candidateIds.length === 0) return [];
+      return candidateIds.filter((environmentId) => {
+        const initialCaps = get(sessionAtoms.initialConfigValueAtom(environmentId))?.environment
+          .capabilities;
+        const resolvedCaps =
+          options?.getEnvironmentCapabilities !== undefined
+            ? (options.getEnvironmentCapabilities(get.registry, environmentId) ?? initialCaps)
+            : initialCaps;
+        return resolvedCaps?.skillMarketplace === true;
+      });
+    }).pipe(Atom.withLabel("skill-marketplace-environment-ids"));
   const firstFrameTimeoutMs =
     options?.subscriptionFirstFrameTimeoutMs ?? DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS;
 
@@ -853,6 +900,7 @@ export function createSkillAtoms<R, E>(
     environmentLegacySkillsAtom,
     mergedSkillsRegistryAtom,
     makeMergedSkillsRegistryAtom,
+    marketplaceEnvironmentIdsAtom,
     skillSyncBridgeStatusAtom,
     syncSummary,
     syncApply,
@@ -862,6 +910,10 @@ export function createSkillAtoms<R, E>(
     readPackageFile,
     mutate,
     inspect,
+    marketplaceCatalog,
+    marketplaceSearch,
+    marketplacePreview,
+    marketplaceInstall,
     setBridgeOptIn,
     reconcileNow,
   };

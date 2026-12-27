@@ -162,6 +162,8 @@ export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
   /** Automatic cleanup already proved nothing can be removed; skip worktree git inspection. */
   readonly skipBlockedInspection?: boolean;
+  /** Automatic cleanup defers `git status` checks to `localChangesReason` / `remove` once due. */
+  readonly skipStatusInspection?: boolean;
   /** Automatic cleanup defers full-index submodule scans to `remove` once a group is due. */
   readonly skipSubmoduleInspection?: boolean;
   /** Resolves each thread's local-file retention rule during automatic cleanup listing. */
@@ -1328,9 +1330,11 @@ const make = Effect.gen(function* () {
     readonly includeIgnored: boolean;
     readonly includeUntracked: boolean;
   }) => [
+    "--no-optional-locks",
     "status",
     "--porcelain",
     "-z",
+    "--no-renames",
     // Git's `--untracked-files=no` silently suppresses `--ignored` output.
     options.includeUntracked || options.includeIgnored
       ? "--untracked-files=normal"
@@ -1349,12 +1353,14 @@ const make = Effect.gen(function* () {
     options?: {
       readonly keepWhen?: WorktreeKeepWhen | undefined;
       readonly skipBlockedInspection?: boolean | undefined;
+      readonly skipStatusInspection?: boolean | undefined;
       readonly skipSubmoduleInspection?: boolean | undefined;
       readonly reportIgnoredFiles?: boolean | undefined;
     },
   ) {
     const keepWhen = options?.keepWhen;
     const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const skipStatusInspection = options?.skipStatusInspection ?? false;
     const skipSubmoduleInspection = options?.skipSubmoduleInspection ?? false;
     const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
@@ -1487,7 +1493,7 @@ const make = Effect.gen(function* () {
           }
           // Blocked groups already cannot be removed; skip expensive status and submodule scans
           // while still resolving identity and branch for the manual worktree list.
-          if (reason === null) {
+          if (reason === null && !skipStatusInspection) {
             const status = yield* git.execute({
               operation: "ManagedWorktrees.inspect",
               cwd: checkout,
@@ -1715,6 +1721,7 @@ const make = Effect.gen(function* () {
     return { report, identities, inspectedHeads, saved, excluded };
   });
   const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListOptions) {
+    const backgroundGitWork = yield* GitVcsDriver.BackgroundGitWork;
     const {
       groups: filteredGroups,
       threads,
@@ -1749,6 +1756,7 @@ const make = Effect.gen(function* () {
         inspect(group, context, {
           keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
           skipBlockedInspection: input.skipBlockedInspection,
+          skipStatusInspection: input.skipStatusInspection,
           skipSubmoduleInspection: input.skipSubmoduleInspection,
           reportIgnoredFiles: !input.skipBlockedInspection,
         }).pipe(
@@ -1785,7 +1793,8 @@ const make = Effect.gen(function* () {
             }),
           ),
         ),
-      { concurrency: 4 },
+      // Match VcsProcess's 2-slot background git lane so extra inspects do not queue inside open spans.
+      { concurrency: backgroundGitWork ? 2 : 4 },
     ).pipe(Effect.map((reports) => reports.filter((report) => report !== null)));
   }, Effect.mapError(failure));
   const remove = Effect.fn("ManagedWorktrees.remove")(function* (

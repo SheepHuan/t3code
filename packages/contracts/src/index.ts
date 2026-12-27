@@ -31,6 +31,7 @@ export * from "./checkpointDiff.ts";
 export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
+export * from "./botMemory.ts";
 export * from "./botPets.ts";
 export * from "./settings.ts";
 export * from "./threadPrediction.ts";
@@ -98,6 +99,7 @@ export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 export * from "./skills.ts";
 export * from "./skillsSync.ts";
+export * from "./skillsMarketplace.ts";
 
 export * from "./wechat.ts";
 

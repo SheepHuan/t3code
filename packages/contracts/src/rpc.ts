@@ -1,4 +1,10 @@
 import {
+  BotMemoryListInput,
+  BotMemoryListResult,
+  BotMemoryMutateInput,
+  BotMemoryMutateResult,
+} from "./botMemory.ts";
+import {
   WorkItem,
   WorkItemListInput,
   WorkItemListResult,
@@ -79,6 +85,16 @@ import {
   SkillUpdatePolicyOrScopeInput,
   SkillUpdatePolicyOrScopeResult,
 } from "./skillsSync.ts";
+import {
+  MarketplaceCatalogInput,
+  MarketplaceCatalogResult,
+  MarketplaceInstallInput,
+  MarketplaceInstallResult,
+  MarketplacePreview,
+  MarketplacePreviewInput,
+  MarketplaceSearchInput,
+  MarketplaceSearchResult,
+} from "./skillsMarketplace.ts";
 import {
   McpAppCallToolInput,
   McpAppCallToolResult,
@@ -932,6 +948,10 @@ export const WS_METHODS = {
   skillsBlobWriteChunk: "skills.blobWriteChunk",
   skillsBlobAbortTransfer: "skills.blobAbortTransfer",
   skillsReadPackageFile: "skills.readPackageFile",
+  skillsMarketplaceCatalog: "skills.marketplaceCatalog",
+  skillsMarketplaceSearch: "skills.marketplaceSearch",
+  skillsMarketplacePreview: "skills.marketplacePreview",
+  skillsMarketplaceInstall: "skills.marketplaceInstall",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
@@ -1004,6 +1024,8 @@ export const WS_METHODS = {
   botRouterActOnTriage: "bot.router.actOnTriage",
   botMemoryRead: "bot.memory.read",
   botMemoryUpdate: "bot.memory.update",
+  botMemoryList: "bot.memory.list",
+  botMemoryMutate: "bot.memory.mutate",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1540,6 +1562,26 @@ const WsSkillsReadPackageFileRpc = Rpc.make(WS_METHODS.skillsReadPackageFile, {
   success: SkillReadPackageFileResult,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
 });
+const WsSkillsMarketplaceCatalogRpc = Rpc.make(WS_METHODS.skillsMarketplaceCatalog, {
+  payload: MarketplaceCatalogInput,
+  success: MarketplaceCatalogResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplaceSearchRpc = Rpc.make(WS_METHODS.skillsMarketplaceSearch, {
+  payload: MarketplaceSearchInput,
+  success: MarketplaceSearchResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplacePreviewRpc = Rpc.make(WS_METHODS.skillsMarketplacePreview, {
+  payload: MarketplacePreviewInput,
+  success: MarketplacePreview,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsSkillsMarketplaceInstallRpc = Rpc.make(WS_METHODS.skillsMarketplaceInstall, {
+  payload: MarketplaceInstallInput,
+  success: MarketplaceInstallResult,
+  error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
 const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageCleanupReport, {
   payload: Schema.Struct({}),
   success: Schema.NullOr(StorageCleanupReport),
@@ -1621,7 +1663,9 @@ const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabas
 });
 
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    skipProbe: Schema.optionalKey(Schema.Boolean),
+  }),
   success: Schema.Struct({ links: Schema.Array(PeerLinkSummary) }),
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
@@ -2045,6 +2089,18 @@ const WsBotMemoryReadRpc = Rpc.make(WS_METHODS.botMemoryRead, {
 const WsBotMemoryUpdateRpc = Rpc.make(WS_METHODS.botMemoryUpdate, {
   payload: BotMemoryUpdateInput,
   success: BotMemorySnapshot,
+  error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsBotMemoryListRpc = Rpc.make(WS_METHODS.botMemoryList, {
+  payload: BotMemoryListInput,
+  success: BotMemoryListResult,
+  error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsBotMemoryMutateRpc = Rpc.make(WS_METHODS.botMemoryMutate, {
+  payload: BotMemoryMutateInput,
+  success: BotMemoryMutateResult,
   error: Schema.Union([BotMemoryError, EnvironmentAuthorizationError]),
 });
 
@@ -3868,6 +3924,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSkillsBlobWriteChunkRpc,
   WsSkillsBlobAbortTransferRpc,
   WsSkillsReadPackageFileRpc,
+  WsSkillsMarketplaceCatalogRpc,
+  WsSkillsMarketplaceSearchRpc,
+  WsSkillsMarketplacePreviewRpc,
+  WsSkillsMarketplaceInstallRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
@@ -3928,6 +3988,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotRouterActOnTriageRpc,
   WsBotMemoryReadRpc,
   WsBotMemoryUpdateRpc,
+  WsBotMemoryListRpc,
+  WsBotMemoryMutateRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
