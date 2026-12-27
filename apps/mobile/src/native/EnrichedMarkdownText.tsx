@@ -9,6 +9,7 @@ import { nativeMarkdown } from "../lib/nativeMarkdownStream";
 import { useGT } from "gt-react-native";
 import {
   isValidElement,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -284,6 +285,7 @@ interface EnrichedMarkdownSegmentShared {
   readonly fileHrefs: ReadonlySet<string>;
   readonly textLinkRegex: RegExp | null;
   readonly baseMarkdownStyle: MarkdownStyle;
+  readonly baseLayoutStyleKey: string;
   readonly renderers: MarkdownRenderers;
   readonly resolveImageSource:
     | ((image: MarkdownImageOccurrence) => Promise<MarkdownImageSource | undefined>)
@@ -308,24 +310,30 @@ interface AndroidHighlightRange {
 
 interface AndroidHeightFloorState {
   readonly layoutWidth: number | null;
-  readonly measuredHeight: number | null;
-  readonly measuredMarkdown: string | null;
+  readonly naturalHeight: number | null;
+  readonly naturalHeightKey: string | null;
   readonly renderedBottom: number | null;
-  readonly renderedBottomMarkdown: string | null;
+  readonly renderedBottomKey: string | null;
   readonly tailRange: AndroidHighlightRange | null;
   readonly tailRangeMarkdown: string | null;
+  readonly tailBlockCovered: boolean;
   readonly minHeight: number | undefined;
+  readonly marginBottom: number | undefined;
+  readonly adjustmentKey: string | null;
 }
 
 export const INITIAL_ANDROID_HEIGHT_FLOOR: AndroidHeightFloorState = {
   layoutWidth: null,
-  measuredHeight: null,
-  measuredMarkdown: null,
+  naturalHeight: null,
+  naturalHeightKey: null,
   renderedBottom: null,
-  renderedBottomMarkdown: null,
+  renderedBottomKey: null,
   tailRange: null,
   tailRangeMarkdown: null,
+  tailBlockCovered: false,
   minHeight: undefined,
+  marginBottom: undefined,
+  adjustmentKey: null,
 };
 
 type AndroidHeightFloorEvent =
@@ -334,6 +342,8 @@ type AndroidHeightFloorEvent =
       readonly width: number;
       readonly height: number;
       readonly markdown: string;
+      readonly layoutKey?: string;
+      readonly canTrim?: boolean;
     }
   | {
       readonly kind: "renderedText";
@@ -345,9 +355,97 @@ type AndroidHeightFloorEvent =
       readonly kind: "highlightLayout";
       readonly renderedBottom: number | null;
       readonly markdown: string;
+      readonly layoutKey?: string;
+      readonly canTrim?: boolean;
     };
 
 const SEGMENT_CONTAINER_STYLE = { flexShrink: 1, minWidth: 0 } as const;
+const SEGMENT_TRIM_WRAPPER_STYLE = { flexShrink: 1, minWidth: 0, overflow: "hidden" } as const;
+const ANDROID_STYLE_PROBE_DELAY_MS = 80;
+const ANDROID_STYLE_PROBE_BACKUP_DELAY_MS = 300;
+const THEMATIC_BREAK_LINE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const REFERENCE_DEFINITION_LINE = /^ {0,3}\[[^\]]+\]:[ \t]*\S/;
+const FENCE_OPEN_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_LINE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const EMPTY_ADMONITION_LINE = /^\[![A-Za-z]+\][ \t]*$/;
+const EMPTY_TASK_ITEM_LINE = /^ {0,3}(?:[-+*]|\d+[.)])[ \t]+\[[ xX]\][ \t]*$/;
+
+/**
+ * Trimming to `renderedBottom` is only safe when the segment's tail is covered by Android's
+ * `highlightBlockViews()` (prose, lists, tables, native code blocks, non-empty blockquotes).
+ * Trailing thematic breaks, display math, non-native BlockSlots, and inline images are excluded.
+ */
+export function canTrimAndroidTrailingSpace(
+  markdown: string,
+  mathRenderingEnabled: boolean,
+): boolean {
+  const lines = markdown.split(/\r\n|\r|\n/);
+  let lastIndex = lines.length - 1;
+  while (lastIndex >= 0) {
+    const trimmed = lines[lastIndex]!.trim();
+    if (trimmed.length === 0 || REFERENCE_DEFINITION_LINE.test(lines[lastIndex]!)) {
+      lastIndex -= 1;
+      continue;
+    }
+    break;
+  }
+  if (lastIndex < 0) return false;
+
+  const strippedLast = lines[lastIndex]!.replace(/^(?:[ \t]*>[ \t]?)+/, "");
+  if (strippedLast.trim().length === 0) return false;
+  const strippedListItem = strippedLast.replace(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/, "");
+  if (THEMATIC_BREAK_LINE.test(strippedLast) || THEMATIC_BREAK_LINE.test(strippedListItem)) {
+    return false;
+  }
+  if (EMPTY_ADMONITION_LINE.test(strippedLast)) return false;
+  if (EMPTY_TASK_ITEM_LINE.test(strippedLast)) return false;
+  if (mathRenderingEnabled && /(?:\$\$|\\\])[ \t]*$/.test(strippedLast)) return false;
+  if (/!\[|<img\b/i.test(strippedLast)) return false;
+  if (markdown.includes("![") && /[)\]][ \t]*$/.test(strippedLast)) {
+    for (let index = lastIndex - 1; index >= 0; index -= 1) {
+      const content = lines[index]!.replace(/^(?:[ \t]*>[ \t]?)+/, "");
+      if (content.trim().length === 0) break;
+      if (content.includes("![")) return false;
+    }
+  }
+
+  if (markdown.includes("```") || markdown.includes("~~~")) {
+    let openFence: {
+      readonly char: string;
+      readonly length: number;
+      readonly language: string;
+    } | null = null;
+    let lastFenceLanguage: string | null = null;
+    let lastFenceClosedAt = -1;
+    for (let index = 0; index <= lastIndex; index += 1) {
+      const content = lines[index]!.replace(/^(?:[ \t]*>[ \t]?)+/, "");
+      if (openFence === null) {
+        const match = FENCE_OPEN_LINE.exec(content);
+        if (!match) continue;
+        const marker = match[1]!;
+        const info = match[2]!;
+        if (marker[0] === "`" && info.includes("`")) continue;
+        const language = info.trim().split(/\s+/)[0] ?? "";
+        openFence = { char: marker[0]!, length: marker.length, language };
+      } else {
+        const match = FENCE_CLOSE_LINE.exec(content);
+        if (match && match[1]![0] === openFence.char && match[1]!.length >= openFence.length) {
+          lastFenceLanguage = openFence.language;
+          lastFenceClosedAt = index;
+          openFence = null;
+        }
+      }
+    }
+    if (openFence !== null) {
+      return codeFenceRenderer(openFence.language, mathRenderingEnabled).kind === "native";
+    }
+    if (lastFenceClosedAt === lastIndex) {
+      return codeFenceRenderer(lastFenceLanguage ?? "", mathRenderingEnabled).kind === "native";
+    }
+  }
+
+  return true;
+}
 
 export function resolveAndroidTailHighlightRange(
   text: string,
@@ -376,15 +474,27 @@ export function resolveAndroidTailHighlightRange(
   return null;
 }
 
-function resolveAndroidMinHeight(
-  previous: number | undefined,
-  measuredHeight: number | null,
-  renderedBottom: number,
-): number | undefined {
-  if (previous !== undefined) return renderedBottom;
-  return measuredHeight !== null && renderedBottom > measuredHeight + 1
-    ? renderedBottom
-    : undefined;
+function resolveAndroidHeightAdjustment(
+  naturalHeight: number | null,
+  renderedBottom: number | null,
+  canTrim: boolean,
+): {
+  readonly minHeight: number | undefined;
+  readonly marginBottom: number | undefined;
+} {
+  if (naturalHeight === null || renderedBottom === null || renderedBottom <= 0) {
+    return { minHeight: undefined, marginBottom: undefined };
+  }
+  if (renderedBottom > naturalHeight + 1) {
+    return { minHeight: renderedBottom, marginBottom: undefined };
+  }
+  if (canTrim) {
+    const trim = Math.ceil(renderedBottom - naturalHeight);
+    if (trim < -1) {
+      return { minHeight: undefined, marginBottom: trim };
+    }
+  }
+  return { minHeight: undefined, marginBottom: undefined };
 }
 
 function rangesEqual(
@@ -395,66 +505,123 @@ function rangesEqual(
   return left.start === right.start && left.end === right.end;
 }
 
+function isAndroidTailBlockCovered(
+  blocks: ReadonlyArray<RenderedTextBlock>,
+  tailRange: AndroidHighlightRange | null,
+): boolean {
+  if (tailRange === null || blocks.length === 0) return false;
+  const lastBlock = blocks[blocks.length - 1]!;
+  return (
+    lastBlock.end > lastBlock.start &&
+    tailRange.start >= lastBlock.start &&
+    tailRange.end <= lastBlock.end
+  );
+}
+
 export function reduceAndroidHeightFloor(
   state: AndroidHeightFloorState,
   event: AndroidHeightFloorEvent,
 ): AndroidHeightFloorState {
   if (event.kind === "layout") {
+    const layoutKey = event.layoutKey ?? event.markdown;
+    const canTrim = (event.canTrim ?? true) && state.tailBlockCovered;
     const widthChanged = state.layoutWidth !== null && state.layoutWidth !== event.width;
-    const renderedStale = widthChanged || state.renderedBottomMarkdown !== event.markdown;
+    const activeMinHeight =
+      !widthChanged && state.adjustmentKey === layoutKey ? state.minHeight : undefined;
+    const floorClamped = activeMinHeight !== undefined && event.height <= activeMinHeight + 1;
+    const naturalHeight = floorClamped
+      ? state.naturalHeightKey === layoutKey
+        ? state.naturalHeight
+        : null
+      : event.height;
+    const naturalHeightKey = naturalHeight === null ? null : layoutKey;
+
+    const naturalHeightShrank =
+      !widthChanged &&
+      !floorClamped &&
+      naturalHeight !== null &&
+      state.naturalHeightKey === layoutKey &&
+      state.naturalHeight !== null &&
+      naturalHeight < state.naturalHeight - 1;
+    const renderedStale =
+      widthChanged || naturalHeightShrank || state.renderedBottomKey !== layoutKey;
     const renderedBottom = renderedStale ? null : state.renderedBottom;
-    const renderedBottomMarkdown = renderedStale ? null : state.renderedBottomMarkdown;
-    const minHeight =
-      renderedBottom !== null
-        ? resolveAndroidMinHeight(state.minHeight, event.height, renderedBottom)
-        : state.minHeight;
+    const renderedBottomKey = renderedStale ? null : state.renderedBottomKey;
+
+    const adjustment = resolveAndroidHeightAdjustment(naturalHeight, renderedBottom, canTrim);
+    const hasAdjustment =
+      adjustment.minHeight !== undefined || adjustment.marginBottom !== undefined;
     return {
       ...state,
       layoutWidth: event.width,
-      measuredHeight: event.height,
-      measuredMarkdown: event.markdown,
+      naturalHeight,
+      naturalHeightKey,
       renderedBottom,
-      renderedBottomMarkdown,
-      minHeight,
+      renderedBottomKey,
+      minHeight: adjustment.minHeight,
+      marginBottom: adjustment.marginBottom,
+      adjustmentKey: hasAdjustment ? layoutKey : null,
     };
   }
   if (event.kind === "renderedText") {
     const nextRange = resolveAndroidTailHighlightRange(event.text, event.blocks);
+    const tailBlockCovered = isAndroidTailBlockCovered(event.blocks, nextRange);
     if (nextRange === null) {
       return {
         ...state,
         tailRange: null,
         tailRangeMarkdown: event.markdown,
+        tailBlockCovered: false,
         renderedBottom: null,
-        renderedBottomMarkdown: null,
+        renderedBottomKey: null,
         minHeight: undefined,
+        marginBottom: undefined,
+        adjustmentKey: null,
       };
     }
     const sameRange = rangesEqual(state.tailRange, nextRange);
-    if (sameRange && state.tailRangeMarkdown === event.markdown) return state;
+    if (
+      sameRange &&
+      state.tailRangeMarkdown === event.markdown &&
+      state.tailBlockCovered === tailBlockCovered
+    ) {
+      return state;
+    }
     return {
       ...state,
       tailRange: sameRange ? state.tailRange : nextRange,
       tailRangeMarkdown: event.markdown,
+      tailBlockCovered,
       renderedBottom: null,
-      renderedBottomMarkdown: null,
+      renderedBottomKey: null,
+      minHeight: undefined,
+      marginBottom: undefined,
+      adjustmentKey: null,
     };
   }
+  const layoutKey = event.layoutKey ?? event.markdown;
+  const canTrim = (event.canTrim ?? true) && state.tailBlockCovered;
   if (state.tailRangeMarkdown !== event.markdown) return state;
-  if (event.renderedBottom === null) {
+  if (event.renderedBottom === null || event.renderedBottom <= 0) {
     return {
       ...state,
       renderedBottom: null,
-      renderedBottomMarkdown: null,
+      renderedBottomKey: null,
       minHeight: undefined,
+      marginBottom: undefined,
+      adjustmentKey: null,
     };
   }
-  const measuredHeight = state.measuredMarkdown === event.markdown ? state.measuredHeight : null;
+  const naturalHeight = state.naturalHeightKey === layoutKey ? state.naturalHeight : null;
+  const adjustment = resolveAndroidHeightAdjustment(naturalHeight, event.renderedBottom, canTrim);
+  const hasAdjustment = adjustment.minHeight !== undefined || adjustment.marginBottom !== undefined;
   return {
     ...state,
     renderedBottom: event.renderedBottom,
-    renderedBottomMarkdown: event.markdown,
-    minHeight: resolveAndroidMinHeight(state.minHeight, measuredHeight, event.renderedBottom),
+    renderedBottomKey: layoutKey,
+    minHeight: adjustment.minHeight,
+    marginBottom: adjustment.marginBottom,
+    adjustmentKey: hasAdjustment ? layoutKey : null,
   };
 }
 
@@ -467,67 +634,8 @@ function EnrichedMarkdownSegment(props: {
   const { markdown, taskIndexOffset, shared } = props;
   const t = useUiTranslation();
   const isAndroid = Platform.OS === "android";
-  const probeAndroidOverflow = isAndroid && shared.props.streaming !== true;
+  const probeAndroidHeight = isAndroid && shared.props.streaming !== true;
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
-  // On Android, Yoga sizes EnrichedMarkdown with StaticLayout while its text draws in
-  // AppCompatTextView; on OEM fonts (e.g. HyperOS) the text can run taller and overlap siblings.
-  const androidFloorRef = useRef<AndroidHeightFloorState>(INITIAL_ANDROID_HEIGHT_FLOOR);
-  const [androidTailRange, setAndroidTailRange] = useState<AndroidHighlightRange | null>(null);
-  const [androidMinHeight, setAndroidMinHeight] = useState<number | undefined>(undefined);
-
-  const applyAndroidFloorEvent = (event: AndroidHeightFloorEvent) => {
-    const previous = androidFloorRef.current;
-    const next = reduceAndroidHeightFloor(previous, event);
-    androidFloorRef.current = next;
-    if (next.tailRange !== previous.tailRange) setAndroidTailRange(next.tailRange);
-    if (next.minHeight !== previous.minHeight) setAndroidMinHeight(next.minHeight);
-  };
-
-  // Keep layout tracking active while streaming so the final Yoga size is ready when probing turns on.
-  const onAndroidLayout = isAndroid
-    ? (event: LayoutChangeEvent) => {
-        const { width, height } = event.nativeEvent.layout;
-        applyAndroidFloorEvent({ kind: "layout", width, height, markdown });
-      }
-    : undefined;
-
-  const onAndroidRenderedTextChange = probeAndroidOverflow
-    ? (event: RenderedTextChangeEvent) => {
-        applyAndroidFloorEvent({
-          kind: "renderedText",
-          text: event.text,
-          blocks: event.blocks,
-          markdown,
-        });
-      }
-    : undefined;
-
-  const androidHighlights = useMemo<ReadonlyArray<TextHighlight> | undefined>(
-    () =>
-      probeAndroidOverflow && androidTailRange !== null
-        ? [
-            {
-              start: androidTailRange.start,
-              end: androidTailRange.end,
-              color: "transparent",
-              borderRadius: 0,
-              padding: 0,
-            },
-          ]
-        : undefined,
-    [probeAndroidOverflow, androidTailRange],
-  );
-
-  const onAndroidHighlightLayout = probeAndroidOverflow
-    ? (event: HighlightLayoutEvent) => {
-        const rect = event.highlights[0];
-        applyAndroidFloorEvent({
-          kind: "highlightLayout",
-          renderedBottom: rect ? Math.ceil(rect.y + rect.height) : null,
-          markdown,
-        });
-      }
-    : undefined;
 
   const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
     const urls = [...new Set(links.map((link) => link.url))];
@@ -559,6 +667,184 @@ function EnrichedMarkdownSegment(props: {
     () => ({ ...shared.baseMarkdownStyle, linkVariants }),
     [shared.baseMarkdownStyle, linkVariants],
   );
+  const linkLayoutKey = useMemo(() => {
+    const entries = linkPillContent ? Object.entries(linkPillContent) : [];
+    if (entries.length === 0) return "";
+    return entries
+      .map(([url, content]) => {
+        const variant = linkVariants?.[enrichedLinkVariantPattern(url)];
+        return `${url}\u001f${content.label ?? ""}\u001f${content.iconUri ? 1 : 0}\u001f${variant?.pill ? 1 : 0}\u001f${variant?.fontFamily ?? ""}`;
+      })
+      .join("\u001e");
+  }, [linkPillContent, linkVariants]);
+  const androidStyleKey = linkLayoutKey
+    ? `${shared.baseLayoutStyleKey}\u001d${linkLayoutKey}`
+    : shared.baseLayoutStyleKey;
+  const androidLayoutKey = `${androidStyleKey}\0${markdown}`;
+  const androidCanTrim = useMemo(
+    () => (isAndroid ? canTrimAndroidTrailingSpace(markdown, shared.mathRenderingEnabled) : false),
+    [isAndroid, markdown, shared.mathRenderingEnabled],
+  );
+
+  // On Android, Yoga sizes EnrichedMarkdown with StaticLayout while its text draws in
+  // AppCompatTextView; OEM fonts (e.g. HyperOS) can diverge in either direction.
+  const androidFloorRef = useRef<AndroidHeightFloorState>(INITIAL_ANDROID_HEIGHT_FLOOR);
+  const [androidTailProbe, setAndroidTailProbe] = useState<{
+    readonly markdown: string;
+    readonly range: AndroidHighlightRange;
+  } | null>(null);
+  const [androidAdjustment, setAndroidAdjustment] = useState<{
+    readonly key: string;
+    readonly minHeight: number | undefined;
+    readonly marginBottom: number | undefined;
+  } | null>(null);
+  const [trackedProbeInputs, setTrackedProbeInputs] = useState<{
+    readonly styleKey: string;
+    readonly markdown: string;
+  }>({ styleKey: androidStyleKey, markdown });
+  const [probeGeneration, setProbeGeneration] = useState(0);
+  if (
+    isAndroid &&
+    (trackedProbeInputs.styleKey !== androidStyleKey || trackedProbeInputs.markdown !== markdown)
+  ) {
+    setTrackedProbeInputs({ styleKey: androidStyleKey, markdown });
+    if (probeAndroidHeight) {
+      setProbeGeneration((generation) => generation + 1);
+    }
+  }
+  const [settledProbe, setSettledProbe] = useState<{
+    readonly generation: number;
+    readonly pass: 0 | 1;
+  }>({ generation: 0, pass: 0 });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-probes native EnrichedMarkdown highlights after its async render executor settles a style, markdown, or width change
+  useEffect(() => {
+    if (!probeAndroidHeight || probeGeneration === 0) return;
+    let backupTimer: ReturnType<typeof setTimeout> | undefined;
+    const primaryTimer = setTimeout(() => {
+      setSettledProbe({ generation: probeGeneration, pass: 0 });
+      backupTimer = setTimeout(() => {
+        const current = androidFloorRef.current;
+        const needsBackup =
+          current.renderedBottomKey !== androidLayoutKey ||
+          current.minHeight !== undefined ||
+          current.marginBottom !== undefined;
+        if (needsBackup) {
+          setSettledProbe({ generation: probeGeneration, pass: 1 });
+        }
+      }, ANDROID_STYLE_PROBE_BACKUP_DELAY_MS - ANDROID_STYLE_PROBE_DELAY_MS);
+    }, ANDROID_STYLE_PROBE_DELAY_MS);
+    return () => {
+      clearTimeout(primaryTimer);
+      if (backupTimer !== undefined) clearTimeout(backupTimer);
+    };
+  }, [probeAndroidHeight, probeGeneration, androidLayoutKey]);
+
+  const applyAndroidFloorEvent = (event: AndroidHeightFloorEvent) => {
+    const previous = androidFloorRef.current;
+    const next = reduceAndroidHeightFloor(previous, event);
+    androidFloorRef.current = next;
+    if (
+      event.kind === "layout" &&
+      previous.layoutWidth !== null &&
+      previous.layoutWidth !== event.width &&
+      previous.adjustmentKey === (event.layoutKey ?? event.markdown) &&
+      previous.minHeight !== undefined
+    ) {
+      setProbeGeneration((generation) => generation + 1);
+    }
+    if (
+      next.tailRange !== previous.tailRange ||
+      next.tailRangeMarkdown !== previous.tailRangeMarkdown
+    ) {
+      setAndroidTailProbe(
+        next.tailRange !== null && next.tailRangeMarkdown !== null
+          ? { markdown: next.tailRangeMarkdown, range: next.tailRange }
+          : null,
+      );
+    }
+    if (
+      next.minHeight !== previous.minHeight ||
+      next.marginBottom !== previous.marginBottom ||
+      next.adjustmentKey !== previous.adjustmentKey
+    ) {
+      setAndroidAdjustment(
+        next.adjustmentKey !== null &&
+          (next.minHeight !== undefined || next.marginBottom !== undefined)
+          ? {
+              key: next.adjustmentKey,
+              minHeight: next.minHeight,
+              marginBottom: next.marginBottom,
+            }
+          : null,
+      );
+    }
+  };
+
+  // Keep layout tracking active while streaming so the final Yoga size is ready when probing turns on.
+  const onAndroidLayout = isAndroid
+    ? (event: LayoutChangeEvent) => {
+        const { width, height } = event.nativeEvent.layout;
+        applyAndroidFloorEvent({
+          kind: "layout",
+          width,
+          height,
+          markdown,
+          layoutKey: androidLayoutKey,
+          canTrim: androidCanTrim,
+        });
+      }
+    : undefined;
+
+  const androidProbeSettled = probeAndroidHeight && settledProbe.generation === probeGeneration;
+
+  // Toggling this listener off during a post-mount markdown pause causes native
+  // setEnableRenderedTextChange(true) to re-emit even when plain renderedText is unchanged (e.g. task toggles).
+  const onAndroidRenderedTextChange = androidProbeSettled
+    ? (event: RenderedTextChangeEvent) => {
+        applyAndroidFloorEvent({
+          kind: "renderedText",
+          text: event.text,
+          blocks: event.blocks,
+          markdown,
+        });
+      }
+    : undefined;
+
+  const androidProbeReady =
+    androidProbeSettled && androidTailProbe !== null && androidTailProbe.markdown === markdown;
+  const androidTailRange = androidProbeReady ? androidTailProbe.range : null;
+  const androidProbePass = settledProbe.pass;
+
+  const androidHighlights = useMemo<ReadonlyArray<TextHighlight> | undefined>(
+    () =>
+      androidTailRange !== null
+        ? [
+            {
+              start: androidTailRange.start,
+              end: androidTailRange.end,
+              color: "transparent",
+              borderRadius: androidProbePass,
+              padding: 0,
+            },
+          ]
+        : undefined,
+    [androidTailRange, androidProbePass],
+  );
+
+  const onAndroidHighlightLayout = probeAndroidHeight
+    ? (event: HighlightLayoutEvent) => {
+        if (androidHighlights === undefined) return;
+        const rect = event.highlights[0];
+        applyAndroidFloorEvent({
+          kind: "highlightLayout",
+          renderedBottom: rect ? Math.ceil(rect.y + rect.height) : null,
+          markdown,
+          layoutKey: androidLayoutKey,
+          canTrim: androidCanTrim,
+        });
+      }
+    : undefined;
   const linkRecognition = useMemo(
     () => ({ text: shared.textLinkRegex ?? undefined }),
     [shared.textLinkRegex],
@@ -597,14 +883,22 @@ function EnrichedMarkdownSegment(props: {
           text: event.text,
         })
     : undefined;
-  const containerStyle = useMemo(
-    () =>
-      probeAndroidOverflow && androidMinHeight !== undefined
-        ? { flexShrink: 1, minWidth: 0, minHeight: androidMinHeight }
-        : SEGMENT_CONTAINER_STYLE,
-    [probeAndroidOverflow, androidMinHeight],
-  );
-  return (
+  const activeAndroidAdjustment =
+    probeAndroidHeight && androidAdjustment?.key === androidLayoutKey
+      ? androidAdjustment
+      : undefined;
+  const androidMinHeight = activeAndroidAdjustment?.minHeight;
+  const androidMarginBottom = activeAndroidAdjustment?.marginBottom;
+  const containerStyle = useMemo(() => {
+    if (androidMinHeight !== undefined) {
+      return { flexShrink: 1, minWidth: 0, minHeight: androidMinHeight };
+    }
+    if (androidMarginBottom !== undefined) {
+      return { flexShrink: 1, minWidth: 0, marginBottom: androidMarginBottom };
+    }
+    return SEGMENT_CONTAINER_STYLE;
+  }, [androidMinHeight, androidMarginBottom]);
+  const content = (
     <EnrichedMarkdownText
       markdown={markdown}
       markdownStyle={markdownStyle}
@@ -648,6 +942,16 @@ function EnrichedMarkdownSegment(props: {
       onRenderedTextChange={onAndroidRenderedTextChange}
       onHighlightLayout={onAndroidHighlightLayout}
     />
+  );
+  if (!isAndroid) return content;
+  return (
+    <View
+      style={
+        androidMarginBottom !== undefined ? SEGMENT_TRIM_WRAPPER_STYLE : SEGMENT_CONTAINER_STYLE
+      }
+    >
+      {content}
+    </View>
   );
 }
 
@@ -849,6 +1153,21 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : style.paragraph,
     };
   }, [props.textStyle, props.textAlign, themeAppearance, fontScale]);
+  const baseLayoutStyleKey = [
+    props.textStyle.fontFamily,
+    props.textStyle.headingFontFamily,
+    props.textStyle.boldFontFamily,
+    props.textStyle.monoFontFamily,
+    props.textStyle.fontSize,
+    props.textStyle.lineHeight,
+    props.textStyle.headingFontSizes?.join(",") ?? "",
+    props.textAlign ?? "",
+    props.writingDirection ?? "",
+    fontScale,
+    mathEnabled ? 1 : 0,
+    props.preserveSoftBreaks ? 1 : 0,
+    textLinkRegex?.source ?? "",
+  ].join("|");
   // The code renderer reads only the base style, so it stays the same function across link changes.
   const renderers = {
     image: renderImage
@@ -912,6 +1231,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       fileHrefs,
       textLinkRegex,
       baseMarkdownStyle,
+      baseLayoutStyleKey,
       renderers,
       resolveImageSource: resolveNativeImageSource,
       accessibilityLabels,
