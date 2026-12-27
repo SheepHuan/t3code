@@ -13,8 +13,8 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
-import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
-import { botNativeIosSfSymbol } from "../../bot/bot.logic";
+import { useActiveBotName, useActiveBotPetStyle } from "../../../state/bot";
+import { botPetStyleNativeIosSfSymbol } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -54,8 +54,8 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
-  const botIcon = useActiveBotIcon();
-  const botSymbol = botNativeIosSfSymbol(botIcon);
+  const botPetStyle = useActiveBotPetStyle();
+  const botSymbol = botPetStyleNativeIosSfSymbol(botPetStyle);
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();

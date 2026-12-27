@@ -163,6 +163,14 @@ export function botPetStyleNativeIosSfSymbol(_style?: BotPetStyle | null): strin
   return "cat";
 }
 
+/** Formats the unread/pending badge text for the Bot navigation tab (capped at 99+). */
+export function formatBotTabBadgeCount(count: number): string | null {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const whole = Math.floor(count);
+  if (whole <= 0) return null;
+  return whole > 99 ? "99+" : String(whole);
+}
+
 export interface CrossMachinePendingTarget {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;

@@ -1,11 +1,17 @@
+import { parseCustomBotPetId } from "@t3tools/contracts";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import {
   WORKSPACE_TAB_LABELS,
   NAVIGATION_TAB_ICONS,
   useEnabledNavigationTabs,
 } from "./navigation-tabs";
-import { useActiveBotIcon, useActiveBotName, useActiveBotPendingCount } from "../../../state/bot";
-import { botNativeIosSfSymbol } from "../../bot/bot.logic";
+import {
+  useActiveBotName,
+  useActiveBotPendingCount,
+  useActiveBotPetStyle,
+} from "../../../state/bot";
+import { useCustomBotPetPack } from "../../../state/botPets";
+import { formatBotTabBadgeCount } from "../../bot/bot.logic";
 import {
   useEffect,
   useLayoutEffect,
@@ -43,6 +49,8 @@ import { workspaceBottomNavigationColors } from "./workspace-navigation-colors";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+const BOT_PET_DEWEY_ICON = require("../../../../assets/icons/bot-pet-dewey.png");
+const BOT_PET_PIXEL_CAT_ICON = require("../../../../assets/icons/bot-pet-pixel-cat.png");
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -167,8 +175,24 @@ export function WorkspaceNativeTabs(props: {
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
   const botName = useActiveBotName();
-  const botIcon = useActiveBotIcon();
+  const botPetStyle = useActiveBotPetStyle();
+  const customBotPetPack = useCustomBotPetPack(parseCustomBotPetId(botPetStyle));
   const botPendingCount = useActiveBotPendingCount();
+  const botBadgeValue = formatBotTabBadgeCount(botPendingCount) ?? undefined;
+  const botTabIcon =
+    customBotPetPack !== null &&
+    customBotPetPack.format === "webp" &&
+    customBotPetPack.byState.idle !== undefined
+      ? ({
+          type: "imageSource",
+          imageSource: { uri: customBotPetPack.byState.idle },
+          renderingMode: "original",
+        } as const)
+      : ({
+          type: "imageSource",
+          imageSource: botPetStyle === "pixel_cat" ? BOT_PET_PIXEL_CAT_ICON : BOT_PET_DEWEY_ICON,
+          renderingMode: "template",
+        } as const);
   const botAccessibilityLabel =
     botPendingCount > 0
       ? gt`${plural(
@@ -276,9 +300,7 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
-                badgeValue={
-                  tab === "bot" && botPendingCount > 0 ? String(botPendingCount) : undefined
-                }
+                badgeValue={tab === "bot" ? botBadgeValue : undefined}
                 tabBarItemAccessibilityLabel={
                   settings
                     ? gt`Settings`
@@ -294,7 +316,7 @@ export function WorkspaceNativeTabs(props: {
                   icon: settings
                     ? { type: "sfSymbol", name: "gearshape" }
                     : tab === "bot"
-                      ? { type: "sfSymbol", name: botNativeIosSfSymbol(botIcon) }
+                      ? botTabIcon
                       : tab === "pullRequests"
                         ? {
                             type: "imageSource",

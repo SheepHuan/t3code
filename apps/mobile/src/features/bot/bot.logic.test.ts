@@ -20,6 +20,7 @@ import {
   botPetStyleNativeIosSfSymbol,
   botPetStyleSymbolName,
   botSymbolName,
+  formatBotTabBadgeCount,
   buildMobileBotSupervisionPatch,
   buildMobileBriefActiveThreads,
   buildMobileCrossMachinePendingSummary,
@@ -404,6 +405,17 @@ describe("Bot icon mapping", () => {
     expect(botPetStyleNativeIosSfSymbol("dewey")).toBe("cat");
     expect(botPetStyleNativeIosSfSymbol("pixel_cat")).toBe("cat");
     expect(botPetStyleNativeIosSfSymbol("custom:mochi")).toBe("cat");
+  });
+
+  it("formats WeChat-style Bot tab badge counts capped at 99+", () => {
+    expect(formatBotTabBadgeCount(0)).toBeNull();
+    expect(formatBotTabBadgeCount(-3)).toBeNull();
+    expect(formatBotTabBadgeCount(Number.NaN)).toBeNull();
+    expect(formatBotTabBadgeCount(1)).toBe("1");
+    expect(formatBotTabBadgeCount(42)).toBe("42");
+    expect(formatBotTabBadgeCount(99)).toBe("99");
+    expect(formatBotTabBadgeCount(100)).toBe("99+");
+    expect(formatBotTabBadgeCount(250)).toBe("99+");
   });
 });
 

@@ -11,14 +11,8 @@ import {
   toggleNavigationTabVisibility,
   resolveHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
-import { botSymbolName } from "../bot/bot.logic";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import {
-  useActiveBotEnabled,
-  useActiveBotIcon,
-  useActiveBotName,
-  useActiveBotPetStyle,
-} from "../../state/bot";
+import { useActiveBotEnabled, useActiveBotName, useActiveBotPetStyle } from "../../state/bot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
@@ -46,7 +40,6 @@ export function SettingsNavigationRouteScreen() {
   const order = useNavigationTabOrder();
   const botEnabled = useActiveBotEnabled();
   const botName = useActiveBotName();
-  const botIcon = useActiveBotIcon();
   const botPetStyle = useActiveBotPetStyle();
   const { layout } = useAdaptiveWorkspaceLayout();
   const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
@@ -68,8 +61,6 @@ export function SettingsNavigationRouteScreen() {
   const save = useAtomCommand(saveMobilePreferences);
   const tabLabel = (tab: (typeof availableTabs)[number]) =>
     tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]);
-  const tabIcon = (tab: (typeof availableTabs)[number]) =>
-    tab === "bot" ? botSymbolName(botIcon) : NAVIGATION_TAB_ICONS[tab];
   return (
     <SettingsScreen title={t("Navigation tabs")}>
       <ScreenScrollView
@@ -101,7 +92,11 @@ export function SettingsNavigationRouteScreen() {
                     color={themeVariables["--color-icon"]}
                   />
                 ) : (
-                  <SymbolView name={tabIcon(tab)} size={22} tintColorClassName="accent-icon" />
+                  <SymbolView
+                    name={NAVIGATION_TAB_ICONS[tab]}
+                    size={22}
+                    tintColorClassName="accent-icon"
+                  />
                 )}
                 <View className="flex-1">
                   <Text>{tabLabel(tab)}</Text>
