@@ -354,20 +354,18 @@ export function BotCornerPet({
       data-bot-anchor="corner_pet"
       style={containerStyle}
       className={cn(
-        "pointer-events-none absolute right-2 bottom-(--bot-corner-narrow-bottom,1rem) z-30 flex items-end gap-2",
+        "pointer-events-none absolute right-2 bottom-(--bot-corner-narrow-bottom,1rem) z-30 flex flex-col items-end gap-1.5",
         chatWidth !== "full" &&
           "@min-[54rem]/chat-column:right-3 @min-[54rem]/chat-column:bottom-5",
       )}
     >
       {microBubble !== null ? (
-        <div className="mb-2">
-          <BotPetMicroBubble
-            bubble={microBubble}
-            ariaLabel={ariaLabel}
-            onClick={handleActivate}
-            maxWidthClassName="max-w-52"
-          />
-        </div>
+        <BotPetMicroBubble
+          bubble={microBubble}
+          ariaLabel={ariaLabel}
+          onClick={handleActivate}
+          maxWidthClassName="max-w-52"
+        />
       ) : null}
       <button
         type="button"

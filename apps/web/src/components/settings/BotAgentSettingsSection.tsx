@@ -17,6 +17,7 @@ import {
   normalizeBotEntryPlacement,
   parseCustomBotPetId,
   type BotActivityWindow,
+  type BotPetPackManifest,
   type BotPetStyle,
   type CanonicalBotEntryPlacement,
   type CustomBotPetId,
@@ -31,7 +32,7 @@ import {
 } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
 
 import {
@@ -46,6 +47,7 @@ import {
 } from "../../providerInstances";
 import {
   useBotPetActions,
+  useCustomBotPetSyncCounts,
   useEnvironmentSupportsBotPets,
   useMergedBotPetCatalog,
 } from "../../state/botPets";
@@ -63,6 +65,7 @@ import type { TraitsSelectionInput } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
@@ -486,8 +489,10 @@ function BotAgentSettingsSection({
   const envClientOverride = clientPetStyleOverridesByEnv[environmentId] ?? null;
   const supportsBotPets = useEnvironmentSupportsBotPets(environmentId);
   const customPetCatalog = useMergedBotPetCatalog();
+  const customPetSyncCounts = useCustomBotPetSyncCounts();
   const { remove: removeCustomPet, reconcileConnected: reconcileCustomPets } = useBotPetActions();
   const [creatorOpen, setCreatorOpen] = useState(false);
+  const [editingPet, setEditingPet] = useState<BotPetPackManifest | null>(null);
   const [deletingPetId, setDeletingPetId] = useState<CustomBotPetId | null>(null);
   const entryPlacement = normalizeBotEntryPlacement(settings.botEntryPlacement);
 
@@ -671,7 +676,10 @@ function BotAgentSettingsSection({
                 type="button"
                 size="xs"
                 variant="outline"
-                onClick={() => setCreatorOpen(true)}
+                onClick={() => {
+                  setEditingPet(null);
+                  setCreatorOpen(true);
+                }}
               >
                 <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
                 {gt`Create from photo`}
@@ -690,6 +698,7 @@ function BotAgentSettingsSection({
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               {customPetCatalog.activePacks.map((pack) => {
                 const styleRef = customBotPetStyle(pack.id);
+                const syncStatus = customPetSyncCounts.get(pack.id);
                 return (
                   <div
                     key={pack.id}
@@ -697,21 +706,45 @@ function BotAgentSettingsSection({
                   >
                     <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
                     <span className="max-w-28 truncate text-foreground">{pack.name}</span>
-                    {permitted ? (
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        disabled={deletingPetId === pack.id}
-                        aria-label={gt`Delete ${{ name: pack.name }}`}
-                        onClick={() => void handleDeleteCustomPet(pack.id)}
+                    {syncStatus !== undefined && syncStatus.totalCapableCount > 1 ? (
+                      <SharedTooltipTrigger
+                        label={gt`Synced on ${{ synced: syncStatus.syncedCount }} of ${{ total: syncStatus.totalCapableCount }} connected machines`}
+                        render={
+                          <span className="rounded bg-background/80 px-1 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground" />
+                        }
                       >
-                        {deletingPetId === pack.id ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
-                        )}
-                      </Button>
+                        {syncStatus.syncedCount}/{syncStatus.totalCapableCount}
+                      </SharedTooltipTrigger>
+                    ) : null}
+                    {permitted ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt`Edit ${{ name: pack.name }}`}
+                          onClick={() => {
+                            setEditingPet(pack);
+                            setCreatorOpen(true);
+                          }}
+                        >
+                          <PencilIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          disabled={deletingPetId === pack.id}
+                          aria-label={gt`Delete ${{ name: pack.name }}`}
+                          onClick={() => void handleDeleteCustomPet(pack.id)}
+                        >
+                          {deletingPetId === pack.id ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
+                          )}
+                        </Button>
+                      </>
                     ) : null}
                   </div>
                 );
@@ -870,10 +903,14 @@ function BotAgentSettingsSection({
 
       <BotPetCreatorDialog
         open={creatorOpen}
-        onOpenChange={setCreatorOpen}
+        onOpenChange={(nextOpen) => {
+          setCreatorOpen(nextOpen);
+          if (!nextOpen) setEditingPet(null);
+        }}
         environmentId={environmentId}
+        editingPet={editingPet}
         onSaved={(style) => {
-          if (permitted) {
+          if (editingPet === null && permitted) {
             void patchSettings({ botPetStyle: style });
           }
         }}

@@ -1,22 +1,30 @@
 import {
+  buildBotMissionFleet,
   buildBotSupervisionPatch,
   filterNonBotProjects,
   isBotSupervisionEligible,
   isBotThread,
   isThreadSupervisedByBot,
+  type BotMissionFleetModel,
+  type BotMissionFleetRow,
+  type BotMissionFleetRowStatus,
 } from "@t3tools/client-runtime/bot";
 import {
   aggregateMultiEnvBotInbox,
   rankBotRouterInboxItems,
   reconcileBotRouterOverviewWithShells,
+  resolveBotSupervisionLaneState,
   type BotSupervisionLiveShell,
   type MultiEnvBotInboxAggregation,
   type MultiEnvBotInboxSource,
+  type ScopedBotRouterInboxItem,
+  type ScopedBotRouterUpdateGroup,
 } from "@t3tools/client-runtime/bot-inbox";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   DEFAULT_BOT_ICON,
   resolveEffectiveBotPetStyle as resolveEffectiveBotPetStyleFromContracts,
@@ -24,9 +32,14 @@ import {
   type BotPetStyle,
   type BotRouterInboxItem,
   type BotRouterOverviewSnapshot,
+  type BotSupervisionLaneSummary,
+  type BotWatchdogTargetSnapshot,
   type EnvironmentId,
   type ServerSettings,
+  type ThreadId,
+  type ThreadPullRequestLink,
   type WechatState,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
 
 /** A connected environment with Bot enabled, as the Bot page and bottom tab render it. */
@@ -384,4 +397,337 @@ export function filterMobileNonBotProjects<
   serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
 ): P[] {
   return filterNonBotProjects(projects, threads, serverConfigs);
+}
+
+const FLEET_STATUS_RANK: Readonly<Record<BotMissionFleetRowStatus, number>> = {
+  danger: 0,
+  attention: 1,
+  running: 2,
+  ready: 3,
+  muted: 4,
+};
+
+export interface MobileMultiEnvFleetSource {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly settings: Pick<
+    ServerSettings,
+    | "botEnabled"
+    | "botThreadId"
+    | "botGlobalSupervision"
+    | "botExcludedThreadIds"
+    | "botWatchedThreadIds"
+  >;
+  readonly lanes: readonly BotSupervisionLaneSummary[];
+  readonly watchdogTargets: readonly BotWatchdogTargetSnapshot[];
+  readonly workItems: readonly WorkItemSummary[];
+}
+
+export interface ScopedBotMissionFleetRow {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly row: BotMissionFleetRow;
+}
+
+export interface ScopedPausedSupervisionRow {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly row: BotMissionFleetModel["pausedRows"][number];
+}
+
+export interface ScopedWorkItemRow {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly item: WorkItemSummary;
+}
+
+export interface MobileMultiEnvMissionFleet {
+  readonly activeRows: ReadonlyArray<ScopedBotMissionFleetRow>;
+  readonly pausedRows: ReadonlyArray<ScopedPausedSupervisionRow>;
+  readonly unlinkedDeliveries: ReadonlyArray<ScopedWorkItemRow>;
+  readonly todos: ReadonlyArray<ScopedWorkItemRow>;
+  readonly summary: BotMissionFleetModel["summary"];
+}
+
+/** Aggregates Bot Mission Fleet rows across one or more connected machines, preserving ownership. */
+export function buildMobileMultiEnvMissionFleet(input: {
+  readonly sources: readonly MobileMultiEnvFleetSource[];
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly projects: readonly (Pick<EnvironmentProject, "environmentId" | "id" | "title"> & {
+    readonly isScratch?: boolean;
+  })[];
+  readonly nowMs: number;
+}): MobileMultiEnvMissionFleet {
+  const activeRows: ScopedBotMissionFleetRow[] = [];
+  const pausedRows: ScopedPausedSupervisionRow[] = [];
+  const unlinkedDeliveries: ScopedWorkItemRow[] = [];
+  const todos: ScopedWorkItemRow[] = [];
+  let running = 0;
+  let attention = 0;
+  let danger = 0;
+  let muted = 0;
+
+  for (const source of input.sources) {
+    const fleet = buildBotMissionFleet({
+      environmentId: source.environmentId,
+      settings: source.settings,
+      threads: input.threads,
+      projects: input.projects,
+      lanes: source.lanes,
+      watchdogTargets: source.watchdogTargets,
+      workItems: source.workItems,
+      nowMs: input.nowMs,
+    });
+    running += fleet.summary.running;
+    attention += fleet.summary.attention;
+    danger += fleet.summary.danger;
+    muted += fleet.summary.muted;
+
+    for (const row of fleet.activeRows) {
+      activeRows.push({
+        key: `${source.environmentId}:${row.threadId}`,
+        environmentId: source.environmentId,
+        environmentLabel: source.environmentLabel,
+        row,
+      });
+    }
+    for (const row of fleet.pausedRows) {
+      pausedRows.push({
+        key: `${source.environmentId}:${row.id}`,
+        environmentId: source.environmentId,
+        environmentLabel: source.environmentLabel,
+        row,
+      });
+    }
+    for (const item of fleet.unlinkedDeliveries) {
+      unlinkedDeliveries.push({
+        key: `${source.environmentId}:${item.id}`,
+        environmentId: source.environmentId,
+        environmentLabel: source.environmentLabel,
+        item,
+      });
+    }
+    for (const item of fleet.todos) {
+      todos.push({
+        key: `${source.environmentId}:${item.id}`,
+        environmentId: source.environmentId,
+        environmentLabel: source.environmentLabel,
+        item,
+      });
+    }
+  }
+
+  const sortedActiveRows = [...activeRows].sort(
+    (left, right) =>
+      FLEET_STATUS_RANK[left.row.status] - FLEET_STATUS_RANK[right.row.status] ||
+      left.row.title.localeCompare(right.row.title),
+  );
+
+  return {
+    activeRows: sortedActiveRows,
+    pausedRows,
+    unlinkedDeliveries,
+    todos,
+    summary: {
+      total: sortedActiveRows.length,
+      running,
+      attention,
+      danger,
+      muted,
+    },
+  };
+}
+
+export type MobileBriefThreadStatus = "attention" | "failed" | "running" | "idle";
+
+export interface MobileBriefActiveThreadRow {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly projectTitle: string | null;
+  readonly projectIsScratch: boolean;
+  readonly branch: string | null;
+  readonly status: MobileBriefThreadStatus;
+  readonly updatedAt: string;
+  readonly pullRequests: readonly ThreadPullRequestLink[];
+}
+
+const BRIEF_THREAD_STATUS_RANK: Readonly<Record<MobileBriefThreadStatus, number>> = {
+  attention: 0,
+  failed: 1,
+  running: 2,
+  idle: 3,
+};
+
+/** Collects active supervised threads across filtered machines for the Daily Brief sheet. */
+export function buildMobileBriefActiveThreads(input: {
+  readonly targets: ReadonlyArray<ActiveBotTarget>;
+  readonly overviewsByEnv: ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null>;
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly projects: readonly (Pick<EnvironmentProject, "environmentId" | "id" | "title"> & {
+    readonly isScratch?: boolean;
+  })[];
+}): ReadonlyArray<MobileBriefActiveThreadRow> {
+  const rows: MobileBriefActiveThreadRow[] = [];
+  for (const target of input.targets) {
+    const overview = reconcileBotRouterOverviewWithShells(
+      input.overviewsByEnv.get(target.environmentId) ?? null,
+      target.environmentId,
+      input.threads,
+    );
+    const lanesByTargetId = new Map(
+      (overview?.lanes ?? []).map((lane) => [String(lane.targetThreadId), lane]),
+    );
+    for (const thread of input.threads) {
+      if (thread.environmentId !== target.environmentId) continue;
+      if (!isBotSupervisionEligible(thread, target.settings)) continue;
+      if (!isThreadSupervisedByBot(thread.id, target.settings)) continue;
+      const lane = lanesByTargetId.get(String(thread.id)) ?? null;
+      const project = input.projects.find(
+        (candidate) =>
+          candidate.environmentId === target.environmentId && candidate.id === thread.projectId,
+      );
+      const laneState = lane !== null ? resolveBotSupervisionLaneState(lane) : null;
+      const status: MobileBriefThreadStatus =
+        thread.hasPendingApprovals || thread.hasPendingUserInput || laneState === "attention"
+          ? "attention"
+          : thread.source.status === "failed" || laneState === "failed"
+            ? "failed"
+            : isThreadWorking(thread) || laneState === "running"
+              ? "running"
+              : "idle";
+      rows.push({
+        key: `${target.environmentId}:${thread.id}`,
+        environmentId: target.environmentId,
+        environmentLabel: target.label,
+        threadId: thread.id,
+        title: thread.title,
+        projectTitle: project?.title ?? null,
+        projectIsScratch: project?.isScratch === true,
+        branch: thread.branch?.trim() || null,
+        status,
+        updatedAt: thread.updatedAt,
+        pullRequests: thread.pullRequests,
+      });
+    }
+  }
+  return [...rows].sort(
+    (left, right) =>
+      BRIEF_THREAD_STATUS_RANK[left.status] - BRIEF_THREAD_STATUS_RANK[right.status] ||
+      (Date.parse(right.updatedAt) || 0) - (Date.parse(left.updatedAt) || 0),
+  );
+}
+
+export interface MobileMultiEnvFallbackEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly overview: BotRouterOverviewSnapshot | null | undefined;
+}
+
+export interface DerivedMobileMultiEnvInbox {
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly aggregation: MultiEnvBotInboxAggregation;
+  readonly needsYou: ReadonlyArray<ScopedBotRouterInboxItem>;
+  readonly updates: ReadonlyArray<ScopedBotRouterUpdateGroup>;
+  readonly existingLaneIdsByEnv: ReadonlyMap<EnvironmentId, ReadonlySet<string>>;
+  readonly botThreadIdByEnv: ReadonlyMap<EnvironmentId, ThreadId | null>;
+  readonly hasHistoryByEnv: ReadonlyMap<EnvironmentId, boolean>;
+}
+
+/**
+ * Reconciles connected Bot overviews against live shells, aggregates via
+ * `aggregateMultiEnvBotInbox`, and applies an optional environment filter.
+ */
+export function deriveMobileMultiEnvInbox(input: {
+  readonly targets: ReadonlyArray<Pick<ActiveBotTarget, "environmentId" | "label">>;
+  readonly overviewsByEnv: ReadonlyMap<EnvironmentId, BotRouterOverviewSnapshot | null>;
+  readonly overviewOverrides?: ReadonlyMap<
+    EnvironmentId,
+    BotRouterOverviewSnapshot | null | undefined
+  >;
+  readonly fallbackEnvironment?: MobileMultiEnvFallbackEnvironment | null;
+  readonly threadShells: ReadonlyArray<BotSupervisionLiveShell>;
+  readonly filterEnvironmentId?: EnvironmentId | null;
+}): DerivedMobileMultiEnvInbox {
+  const sources: MultiEnvBotInboxSource[] = [];
+  const includedIds = new Set<EnvironmentId>();
+  const existingLaneIdsByEnv = new Map<EnvironmentId, ReadonlySet<string>>();
+  const botThreadIdByEnv = new Map<EnvironmentId, ThreadId | null>();
+  const hasHistoryByEnv = new Map<EnvironmentId, boolean>();
+
+  const registerSource = (
+    environmentId: EnvironmentId,
+    label: string,
+    rawOverview: BotRouterOverviewSnapshot | null | undefined,
+  ) => {
+    includedIds.add(environmentId);
+    const reconciled = reconcileBotRouterOverviewWithShells(
+      rawOverview ?? null,
+      environmentId,
+      input.threadShells,
+    );
+    sources.push({
+      environmentId,
+      environmentLabel: label,
+      overview: reconciled,
+    });
+    const lanes = Array.isArray(reconciled?.lanes) ? reconciled.lanes : [];
+    existingLaneIdsByEnv.set(
+      environmentId,
+      new Set(lanes.filter((lane) => lane.laneExists).map((lane) => String(lane.laneThreadId))),
+    );
+    botThreadIdByEnv.set(environmentId, reconciled?.botThreadId ?? null);
+    hasHistoryByEnv.set(
+      environmentId,
+      (reconciled?.totalBypassedEventCount ?? 0) > 0 ||
+        (reconciled?.totalEscalatedEventCount ?? 0) > 0,
+    );
+  };
+
+  for (const target of input.targets) {
+    const override = input.overviewOverrides?.get(target.environmentId);
+    const rawOverview =
+      override !== undefined && override !== null
+        ? override
+        : (input.overviewsByEnv.get(target.environmentId) ?? null);
+    registerSource(target.environmentId, target.label, rawOverview);
+  }
+
+  if (
+    input.fallbackEnvironment !== undefined &&
+    input.fallbackEnvironment !== null &&
+    !includedIds.has(input.fallbackEnvironment.environmentId)
+  ) {
+    registerSource(
+      input.fallbackEnvironment.environmentId,
+      input.fallbackEnvironment.label,
+      input.fallbackEnvironment.overview,
+    );
+  }
+
+  const aggregation = aggregateMultiEnvBotInbox(sources);
+  const filterEnvId = input.filterEnvironmentId ?? null;
+  const needsYou =
+    filterEnvId === null
+      ? aggregation.needsYou
+      : aggregation.needsYou.filter((entry) => entry.environmentId === filterEnvId);
+  const updates =
+    filterEnvId === null
+      ? aggregation.updates
+      : aggregation.updates.filter((entry) => entry.environmentId === filterEnvId);
+
+  return {
+    environmentIds: [...includedIds],
+    aggregation,
+    needsYou,
+    updates,
+    existingLaneIdsByEnv,
+    botThreadIdByEnv,
+    hasHistoryByEnv,
+  };
 }

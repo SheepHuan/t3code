@@ -89,13 +89,16 @@ export function BotQueueBanner(props: {
   readonly otherHasDanger?: boolean | undefined;
   readonly primaryOtherTarget?: CrossMachinePendingTarget | null | undefined;
   readonly onSwitchEnvironment?: ((environmentId: EnvironmentId) => void) | undefined;
+  readonly onOpenBrief?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const otherPendingCount = props.otherPendingCount ?? 0;
   const otherMachineCount = props.otherMachineCount ?? (props.primaryOtherTarget != null ? 1 : 0);
   const showLocal = props.count > 0;
   const showOther =
-    otherPendingCount > 0 && props.primaryOtherTarget != null && props.onSwitchEnvironment != null;
+    otherPendingCount > 0 &&
+    props.primaryOtherTarget != null &&
+    (props.onSwitchEnvironment != null || props.onOpenBrief != null);
   if (!showLocal && !showOther) return null;
 
   const target = props.primaryOtherTarget ?? null;
@@ -187,38 +190,99 @@ export function BotQueueBanner(props: {
         </Pressable>
       ) : null}
       {showOther && target !== null ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={otherAccessibilityLabel}
-          onPress={() => props.onSwitchEnvironment?.(target.environmentId)}
-          className={`min-h-11 flex-row items-center gap-2 px-4 py-2 active:bg-subtle ${
-            showLocal ? "border-t border-border/50" : ""
-          }`}
-        >
+        props.onOpenBrief != null ? (
           <View
-            className={`size-2 shrink-0 rounded-full ${
-              props.otherHasDanger === true || target.hasDanger
-                ? "bg-danger-foreground"
-                : "bg-warning-foreground"
+            className={`min-h-11 flex-row items-center gap-2 px-4 py-1 ${
+              showLocal ? "border-t border-border/50" : ""
             }`}
-          />
-          <Text className="shrink-0 text-xs font-t3-semibold text-foreground">{otherHeadline}</Text>
-          {otherDetail !== null ? (
-            <>
-              <Text className="shrink-0 text-xs text-foreground-muted">·</Text>
-              <Text
-                data-privacy={otherMachineCount > 1 ? "project" : "title"}
-                className="min-w-0 flex-1 text-xs text-foreground-muted"
-                numberOfLines={1}
-              >
-                {otherDetail}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                otherMachineCount > 1
+                  ? gt`Open Daily Brief for ${{ count: otherPendingCount }} pending across ${{ machines: otherMachineCount }} machines`
+                  : gt`Open Daily Brief for ${{ count: otherPendingCount }} pending on ${{ machine: target.environmentLabel }}`
+              }
+              onPress={props.onOpenBrief}
+              className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 py-1 active:bg-subtle"
+            >
+              <View
+                className={`size-2 shrink-0 rounded-full ${
+                  props.otherHasDanger === true || target.hasDanger
+                    ? "bg-danger-foreground"
+                    : "bg-warning-foreground"
+                }`}
+              />
+              <Text className="shrink-0 text-xs font-t3-semibold text-foreground">
+                {otherHeadline}
               </Text>
-            </>
-          ) : (
-            <View className="flex-1" />
-          )}
-          <Text className="shrink-0 text-xs font-t3-medium text-primary-text">{gt`Switch`} ›</Text>
-        </Pressable>
+              {otherDetail !== null ? (
+                <>
+                  <Text className="shrink-0 text-xs text-foreground-muted">·</Text>
+                  <Text
+                    data-privacy={otherMachineCount > 1 ? "project" : "title"}
+                    className="min-w-0 flex-1 text-xs text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {otherDetail}
+                  </Text>
+                </>
+              ) : (
+                <View className="flex-1" />
+              )}
+              <Text className="shrink-0 text-xs font-t3-medium text-primary-text">
+                {gt`Brief`} ›
+              </Text>
+            </Pressable>
+            {props.onSwitchEnvironment != null ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={otherAccessibilityLabel}
+                onPress={() => props.onSwitchEnvironment?.(target.environmentId)}
+                className="min-h-9 shrink-0 items-center justify-center rounded-full bg-subtle px-2.5 active:opacity-70"
+              >
+                <Text className="text-2xs font-t3-medium text-foreground-muted">{gt`Switch`}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={otherAccessibilityLabel}
+            onPress={() => props.onSwitchEnvironment?.(target.environmentId)}
+            className={`min-h-11 flex-row items-center gap-2 px-4 py-2 active:bg-subtle ${
+              showLocal ? "border-t border-border/50" : ""
+            }`}
+          >
+            <View
+              className={`size-2 shrink-0 rounded-full ${
+                props.otherHasDanger === true || target.hasDanger
+                  ? "bg-danger-foreground"
+                  : "bg-warning-foreground"
+              }`}
+            />
+            <Text className="shrink-0 text-xs font-t3-semibold text-foreground">
+              {otherHeadline}
+            </Text>
+            {otherDetail !== null ? (
+              <>
+                <Text className="shrink-0 text-xs text-foreground-muted">·</Text>
+                <Text
+                  data-privacy={otherMachineCount > 1 ? "project" : "title"}
+                  className="min-w-0 flex-1 text-xs text-foreground-muted"
+                  numberOfLines={1}
+                >
+                  {otherDetail}
+                </Text>
+              </>
+            ) : (
+              <View className="flex-1" />
+            )}
+            <Text className="shrink-0 text-xs font-t3-medium text-primary-text">
+              {gt`Switch`} ›
+            </Text>
+          </Pressable>
+        )
       ) : null}
     </View>
   );

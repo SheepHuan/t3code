@@ -500,6 +500,20 @@ vi.mock("./BotMissionInspector", () => ({
   ),
   botMissionTabForView: () => "queue",
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- isolates BotBriefSheet's native menu dependency inside this mocked harness, matching ./BotMissionInspector.
+vi.mock("./BotBriefSheet", () => ({
+  BotBriefSheet: ({
+    activeEnvironmentId,
+    onClose,
+  }: {
+    readonly activeEnvironmentId: string | null;
+    readonly onClose: () => void;
+  }) => (
+    <div data-testid="bot-brief-sheet" data-env={activeEnvironmentId ?? ""}>
+      <button onClick={onClose}>close brief</button>
+    </div>
+  ),
+}));
 
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import type { BotEnvironmentHeaderOption } from "./botEnvironmentHeader.types";
@@ -814,12 +828,16 @@ it("aggregates pending counts across all connected machines and keeps WeChat sta
   expect(container.querySelector('[data-testid="menu-WeChat"]')).not.toBeNull();
   const pill = container.querySelector('[data-testid="appbar-pill-menu"]');
   expect(pill?.getAttribute("data-badge-count")).toBe("2");
+  const briefBanner = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open Daily Brief for 2 pending on Machine B"]',
+  );
+  expect(briefBanner).not.toBeNull();
+  expect(briefBanner?.textContent).toContain("2 need your call on Machine B");
+  expect(briefBanner?.textContent).toContain("Deploy Machine B");
   const switchBanner = container.querySelector<HTMLButtonElement>(
     'button[aria-label="Switch to Machine B to review 2 pending"]',
   );
   expect(switchBanner).not.toBeNull();
-  expect(switchBanner?.textContent).toContain("2 need your call on Machine B");
-  expect(switchBanner?.textContent).toContain("Deploy Machine B");
   act(() => switchBanner!.click());
   expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith("env-b");
 });
@@ -1440,6 +1458,53 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
   renderAndroid({ active: false });
   renderAndroid({ active: true });
   expect(container.querySelector('[role="tablist"]')).toBeNull();
+});
+
+it("opens the Daily Brief sheet from the header action, More menu, and cross-machine banner", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Machine A" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Machine B" },
+  });
+  mocks.overview = overviewWith([]);
+  mocks.overviewsByEnv = new Map([
+    ["env-a", overviewWith([])],
+    [
+      "env-b",
+      overviewWith([
+        {
+          ...approvalItem,
+          id: "approval:b1",
+          targetTitle: "Deploy Machine B",
+        },
+      ]),
+    ],
+  ]);
+
+  renderScreen();
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
+  act(() => menuItem("Daily Brief")!.click());
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
+
+  act(() =>
+    container.querySelector<HTMLButtonElement>('[data-testid="bot-brief-sheet"] button')!.click(),
+  );
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
+
+  renderScreenContent("env-a");
+  const briefBannerButton = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open Daily Brief for 1 pending on Machine B"]',
+  );
+  expect(briefBannerButton).not.toBeNull();
+  act(() => briefBannerButton!.click());
+  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
 });
 
 // Keep fixture imports referenced for type checking.

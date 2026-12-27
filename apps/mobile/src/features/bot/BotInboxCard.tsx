@@ -16,7 +16,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { formatMobileCompactAge } from "./bot.logic";
-import type { MobileBotInboxActions, MobileBotSettledReceipt } from "./useMobileBotInboxActions";
+import type { MobileBotSettledReceipt } from "./useMobileBotInboxActions";
+import type { MobileBotInboxCardActions } from "./useMobileMultiEnvBotInboxActions";
 
 const KIND_PILL_CLASS: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
   watchdog_circuit_open: "bg-danger/15 text-danger-foreground",
@@ -75,11 +76,13 @@ export function BotInboxCard({
   inbox,
   onOpenThread,
   onOpenLedger,
+  environmentLabel,
 }: {
   readonly item: BotRouterInboxItem;
-  readonly inbox: MobileBotInboxActions;
+  readonly inbox: MobileBotInboxCardActions;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenLedger?: () => void;
+  readonly environmentLabel?: string | null | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -210,6 +213,15 @@ export function BotInboxCard({
         title: gt`Open supervision`,
       });
     }
+    if (
+      watchdogItem &&
+      item.targetThreadId !== null &&
+      inbox.pauseSupervision !== undefined &&
+      "canManageSupervision" in inbox.permissions &&
+      inbox.permissions.canManageSupervision === true
+    ) {
+      menuActions.push({ id: "pause_supervision", title: gt`Pause supervision` });
+    }
     if (canDismiss) {
       menuActions.push({ id: "dismiss", title: gt`Dismiss` });
     }
@@ -237,6 +249,9 @@ export function BotInboxCard({
         return;
       case "open_lane":
         if (item.laneThreadId !== null) onOpenThread(item.laneThreadId);
+        return;
+      case "pause_supervision":
+        void inbox.pauseSupervision?.(item);
         return;
       case "dismiss":
         void inbox.dismiss(item);
@@ -387,6 +402,15 @@ export function BotInboxCard({
         >
           {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
         </Text>
+        {environmentLabel != null && environmentLabel.trim() !== "" ? (
+          <Text
+            data-privacy="project"
+            className="max-w-28 shrink-0 rounded-full bg-secondary px-2 py-0.5 text-2xs font-t3-medium text-foreground-muted"
+            numberOfLines={1}
+          >
+            {environmentLabel}
+          </Text>
+        ) : null}
         <Text
           data-privacy="title"
           className="min-w-0 flex-1 text-sm font-t3-semibold text-foreground"
@@ -662,10 +686,25 @@ export function BotInboxCard({
 }
 
 /** One-line muted confirmation shown after an item settles. */
-export function BotSettledReceiptRow({ receipt }: { readonly receipt: MobileBotSettledReceipt }) {
+export function BotSettledReceiptRow({
+  receipt,
+  showEnvironment = false,
+}: {
+  readonly receipt: MobileBotSettledReceipt;
+  readonly showEnvironment?: boolean | undefined;
+}) {
   return (
     <View className="flex-row items-center gap-2 py-1.5 pl-1">
       <Text className="text-xs text-foreground-muted">✓</Text>
+      {showEnvironment && receipt.environmentLabel !== undefined ? (
+        <Text
+          data-privacy="project"
+          className="max-w-24 shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-foreground-muted"
+          numberOfLines={1}
+        >
+          {receipt.environmentLabel}
+        </Text>
+      ) : null}
       <Text
         data-privacy="title"
         className="min-w-0 flex-1 text-xs text-foreground-muted"

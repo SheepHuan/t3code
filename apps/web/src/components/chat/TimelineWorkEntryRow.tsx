@@ -1133,7 +1133,13 @@ function BotMentionReceiptRow(props: {
       data-v2-item-type="system_notice"
       data-v2-item-visibility={props.visibility}
       wrapLabel
-      icon={<BotPetIcon icon={botIcon} iconClassName="size-3.5 text-muted-foreground" />}
+      icon={
+        <BotPetIcon
+          environmentId={props.environmentId}
+          icon={botIcon}
+          iconClassName="size-3.5 text-muted-foreground"
+        />
+      }
       label={
         <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">

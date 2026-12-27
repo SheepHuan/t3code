@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import {
@@ -285,6 +286,7 @@ export function BotRouterOverflowMenu({
 
 /** The Router's own single-row header while ChatView is loading, failed, or popped out. */
 export function BotRouterFallbackHeader({
+  environmentId,
   botName,
   botIcon,
   visualState,
@@ -292,6 +294,7 @@ export function BotRouterFallbackHeader({
   trailing,
   headerRef,
 }: {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly botName: string;
   readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly visualState?: BotPetVisualState | undefined;
@@ -307,7 +310,12 @@ export function BotRouterFallbackHeader({
     >
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-          <BotPetIcon icon={botIcon} visualState={visualState} usePreferredAppearance />
+          <BotPetIcon
+            environmentId={environmentId}
+            icon={botIcon}
+            visualState={visualState}
+            usePreferredAppearance
+          />
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
           {addon}
         </div>

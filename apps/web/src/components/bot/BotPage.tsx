@@ -820,6 +820,7 @@ function BotRouterView({
           <>
             <BotRouterFallbackHeader
               headerRef={fallbackHeaderRef}
+              environmentId={environmentId}
               botName={botName}
               botIcon={botIcon}
               visualState={petVisualState}
@@ -854,6 +855,7 @@ function BotRouterView({
           <>
             <BotRouterFallbackHeader
               headerRef={fallbackHeaderRef}
+              environmentId={environmentId}
               botName={botName}
               botIcon={botIcon}
               visualState={petVisualState}

@@ -9029,6 +9029,7 @@
   "e8d72b453f6c9cc3": [["name"], " · Working"],
   "886c7a58ec042052": [["name"], " · All caught up"],
   "bdfc705b068e6607": [["name"], " · Offline"],
+  "1ebfad3d6d3ac9d7": "Bot floating panel",
   "9675d761554ebee8": [
     [
       "count",
@@ -9275,7 +9276,6 @@
   "aa5f46699bdddcc1": "This connection cannot start supervision.",
   "9f6c523d5c8281ea": "In progress",
   "dc4a285f7683986d": "Brain & routines",
-  "ffbffa0110c99274": [["name"], " floating panel"],
   "5664e5b41918f53b": "In review",
   "512c0fd8ae5f4b68": "Archived",
   "40e87b26054f143d": "Close panel",
@@ -10291,7 +10291,9 @@
   "f1e655aece4f638c": ["Command for ", ["name"]],
   "0acd6ee8b3fb042c": ["Send to ", ["name"]],
   "3c1b66a2c683daa3": "Send",
+  "91ca5195ae29ced4": "Pop out companion window",
   "f962f0505cf7e726": "Open brief",
+  "3a54ed70472440d9": "Close companion window",
   "e6c49804d4de09e6": "Close floating panel",
   "ada7ab0d7427b14e": "Context detached",
   "7899725805bcb962": "The original parent thread is unavailable.",
@@ -13845,6 +13847,7 @@
   "dc84aef04475098c": "Create from photo",
   "4642f57224814b2f": "Custom pets",
   "7b145218a17370b7": "Synced across linked peers and connected machines.",
+  "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
   "d6d07f117cd44831": "Pet style on this device",
   "08262e83274896ab": [
     "Override ",
@@ -13968,12 +13971,21 @@
   "7b79d961477d4e6b": "Attention",
   "2e9e06dff0460b3a": "Stuck",
   "7c0dcfb04c5dc320": "Celebrate",
+  "64d88b4bd822b109": "Could not load custom pet frames.",
   "720a25f89b1bac8a": "Could not generate pet frames from this photo.",
   "14fbe77d7fae6b19": "My Pet",
+  "d753327bbbf4bd99": [
+    "Could not encode this state as ",
+    ["format"],
+    ". Replace the full photo instead."
+  ],
   "63def787367abec1": "Could not save custom Bot pet.",
   "bdea26fef86ec151": "/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.",
+  "242bfeb54c201195": "Edit custom Bot pet",
   "f8d4f104ed1c0769": "Create custom Bot pet from photo",
+  "4e9111ac2d3695ef": "Rename this pet, inspect all 5 visual states, click any state tile to replace that frame, or upload a new photo to regenerate the pack.",
   "dd670d1b0fbe40a8": "Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.",
+  "d84fe85902dabc0f": "Regenerate all 5 states from a new photo",
   "204f5d35427b2acc": "Choose a photo (PNG, JPEG, or WebP)",
   "a0e4e4a60d2680ff": [["format"], " · 5 states · ", ["size"]],
   "b1ff7223fff8fbbb": "Best with a clear centered subject on a simple background.",
@@ -13983,7 +13995,11 @@
   "51919facd0c48c0f": "Custom pet generation style",
   "5eb5c4216a7d46be": "Sticker (WebP)",
   "af87981015b053ad": "Pixel art (SVG)",
+  "9ce4d9de33a36d00": "Loading 5 pet states…",
   "3265f726f24d1ffb": "Generating 5 pet states…",
+  "fbea356f83c4934e": ["Click to replace ", ["state"], " frame"],
+  "7d88c8796a3aece7": ["Replace ", ["state"], " frame"],
+  "0263f8d7d3971db8": "Click any state above to replace just that frame.",
   "edba9adaa9e24170": "Pet name",
   "b42e67e2943ed5ce": "Mochi",
   "24291cb0bcc3a7e8": "Pet ID",
@@ -17407,6 +17423,16 @@
   "34470f8c3ca0e791": "Watchdog diagnostics",
   "18cbbfcdac8c0c40": "Bot settings",
   "4a72f95448f6c722": "Autonomy boundaries",
+  "3cd0c3ec69c24550": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ]
+  ],
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
   "e3c934558953f8ae": "Sharing & access",
@@ -18539,6 +18565,16 @@
   "368eb73a01ecd1b4": "Sync",
   "86a99c2fdac34df7": "Manage",
   "da783d68992e95e8": "Brain & autonomy boundaries",
+  "7de5e681d2cb7dc4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " machine"],
+        "other": [["count"], " machines"]
+      }
+    ]
+  ],
   "17764599aa65a78c": ["Sentinel scope for ", ["name"], " on this machine."],
   "44fee0d3b1200ea5": "Automatically recover stalled runs within safe retry limits.",
   "2df69a8962204a35": "Command execution",

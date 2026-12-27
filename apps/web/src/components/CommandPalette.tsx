@@ -2221,6 +2221,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Toggle ${{ name: botName }} floating panel`,
       icon: (
         <BotPetIcon
+          environmentId={botTarget.environmentId}
           icon={botTarget.settings.botIcon}
           usePreferredAppearance
           iconClassName={ITEM_ICON_CLASS}
@@ -2253,6 +2254,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Open ${{ name: botName }}`,
       icon: (
         <BotPetIcon
+          environmentId={botTarget.environmentId}
           icon={botTarget.settings.botIcon}
           usePreferredAppearance
           iconClassName={ITEM_ICON_CLASS}
@@ -2282,6 +2284,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Review ${{ name: botName }} pending decisions`,
       icon: (
         <BotPetIcon
+          environmentId={botTarget.environmentId}
           icon={botTarget.settings.botIcon}
           visualState="attention"
           usePreferredAppearance

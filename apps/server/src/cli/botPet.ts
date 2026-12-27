@@ -106,7 +106,10 @@ const parsePetFormat = (format: string) =>
 
 const listSubcommand = Command.make("list", {
   baseDir: baseDirFlag,
-  json: Flag.Boolean("json").pipe(Flag.withDescription("Output JSON catalog.")),
+  json: Flag.Boolean("json").pipe(
+    Flag.withDescription("Output JSON catalog."),
+    Flag.withDefault(false),
+  ),
 }).pipe(
   Command.withDescription("List built-in and published custom Bot pets on this machine."),
   Command.withHandler(
@@ -159,6 +162,7 @@ const publishSubcommand = Command.make("publish", {
   ),
   select: Flag.Boolean("select").pipe(
     Flag.withDescription("Also set this custom pet as this environment's active Bot pet."),
+    Flag.withDefault(false),
   ),
 }).pipe(
   Command.withDescription("Publish a validated custom Bot pet pack from frame files."),
@@ -239,6 +243,7 @@ const generateSubcommand = Command.make("generate", {
   ),
   select: Flag.Boolean("select").pipe(
     Flag.withDescription("Also set the generated pet as this environment's active Bot pet."),
+    Flag.withDefault(false),
   ),
 }).pipe(
   Command.withDescription("Generate and publish a 5-state custom Bot pet pack from a photo."),

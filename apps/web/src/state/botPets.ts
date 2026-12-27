@@ -42,14 +42,56 @@ export function useEnvironmentSupportsBotPets(environmentId: EnvironmentId | nul
   return environmentId !== null && capableIds.includes(environmentId);
 }
 
+export interface CustomBotPetSyncStatus {
+  readonly syncedCount: number;
+  readonly totalCapableCount: number;
+}
+
+const customBotPetSyncCountsAtom = Atom.make(
+  (get): ReadonlyMap<CustomBotPetId, CustomBotPetSyncStatus> => {
+    const capableIds = get(botPetCapableEnvironmentIdsAtom);
+    const merged = get(botPetAtoms.mergedCatalogAtom);
+    const totalCapableCount = capableIds.length;
+    const result = new Map<CustomBotPetId, CustomBotPetSyncStatus>();
+    if (merged.activePacks.length === 0) return result;
+    const digestsByEnv = new Map<EnvironmentId, ReadonlyMap<CustomBotPetId, BotPetDigest>>();
+    for (const envId of capableIds) {
+      const snap = get(botPetAtoms.environmentBotPetsAtom({ environmentId: envId, input: {} }));
+      if (!AsyncResult.isSuccess(snap)) continue;
+      const byId = new Map<CustomBotPetId, BotPetDigest>();
+      for (const pack of snap.value.packs) {
+        if (pack.deletedAt === null) {
+          byId.set(pack.id, pack.digest);
+        }
+      }
+      digestsByEnv.set(envId, byId);
+    }
+    for (const pack of merged.activePacks) {
+      let syncedCount = 0;
+      for (const envDigests of digestsByEnv.values()) {
+        if (envDigests.get(pack.id) === pack.digest) {
+          syncedCount += 1;
+        }
+      }
+      result.set(pack.id, { syncedCount, totalCapableCount });
+    }
+    return result;
+  },
+).pipe(Atom.withLabel("web-bot-pet-sync-counts"));
+
+export function useCustomBotPetSyncCounts(): ReadonlyMap<CustomBotPetId, CustomBotPetSyncStatus> {
+  return useAtomValue(customBotPetSyncCountsAtom);
+}
+
 export function useBotPetActions() {
   const upsert = useAtomCommand(botPetAtoms.upsert, { reportFailure: false });
   const remove = useAtomCommand(botPetAtoms.remove, { reportFailure: false });
+  const fetchPack = useAtomCommand(botPetAtoms.fetchPack, { reportFailure: false });
   const reconcileConnected = useAtomCommand(botPetAtoms.reconcileConnected, {
     reportFailure: false,
   });
 
-  return { upsert, remove, reconcileConnected };
+  return { upsert, remove, fetchPack, reconcileConnected };
 }
 
 export interface RenderedBotPetPackUrls {

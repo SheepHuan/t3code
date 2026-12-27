@@ -56,11 +56,17 @@ export function BotDirectThreadFallback(props: {
   const [activeTab, setActiveTab] = useState<BotMissionTab>("queue");
   const [memoryOpen, setMemoryOpen] = useState(false);
   const openThread = useCallback(
-    (targetThreadId: ThreadId) => {
-      if (environmentId === null || targetThreadId === threadId) return;
+    (targetThreadId: ThreadId, targetEnvironmentId?: EnvironmentId) => {
+      const resolvedEnvironmentId = targetEnvironmentId ?? environmentId;
+      if (
+        resolvedEnvironmentId === null ||
+        (resolvedEnvironmentId === environmentId && targetThreadId === threadId)
+      ) {
+        return;
+      }
       navigation.dispatch(
         StackActions.push("Thread", {
-          environmentId: String(environmentId),
+          environmentId: String(resolvedEnvironmentId),
           threadId: String(targetThreadId),
         }),
       );

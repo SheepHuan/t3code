@@ -21,8 +21,19 @@ const { Children, mocks } = vi.hoisted(() => ({
     devicePetStyleOverridesByEnv: {} as Readonly<Record<string, BotPetStyle>>,
     supportsBotPets: false,
     customPets: [] as ReadonlyArray<BotPetPackManifest>,
+    customPetSyncCounts: new Map<
+      CustomBotPetId,
+      { readonly syncedCount: number; readonly totalCapableCount: number }
+    >(),
+    upsertCustomPet: vi.fn(async (input: { readonly input: { readonly id: CustomBotPetId } }) => ({
+      _tag: "Success" as const,
+      value: { id: input.input.id },
+    })),
+    fetchCustomPetPack: vi.fn(async () => null as unknown),
     removeCustomPet: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
     reconcileCustomPets: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
+    dispatch: vi.fn(),
+    setComposerDraftText: vi.fn(),
     savePreferences: vi.fn(async (_patch: Record<string, unknown>) => ({ _tag: "Success" })),
     writeSettings: vi.fn(
       async (
@@ -53,6 +64,10 @@ const target = (environmentId: string, label: string, settings: object) =>
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Image: ({ source }: { source?: { readonly uri?: string } }) => (
+    <img src={source?.uri ?? ""} alt="" />
+  ),
   Pressable: ({
     children,
     onPress,
@@ -92,7 +107,7 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: vi.fn((name: string, params?: unknown) => ({ type: "PUSH", name, params })),
   },
-  useNavigation: () => ({ navigate: vi.fn(), dispatch: vi.fn() }),
+  useNavigation: () => ({ navigate: vi.fn(), dispatch: mocks.dispatch }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -125,12 +140,14 @@ vi.mock("../../components/ui/Button", () => ({
     label,
     onPress,
     disabled,
+    accessibilityLabel,
   }: {
     label: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
+    accessibilityLabel?: string;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -206,15 +223,17 @@ vi.mock("../../state/botPets", () => ({
     activeById: new Map(mocks.customPets.map((pack) => [pack.id, pack])),
     sourceEnvIdByDigest: new Map(),
   }),
+  useCustomBotPetSyncCounts: () => mocks.customPetSyncCounts,
+  useFetchCustomBotPetPack: () => mocks.fetchCustomPetPack,
   useEnvironmentSupportsBotPets: () => mocks.supportsBotPets,
   useBotPetActions: () => ({
-    upsert: vi.fn(),
+    upsert: mocks.upsertCustomPet,
     remove: mocks.removeCustomPet,
     reconcileConnected: mocks.reconcileCustomPets,
   }),
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
-  setComposerDraftText: vi.fn(),
+  setComposerDraftText: (...args: unknown[]) => mocks.setComposerDraftText(...args),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: (environmentId: string | null) =>
@@ -357,8 +376,14 @@ beforeEach(() => {
   mocks.devicePetStyleOverridesByEnv = {};
   mocks.supportsBotPets = false;
   mocks.customPets = [];
+  mocks.customPetSyncCounts = new Map();
+  mocks.upsertCustomPet.mockClear();
+  mocks.fetchCustomPetPack.mockReset();
+  mocks.fetchCustomPetPack.mockResolvedValue(null);
   mocks.removeCustomPet.mockClear();
   mocks.reconcileCustomPets.mockClear();
+  mocks.dispatch.mockClear();
+  mocks.setComposerDraftText.mockClear();
   mocks.savePreferences.mockClear();
   mocks.writeSettings.mockClear();
   mocks.toggleEnvironment.mockClear();
@@ -880,5 +905,83 @@ describe("SettingsBotRouteScreen", () => {
     expect(mocks.savePreferences).toHaveBeenLastCalledWith({
       botPetStyleOverridesByEnv: {},
     });
+  });
+
+  it("displays custom pet sync status and opens creator/editor sheets for photo creation, rename, and Bot Skill stylizing", async () => {
+    const mochiId = CustomBotPetId.make("mochi");
+    const mochiManifest: BotPetPackManifest = {
+      id: mochiId,
+      name: "Mochi",
+      format: "svg",
+      digest: "a".repeat(64) as never,
+      states: BOT_PET_PACK_STATES,
+      sizeBytes: 1024,
+      updatedAt: "2026-04-01T00:00:00.000Z" as never,
+      deletedAt: null,
+      updatedByEnvironmentId: id("a"),
+    };
+    mocks.availableTargets = [
+      target("a", "Machine A", {
+        botEnabled: true,
+        botName: "Alpha",
+        botThreadId: "thread:bot-a",
+      }),
+      machineB,
+    ];
+    mocks.selectedTargets = mocks.availableTargets;
+    mocks.supportsBotPets = true;
+    mocks.customPets = [mochiManifest];
+    mocks.customPetSyncCounts = new Map([[mochiId, { syncedCount: 1, totalCapableCount: 2 }]]);
+    mocks.fetchCustomPetPack.mockResolvedValue({
+      manifest: mochiManifest,
+      frames: { idle: "PHN2Zz48L3N2Zz4=" },
+    });
+
+    renderScreen("a");
+
+    expect(container.textContent).toContain("Synced 1/2");
+    expect(iconButton("Edit Mochi")).not.toBeNull();
+    expect(iconButton("Delete Mochi")).not.toBeNull();
+
+    // Create mode opens sheet and supports Stylize with Bot Skill handoff.
+    act(() => buttonByLabel("Create from photo")!.click());
+    expect(sheetTitles()).toContain("Create custom pet");
+    act(() => buttonByLabel("Stylize with Bot Skill")!.click());
+    expect(mocks.setComposerDraftText).toHaveBeenCalledWith(
+      "a:thread:bot-a",
+      expect.stringContaining("/t3-bot-pet-creator"),
+    );
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      name: "Bot",
+      params: { environmentId: id("a") },
+    });
+
+    // Edit mode fetches existing frames, shows all 5 visual states, and saves rename via upsert + reconcile.
+    await act(async () => iconButton("Edit Mochi")!.click());
+    expect(sheetTitles()).toContain("Edit custom pet");
+    expect(mocks.fetchCustomPetPack).toHaveBeenCalledWith({
+      environmentId: id("a"),
+      id: mochiId,
+      digest: "a".repeat(64),
+    });
+    for (const label of ["Idle", "Working", "Attention", "Stuck", "Celebrate"]) {
+      expect(container.textContent).toContain(label);
+    }
+    const petNameInput = container.querySelector<HTMLInputElement>('input[aria-label="Pet name"]');
+    expect(petNameInput?.value).toBe("Mochi");
+    await typeInto(petNameInput!, "Mochi Deluxe");
+    await act(async () => buttonByLabel("Save changes")!.click());
+
+    expect(mocks.upsertCustomPet).toHaveBeenCalledWith({
+      environmentId: id("a"),
+      input: {
+        id: mochiId,
+        name: "Mochi Deluxe",
+        format: "svg",
+        frames: { idle: "PHN2Zz48L3N2Zz4=" },
+      },
+    });
+    expect(mocks.reconcileCustomPets).toHaveBeenCalledWith({});
   });
 });

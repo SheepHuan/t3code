@@ -1055,6 +1055,7 @@ export function BotReviewView({
       {needsYou.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
           <BotPetIcon
+            environmentId={environmentId}
             icon={botIcon}
             visualState={celebrating ? "celebrate" : "idle"}
             usePreferredAppearance

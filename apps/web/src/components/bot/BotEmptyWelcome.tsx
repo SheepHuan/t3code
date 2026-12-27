@@ -1,4 +1,4 @@
-import type { BotIconId } from "@t3tools/contracts";
+import type { BotIconId, EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -14,6 +14,7 @@ const STARTER_PROMPTS = [
 ] as const;
 
 export interface BotEmptyWelcomeProps {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly botName: string;
   readonly botIcon: BotIconId;
   readonly globalSupervision: boolean;
@@ -23,6 +24,7 @@ export interface BotEmptyWelcomeProps {
 }
 
 export function BotEmptyWelcome({
+  environmentId,
   botName,
   botIcon,
   globalSupervision,
@@ -67,6 +69,7 @@ export function BotEmptyWelcome({
         )}
       >
         <BotPetIcon
+          environmentId={environmentId}
           icon={botIcon}
           visualState={petted ? "celebrate" : visualState}
           usePreferredAppearance

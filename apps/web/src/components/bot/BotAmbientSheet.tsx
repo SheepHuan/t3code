@@ -30,11 +30,19 @@ import {
   CornerDownLeftIcon,
   GitBranchIcon,
   MessageCircleIcon,
+  PictureInPicture2Icon,
   SettingsIcon,
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { isBotThread, selectBotSupervisedThreads } from "../../lib/bot";
@@ -53,11 +61,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { usePortalContainer } from "../ui/portal-container";
 import { ScrollArea } from "../ui/scroll-area";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -80,6 +90,10 @@ import {
 } from "./useMultiEnvBotInboxActions";
 
 const MAX_MEMORY_PREVIEW_ITEMS = 5;
+
+function launchBotCompanionPopout(): void {
+  void import("./BotCompanionPopout").then((mod) => mod.openBotCompanionPopout());
+}
 
 function isInteractiveKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -130,10 +144,64 @@ export function BotAmbientSheet() {
 
 function BotAmbientSheetOpen() {
   const gt = useGT();
-  const m = useMessages();
-  const navigate = useNavigate();
   const portalContainer = usePortalContainer();
   const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const ambient = useBotAmbientState();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const viewportStyle: CSSProperties = {
+    paddingTop: `max(1rem, 6vh, ${nativeTitlebarHeight + 8}px)`,
+  };
+
+  return (
+    <DialogPrimitive.Root
+      open={ambient.open}
+      onOpenChange={(open) => {
+        if (!open) closeBotAmbientSheet();
+      }}
+    >
+      <DialogPrimitive.Portal container={portalContainer}>
+        <DialogPrimitive.Backdrop
+          forceRender
+          data-bot-ambient-backdrop
+          className="dialog-backdrop fixed inset-0 z-50 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0"
+        />
+        <DialogPrimitive.Viewport
+          style={viewportStyle}
+          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 pb-6 [-webkit-app-region:no-drag]"
+        >
+          <DialogPrimitive.Popup
+            data-bot-ambient-sheet
+            initialFocus={inputRef}
+            className="dialog-glass pointer-events-auto flex max-h-[min(78vh,42rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border text-popover-foreground outline-none transition-[opacity,transform] duration-150 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
+          >
+            <DialogPrimitive.Title className="sr-only">
+              {gt`Bot floating panel`}
+            </DialogPrimitive.Title>
+            <BotAmbientPanelContent
+              mode="sheet"
+              inputRef={inputRef}
+              onClose={closeBotAmbientSheet}
+            />
+          </DialogPrimitive.Popup>
+        </DialogPrimitive.Viewport>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
+
+export function BotAmbientPanelContent({
+  mode,
+  inputRef: externalInputRef,
+  onClose,
+}: {
+  readonly mode: "sheet" | "companion";
+  readonly inputRef?: RefObject<HTMLInputElement | null> | undefined;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
 
   const ambient = useBotAmbientState();
   const { shownTarget } = useShownThreadRouteTarget();
@@ -169,7 +237,8 @@ function BotAmbientSheetOpen() {
 
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimerRef = useRef<number | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const localInputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = externalInputRef ?? localInputRef;
   const [draft, setDraft] = useState("");
   const [contextDetached, setContextDetached] = useState(false);
   const [focusedKey, setFocusedKey] = useState<string | null>(ambient.focusedItemKey);
@@ -226,7 +295,13 @@ function BotAmbientSheetOpen() {
     environmentIds,
     activeItems: botData.aggregated.needsYou,
     onRefreshEnvironment: botData.refreshEnvironment,
-    onNavigateStart: closeBotAmbientSheet,
+    onNavigateStart: () => {
+      if (mode === "companion") {
+        void window.desktopBridge?.revealWindow();
+      } else {
+        onClose();
+      }
+    },
     onActionSettled: () => {
       if (filteredNeedsYou.length <= 1) {
         setCelebrating(true);
@@ -445,7 +520,11 @@ function BotAmbientSheetOpen() {
   };
 
   const openBrief = () => {
-    closeBotAmbientSheet();
+    if (mode === "companion") {
+      void window.desktopBridge?.revealWindow();
+    } else {
+      onClose();
+    }
     const envId = validFilterEnvId ?? dispatchTarget?.environmentId;
     void navigate({
       to: "/bot",
@@ -513,9 +592,7 @@ function BotAmbientSheetOpen() {
           )}`
         : gt`All clear · ${{ name: primaryBotName }} is standing by`;
 
-  const viewportStyle: CSSProperties = {
-    paddingTop: `max(1rem, 6vh, ${nativeTitlebarHeight + 8}px)`,
-  };
+  const canPopOutCompanion = mode === "sheet" && threadPopoutsSupported;
 
   const tabs: ReadonlyArray<{
     readonly id: BotAmbientTab;
@@ -527,647 +604,615 @@ function BotAmbientSheetOpen() {
     { id: "brain", label: gt`Brain & routines` },
   ];
 
+  const isCompanion = mode === "companion";
+
   return (
-    <DialogPrimitive.Root
-      open={ambient.open}
-      onOpenChange={(open) => {
-        if (!open) closeBotAmbientSheet();
-      }}
+    <div
+      data-bot-companion-panel={isCompanion ? "" : undefined}
+      className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", isCompanion && "h-full")}
     >
-      <DialogPrimitive.Portal container={portalContainer}>
-        <DialogPrimitive.Backdrop
-          data-bot-ambient-backdrop
-          className="fixed inset-0 z-50 bg-black/25 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-black/45"
-        />
-        <DialogPrimitive.Viewport
-          style={viewportStyle}
-          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 pb-6 [-webkit-app-region:no-drag]"
-        >
-          <DialogPrimitive.Popup
-            data-bot-ambient-sheet
-            initialFocus={inputRef}
-            className="pointer-events-auto flex max-h-[min(78vh,42rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground outline-none transition-[opacity,transform] duration-150 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
+      {botData.targets.length === 0 ? (
+        <div className="flex flex-col items-center gap-4 px-6 py-10 text-center">
+          <BotPetIcon icon={DEFAULT_BOT_ICON} visualState="offline" iconClassName="size-8" />
+          <div className="flex max-w-sm flex-col gap-1">
+            <p className="text-sm font-semibold text-foreground">{gt`Bot is turned off`}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {gt`Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.`}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="default"
+              onClick={() => {
+                if (isCompanion) void window.desktopBridge?.revealWindow();
+                else onClose();
+                void navigate({ to: "/settings/labs", hash: "bot-beta" });
+              }}
+            >
+              {gt`Open Labs settings`}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              {gt`Close`}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div
+            className={cn(
+              "flex items-center gap-2.5 border-b border-border/65 px-4 py-3",
+              isCompanion && "pt-8 [-webkit-app-region:drag]",
+            )}
           >
-            <DialogPrimitive.Title className="sr-only">
-              {gt`${{ name: primaryBotName }} floating panel`}
-            </DialogPrimitive.Title>
-
-            {botData.targets.length === 0 ? (
-              <div className="flex flex-col items-center gap-4 px-6 py-10 text-center">
-                <BotPetIcon icon={DEFAULT_BOT_ICON} visualState="offline" iconClassName="size-8" />
-                <div className="flex max-w-sm flex-col gap-1">
-                  <p className="text-sm font-semibold text-foreground">{gt`Bot is turned off`}</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {gt`Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.`}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
+            <BotPetIcon
+              icon={primaryBotIcon}
+              petStyle={dispatchTarget?.effectivePetStyle}
+              environmentId={dispatchTarget?.environmentId}
+              visualState={botData.visualState}
+              iconClassName="size-4"
+            />
+            <input
+              ref={inputRef}
+              type="text"
+              value={draft}
+              data-bot-ambient-input
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                dispatchTarget !== null && showEnvironmentMeta
+                  ? gt`Hand off to ${{ name: primaryBotName }} on ${{ machine: dispatchTarget.label }}…`
+                  : gt`Hand off a task or question to ${{ name: primaryBotName }}…`
+              }
+              aria-label={gt`Command for ${{ name: primaryBotName }}`}
+              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none [-webkit-app-region:no-drag] placeholder:text-placeholder"
+            />
+            {draft.trim().length > 0 && dispatchTarget !== null ? (
+              <Button
+                size="xs"
+                variant="default"
+                className="[-webkit-app-region:no-drag]"
+                onClick={submitCommand}
+                aria-label={gt`Send to ${{ name: primaryBotName }}`}
+              >
+                <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
+                {gt`Send`}
+              </Button>
+            ) : null}
+            {canPopOutCompanion ? (
+              <SharedTooltipTrigger
+                label={gt`Pop out companion window`}
+                render={
                   <Button
-                    size="sm"
-                    variant="default"
-                    onClick={() => {
-                      closeBotAmbientSheet();
-                      void navigate({ to: "/settings/labs", hash: "bot-beta" });
-                    }}
-                  >
-                    {gt`Open Labs settings`}
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={closeBotAmbientSheet}>
-                    {gt`Close`}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center gap-2.5 border-b border-border/65 px-4 py-3">
-                  <BotPetIcon
-                    icon={primaryBotIcon}
-                    petStyle={dispatchTarget?.effectivePetStyle}
-                    environmentId={dispatchTarget?.environmentId}
-                    visualState={botData.visualState}
-                    iconClassName="size-4"
-                  />
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={draft}
-                    data-bot-ambient-input
-                    onChange={(event) => setDraft(event.target.value)}
-                    onKeyDown={handleInputKeyDown}
-                    placeholder={
-                      dispatchTarget !== null && showEnvironmentMeta
-                        ? gt`Hand off to ${{ name: primaryBotName }} on ${{ machine: dispatchTarget.label }}…`
-                        : gt`Hand off a task or question to ${{ name: primaryBotName }}…`
-                    }
-                    aria-label={gt`Command for ${{ name: primaryBotName }}`}
-                    className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-                  />
-                  {draft.trim().length > 0 && dispatchTarget !== null ? (
-                    <Button
-                      size="xs"
-                      variant="default"
-                      onClick={submitCommand}
-                      aria-label={gt`Send to ${{ name: primaryBotName }}`}
-                    >
-                      <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
-                      {gt`Send`}
-                    </Button>
-                  ) : null}
-                  <Button size="xs" variant="ghost" onClick={openBrief}>
-                    {gt`Open brief`}
-                    <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-                  </Button>
-                  <Button
-                    size="xs"
+                    size="icon-xs"
                     variant="ghost-muted"
-                    onClick={closeBotAmbientSheet}
-                    aria-label={gt`Close floating panel`}
-                  >
-                    <Kbd variant="subtle">Esc</Kbd>
-                  </Button>
-                </div>
+                    aria-label={gt`Pop out companion window`}
+                    onClick={launchBotCompanionPopout}
+                  />
+                }
+              >
+                <PictureInPicture2Icon aria-hidden strokeWidth={1.5} className="size-3.5" />
+              </SharedTooltipTrigger>
+            ) : null}
+            <Button
+              size="xs"
+              variant="ghost"
+              className="[-webkit-app-region:no-drag]"
+              onClick={openBrief}
+            >
+              {gt`Open brief`}
+              <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              className="[-webkit-app-region:no-drag]"
+              onClick={onClose}
+              aria-label={isCompanion ? gt`Close companion window` : gt`Close floating panel`}
+            >
+              {isCompanion ? (
+                <XIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+              ) : (
+                <Kbd variant="subtle">Esc</Kbd>
+              )}
+            </Button>
+          </div>
 
-                {liveContext !== null || botData.targets.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 px-4 py-2 text-xs">
-                    {liveContext !== null ? (
-                      <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                        <span className="shrink-0 text-2xs font-medium text-muted-foreground/80">
-                          {contextDetached ? gt`Context detached` : gt`Context`}
-                        </span>
-                        {!contextDetached ? (
-                          <>
-                            {liveContext.projectTitle !== null ? (
-                              <span
-                                data-privacy="project"
-                                className="max-w-32 truncate font-medium text-foreground/85"
-                              >
-                                {liveContext.projectTitle}
-                              </span>
-                            ) : null}
-                            {liveContext.branch !== null ? (
-                              <span className="inline-flex max-w-28 items-center gap-0.5 font-mono text-2xs">
-                                <GitBranchIcon
-                                  aria-hidden
-                                  strokeWidth={1.5}
-                                  className="size-3 shrink-0"
-                                />
-                                <span
-                                  data-privacy={
-                                    isSensitiveBranchName(liveContext.branch) ? "title" : undefined
-                                  }
-                                  className="truncate"
-                                >
-                                  {liveContext.branch}
-                                </span>
-                              </span>
-                            ) : null}
-                            {liveContext.threadTitle !== null ? (
-                              <span
-                                data-privacy="title"
-                                className="hidden max-w-44 truncate text-2xs sm:inline"
-                              >
-                                {liveContext.threadTitle}
-                              </span>
-                            ) : null}
-                            <button
-                              type="button"
-                              aria-label={gt`Detach thread context`}
-                              onClick={() => setContextDetached(true)}
-                              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/70 hover:bg-muted hover:text-foreground"
-                            >
-                              <XIcon aria-hidden strokeWidth={1.5} className="size-3" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setContextDetached(false)}
-                            className="cursor-pointer text-2xs font-medium text-foreground/80 underline-offset-2 hover:underline"
-                          >
-                            {gt`Attach`}
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-2xs text-muted-foreground">
-                        {gt`Across all connected workspaces`}
-                      </span>
-                    )}
-
-                    <div
-                      role="group"
-                      aria-label={gt`Filter by machine`}
-                      className="flex flex-wrap items-center gap-1"
-                    >
-                      {botData.targets.length > 1 ? (
-                        <>
-                          <button
-                            type="button"
-                            aria-pressed={validFilterEnvId === null}
-                            onClick={() => setBotAmbientFilterEnvironmentId(null)}
-                            className={cn(
-                              "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                              validFilterEnvId === null
-                                ? "bg-foreground text-background"
-                                : "bg-muted/70 text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            <span>{gt`All machines (${{ count: botData.targets.length }})`}</span>
-                          </button>
-                          {botData.targets.map((target) => {
-                            const envSummary = botData.aggregated.byEnvironment.get(
-                              target.environmentId,
-                            );
-                            const selected = validFilterEnvId === target.environmentId;
-                            return (
-                              <button
-                                key={target.environmentId}
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() =>
-                                  setBotAmbientFilterEnvironmentId(target.environmentId)
-                                }
-                                className={cn(
-                                  "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                                  selected
-                                    ? "bg-foreground text-background"
-                                    : "bg-muted/70 text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                {envSummary?.hasDanger ? (
-                                  <span
-                                    aria-hidden
-                                    className="size-1.5 shrink-0 rounded-full bg-destructive"
-                                  />
-                                ) : (envSummary?.pendingCount ?? 0) > 0 ? (
-                                  <span
-                                    aria-hidden
-                                    className="size-1.5 shrink-0 rounded-full bg-warning"
-                                  />
-                                ) : null}
-                                <span data-privacy="project" className="truncate">
-                                  {target.label}
-                                </span>
-                                {(envSummary?.pendingCount ?? 0) > 0 ? (
-                                  <span className="tabular-nums opacity-80">
-                                    {envSummary?.pendingCount}
-                                  </span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </>
-                      ) : dispatchTarget !== null ? (
+          {liveContext !== null || botData.targets.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 px-4 py-2 text-xs">
+              {liveContext !== null ? (
+                <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  <span className="shrink-0 text-2xs font-medium text-muted-foreground/80">
+                    {contextDetached ? gt`Context detached` : gt`Context`}
+                  </span>
+                  {!contextDetached ? (
+                    <>
+                      {liveContext.projectTitle !== null ? (
                         <span
                           data-privacy="project"
-                          className="rounded-full bg-muted/70 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground"
+                          className="max-w-32 truncate font-medium text-foreground/85"
                         >
-                          {dispatchTarget.label}
+                          {liveContext.projectTitle}
                         </span>
                       ) : null}
-                    </div>
-                  </div>
-                ) : null}
+                      {liveContext.branch !== null ? (
+                        <span className="inline-flex max-w-28 items-center gap-0.5 font-mono text-2xs">
+                          <GitBranchIcon
+                            aria-hidden
+                            strokeWidth={1.5}
+                            className="size-3 shrink-0"
+                          />
+                          <span
+                            data-privacy={
+                              isSensitiveBranchName(liveContext.branch) ? "title" : undefined
+                            }
+                            className="truncate"
+                          >
+                            {liveContext.branch}
+                          </span>
+                        </span>
+                      ) : null}
+                      {liveContext.threadTitle !== null ? (
+                        <span
+                          data-privacy="title"
+                          className="hidden max-w-44 truncate text-2xs sm:inline"
+                        >
+                          {liveContext.threadTitle}
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        aria-label={gt`Detach thread context`}
+                        onClick={() => setContextDetached(true)}
+                        className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/70 hover:bg-muted hover:text-foreground"
+                      >
+                        <XIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setContextDetached(false)}
+                      className="cursor-pointer text-2xs font-medium text-foreground/80 underline-offset-2 hover:underline"
+                    >
+                      {gt`Attach`}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <span className="text-2xs text-muted-foreground">
+                  {gt`Across all connected workspaces`}
+                </span>
+              )}
 
-                <div className="flex items-center justify-between gap-2 border-b border-border/55 px-4 py-1.5">
-                  <div
-                    role="tablist"
-                    aria-label={gt`Bot panel sections`}
-                    className="flex items-center gap-1"
-                  >
-                    {tabs.map((tab) => {
-                      const active = ambient.activeTab === tab.id;
+              <div
+                role="group"
+                aria-label={gt`Filter by machine`}
+                className="flex flex-wrap items-center gap-1"
+              >
+                {botData.targets.length > 1 ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={validFilterEnvId === null}
+                      onClick={() => setBotAmbientFilterEnvironmentId(null)}
+                      className={cn(
+                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        validFilterEnvId === null
+                          ? "bg-foreground text-background"
+                          : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <span>{gt`All machines (${{ count: botData.targets.length }})`}</span>
+                    </button>
+                    {botData.targets.map((target) => {
+                      const envSummary = botData.aggregated.byEnvironment.get(target.environmentId);
+                      const selected = validFilterEnvId === target.environmentId;
                       return (
                         <button
-                          key={tab.id}
+                          key={target.environmentId}
                           type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setBotAmbientTab(tab.id)}
+                          aria-pressed={selected}
+                          onClick={() => setBotAmbientFilterEnvironmentId(target.environmentId)}
                           className={cn(
-                            "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            active
-                              ? "bg-accent text-foreground"
-                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                            "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            selected
+                              ? "bg-foreground text-background"
+                              : "bg-muted/70 text-muted-foreground hover:text-foreground",
                           )}
                         >
-                          <span>{tab.label}</span>
-                          {tab.count !== undefined ? (
+                          {envSummary?.hasDanger ? (
                             <span
-                              className={cn(
-                                "tabular-nums text-2xs",
-                                active ? "text-foreground/80" : "text-muted-foreground/80",
-                              )}
-                            >
-                              {tab.count}
+                              aria-hidden
+                              className="size-1.5 shrink-0 rounded-full bg-destructive"
+                            />
+                          ) : (envSummary?.pendingCount ?? 0) > 0 ? (
+                            <span
+                              aria-hidden
+                              className="size-1.5 shrink-0 rounded-full bg-warning"
+                            />
+                          ) : null}
+                          <span data-privacy="project" className="truncate">
+                            {target.label}
+                          </span>
+                          {(envSummary?.pendingCount ?? 0) > 0 ? (
+                            <span className="tabular-nums opacity-80">
+                              {envSummary?.pendingCount}
                             </span>
                           ) : null}
                         </button>
                       );
                     })}
+                  </>
+                ) : dispatchTarget !== null ? (
+                  <span
+                    data-privacy="project"
+                    className="rounded-full bg-muted/70 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground"
+                  >
+                    {dispatchTarget.label}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-2 border-b border-border/55 px-4 py-1.5">
+            <div
+              role="tablist"
+              aria-label={gt`Bot panel sections`}
+              className="flex items-center gap-1"
+            >
+              {tabs.map((tab) => {
+                const active = ambient.activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setBotAmbientTab(tab.id)}
+                    className={cn(
+                      "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      active
+                        ? "bg-accent text-foreground"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined ? (
+                      <span
+                        className={cn(
+                          "tabular-nums text-2xs",
+                          active ? "text-foreground/80" : "text-muted-foreground/80",
+                        )}
+                      >
+                        {tab.count}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            {ambient.activeTab === "decisions" && visiblePendingEntries.length > 1 ? (
+              <span className="hidden text-2xs text-muted-foreground/75 sm:inline">
+                {gt`j / k to navigate`}
+              </span>
+            ) : null}
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            {ambient.activeTab === "decisions" ? (
+              <div className="flex flex-col gap-1 px-3 py-3">
+                <p className="px-3 pb-1 text-xs text-muted-foreground">{microBriefSummary}</p>
+
+                {decisionEntries.length === 0 &&
+                filteredTargets.some((target) => target.loading) ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+                    <Spinner size="xs" />
+                    <span>{gt`Loading decisions…`}</span>
                   </div>
-                  {ambient.activeTab === "decisions" && visiblePendingEntries.length > 1 ? (
-                    <span className="hidden text-2xs text-muted-foreground/75 sm:inline">
-                      {gt`j / k to navigate`}
-                    </span>
-                  ) : null}
-                </div>
-
-                <ScrollArea className="min-h-0 flex-1">
-                  {ambient.activeTab === "decisions" ? (
-                    <div className="flex flex-col gap-1 px-3 py-3">
-                      <p className="px-3 pb-1 text-xs text-muted-foreground">{microBriefSummary}</p>
-
-                      {decisionEntries.length === 0 &&
-                      filteredTargets.some((target) => target.loading) ? (
-                        <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
-                          <Spinner size="xs" />
-                          <span>{gt`Loading decisions…`}</span>
-                        </div>
-                      ) : decisionEntries.length === 0 ? (
-                        <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-                          <BotPetIcon
-                            icon={primaryBotIcon}
-                            petStyle={dispatchTarget?.effectivePetStyle}
-                            environmentId={dispatchTarget?.environmentId}
-                            visualState={celebrating ? "celebrate" : botData.visualState}
-                            iconClassName="size-9"
-                          />
-                          <div className="flex max-w-xs flex-col gap-1">
-                            <p className="text-sm font-medium text-foreground">
-                              {gt`No decisions waiting`}
-                            </p>
-                            <p className="text-xs leading-relaxed text-muted-foreground">
-                              {gt`Approvals, questions, and delivery checks from every connected machine appear here.`}
-                            </p>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-1">
-                          {indexedDecisionEntries.map(({ entry, displayIndex }) => {
-                            if (entry.kind === "settled") {
-                              return (
-                                <BotSettledReceiptRow
-                                  key={entry.key}
-                                  receipt={entry.receipt}
-                                  showEnvironment={showEnvironmentMeta}
-                                  density="compact"
-                                  onOpenThread={
-                                    entry.receipt.targetThreadId !== null
-                                      ? () =>
-                                          actions.openThread(
-                                            entry.receipt.environmentId,
-                                            entry.receipt.targetThreadId!,
-                                          )
-                                      : undefined
-                                  }
-                                />
-                              );
+                ) : decisionEntries.length === 0 ? (
+                  <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+                    <BotPetIcon
+                      icon={primaryBotIcon}
+                      petStyle={dispatchTarget?.effectivePetStyle}
+                      environmentId={dispatchTarget?.environmentId}
+                      visualState={celebrating ? "celebrate" : botData.visualState}
+                      iconClassName="size-9"
+                    />
+                    <div className="flex max-w-xs flex-col gap-1">
+                      <p className="text-sm font-medium text-foreground">
+                        {gt`No decisions waiting`}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {gt`Approvals, questions, and delivery checks from every connected machine appear here.`}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {indexedDecisionEntries.map(({ entry, displayIndex }) => {
+                      if (entry.kind === "settled") {
+                        return (
+                          <BotSettledReceiptRow
+                            key={entry.key}
+                            receipt={entry.receipt}
+                            showEnvironment={showEnvironmentMeta}
+                            density="compact"
+                            onOpenThread={
+                              entry.receipt.targetThreadId !== null
+                                ? () =>
+                                    actions.openThread(
+                                      entry.receipt.environmentId,
+                                      entry.receipt.targetThreadId!,
+                                    )
+                                : undefined
                             }
-                            const meta = resolveItemMetadata(
-                              entry.scopedItem.environmentId,
-                              entry.scopedItem.item.targetThreadId,
-                              entry.scopedItem.item.delivery?.projectId,
-                            );
-                            return (
-                              <BotDecisionItem
-                                key={entry.key}
-                                scopedItem={entry.scopedItem}
-                                index={displayIndex}
-                                actions={actions}
-                                existingLaneKeys={existingLaneKeys}
-                                projectTitle={meta.projectTitle}
-                                branch={meta.branch}
-                                showEnvironment={showEnvironmentMeta}
-                                density="compact"
-                                focused={entry.key === effectiveFocusedKey}
-                                inlineReceipt={entry.receipt}
-                                onFocus={() => setFocusedKey(entry.key)}
-                                onBeforeNavigate={closeBotAmbientSheet}
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
+                          />
+                        );
+                      }
+                      const meta = resolveItemMetadata(
+                        entry.scopedItem.environmentId,
+                        entry.scopedItem.item.targetThreadId,
+                        entry.scopedItem.item.delivery?.projectId,
+                      );
+                      return (
+                        <BotDecisionItem
+                          key={entry.key}
+                          scopedItem={entry.scopedItem}
+                          index={displayIndex}
+                          actions={actions}
+                          existingLaneKeys={existingLaneKeys}
+                          projectTitle={meta.projectTitle}
+                          branch={meta.branch}
+                          showEnvironment={showEnvironmentMeta}
+                          density="compact"
+                          focused={entry.key === effectiveFocusedKey}
+                          inlineReceipt={entry.receipt}
+                          onFocus={() => setFocusedKey(entry.key)}
+                          onBeforeNavigate={closeBotAmbientSheet}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
 
-                      {filteredUpdates.length > 0 ? (
-                        <div className="mt-2 border-t border-border/50 pt-2">
+                {filteredUpdates.length > 0 ? (
+                  <div className="mt-2 border-t border-border/50 pt-2">
+                    <button
+                      type="button"
+                      aria-expanded={updatesOpen}
+                      onClick={() => setUpdatesOpen((value) => !value)}
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-2xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    >
+                      <ChevronDownIcon
+                        aria-hidden
+                        strokeWidth={1.5}
+                        className={cn(
+                          "size-3.5 transition-transform",
+                          !updatesOpen && "-rotate-90",
+                        )}
+                      />
+                      <span>{gt`Recent updates (${{ count: filteredUpdates.length }})`}</span>
+                    </button>
+                    {updatesOpen ? (
+                      <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
+                        {filteredUpdates.map((scopedGroup) => {
+                          const busy = actions.busyGroupKeys.has(scopedGroup.key);
+                          const canDismiss = actions.permissionsFor(
+                            scopedGroup.environmentId,
+                          ).canDismiss;
+                          const first = scopedGroup.group.items[0];
+                          const summary =
+                            first === undefined ? "" : formatBotInboxSummary(first, m);
+                          return (
+                            <li
+                              key={scopedGroup.key}
+                              className="flex items-start gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50"
+                            >
+                              <button
+                                type="button"
+                                disabled={scopedGroup.group.targetThreadId === null}
+                                onClick={() => {
+                                  if (scopedGroup.group.targetThreadId !== null) {
+                                    actions.openThread(
+                                      scopedGroup.environmentId,
+                                      scopedGroup.group.targetThreadId,
+                                    );
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left disabled:cursor-default"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <span
+                                    data-privacy="title"
+                                    className="truncate text-xs font-medium text-foreground"
+                                  >
+                                    {scopedGroup.group.targetTitle}
+                                  </span>
+                                  {showEnvironmentMeta ? (
+                                    <span
+                                      data-privacy="project"
+                                      className="shrink-0 text-2xs text-muted-foreground"
+                                    >
+                                      {scopedGroup.environmentLabel}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {summary.trim() !== "" ? (
+                                  <span
+                                    data-privacy="message"
+                                    className="truncate text-2xs text-muted-foreground"
+                                  >
+                                    {summary}
+                                  </span>
+                                ) : null}
+                              </button>
+                              {canDismiss ? (
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  aria-label={gt`Dismiss update`}
+                                  onClick={() => void actions.dismissGroup(scopedGroup)}
+                                >
+                                  {busy ? (
+                                    <Spinner size="xs" />
+                                  ) : (
+                                    <XIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                                  )}
+                                </Button>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : ambient.activeTab === "active" ? (
+              <div className="flex flex-col gap-1 px-3 py-3">
+                {activeThreadRows.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+                    <p className="text-sm font-medium text-foreground">
+                      {gt`No supervised threads running`}
+                    </p>
+                    <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                      {gt`Threads supervised by ${{ name: primaryBotName }} across your connected machines will appear here.`}
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                    {activeThreadRows.map((row) => {
+                      const statusLabel =
+                        row.status === "attention"
+                          ? gt`Needs input`
+                          : row.status === "failed"
+                            ? gt`Failed`
+                            : row.status === "running"
+                              ? gt`Running`
+                              : gt`Supervised`;
+                      const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
+                      return (
+                        <li
+                          key={row.key}
+                          className="flex items-center gap-2 rounded-xl px-3 py-2.5 transition-colors hover:bg-muted/55"
+                        >
                           <button
                             type="button"
-                            aria-expanded={updatesOpen}
-                            onClick={() => setUpdatesOpen((value) => !value)}
-                            className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-2xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                            onClick={() => {
+                              closeBotAmbientSheet();
+                              void navigate({
+                                to: "/$environmentId/$threadId",
+                                params: buildThreadRouteParams(
+                                  scopeThreadRef(row.environmentId, row.threadId),
+                                ),
+                              });
+                            }}
+                            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
-                            <ChevronDownIcon
-                              aria-hidden
-                              strokeWidth={1.5}
-                              className={cn(
-                                "size-3.5 transition-transform",
-                                !updatesOpen && "-rotate-90",
-                              )}
-                            />
-                            <span>{gt`Recent updates (${{ count: filteredUpdates.length }})`}</span>
-                          </button>
-                          {updatesOpen ? (
-                            <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
-                              {filteredUpdates.map((scopedGroup) => {
-                                const busy = actions.busyGroupKeys.has(scopedGroup.key);
-                                const canDismiss = actions.permissionsFor(
-                                  scopedGroup.environmentId,
-                                ).canDismiss;
-                                const first = scopedGroup.group.items[0];
-                                const summary =
-                                  first === undefined ? "" : formatBotInboxSummary(first, m);
-                                return (
-                                  <li
-                                    key={scopedGroup.key}
-                                    className="flex items-start gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50"
-                                  >
-                                    <button
-                                      type="button"
-                                      disabled={scopedGroup.group.targetThreadId === null}
-                                      onClick={() => {
-                                        if (scopedGroup.group.targetThreadId !== null) {
-                                          actions.openThread(
-                                            scopedGroup.environmentId,
-                                            scopedGroup.group.targetThreadId,
-                                          );
-                                        }
-                                      }}
-                                      className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left disabled:cursor-default"
-                                    >
-                                      <span className="flex items-center gap-1.5">
-                                        <span
-                                          data-privacy="title"
-                                          className="truncate text-xs font-medium text-foreground"
-                                        >
-                                          {scopedGroup.group.targetTitle}
-                                        </span>
-                                        {showEnvironmentMeta ? (
-                                          <span
-                                            data-privacy="project"
-                                            className="shrink-0 text-2xs text-muted-foreground"
-                                          >
-                                            {scopedGroup.environmentLabel}
-                                          </span>
-                                        ) : null}
-                                      </span>
-                                      {summary.trim() !== "" ? (
-                                        <span
-                                          data-privacy="message"
-                                          className="truncate text-2xs text-muted-foreground"
-                                        >
-                                          {summary}
-                                        </span>
-                                      ) : null}
-                                    </button>
-                                    {canDismiss ? (
-                                      <Button
-                                        size="icon-xs"
-                                        variant="ghost"
-                                        disabled={busy}
-                                        aria-label={gt`Dismiss update`}
-                                        onClick={() => void actions.dismissGroup(scopedGroup)}
-                                      >
-                                        {busy ? (
-                                          <Spinner size="xs" />
-                                        ) : (
-                                          <XIcon aria-hidden strokeWidth={1.5} className="size-3" />
-                                        )}
-                                      </Button>
-                                    ) : null}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : ambient.activeTab === "active" ? (
-                    <div className="flex flex-col gap-1 px-3 py-3">
-                      {activeThreadRows.length === 0 ? (
-                        <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
-                          <p className="text-sm font-medium text-foreground">
-                            {gt`No supervised threads running`}
-                          </p>
-                          <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-                            {gt`Threads supervised by ${{ name: primaryBotName }} across your connected machines will appear here.`}
-                          </p>
-                        </div>
-                      ) : (
-                        <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                          {activeThreadRows.map((row) => {
-                            const statusLabel =
-                              row.status === "attention"
-                                ? gt`Needs input`
-                                : row.status === "failed"
-                                  ? gt`Failed`
-                                  : row.status === "running"
-                                    ? gt`Running`
-                                    : gt`Supervised`;
-                            const timeLabel = formatRelativeTimeLabel(row.updatedAt, undefined, m);
-                            return (
-                              <li
-                                key={row.key}
-                                className="flex items-center gap-2 rounded-xl px-3 py-2.5 transition-colors hover:bg-muted/55"
+                            <div className="flex items-center gap-2">
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  ACTIVE_ROW_DOT_CLASS[row.status],
+                                )}
+                              />
+                              <span
+                                data-privacy="title"
+                                className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    closeBotAmbientSheet();
-                                    void navigate({
-                                      to: "/$environmentId/$threadId",
-                                      params: buildThreadRouteParams(
-                                        scopeThreadRef(row.environmentId, row.threadId),
-                                      ),
-                                    });
-                                  }}
-                                  className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                                >
-                                  <div className="flex items-center gap-2">
-                                    <span
+                                {row.title}
+                              </span>
+                              <span className="shrink-0 text-2xs font-medium text-muted-foreground">
+                                {statusLabel}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 ps-3.5 text-2xs text-muted-foreground">
+                              <span data-privacy="project" className="font-medium">
+                                {row.environmentLabel}
+                              </span>
+                              {row.projectTitle !== null ? (
+                                <>
+                                  <span aria-hidden>·</span>
+                                  <span data-privacy="project" className="truncate">
+                                    {row.projectTitle}
+                                  </span>
+                                </>
+                              ) : null}
+                              {row.branch !== null ? (
+                                <>
+                                  <span aria-hidden>·</span>
+                                  <span className="inline-flex items-center gap-0.5 font-mono">
+                                    <GitBranchIcon
                                       aria-hidden
-                                      className={cn(
-                                        "size-1.5 shrink-0 rounded-full",
-                                        ACTIVE_ROW_DOT_CLASS[row.status],
-                                      )}
+                                      strokeWidth={1.5}
+                                      className="size-3 shrink-0"
                                     />
                                     <span
-                                      data-privacy="title"
-                                      className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                                      data-privacy={
+                                        isSensitiveBranchName(row.branch) ? "title" : undefined
+                                      }
+                                      className="max-w-36 truncate"
                                     >
-                                      {row.title}
+                                      {row.branch}
                                     </span>
-                                    <span className="shrink-0 text-2xs font-medium text-muted-foreground">
-                                      {statusLabel}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 ps-3.5 text-2xs text-muted-foreground">
-                                    <span data-privacy="project" className="font-medium">
-                                      {row.environmentLabel}
-                                    </span>
-                                    {row.projectTitle !== null ? (
-                                      <>
-                                        <span aria-hidden>·</span>
-                                        <span data-privacy="project" className="truncate">
-                                          {row.projectTitle}
-                                        </span>
-                                      </>
-                                    ) : null}
-                                    {row.branch !== null ? (
-                                      <>
-                                        <span aria-hidden>·</span>
-                                        <span className="inline-flex items-center gap-0.5 font-mono">
-                                          <GitBranchIcon
-                                            aria-hidden
-                                            strokeWidth={1.5}
-                                            className="size-3 shrink-0"
-                                          />
-                                          <span
-                                            data-privacy={
-                                              isSensitiveBranchName(row.branch)
-                                                ? "title"
-                                                : undefined
-                                            }
-                                            className="max-w-36 truncate"
-                                          >
-                                            {row.branch}
-                                          </span>
-                                        </span>
-                                      </>
-                                    ) : null}
-                                    {timeLabel !== "" ? (
-                                      <span className="ml-auto shrink-0 tabular-nums">
-                                        {timeLabel}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                </button>
-                                {row.laneExists && row.laneThreadId !== null ? (
-                                  <Button
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() =>
-                                      actions.openLane(row.environmentId, row.laneThreadId!)
-                                    }
-                                  >
-                                    {gt`Log`}
-                                  </Button>
-                                ) : null}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  ) : dispatchTarget !== null ? (
-                    <AmbientBrainTab
-                      target={dispatchTarget}
-                      showEnvironmentLabel={showEnvironmentMeta}
-                      onClose={closeBotAmbientSheet}
-                    />
-                  ) : null}
-                </ScrollArea>
-              </>
-            )}
-          </DialogPrimitive.Popup>
-        </DialogPrimitive.Viewport>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+                                  </span>
+                                </>
+                              ) : null}
+                              {timeLabel !== "" ? (
+                                <span className="ml-auto shrink-0 tabular-nums">{timeLabel}</span>
+                              ) : null}
+                            </div>
+                          </button>
+                          {row.laneExists && row.laneThreadId !== null ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => actions.openLane(row.environmentId, row.laneThreadId!)}
+                            >
+                              {gt`Log`}
+                            </Button>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            ) : filteredTargets.length > 0 ? (
+              <AmbientBrainTab
+                targets={filteredTargets}
+                primaryTarget={dispatchTarget ?? filteredTargets[0]!}
+                showEnvironmentLabel={showEnvironmentMeta}
+                onClose={() => {
+                  if (isCompanion) void window.desktopBridge?.revealWindow();
+                  else onClose();
+                }}
+              />
+            ) : null}
+          </ScrollArea>
+        </>
+      )}
+    </div>
   );
 }
 
 function AmbientBrainTab({
-  target,
+  targets,
+  primaryTarget,
   showEnvironmentLabel,
   onClose,
 }: {
-  readonly target: BotEnvironmentOverviewEntry;
+  readonly targets: readonly BotEnvironmentOverviewEntry[];
+  readonly primaryTarget: BotEnvironmentOverviewEntry;
   readonly showEnvironmentLabel: boolean;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const navigate = useNavigate();
-
-  const canUpdateSettings = useAtomValue(
-    serverEnvironment.updateSettings.permissionAtom(target.environmentId),
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
-  const memoryQuery = useEnvironmentQuery(
-    serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
-  );
-  const [savingField, setSavingField] = useState<string | null>(null);
-
-  const memoryEntries = parseBotMemoryEntries(memoryQuery.data?.content ?? "");
-  const entryCounts = new Map<string, number>();
-  const previewEntries = memoryEntries.slice(0, MAX_MEMORY_PREVIEW_ITEMS).map((text, offset) => {
-    const seen = (entryCounts.get(text) ?? 0) + 1;
-    entryCounts.set(text, seen);
-    return { key: `${text}#${seen}`, number: offset + 1, text };
-  });
-
-  const patchSetting = async (field: string, patch: ServerSettingsPatch) => {
-    if (!canUpdateSettings || savingField !== null) return;
-    setSavingField(field);
-    const result = await updateSettings({
-      environmentId: target.environmentId,
-      input: { patch },
-    });
-    setSavingField(null);
-    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update Bot settings`,
-          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-        }),
-      );
-    }
-  };
 
   const quickLinks = [
     {
@@ -1196,7 +1241,7 @@ function AmbientBrainTab({
         onClose();
         void navigate({
           to: "/bot",
-          search: { env: target.environmentId, view: "watchdog" },
+          search: { env: primaryTarget.environmentId, view: "watchdog" },
         });
       },
     },
@@ -1213,12 +1258,129 @@ function AmbientBrainTab({
 
   return (
     <div className="flex flex-col gap-5 px-5 py-4">
+      {targets.map((target, index) => (
+        <div
+          key={target.environmentId}
+          className={cn(index > 0 && "border-t border-border/60 pt-4")}
+        >
+          <AmbientBrainMachineBlock
+            target={target}
+            showEnvironmentLabel={showEnvironmentLabel || targets.length > 1}
+            onClose={onClose}
+          />
+        </div>
+      ))}
+
+      <section className="flex flex-col gap-1 border-t border-border/55 pt-4">
+        {quickLinks.map((link) => {
+          const Icon = link.icon;
+          return (
+            <button
+              key={link.id}
+              type="button"
+              onClick={link.onClick}
+              className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors hover:bg-muted/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <span className="flex items-center gap-2">
+                <Icon aria-hidden strokeWidth={1.5} className="size-4 text-muted-foreground" />
+                <span>{link.label}</span>
+              </span>
+              <ChevronRightIcon
+                aria-hidden
+                strokeWidth={1.5}
+                className="size-3.5 text-muted-foreground"
+              />
+            </button>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
+function AmbientBrainMachineBlock({
+  target,
+  showEnvironmentLabel,
+  onClose,
+}: {
+  readonly target: BotEnvironmentOverviewEntry;
+  readonly showEnvironmentLabel: boolean;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+
+  const canUpdateSettings = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(target.environmentId),
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const memoryQuery = useEnvironmentQuery(
+    serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
+  );
+  const scheduledTasksQuery = useEnvironmentQuery(
+    serverEnvironment.scheduledTasksLive({ environmentId: target.environmentId, input: {} }),
+  );
+  const [savingField, setSavingField] = useState<string | null>(null);
+
+  const memoryEntries = parseBotMemoryEntries(memoryQuery.data?.content ?? "");
+  const entryCounts = new Map<string, number>();
+  const previewEntries = memoryEntries.slice(0, MAX_MEMORY_PREVIEW_ITEMS).map((text, offset) => {
+    const seen = (entryCounts.get(text) ?? 0) + 1;
+    entryCounts.set(text, seen);
+    return { key: `${text}#${seen}`, number: offset + 1, text };
+  });
+  const enabledTasksCount = (scheduledTasksQuery.data?.tasks ?? []).filter(
+    (task) => task.enabled,
+  ).length;
+
+  const patchSetting = async (field: string, patch: ServerSettingsPatch) => {
+    if (!canUpdateSettings || savingField !== null) return;
+    setSavingField(field);
+    const result = await updateSettings({
+      environmentId: target.environmentId,
+      input: { patch },
+    });
+    setSavingField(null);
+    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not update Bot settings`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-foreground">{gt`Autonomy boundaries`}</h3>
+          <div className="flex min-w-0 items-center gap-2">
+            {showEnvironmentLabel ? (
+              <BotPetIcon
+                petStyle={target.effectivePetStyle}
+                environmentId={target.environmentId}
+                iconClassName="size-3.5"
+              />
+            ) : null}
+            <h3 className="text-xs font-semibold text-foreground">{gt`Autonomy boundaries`}</h3>
+          </div>
           {showEnvironmentLabel ? (
             <span data-privacy="project" className="text-2xs text-muted-foreground">
               {target.label}
+              {enabledTasksCount > 0
+                ? ` · ${gt`${plural(
+                    { count: enabledTasksCount },
+                    {
+                      one: part`${{ count: enabledTasksCount }} task`,
+                      other: part`${{ count: enabledTasksCount }} tasks`,
+                    },
+                  )}`}`
+                : ""}
             </span>
           ) : null}
         </div>
@@ -1284,7 +1446,7 @@ function AmbientBrainTab({
         </div>
       </section>
 
-      <section className="flex flex-col gap-2 border-t border-border/55 pt-4">
+      <section className="flex flex-col gap-2 border-t border-border/55 pt-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <BookOpenIcon
@@ -1327,30 +1489,6 @@ function AmbientBrainTab({
         ) : (
           <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
         )}
-      </section>
-
-      <section className="flex flex-col gap-1 border-t border-border/55 pt-4">
-        {quickLinks.map((link) => {
-          const Icon = link.icon;
-          return (
-            <button
-              key={link.id}
-              type="button"
-              onClick={link.onClick}
-              className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors hover:bg-muted/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              <span className="flex items-center gap-2">
-                <Icon aria-hidden strokeWidth={1.5} className="size-4 text-muted-foreground" />
-                <span>{link.label}</span>
-              </span>
-              <ChevronRightIcon
-                aria-hidden
-                strokeWidth={1.5}
-                className="size-3.5 text-muted-foreground"
-              />
-            </button>
-          );
-        })}
       </section>
     </div>
   );

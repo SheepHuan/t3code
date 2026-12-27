@@ -49,6 +49,7 @@ export interface MobileBotSettledReceipt {
   readonly actionLabel: string;
   readonly subject: string;
   readonly settledAt: number;
+  readonly environmentLabel?: string | undefined;
 }
 
 export interface MobileBotPrimaryInboxAction {

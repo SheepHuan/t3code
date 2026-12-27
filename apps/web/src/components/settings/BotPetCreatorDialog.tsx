@@ -9,6 +9,8 @@ import {
   CustomBotPetId,
   customBotPetStyle,
   isValidCustomBotPetId,
+  type BotPetPackFrames,
+  type BotPetPackManifest,
   type BotPetPackState,
   type BotPetStyle,
   type EnvironmentId,
@@ -17,7 +19,7 @@ import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react";
 import { MessageSquareIcon, UploadIcon } from "lucide-react";
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import {
   generateBotPetPackInBrowser,
@@ -26,7 +28,7 @@ import {
   type WebPetCreationMode,
 } from "../../lib/botPetPhotoGenerator";
 import { queueBotHandoff } from "../../lib/botHandoff";
-import { useBotPetActions } from "../../state/botPets";
+import { useBotPetActions, useMergedBotPetCatalog } from "../../state/botPets";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -37,6 +39,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
@@ -46,29 +49,69 @@ function formatKilobytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function estimateBase64Bytes(base64: string): number {
+  const trimmed = base64.trim();
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
+}
+
+function buildGeneratedPackFromSaved(
+  format: BotPetPackManifest["format"],
+  frames: BotPetPackFrames,
+): GeneratedWebBotPetPack {
+  const mime = format === "webp" ? "image/webp" : "image/svg+xml";
+  const idleDataUrl = `data:${mime};base64,${frames.idle}`;
+  const previewDataUrls: Record<BotPetPackState, string> = {
+    idle: idleDataUrl,
+    working: frames.working ? `data:${mime};base64,${frames.working}` : idleDataUrl,
+    attention: frames.attention ? `data:${mime};base64,${frames.attention}` : idleDataUrl,
+    stuck: frames.stuck ? `data:${mime};base64,${frames.stuck}` : idleDataUrl,
+    celebrate: frames.celebrate ? `data:${mime};base64,${frames.celebrate}` : idleDataUrl,
+  };
+  let totalBytes = 0;
+  for (const state of BOT_PET_PACK_STATES) {
+    const encoded = frames[state];
+    if (encoded !== undefined) totalBytes += estimateBase64Bytes(encoded);
+  }
+  return {
+    format,
+    frames,
+    previewDataUrls,
+    totalBytes,
+  };
+}
+
 export function BotPetCreatorDialog({
   open,
   onOpenChange,
   environmentId,
+  editingPet = null,
   onSaved,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly environmentId: EnvironmentId;
+  readonly editingPet?: BotPetPackManifest | null | undefined;
   readonly onSaved: (style: BotPetStyle) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const { upsert, reconcileConnected } = useBotPetActions();
+  const stateFileInputRef = useRef<HTMLInputElement | null>(null);
+  const { upsert, fetchPack, reconcileConnected } = useBotPetActions();
+  const mergedCatalog = useMergedBotPetCatalog();
 
+  const isEditMode = editingPet !== null;
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [mode, setMode] = useState<WebPetCreationMode>("sticker");
   const [name, setName] = useState("");
   const [customId, setCustomId] = useState("");
   const [idEditedManually, setIdEditedManually] = useState(false);
   const [generated, setGenerated] = useState<GeneratedWebBotPetPack | null>(null);
+  const [loadingSavedPack, setLoadingSavedPack] = useState(false);
+  const [syncedEditSessionKey, setSyncedEditSessionKey] = useState("");
+  const [pendingReplaceState, setPendingReplaceState] = useState<BotPetPackState | null>(null);
   const [processing, setProcessing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -88,10 +131,62 @@ export function BotPetCreatorDialog({
     setCustomId("");
     setIdEditedManually(false);
     setGenerated(null);
+    setLoadingSavedPack(false);
+    setSyncedEditSessionKey("");
+    setPendingReplaceState(null);
     setProcessing(false);
     setSaving(false);
     setErrorMessage(null);
   };
+
+  const editingPetKey = open && editingPet !== null ? `${editingPet.id}:${editingPet.digest}` : "";
+  const editingPetSourceEnvId =
+    editingPet !== null
+      ? (mergedCatalog.sourceEnvIdByDigest.get(editingPet.digest) ?? environmentId)
+      : environmentId;
+
+  if (editingPetKey !== syncedEditSessionKey) {
+    setSyncedEditSessionKey(editingPetKey);
+    if (editingPet !== null && open) {
+      setSourceFile(null);
+      setMode(editingPet.format === "webp" ? "sticker" : "pixel");
+      setName(editingPet.name);
+      setCustomId(editingPet.id);
+      setIdEditedManually(true);
+      setGenerated(null);
+      setErrorMessage(null);
+      setLoadingSavedPack(true);
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the saved custom pet frames from the server when opening in edit mode
+  useEffect(() => {
+    if (!open || editingPet === null) return;
+    let cancelled = false;
+
+    void fetchPack({
+      environmentId: editingPetSourceEnvId,
+      id: editingPet.id,
+      digest: editingPet.digest,
+    }).then((result) => {
+      if (cancelled) return;
+      setLoadingSavedPack(false);
+      if (result._tag === "Success") {
+        setGenerated(
+          buildGeneratedPackFromSaved(result.value.manifest.format, result.value.frames),
+        );
+      } else if (!isAtomCommandInterrupted(result)) {
+        setErrorMessage(
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+            gt`Could not load custom pet frames.`,
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editingPet, editingPetSourceEnvId, fetchPack, gt, m, open]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) resetForm();
@@ -118,11 +213,45 @@ export function BotPetCreatorDialog({
     event.target.value = "";
     if (!file) return;
     setSourceFile(file);
-    const stem = file.name.replace(/\.[^.]+$/, "").trim();
-    const resolvedName = name.trim().length > 0 ? name : stem || gt`My Pet`;
-    if (name.trim().length === 0) setName(resolvedName);
-    if (!idEditedManually) setCustomId(slugifyBotPetId(resolvedName));
+    if (!isEditMode) {
+      const stem = file.name.replace(/\.[^.]+$/, "").trim();
+      const resolvedName = name.trim().length > 0 ? name : stem || gt`My Pet`;
+      if (name.trim().length === 0) setName(resolvedName);
+      if (!idEditedManually) setCustomId(slugifyBotPetId(resolvedName));
+    }
     void regenerate(file, mode);
+  };
+
+  const handleStateFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    const targetState = pendingReplaceState;
+    setPendingReplaceState(null);
+    if (!file || targetState === null || generated === null) return;
+    setProcessing(true);
+    setErrorMessage(null);
+    try {
+      const replacementMode: WebPetCreationMode = generated.format === "webp" ? "sticker" : "pixel";
+      const freshPack = await generateBotPetPackInBrowser(file, replacementMode);
+      if (freshPack.format !== generated.format) {
+        setErrorMessage(
+          gt`Could not encode this state as ${{ format: generated.format.toUpperCase() }}. Replace the full photo instead.`,
+        );
+        setProcessing(false);
+        return;
+      }
+      const frameBase64 = freshPack.frames[targetState] ?? freshPack.frames.idle;
+      const nextFrames: BotPetPackFrames = {
+        ...generated.frames,
+        [targetState]: frameBase64,
+      };
+      setGenerated(buildGeneratedPackFromSaved(generated.format, nextFrames));
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : gt`Could not generate pet frames from this photo.`,
+      );
+    }
+    setProcessing(false);
   };
 
   const handleModeChange = (nextValues: readonly string[]) => {
@@ -137,14 +266,15 @@ export function BotPetCreatorDialog({
 
   const handleNameChange = (nextName: string) => {
     setName(nextName);
-    if (!idEditedManually) {
+    if (!isEditMode && !idEditedManually) {
       setCustomId(nextName.trim().length > 0 ? slugifyBotPetId(nextName) : "");
     }
   };
 
-  const effectiveId = customId.trim().toLowerCase();
+  const effectiveId = isEditMode ? editingPet.id : customId.trim().toLowerCase();
   const canSave =
     generated !== null &&
+    !loadingSavedPack &&
     !processing &&
     !saving &&
     isBotPetName(name.trim()) &&
@@ -197,12 +327,16 @@ export function BotPetCreatorDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogPopup className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{gt`Create custom Bot pet from photo`}</DialogTitle>
+          <DialogTitle>
+            {isEditMode ? gt`Edit custom Bot pet` : gt`Create custom Bot pet from photo`}
+          </DialogTitle>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-4">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {gt`Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.`}
+              {isEditMode
+                ? gt`Rename this pet, inspect all 5 visual states, click any state tile to replace that frame, or upload a new photo to regenerate the pack.`
+                : gt`Upload a photo to automatically trim the background and generate 5 static pet states. Custom pets sync automatically across all connected machines.`}
             </p>
 
             <input
@@ -212,11 +346,22 @@ export function BotPetCreatorDialog({
               className="hidden"
               onChange={handleFileChange}
             />
+            <input
+              ref={stateFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+              className="hidden"
+              onChange={(event) => void handleStateFileChange(event)}
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-muted/25 px-3.5 py-3">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium text-foreground">
-                  {sourceFile !== null ? sourceFile.name : gt`Choose a photo (PNG, JPEG, or WebP)`}
+                  {sourceFile !== null
+                    ? sourceFile.name
+                    : isEditMode
+                      ? gt`Regenerate all 5 states from a new photo`
+                      : gt`Choose a photo (PNG, JPEG, or WebP)`}
                 </p>
                 <p className="text-2xs text-muted-foreground">
                   {generated !== null
@@ -228,51 +373,75 @@ export function BotPetCreatorDialog({
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={processing || saving}
+                disabled={processing || saving || loadingSavedPack}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <UploadIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
-                {sourceFile !== null ? gt`Replace photo` : gt`Upload photo`}
+                {sourceFile !== null || isEditMode ? gt`Replace photo` : gt`Upload photo`}
               </Button>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-foreground">{gt`Style`}</span>
-              <ToggleGroup
-                variant="outline"
-                size="sm"
-                aria-label={gt`Custom pet generation style`}
-                value={[mode]}
-                onValueChange={handleModeChange}
-              >
-                <Toggle value="sticker" disabled={processing || saving}>
-                  {gt`Sticker (WebP)`}
-                </Toggle>
-                <Toggle value="pixel" disabled={processing || saving}>
-                  {gt`Pixel art (SVG)`}
-                </Toggle>
-              </ToggleGroup>
-            </div>
+            {!isEditMode || sourceFile !== null ? (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-foreground">{gt`Style`}</span>
+                <ToggleGroup
+                  variant="outline"
+                  size="sm"
+                  aria-label={gt`Custom pet generation style`}
+                  value={[mode]}
+                  onValueChange={handleModeChange}
+                >
+                  <Toggle value="sticker" disabled={processing || saving}>
+                    {gt`Sticker (WebP)`}
+                  </Toggle>
+                  <Toggle value="pixel" disabled={processing || saving}>
+                    {gt`Pixel art (SVG)`}
+                  </Toggle>
+                </ToggleGroup>
+              </div>
+            ) : null}
 
-            {processing ? (
+            {loadingSavedPack || processing ? (
               <div className="flex items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted/20 py-6 text-xs text-muted-foreground">
                 <Spinner className="size-4" />
-                <span>{gt`Generating 5 pet states…`}</span>
+                <span>
+                  {loadingSavedPack ? gt`Loading 5 pet states…` : gt`Generating 5 pet states…`}
+                </span>
               </div>
             ) : generated !== null ? (
-              <div className="grid grid-cols-5 gap-2 rounded-xl border border-border/60 bg-muted/20 p-3">
-                {BOT_PET_PACK_STATES.map((state) => (
-                  <div key={state} className="flex flex-col items-center gap-1.5">
-                    <div className="flex size-12 items-center justify-center rounded-lg border border-border/50 bg-background">
-                      <img
-                        src={generated.previewDataUrls[state]}
-                        alt={stateLabels[state]}
-                        className="size-9 object-contain"
-                      />
-                    </div>
-                    <span className="text-2xs text-muted-foreground">{stateLabels[state]}</span>
-                  </div>
-                ))}
+              <div className="flex flex-col gap-1.5">
+                <div className="grid grid-cols-5 gap-2 rounded-xl border border-border/60 bg-muted/20 p-3">
+                  {BOT_PET_PACK_STATES.map((state) => (
+                    <SharedTooltipTrigger
+                      key={state}
+                      label={gt`Click to replace ${{ state: stateLabels[state] }} frame`}
+                      render={
+                        <button
+                          type="button"
+                          disabled={processing || saving}
+                          aria-label={gt`Replace ${{ state: stateLabels[state] }} frame`}
+                          onClick={() => {
+                            setPendingReplaceState(state);
+                            stateFileInputRef.current?.click();
+                          }}
+                          className="group flex cursor-pointer flex-col items-center gap-1.5 rounded-lg p-1 outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                      }
+                    >
+                      <div className="flex size-12 items-center justify-center rounded-lg border border-border/50 bg-background group-hover:border-border">
+                        <img
+                          src={generated.previewDataUrls[state]}
+                          alt={stateLabels[state]}
+                          className="size-9 object-contain"
+                        />
+                      </div>
+                      <span className="text-2xs text-muted-foreground">{stateLabels[state]}</span>
+                    </SharedTooltipTrigger>
+                  ))}
+                </div>
+                <p className="text-2xs text-muted-foreground">
+                  {gt`Click any state above to replace just that frame.`}
+                </p>
               </div>
             ) : null}
 
@@ -295,7 +464,7 @@ export function BotPetCreatorDialog({
                   value={customId}
                   maxLength={48}
                   placeholder="mochi"
-                  disabled={saving}
+                  disabled={saving || isEditMode}
                   onChange={(event) => {
                     setIdEditedManually(true);
                     setCustomId(event.target.value);
@@ -336,7 +505,7 @@ export function BotPetCreatorDialog({
               </Button>
               <Button type="button" size="sm" disabled={!canSave} onClick={() => void handleSave()}>
                 {saving ? <Spinner className="size-3.5" /> : null}
-                {gt`Save & use pet`}
+                {isEditMode ? gt`Save changes` : gt`Save & use pet`}
               </Button>
             </div>
           </div>

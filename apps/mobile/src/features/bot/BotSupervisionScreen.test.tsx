@@ -34,6 +34,13 @@ const { Children, mocks } = vi.hoisted(() => ({
     mailbox: {} as Record<string, ReturnType<typeof vi.fn>>,
     commands: {} as Record<string, ReturnType<typeof vi.fn>>,
     canRespond: true,
+    canRespondByEnv: new Map<string, boolean>(),
+    botTargets: [] as ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly label: string;
+      readonly settings: Record<string, unknown>;
+    }>,
+    allConnectedOverviews: new Map<EnvironmentId, unknown>(),
   },
 }));
 
@@ -272,10 +279,16 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => mocks.serverConfigs,
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
+  useEnvironmentQuery: (
+    atom: { readonly kind?: string; readonly environmentId?: EnvironmentId } | null,
+  ) => {
     if (atom?.kind === "overview") {
+      const data =
+        atom.environmentId !== undefined && mocks.allConnectedOverviews.has(atom.environmentId)
+          ? mocks.allConnectedOverviews.get(atom.environmentId)
+          : mocks.overview;
       return {
-        data: mocks.overview,
+        data,
         refresh: mocks.refresh,
         isPending: mocks.overviewPending,
         error: mocks.overviewError,
@@ -320,14 +333,24 @@ vi.mock("../../state/server", () => {
       updateSettings: token("updateSettings"),
       botMemory: () => token("botMemory"),
       botMemoryUpdate: token("botMemoryUpdate"),
-      botRouterOverview: () => token("overview"),
+      botRouterOverview: (args?: { readonly environmentId?: EnvironmentId }) => ({
+        kind: "overview",
+        environmentId: args?.environmentId,
+      }),
       botWatchdogSnapshot: () => token("watchdog"),
       workItemsLive: () => token("workItems"),
     },
   };
 });
 vi.mock("../../state/session", () => ({
-  useEnvironmentScope: () => mocks.canRespond,
+  useEnvironmentScope: (environmentId?: string) =>
+    environmentId !== undefined && mocks.canRespondByEnv.has(environmentId)
+      ? (mocks.canRespondByEnv.get(environmentId) ?? false)
+      : mocks.canRespond,
+  readEnvironmentScope: (environmentId: string) =>
+    mocks.canRespondByEnv.has(environmentId)
+      ? (mocks.canRespondByEnv.get(environmentId) ?? false)
+      : mocks.canRespond,
 }));
 vi.mock("../../state/threads", () => ({
   threadEnvironment: {
@@ -350,6 +373,11 @@ vi.mock("../../state/use-composer-drafts", () => ({
 vi.mock("./botSupervisionUpdates", () => ({
   updateMobileBotSupervision: (...args: unknown[]) =>
     (mocks.updateSupervision as (...args: unknown[]) => unknown)(...args),
+}));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- supplies multi-machine bot targets and connected overviews inside this mocked harness.
+vi.mock("../../state/bot", () => ({
+  useActiveBotTargets: () => mocks.botTargets,
+  useAllConnectedBotOverviews: () => mocks.allConnectedOverviews,
 }));
 
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
@@ -618,6 +646,9 @@ beforeEach(() => {
   mocks.updateSupervision.mockReset();
   mocks.updateSupervision.mockResolvedValue({ _tag: "Success", value: {} });
   mocks.canRespond = true;
+  mocks.canRespondByEnv = new Map();
+  mocks.botTargets = [];
+  mocks.allConnectedOverviews = new Map();
   mocks.commands = {};
   mocks.mailbox = {};
 });
@@ -1463,6 +1494,130 @@ describe("BotMissionInspector fleet tab", () => {
     await act(async () => menuButton("details")!.click());
     expect(container.textContent).toContain("Problem");
     expect(container.textContent).not.toContain("Missing");
+  });
+});
+
+describe("BotMissionInspector multi-machine supervision", () => {
+  const ENV_B = EnvironmentId.make("env:2");
+  const THREAD_B = ThreadId.make("thread:2");
+  const PROJECT_B = ProjectId.make("proj:b");
+
+  it("defaults to All machines, shows owning badges, filters per machine, and routes approvals to each owning environment", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    const approvalB = {
+      ...approvalItem,
+      id: "approval:b1",
+      targetThreadId: THREAD_B,
+      requestThreadId: THREAD_B,
+      targetTitle: "Deploy on Build Box",
+      approval: {
+        ...approvalItem.approval,
+        requestId: "req-b1" as never,
+        prompt: "deploy --prod",
+      },
+    };
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Build Box", settings: fleetSettings },
+    ];
+    mocks.overview = { ...overview, inboxItems: [approvalItem] };
+    mocks.allConnectedOverviews = new Map([
+      [ENV, mocks.overview],
+      [ENV_B, { ...overview, inboxItems: [approvalB] }],
+    ]);
+
+    renderPanel();
+
+    expect(buttonByLabel("All machines")).toBeDefined();
+    expect(buttonByAriaLabel("Local Mac, 1 pending")).not.toBeNull();
+    expect(buttonByAriaLabel("Build Box, 1 pending")).not.toBeNull();
+    expect(container.textContent).toContain("Run the test command");
+    expect(container.textContent).toContain("Deploy on Build Box");
+    expect(container.textContent).toContain("Local Mac");
+    expect(container.textContent).toContain("Build Box");
+
+    // Filter to Build Box and approve inline; RPC routes directly to ENV_B.
+    act(() => buttonByAriaLabel("Build Box, 1 pending")!.click());
+    expect(container.textContent).toContain("Deploy on Build Box");
+    expect(container.textContent).not.toContain("Run the test command");
+    await act(async () => buttonByLabel("Allow")!.click());
+    expect(respondApproval).toHaveBeenCalledWith({
+      environmentId: ENV_B,
+      input: {
+        threadId: THREAD_B,
+        requestId: "req-b1",
+        decision: "accept",
+      },
+    });
+  });
+
+  it("enforces per-environment runtime request permissions across machines", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    mocks.canRespondByEnv = new Map([
+      [ENV, true],
+      [ENV_B, false],
+    ]);
+    const approvalB = {
+      ...approvalItem,
+      id: "approval:b2",
+      targetThreadId: THREAD_B,
+      requestThreadId: THREAD_B,
+      targetTitle: "Read-only machine command",
+      approval: {
+        ...approvalItem.approval,
+        requestId: "req-b2" as never,
+      },
+    };
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Readonly Box", settings: fleetSettings },
+    ];
+    mocks.overview = { ...overview, inboxItems: [approvalItem] };
+    mocks.allConnectedOverviews = new Map([
+      [ENV, mocks.overview],
+      [ENV_B, { ...overview, inboxItems: [approvalB] }],
+    ]);
+
+    renderPanel();
+    const allowButtons = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (button) => button.textContent?.trim() === "Allow",
+    );
+    expect(allowButtons).toHaveLength(1);
+    await act(async () => allowButtons[0]!.click());
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+    expect(respondApproval).toHaveBeenCalledWith(expect.objectContaining({ environmentId: ENV }));
+  });
+
+  it("aggregates Fleet supervised threads across machines and opens sibling threads with their environmentId", () => {
+    mocks.botTargets = [
+      { environmentId: ENV, label: "Local Mac", settings: fleetSettings },
+      { environmentId: ENV_B, label: "Build Box", settings: fleetSettings },
+    ];
+    mocks.serverConfigs = new Map([
+      [ENV, { settings: fleetSettings, workItems: true }],
+      [ENV_B, { settings: fleetSettings, workItems: false }],
+    ]);
+    mocks.threadShells = [
+      threadShell({ environmentId: ENV, id: THREAD, title: "Local refactor" }),
+      threadShell({
+        environmentId: ENV_B,
+        id: THREAD_B,
+        projectId: PROJECT_B,
+        title: "Remote release",
+      }),
+    ];
+
+    renderPanel();
+    act(() => buttonByLabel("Active & deliveries")!.click());
+
+    expect(container.textContent).toContain("Local refactor");
+    expect(container.textContent).toContain("Remote release");
+    expect(container.textContent).toContain("Build Box");
+
+    act(() => buttonByAriaLabel("Remote release")!.click());
+    expect(mocks.onOpenThread).toHaveBeenCalledWith(THREAD_B, ENV_B);
   });
 });
 

@@ -54,8 +54,13 @@ export function BotSupervisionRouteScreen({
             botName={botName}
             activeTab={tab}
             onTabChange={setTab}
-            onOpenThread={(threadId) =>
-              navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }))
+            onOpenThread={(threadId, targetEnvironmentId) =>
+              navigation.dispatch(
+                StackActions.push("Thread", {
+                  environmentId: targetEnvironmentId ?? environmentId,
+                  threadId,
+                }),
+              )
             }
             embedded
           />

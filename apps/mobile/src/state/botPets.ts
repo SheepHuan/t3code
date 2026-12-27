@@ -3,6 +3,7 @@ import { createBotPetAtoms, type MergedBotPetCatalog } from "@t3tools/client-run
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   BOT_PET_PACK_STATES,
+  type BotPetCatalogSnapshot,
   type BotPetDigest,
   type BotPetPackData,
   type BotPetPackState,
@@ -14,9 +15,12 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "./atom-registry";
+import { deriveCustomBotPetSyncCounts, type CustomBotPetSyncCount } from "./botPets.logic";
 import { connectedEnvironmentIdsAtom } from "./presentation";
 import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
+
+export { deriveCustomBotPetSyncCounts, type CustomBotPetSyncCount };
 
 /** Only subscribe/sync custom Bot pets against servers advertising `capabilities.botPets`. */
 const botPetCapableEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
@@ -32,6 +36,30 @@ const botPetAtoms = createBotPetAtoms(connectionAtomRuntime, {
   getEnvironmentCapabilities: (registry, environmentId) =>
     registry.get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities,
 });
+
+export const customBotPetSyncCountsAtom = Atom.make(
+  (get): ReadonlyMap<CustomBotPetId, CustomBotPetSyncCount> => {
+    const capableIds = get(botPetCapableEnvironmentIdsAtom);
+    const mergedCatalog = get(botPetAtoms.mergedCatalogAtom);
+    const snapshotsByEnv = new Map<EnvironmentId, BotPetCatalogSnapshot | undefined>();
+    for (const environmentId of capableIds) {
+      const snapshot = get(botPetAtoms.environmentBotPetsAtom({ environmentId, input: {} }));
+      snapshotsByEnv.set(
+        environmentId,
+        AsyncResult.isSuccess(snapshot) ? snapshot.value : undefined,
+      );
+    }
+    return deriveCustomBotPetSyncCounts({
+      mergedCatalog,
+      capableEnvironmentIds: capableIds,
+      snapshotsByEnv,
+    });
+  },
+).pipe(Atom.withLabel("mobile-custom-bot-pet-sync-counts"));
+
+export function useCustomBotPetSyncCounts(): ReadonlyMap<CustomBotPetId, CustomBotPetSyncCount> {
+  return useAtomValue(customBotPetSyncCountsAtom);
+}
 
 export function useMergedBotPetCatalog(): MergedBotPetCatalog {
   return useAtomValue(botPetAtoms.mergedCatalogAtom);
@@ -50,6 +78,32 @@ export function useBotPetActions() {
   });
 
   return { upsert, remove, reconcileConnected };
+}
+
+export interface FetchCustomBotPetPackInput {
+  readonly environmentId: EnvironmentId;
+  readonly id: CustomBotPetId;
+  readonly digest?: BotPetDigest | undefined;
+}
+
+/** Loads a custom pet's frame bytes from cache or server and refreshes the mobile render cache. */
+export function useFetchCustomBotPetPack() {
+  const fetchPack = useAtomCommand(botPetAtoms.fetchPack, { reportFailure: false });
+  return async (input: FetchCustomBotPetPackInput): Promise<BotPetPackData | null> => {
+    if (input.digest !== undefined) {
+      const cached = botPetAtoms.readCachedPack(input.digest);
+      if (cached !== undefined) {
+        materializeMobilePack(cached);
+        emitPackCacheChange();
+        return cached;
+      }
+    }
+    const result = await fetchPack(input);
+    if (result._tag !== "Success") return null;
+    materializeMobilePack(result.value);
+    emitPackCacheChange();
+    return result.value;
+  };
 }
 
 export interface RenderedMobileBotPetPack {

@@ -176,7 +176,7 @@ export function BotSettingsPanel({
           onClick={toggleExpanded}
           className="min-w-0 flex-1"
         >
-          <BotPetIcon icon={resolvedIcon} />
+          <BotPetIcon environmentId={environmentId} icon={resolvedIcon} />
           <span
             data-privacy="title"
             className={cn(

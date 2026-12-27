@@ -5064,6 +5064,7 @@ export default function ChatView(props: ChatViewProps) {
                   emptyState={
                     botPage ? (
                       <BotEmptyWelcome
+                        environmentId={environmentId}
                         botName={botDisplayName}
                         botIcon={settings.botIcon}
                         globalSupervision={settings.botGlobalSupervision}

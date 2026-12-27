@@ -54,6 +54,7 @@ import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspace
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
 import type { BotEnvironmentHeaderOption } from "./botEnvironmentHeader.types";
 import { useBotEnvironmentHeaderChrome } from "./useBotEnvironmentHeaderChrome";
+import { BotBriefSheet } from "./BotBriefSheet";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
 import { BotQueueBanner, useBotQueueSummary } from "./BotQueueBanner";
@@ -209,7 +210,8 @@ export function BotRouteScreen({
   } | null>(null);
   const ensuringEnvRef = useRef<EnvironmentId | null>(null);
   const [wechatBusy, setWechatBusy] = useState(false);
-  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryTargetEnvId, setMemoryTargetEnvId] = useState<EnvironmentId | null>(null);
+  const [briefOpen, setBriefOpen] = useState(false);
 
   const configuredThreadId = activeTarget?.settings.botThreadId ?? null;
   const effectiveEnsuredId =
@@ -366,10 +368,10 @@ export function BotRouteScreen({
     }
   };
 
-  const handleOpenSettings = () => {
+  const handleOpenSettings = (targetEnvironmentId?: EnvironmentId) => {
     navigation.dispatch(
       StackActions.push("SettingsBot", {
-        environmentId: activeEnvironmentId ?? undefined,
+        environmentId: targetEnvironmentId ?? activeEnvironmentId ?? undefined,
       }),
     );
   };
@@ -505,10 +507,16 @@ export function BotRouteScreen({
     ...(activeEnvironmentId !== null
       ? [
           {
+            id: "brief",
+            title: gt`Daily Brief`,
+            icon: "sun.max",
+            onPress: () => setBriefOpen(true),
+          } satisfies AppBarMenuItem,
+          {
             id: "memory",
             title: gt`Memory & instructions`,
             icon: "doc.text",
-            onPress: () => setMemoryOpen(true),
+            onPress: () => setMemoryTargetEnvId(activeEnvironmentId),
           } satisfies AppBarMenuItem,
         ]
       : []),
@@ -516,7 +524,7 @@ export function BotRouteScreen({
       id: "settings",
       title: gt`Bot settings`,
       icon: "slider.horizontal.3",
-      onPress: handleOpenSettings,
+      onPress: () => handleOpenSettings(),
     },
   ];
   menus.push({
@@ -533,6 +541,16 @@ export function BotRouteScreen({
             icon: "qrcode.viewfinder" as const,
             separateBackground: false,
             onPress: () => void handleWechatPress(),
+          },
+        ]
+      : []),
+    ...(activeEnvironmentId !== null
+      ? [
+          {
+            accessibilityLabel: gt`Daily Brief`,
+            icon: "sun.max" as const,
+            separateBackground: false,
+            onPress: () => setBriefOpen(true),
           },
         ]
       : []),
@@ -566,14 +584,37 @@ export function BotRouteScreen({
     actions: headerChrome.actionsOverride ?? actions,
     menus: headerChrome.menusOverride ?? menus,
   };
+  const memoryTarget =
+    memoryTargetEnvId !== null
+      ? (menuTargets.find((target) => target.environmentId === memoryTargetEnvId) ??
+        (memoryTargetEnvId === activeEnvironmentId ? activeTarget : null))
+      : null;
   const memorySheet =
-    memoryOpen && activeEnvironmentId !== null ? (
+    memoryTargetEnvId !== null ? (
       <BotMemorySheet
-        environmentId={activeEnvironmentId}
-        botCustomInstructions={activeTarget?.settings.botCustomInstructions ?? ""}
-        onClose={() => setMemoryOpen(false)}
+        environmentId={memoryTargetEnvId}
+        botCustomInstructions={memoryTarget?.settings.botCustomInstructions ?? ""}
+        onClose={() => setMemoryTargetEnvId(null)}
       />
     ) : null;
+  const briefSheet = briefOpen ? (
+    <BotBriefSheet
+      activeEnvironmentId={activeEnvironmentId}
+      currentThreadId={activeThreadId}
+      onClose={() => setBriefOpen(false)}
+      onOpenThread={(targetThreadId, targetEnvironmentId) => {
+        navigation.dispatch(
+          StackActions.push("Thread", {
+            environmentId: targetEnvironmentId,
+            threadId: targetThreadId,
+          }),
+        );
+      }}
+      onOpenMemory={(targetEnvironmentId) => setMemoryTargetEnvId(targetEnvironmentId)}
+      onOpenSettings={(targetEnvironmentId) => handleOpenSettings(targetEnvironmentId)}
+      onSelectEnvironment={handleSelectEnvironment}
+    />
+  ) : null;
 
   if (headerOnly) {
     return (
@@ -589,6 +630,7 @@ export function BotRouteScreen({
           hideBottomBorder
         />
         {memorySheet}
+        {briefSheet}
       </View>
     );
   }
@@ -649,6 +691,7 @@ export function BotRouteScreen({
             otherHasDanger={crossMachineSummary.otherHasDanger}
             primaryOtherTarget={crossMachineSummary.primaryOtherTarget}
             onSwitchEnvironment={handleSelectEnvironment}
+            onOpenBrief={() => setBriefOpen(true)}
           />
         ) : null}
         <ScreenContent surface="screen">
@@ -705,6 +748,7 @@ export function BotRouteScreen({
           )}
         </ScreenContent>
         {memorySheet}
+        {briefSheet}
       </View>
     );
   }
@@ -725,8 +769,10 @@ export function BotRouteScreen({
         botChrome={botChrome}
         routeParams={routeParams}
         onSelectEnvironment={handleSelectEnvironment}
+        onOpenBrief={() => setBriefOpen(true)}
       />
       {memorySheet}
+      {briefSheet}
     </ThreadSelectionOverrideContext>
   );
 }
@@ -743,6 +789,7 @@ export function BotTabThreadScreen({
   botChrome,
   routeParams,
   onSelectEnvironment,
+  onOpenBrief,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -751,6 +798,7 @@ export function BotTabThreadScreen({
   readonly botChrome: BotTabChromeProps;
   readonly routeParams: { readonly environmentId: string; readonly threadId: string };
   readonly onSelectEnvironment?: ((environmentId: EnvironmentId) => void) | undefined;
+  readonly onOpenBrief?: (() => void) | undefined;
 }) {
   const navigation = useNavigation();
   const { showInspector } = useAdaptiveWorkspaceLayout();
@@ -758,8 +806,13 @@ export function BotTabThreadScreen({
   const queueSummary = useBotQueueSummary(environmentId, active);
   const switchEnvironment = onSelectEnvironment ?? setPreferredBotEnvironmentId;
   const openThread = useCallback(
-    (targetThreadId: ThreadId) => {
-      navigation.dispatch(StackActions.push("Thread", { environmentId, threadId: targetThreadId }));
+    (targetThreadId: ThreadId, targetEnvironmentId?: EnvironmentId) => {
+      navigation.dispatch(
+        StackActions.push("Thread", {
+          environmentId: targetEnvironmentId ?? environmentId,
+          threadId: targetThreadId,
+        }),
+      );
     },
     [environmentId, navigation],
   );
@@ -801,6 +854,7 @@ export function BotTabThreadScreen({
       otherHasDanger={queueSummary.otherHasDanger}
       primaryOtherTarget={queueSummary.primaryOtherTarget}
       onSwitchEnvironment={switchEnvironment}
+      onOpenBrief={onOpenBrief}
     />
   ) : undefined;
   return (

@@ -102,6 +102,14 @@ const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 // Wide enough for the right panel to sit beside the chat instead of opening as a sheet.
 const THREAD_POPOUT_SIZE = { width: 1080, height: 800 } as const;
+const BOT_COMPANION_POPOUT_NAME = "t3-bot-companion";
+const BOT_GLOBAL_SHORTCUT_ACCELERATOR = "CommandOrControl+Alt+.";
+const BOT_COMPANION_POPOUT_SIZE = {
+  width: 420,
+  height: 680,
+  minWidth: 340,
+  minHeight: 480,
+} as const;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
 const RENDERER_RECOVERY_RELOAD_DELAY_MS = 500;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
@@ -824,7 +832,32 @@ export const make = Effect.gen(function* () {
       if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
         return openWebLink(details);
       }
-      const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      const { workArea, workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      if (details.frameName === BOT_COMPANION_POPOUT_NAME) {
+        const width = Math.min(BOT_COMPANION_POPOUT_SIZE.width, workAreaSize.width);
+        const height = Math.min(
+          BOT_COMPANION_POPOUT_SIZE.height,
+          Math.max(480, workAreaSize.height - 32),
+        );
+        const x = workArea.x + Math.max(0, workArea.width - width - 16);
+        const y = workArea.y + Math.max(0, Math.round((workArea.height - height) / 2));
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width,
+            height,
+            x,
+            y,
+            minWidth: BOT_COMPANION_POPOUT_SIZE.minWidth,
+            minHeight: BOT_COMPANION_POPOUT_SIZE.minHeight,
+            alwaysOnTop: true,
+            autoHideMenuBar: true,
+            backgroundColor: window.getBackgroundColor(),
+            ...iconOption,
+            ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+          },
+        };
+      }
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -897,6 +930,16 @@ export const make = Effect.gen(function* () {
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
       threadPopouts.set(frameName, popout);
+      if (frameName === BOT_COMPANION_POPOUT_NAME) {
+        try {
+          popout.setAlwaysOnTop(true, "floating");
+          if (environment.platform === "darwin") {
+            popout.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+          }
+        } catch {
+          // Best-effort floating companion styling across window managers.
+        }
+      }
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
@@ -1387,9 +1430,59 @@ export const make = Effect.gen(function* () {
     });
   }
 
+  let botGlobalShortcutRegistered = false;
+  const ensureBotGlobalShortcut = Effect.sync(() => {
+    if (botGlobalShortcutRegistered) return;
+    let globalShortcut: typeof Electron.globalShortcut | undefined;
+    try {
+      globalShortcut = Electron.globalShortcut;
+    } catch {
+      return;
+    }
+    if (typeof globalShortcut?.register !== "function") return;
+    try {
+      const ok = globalShortcut.register(BOT_GLOBAL_SHORTCUT_ACCELERATOR, () => {
+        runFork(
+          Effect.gen(function* () {
+            const companion = threadPopouts.get(BOT_COMPANION_POPOUT_NAME);
+            if (companion && !companion.isDestroyed()) {
+              if (companion.isFocused()) {
+                companion.hide();
+              } else {
+                yield* electronWindow.reveal(companion);
+              }
+              return;
+            }
+            yield* dispatchRendererEvent(MENU_ACTION_CHANNEL, "toggle-bot-panel", { reveal: true });
+          }).pipe(Effect.ignoreCause),
+        );
+      });
+      if (ok) botGlobalShortcutRegistered = true;
+    } catch {
+      // Best-effort OS global shortcut registration; ignore if claimed by another app.
+    }
+  });
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      if (!botGlobalShortcutRegistered) return;
+      botGlobalShortcutRegistered = false;
+      try {
+        if (typeof Electron.globalShortcut?.unregister === "function") {
+          Electron.globalShortcut.unregister(BOT_GLOBAL_SHORTCUT_ACCELERATOR);
+        }
+      } catch {}
+    }),
+  );
+
   return DesktopWindow.of({
-    createMain: createMain.pipe(Effect.flatMap(requireWindow)),
-    ensureMain: ensureMain.pipe(Effect.flatMap(requireWindow)),
+    createMain: createMain.pipe(
+      Effect.tap(() => ensureBotGlobalShortcut),
+      Effect.flatMap(requireWindow),
+    ),
+    ensureMain: ensureMain.pipe(
+      Effect.tap(() => ensureBotGlobalShortcut),
+      Effect.flatMap(requireWindow),
+    ),
     revealOrCreateMain,
     activate: Effect.gen(function* () {
       if (yield* Ref.get(desktopState.quitting)) return;

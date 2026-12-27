@@ -188,7 +188,7 @@ export function BotBriefView({
   );
   const [handoffDraft, setHandoffDraft] = useState("");
   const [updatesOpen, setUpdatesOpen] = useState(false);
-  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  const [memoryEnvironmentId, setMemoryEnvironmentId] = useState<EnvironmentId | null>(null);
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimerRef = useRef<number | null>(null);
 
@@ -630,7 +630,13 @@ export function BotBriefView({
                 <EllipsisIcon className="size-4" aria-hidden strokeWidth={1.5} />
               </MenuTrigger>
               <MenuPopup align="end">
-                <MenuItem onClick={() => setMemoryDialogOpen(true)}>
+                <MenuItem
+                  onClick={() => {
+                    if (dispatchTarget !== null) {
+                      setMemoryEnvironmentId(dispatchTarget.environmentId);
+                    }
+                  }}
+                >
                   <BookOpenIcon aria-hidden strokeWidth={1.5} />
                   {gt`Memory & instructions`}
                 </MenuItem>
@@ -1180,12 +1186,12 @@ export function BotBriefView({
             )}
           </section>
 
-          {dispatchTarget !== null ? (
+          {filteredTargets.length > 0 ? (
             <BriefBrainSection
-              target={dispatchTarget}
+              targets={filteredTargets}
               showEnvironmentLabel={showEnvironmentMeta}
-              onOpenMemory={() => setMemoryDialogOpen(true)}
-              onOpenWatchdog={() => onOpenWatchdog(dispatchTarget.environmentId)}
+              onOpenMemory={(envId) => setMemoryEnvironmentId(envId)}
+              onOpenWatchdog={(envId) => onOpenWatchdog(envId)}
             />
           ) : null}
         </main>
@@ -1246,12 +1252,17 @@ export function BotBriefView({
         </footer>
       ) : null}
 
-      {dispatchTarget !== null ? (
-        <Dialog open={memoryDialogOpen} onOpenChange={setMemoryDialogOpen}>
+      {memoryEnvironmentId !== null ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setMemoryEnvironmentId(null);
+          }}
+        >
           <DialogPopup>
             <DialogTitle className="sr-only">{gt`Memory & instructions`}</DialogTitle>
             <DialogPanel>
-              <BotMemoryInstructionsPanel environmentId={dispatchTarget.environmentId} />
+              <BotMemoryInstructionsPanel environmentId={memoryEnvironmentId} />
             </DialogPanel>
           </DialogPopup>
         </Dialog>
@@ -1261,13 +1272,70 @@ export function BotBriefView({
 }
 
 function BriefBrainSection({
-  target,
+  targets,
   showEnvironmentLabel,
   onOpenMemory,
   onOpenWatchdog,
 }: {
-  readonly target: BotEnvironmentOverviewEntry;
+  readonly targets: readonly BotEnvironmentOverviewEntry[];
   readonly showEnvironmentLabel: boolean;
+  readonly onOpenMemory: (environmentId: EnvironmentId) => void;
+  readonly onOpenWatchdog: (environmentId: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  const isMultiMachine = targets.length > 1;
+  return (
+    <section
+      aria-labelledby="bot-brief-brain-heading"
+      className="flex flex-col gap-5 border-t border-border/60 pt-7 pb-4"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">03</span>
+          <h2 id="bot-brief-brain-heading" className="text-sm font-semibold text-foreground">
+            {gt`Brain & autonomy boundaries`}
+          </h2>
+        </div>
+        {isMultiMachine ? (
+          <span className="text-xs text-muted-foreground">
+            {gt`${plural(
+              { count: targets.length },
+              {
+                one: part`${{ count: targets.length }} machine`,
+                other: part`${{ count: targets.length }} machines`,
+              },
+            )}`}
+          </span>
+        ) : showEnvironmentLabel && targets[0] !== undefined ? (
+          <span data-privacy="project" className="text-xs text-muted-foreground">
+            {targets[0].label}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="flex flex-col gap-6">
+        {targets.map((target) => (
+          <BriefBrainMachinePanel
+            key={target.environmentId}
+            target={target}
+            showMachineHeader={isMultiMachine}
+            onOpenMemory={() => onOpenMemory(target.environmentId)}
+            onOpenWatchdog={() => onOpenWatchdog(target.environmentId)}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function BriefBrainMachinePanel({
+  target,
+  showMachineHeader,
+  onOpenMemory,
+  onOpenWatchdog,
+}: {
+  readonly target: BotEnvironmentOverviewEntry;
+  readonly showMachineHeader: boolean;
   readonly onOpenMemory: () => void;
   readonly onOpenWatchdog: () => void;
 }) {
@@ -1337,23 +1405,27 @@ function BriefBrainSection({
   };
 
   return (
-    <section
-      aria-labelledby="bot-brief-brain-heading"
-      className="flex flex-col gap-5 border-t border-border/60 pt-7 pb-4"
+    <div
+      className={cn(
+        "flex flex-col",
+        showMachineHeader && "rounded-xl border border-border/60 bg-muted/15 px-4 py-1",
+      )}
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">03</span>
-          <h2 id="bot-brief-brain-heading" className="text-sm font-semibold text-foreground">
-            {gt`Brain & autonomy boundaries`}
-          </h2>
+      {showMachineHeader ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <BotPetIcon
+              petStyle={target.effectivePetStyle}
+              environmentId={target.environmentId}
+              iconClassName="size-4"
+            />
+            <span data-privacy="project" className="truncate text-xs font-semibold text-foreground">
+              {target.label}
+            </span>
+          </div>
+          <span className="truncate text-2xs text-muted-foreground">{target.botName}</span>
         </div>
-        {showEnvironmentLabel ? (
-          <span data-privacy="project" className="text-xs text-muted-foreground">
-            {target.label}
-          </span>
-        ) : null}
-      </div>
+      ) : null}
 
       <div className="flex flex-col divide-y divide-border/50">
         <div className="flex items-center justify-between gap-4 py-3">
@@ -1523,6 +1595,6 @@ function BriefBrainSection({
           </span>
         </button>
       </div>
-    </section>
+    </div>
   );
 }
