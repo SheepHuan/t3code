@@ -744,6 +744,7 @@ function computeLineContainers(
     let quoteDepth = 0;
     let levelOriginCol = 0;
     let appliedIndentAtDepth = -1;
+    let matchedListsAtCurQuote = 0;
     let diverged = false;
     const curPath: ContainerSegment[] = [];
     const newEmptyDepths: number[] = [];
@@ -863,12 +864,11 @@ function computeLineContainers(
       }
 
       pruneListsDeeperThan(quoteDepth);
-      if (!bBlank) {
-        for (let d = 0; d <= quoteDepth && d < activeListsByQuote.length; d++) {
-          const keep = bMatchedLists[d] ?? 0;
-          const stack = activeListsByQuote[d]!;
-          while (stack.length > keep) stack.pop();
-        }
+      const bTrimLimit = bBlank ? quoteDepth : quoteDepth + 1;
+      for (let d = 0; d < bTrimLimit && d < activeListsByQuote.length; d++) {
+        const keep = bMatchedLists[d] ?? 0;
+        const stack = activeListsByQuote[d]!;
+        while (stack.length > keep) stack.pop();
       }
       pendingEmptyDepths = [];
       prefixEnds[idx] = 0;
@@ -888,6 +888,7 @@ function computeLineContainers(
           if (need <= 0 || !consumeColumns(need)) break;
           appliedIndentAtDepth = quoteDepth;
           curPath.push(seg);
+          matchedListsAtCurQuote += 1;
         } else {
           const ws = advanceWs();
           if (ws.cols >= 4 || ws.wsPos >= line.length || line.charCodeAt(ws.wsPos) !== 62) break;
@@ -906,6 +907,7 @@ function computeLineContainers(
           }
           levelOriginCol = col;
           curPath.push(seg);
+          matchedListsAtCurQuote = 0;
         }
       }
     }
@@ -933,6 +935,7 @@ function computeLineContainers(
                   if (entry.startLine < idx) {
                     entry.emptyMarker = false;
                     curPath.push({ kind: "li", contentCol: entry.contentCol });
+                    matchedListsAtCurQuote += 1;
                   }
                 }
                 continue;
@@ -1003,7 +1006,7 @@ function computeLineContainers(
           const contentCol = contentAbsCol - levelOriginCol;
           while (activeListsByQuote.length <= quoteDepth) activeListsByQuote.push([]);
           const stack = activeListsByQuote[quoteDepth]!;
-          while (stack.length > 0 && stack.at(-1)!.contentCol >= contentCol) stack.pop();
+          while (stack.length > matchedListsAtCurQuote) stack.pop();
           pruneListsDeeperThan(quoteDepth);
           stack.push({
             contentCol,
@@ -1012,6 +1015,7 @@ function computeLineContainers(
           });
           if (emptyMarker) newEmptyDepths.push(quoteDepth);
           curPath.push({ kind: "li", contentCol });
+          matchedListsAtCurQuote += 1;
           appliedIndentAtDepth = quoteDepth;
           liIdx += 1;
           diverged = true;
@@ -1035,6 +1039,7 @@ function computeLineContainers(
         }
         levelOriginCol = col;
         curPath.push({ kind: "q" });
+        matchedListsAtCurQuote = 0;
         diverged = true;
         continue;
       }
@@ -1071,9 +1076,24 @@ function computeLineContainers(
 
     const breaks = idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak;
     paragraphBreaks[idx] = breaks;
-    // Empty list markers from the previous line can begin with at most one blank line (CommonMark 5.2).
-    if (isBlank) {
+    // Trim open list stacks along `curPath`: non-blank breaks trim up through `quoteDepth`, while
+    // blank lines trim only outer depths `< quoteDepth` (closing lists interrupted by a bare `>`).
+    if (isBlank || breaks) {
       pruneListsDeeperThan(quoteDepth);
+      const keepListsByDepth: number[] = [];
+      let d = 0;
+      for (const seg of curPath) {
+        if (seg.kind === "q") d += 1;
+        else keepListsByDepth[d] = (keepListsByDepth[d] ?? 0) + 1;
+      }
+      const trimLimit = isBlank ? quoteDepth : quoteDepth + 1;
+      for (let q = 0; q < trimLimit && q < activeListsByQuote.length; q++) {
+        const keep = keepListsByDepth[q] ?? 0;
+        const stack = activeListsByQuote[q]!;
+        while (stack.length > keep) stack.pop();
+      }
+    }
+    if (isBlank) {
       for (const depth of pendingEmptyDepths) {
         const stack = activeListsByQuote[depth];
         if (stack !== undefined) {
@@ -1088,20 +1108,6 @@ function computeLineContainers(
       prevPath = [];
       prevWasBreak = true;
     } else if (breaks) {
-      // Trim open list stacks at every matched quote level to match `curPath` so a block break
-      // (heading, thematic break, independent blockquote) does not leave stale list indents behind.
-      pruneListsDeeperThan(quoteDepth);
-      const keepListsByDepth: number[] = [];
-      let d = 0;
-      for (const seg of curPath) {
-        if (seg.kind === "q") d += 1;
-        else keepListsByDepth[d] = (keepListsByDepth[d] ?? 0) + 1;
-      }
-      for (let q = 0; q <= quoteDepth && q < activeListsByQuote.length; q++) {
-        const keep = keepListsByDepth[q] ?? 0;
-        const stack = activeListsByQuote[q]!;
-        while (stack.length > keep) stack.pop();
-      }
       prevPath = curPath;
       prevWasBreak = isLeafBreak;
     } else {

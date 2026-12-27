@@ -283,6 +283,14 @@ describe("visibleMarkdownSource", () => {
     expect(
       visibleMarkdownSource('- - > - ~~~\n    >   ~~~\n    >   > [a]: u\n    > > "**1**"\n1. item'),
     ).toBe('- - > - \n\n\n    > > "**1**"\n1. item');
+    // Wider sibling list items replace narrower siblings, and bare `>` closes outer lists.
+    expect(visibleMarkdownSource('- x\n-  # h\n   > [a]: u\n  > "**1**"\n1. item')).toBe(
+      '- x\n-  # h\n\n  > "**1**"\n1. item',
+    );
+    expect(visibleMarkdownSource('- x\n>\n  > [a]: u\n> "1"\n1')).toBe("- x\n>\n\n\n1");
+    expect(visibleMarkdownSource('> - x\n>\n>\n>   > [a]: u\n> > "**1**"')).toBe(
+      '> - x\n>\n>\n\n> > "**1**"',
+    );
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);
