@@ -694,10 +694,17 @@ type ContainerSegment =
   | { readonly kind: "q" }
   | { readonly kind: "li"; readonly contentCol: number };
 
+interface OpenListItem {
+  readonly contentCol: number;
+  readonly startLine: number;
+  emptyMarker: boolean;
+}
+
 /**
  * O(N) pre-pass computing each line's container prefix, paragraph-break flag, and blank flag
- * directly from Words' parsed `<li>` ranges (`listItems`) and CommonMark container-stack prefix
- * matching, handling arbitrary interleaved list/blockquote nesting, Tab indents, and lazy lines.
+ * from Words' parsed `<li>` starts (`listItems`) and CommonMark container-stack rules, preserving
+ * open list indents across blank lines and empty list markers even when Words ends an empty `<li>`
+ * early before a hidden link reference definition.
  */
 function computeLineContainers(
   lines: readonly string[],
@@ -710,14 +717,16 @@ function computeLineContainers(
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
 
-  const activeListsByQuote = new Map<
-    number,
-    Array<{ readonly end: number; readonly contentCol: number; readonly startLine: number }>
-  >();
+  const activeListsByQuote: OpenListItem[][] = [];
+  let pendingEmptyDepths: number[] = [];
   let blockIdx = 0;
   let liIdx = 0;
   let prevPath: ContainerSegment[] = [];
   let prevWasBreak = true;
+
+  const pruneListsDeeperThan = (depth: number) => {
+    while (activeListsByQuote.length > depth + 1) activeListsByQuote.pop();
+  };
 
   for (let idx = 0; idx < n; idx++) {
     const line = lines[idx]!;
@@ -729,6 +738,48 @@ function computeLineContainers(
     const isBlocked =
       curBlock !== undefined && curBlock.start <= lineStart && curBlock.end > lineStart;
     if (isBlocked) {
+      let bqPos = 0;
+      let bqCol = 0;
+      let bqDepth = 0;
+      while (bqPos < line.length) {
+        let wp = bqPos;
+        let wc = bqCol;
+        while (wp < line.length && wc - bqCol < 4) {
+          const c = line.charCodeAt(wp);
+          if (c === 32) {
+            wc += 1;
+            wp += 1;
+          } else if (c === 9) {
+            wc += 4 - (wc % 4);
+            wp += 1;
+          } else {
+            break;
+          }
+        }
+        if (wc - bqCol >= 4 || wp >= line.length || line.charCodeAt(wp) !== 62) break;
+        bqDepth += 1;
+        bqPos = wp + 1;
+        bqCol = wc + 1;
+        if (
+          bqPos < line.length &&
+          (line.charCodeAt(bqPos) === 32 || line.charCodeAt(bqPos) === 9)
+        ) {
+          bqCol += line.charCodeAt(bqPos) === 9 ? 4 - (bqCol % 4) : 1;
+          bqPos += 1;
+        }
+      }
+      const restAfterBq = line.slice(bqPos);
+      if (!isBlankLine(restAfterBq)) {
+        pruneListsDeeperThan(bqDepth);
+        const topStack = activeListsByQuote[bqDepth];
+        if (topStack !== undefined) {
+          const cols = leadingColumns(restAfterBq, bqCol);
+          while (topStack.length > 0 && topStack.at(-1)!.contentCol > cols) topStack.pop();
+        }
+      } else {
+        pruneListsDeeperThan(bqDepth);
+      }
+      pendingEmptyDepths = [];
       prefixEnds[idx] = 0;
       paragraphBreaks[idx] = true;
       blanks[idx] = false;
@@ -746,6 +797,7 @@ function computeLineContainers(
     let appliedIndentAtDepth = -1;
     let diverged = false;
     const curPath: ContainerSegment[] = [];
+    const newEmptyDepths: number[] = [];
 
     const advanceWs = () => {
       let wsPos = pos;
@@ -838,18 +890,30 @@ function computeLineContainers(
     while (pos < line.length) {
       if ((prevWasBreak || diverged) && appliedIndentAtDepth < quoteDepth) {
         appliedIndentAtDepth = quoteDepth;
-        const stack = activeListsByQuote.get(quoteDepth);
-        if (stack !== undefined) {
-          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
-          const top = stack.at(-1);
-          if (top !== undefined && top.startLine < idx) {
-            const need = top.contentCol - (col - levelOriginCol);
-            if (need > 0 && consumeColumns(need)) {
-              for (const entry of stack) {
-                if (entry.startLine < idx)
-                  curPath.push({ kind: "li", contentCol: entry.contentCol });
+        const stack = activeListsByQuote[quoteDepth];
+        if (stack !== undefined && stack.length > 0) {
+          const wsPeek = advanceWs();
+          const availCols = col - levelOriginCol + wsPeek.cols;
+          const isLineBlankHere = wsPeek.wsPos >= line.length;
+          if (!isLineBlankHere) {
+            let poppedAny = false;
+            while (stack.length > 0 && stack.at(-1)!.contentCol > availCols) {
+              stack.pop();
+              poppedAny = true;
+            }
+            if (poppedAny) pruneListsDeeperThan(quoteDepth);
+            const top = stack.at(-1);
+            if (top !== undefined && top.startLine < idx) {
+              const need = top.contentCol - (col - levelOriginCol);
+              if (need > 0 && consumeColumns(need)) {
+                for (const entry of stack) {
+                  if (entry.startLine < idx) {
+                    entry.emptyMarker = false;
+                    curPath.push({ kind: "li", contentCol: entry.contentCol });
+                  }
+                }
+                continue;
               }
-              continue;
             }
           }
         }
@@ -891,8 +955,9 @@ function computeLineContainers(
             }
           }
           const afterCols = afterCol - markerEndCol;
+          const emptyMarker = afterPos >= line.length;
           let contentAbsCol: number;
-          if (afterPos >= line.length || afterCols >= 5) {
+          if (emptyMarker || afterCols >= 5) {
             contentAbsCol = markerEndCol + 1;
             pos = markerEnd;
             col = markerEndCol;
@@ -913,17 +978,16 @@ function computeLineContainers(
             pendingSpaces = 0;
           }
           const contentCol = contentAbsCol - levelOriginCol;
-          let stack = activeListsByQuote.get(quoteDepth);
-          if (stack === undefined) {
-            stack = [];
-            activeListsByQuote.set(quoteDepth, stack);
-          }
-          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+          while (activeListsByQuote.length <= quoteDepth) activeListsByQuote.push([]);
+          const stack = activeListsByQuote[quoteDepth]!;
+          while (stack.length > 0 && stack.at(-1)!.contentCol >= contentCol) stack.pop();
+          pruneListsDeeperThan(quoteDepth);
           stack.push({
-            end: nextLi.end,
             contentCol,
             startLine: idx,
+            emptyMarker,
           });
+          if (emptyMarker) newEmptyDepths.push(quoteDepth);
           curPath.push({ kind: "li", contentCol });
           appliedIndentAtDepth = quoteDepth;
           liIdx += 1;
@@ -984,18 +1048,34 @@ function computeLineContainers(
 
     const breaks = idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak;
     paragraphBreaks[idx] = breaks;
+    // Empty list markers from the previous line can begin with at most one blank line (CommonMark 5.2).
     if (isBlank) {
+      pruneListsDeeperThan(quoteDepth);
+      for (const depth of pendingEmptyDepths) {
+        const stack = activeListsByQuote[depth];
+        if (stack !== undefined) {
+          let popped = false;
+          while (stack.length > 0 && stack.at(-1)!.emptyMarker && stack.at(-1)!.startLine < idx) {
+            stack.pop();
+            popped = true;
+          }
+          if (popped) pruneListsDeeperThan(depth);
+        }
+      }
       prevPath = [];
       prevWasBreak = true;
     } else if (isLeafBreak) {
+      pruneListsDeeperThan(quoteDepth);
       prevPath = curPath;
       prevWasBreak = true;
     } else if (breaks) {
+      pruneListsDeeperThan(quoteDepth);
       prevPath = curPath;
       prevWasBreak = false;
     } else {
       prevWasBreak = false;
     }
+    pendingEmptyDepths = newEmptyDepths;
   }
 
   return { prefixEnds, paragraphBreaks, blanks };
