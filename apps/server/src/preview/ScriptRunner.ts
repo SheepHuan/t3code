@@ -1,6 +1,11 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/node-builtin-import -- a locked-down child process is the isolation boundary.
+import type {
+  PreviewAutomationResizeInput,
+  PreviewAutomationColorScheme,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as NodeChildProcess from "node:child_process";
+import { runnerSource } from "./scriptRunnerWorker.ts";
 import * as NodeSea from "node:sea";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -9,13 +14,21 @@ export interface ScriptPageHost {
   readonly goto: (url: string, options?: ScriptGotoOptions) => Promise<unknown>;
   readonly snapshot: (options?: ScriptSnapshotOptions) => Promise<unknown>;
   readonly click: (target: ScriptTarget, options?: ScriptClickOptions) => Promise<unknown>;
+  readonly hover: (target: ScriptTarget, options?: ScriptClickOptions) => Promise<unknown>;
+  readonly resize: (input: PreviewAutomationResizeInput) => Promise<unknown>;
+  readonly setAppearance: (colorScheme: PreviewAutomationColorScheme) => Promise<unknown>;
+  readonly url: () => Promise<string>;
   readonly fill: (
     target: ScriptTarget,
     text: string,
     options?: ScriptClickOptions,
   ) => Promise<unknown>;
   readonly press: (key: string, modifiers?: ReadonlyArray<string>) => Promise<unknown>;
-  readonly select: (target: ScriptTarget, values: ReadonlyArray<string>) => Promise<unknown>;
+  readonly select: (
+    target: ScriptTarget,
+    values: ReadonlyArray<string>,
+    options?: ScriptClickOptions,
+  ) => Promise<unknown>;
   readonly scroll: (options: ScriptScrollOptions) => Promise<unknown>;
   readonly waitFor: (options: ScriptWaitForOptions) => Promise<unknown>;
   readonly eval: (expression: string) => Promise<unknown>;
@@ -85,9 +98,12 @@ const MAX_LOG_LINES = 100;
 export class PreviewAutomationTimeoutError extends Schema.TaggedError<
   PreviewAutomationTimeoutError,
   { readonly brand: unique symbol }
->()("PreviewAutomationTimeoutError", { timeoutMs: Schema.Int }) {
+>()("PreviewAutomationTimeoutError", {
+  timeoutMs: Schema.Int,
+  awaiting: Schema.optional(Schema.String),
+}) {
   override get message(): string {
-    return `The preview script did not finish within ${this.timeoutMs}ms and was stopped.`;
+    return `The preview script did not finish within ${this.timeoutMs}ms${this.awaiting ? " while awaiting " + this.awaiting : " and was stopped"}.`;
   }
 }
 
@@ -107,150 +123,6 @@ export class PreviewScriptExecutionError extends Schema.TaggedError<
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
-
-// A `--permission` child process with string codegen disabled runs the script in a bare `vm`
-// context; the script arrives over stdin so argv has no size limit.
-const RUNNER_SOURCE = String.raw`
-"use strict";
-const processRef = process;
-const stdin = processRef.stdin;
-const stdout = processRef.stdout;
-const nodeVm = require("node:vm");
-const pending = new Map();
-let sequence = 0;
-let started = false;
-const send = (message) => {
-  try {
-    stdout.write(JSON.stringify(message) + "\n");
-  } catch {
-    // The parent closed the pipe; there is nobody left to tell.
-  }
-};
-const callHost = (method) => (...args) =>
-  new Promise((resolve, reject) => {
-    const id = ++sequence;
-    pending.set(id, { resolve, reject });
-    send({ type: "call", id, method, args });
-  });
-const neutralize = (target, key) => {
-  try {
-    delete target[key];
-  } catch {}
-  try {
-    if (target[key] !== undefined) {
-      Object.defineProperty(target, key, {
-        value: undefined,
-        configurable: false,
-        writable: false,
-      });
-    }
-  } catch {}
-};
-neutralize(processRef, "getBuiltinModule");
-neutralize(processRef, "binding");
-neutralize(processRef, "_linkedBinding");
-neutralize(globalThis, "fetch");
-neutralize(globalThis, "WebSocket");
-
-const start = (script) => {
-  const logs = [];
-  const format = (value) => {
-    if (typeof value === "string") return value.slice(0, 2000);
-    try {
-      const text = JSON.stringify(value);
-      return (text === undefined ? String(value) : text).slice(0, 2000);
-    } catch {
-      return String(value).slice(0, 2000);
-    }
-  };
-  const log = (...args) => {
-    if (logs.length >= 100) return;
-    logs.push(args.map(format).join(" ").slice(0, 4000));
-  };
-  const page = Object.freeze({
-    goto: callHost("goto"),
-    snapshot: callHost("snapshot"),
-    click: callHost("click"),
-    fill: callHost("fill"),
-    press: callHost("press"),
-    select: callHost("select"),
-    scroll: callHost("scroll"),
-    waitFor: callHost("waitFor"),
-    eval: callHost("eval"),
-    handoff: callHost("handoff"),
-  });
-  let run;
-  try {
-    const context = nodeVm.createContext(
-      { console: Object.freeze({ log, warn: log, error: log, info: log, debug: log }) },
-      { codeGeneration: { strings: false, wasm: false } },
-    );
-    run = nodeVm.runInContext("(async (page, log) => {\n" + script + "\n})", context, {
-      filename: "preview-run.js",
-    });
-  } catch (error) {
-    send({ type: "error", message: String((error && error.message) || error) });
-    return;
-  }
-  Promise.resolve()
-    .then(() => run(page, log))
-    .then(
-      (value) => {
-        let safe;
-        try {
-          safe = JSON.parse(JSON.stringify(value === undefined ? null : value));
-        } catch {
-          safe = {
-            truncated: true,
-            note: "The script returned a value that is not JSON-serializable.",
-          };
-        }
-        send({ type: "done", value: safe, logs });
-      },
-      (error) =>
-        send({
-          type: "error",
-          message: String((error && error.message) || error),
-          logs,
-        }),
-    );
-};
-
-let input = "";
-const handleLine = (line) => {
-  if (line.length === 0) return;
-  let message;
-  try {
-    message = JSON.parse(line);
-  } catch {
-    return;
-  }
-  if (!message || typeof message !== "object") return;
-  if (message.type === "start" && !started) {
-    started = true;
-    start(typeof message.script === "string" ? message.script : "");
-    return;
-  }
-  if (message.type === "reply") {
-    const entry = pending.get(message.id);
-    if (!entry) return;
-    pending.delete(message.id);
-    if (message.ok) entry.resolve(message.value);
-    else entry.reject(new Error(String(message.error)));
-  }
-};
-stdin.setEncoding("utf8");
-stdin.on("data", (chunk) => {
-  input += chunk;
-  let newline = input.indexOf("\n");
-  while (newline !== -1) {
-    const line = input.slice(0, newline);
-    input = input.slice(newline + 1);
-    handleLine(line);
-    newline = input.indexOf("\n");
-  }
-});
-`;
 
 const encodedSize = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8");
 
@@ -283,6 +155,10 @@ const boundResult = (value: unknown, logs: ReadonlyArray<string>): ScriptRunResu
 };
 
 const hostMethods: ReadonlySet<string> = new Set([
+  "hover",
+  "resize",
+  "setAppearance",
+  "url",
   "goto",
   "snapshot",
   "click",
@@ -325,7 +201,7 @@ const spawnScriptWorker = (): NodeChildProcess.ChildProcess => {
     process.execPath,
     isSea
       ? ["__preview-script-runner"]
-      : ["--permission", "--disallow-code-generation-from-strings", "-e", RUNNER_SOURCE],
+      : ["--permission", "--disallow-code-generation-from-strings", "-e", runnerSource],
     {
       env: isSea
         ? { NODE_OPTIONS: "--permission --disallow-code-generation-from-strings" }
@@ -422,6 +298,25 @@ const acquireScriptWorker = (): NodeChildProcess.ChildProcess => {
   return spawnScriptWorker();
 };
 
+const describeCall = (method: keyof ScriptPageHost, first: unknown) => {
+  const target =
+    typeof first === "object" && first !== null ? (first as Record<string, unknown>) : {};
+  const locator = target.locator ?? target.selector ?? first;
+  // Never echo script source, form values, URLs, or arbitrary selector text.
+  const summary = ["hover", "click", "fill", "select", "waitFor"].includes(method)
+    ? typeof locator === "string" &&
+      /^(?:aria-ref=[a-z0-9]+|[#.][\w-]{1,48})$/i.test(locator) &&
+      locator.length <= 64
+      ? JSON.stringify(locator)
+      : target.x !== undefined
+        ? "coordinates"
+        : "target"
+    : typeof first === "string"
+      ? first.length + " chars"
+      : "";
+  return "page." + method + "(" + summary + ")";
+};
+
 export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
   const timeoutMs = Math.min(
     SCRIPT_TIMEOUT_MAX_MS,
@@ -434,8 +329,10 @@ export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
     }
     const child = acquireScriptWorker();
     let settled = false;
+    const pending = new Map<number, string>();
     const timer = setTimeout(() => {
-      fail(new PreviewAutomationTimeoutError({ timeoutMs }));
+      const awaiting = pending.values().next().value;
+      fail(new PreviewAutomationTimeoutError({ timeoutMs, ...(awaiting ? { awaiting } : {}) }));
     }, timeoutMs);
     const onAbort = () => fail(new PreviewScriptAbortedError());
     const cleanup = () => {
@@ -486,7 +383,11 @@ export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
           ...args: ReadonlyArray<unknown>
         ) => Promise<unknown>;
         const args = Array.isArray(event.args) ? event.args : [];
+        const id = event.id;
+        if (typeof id !== "number") return;
+        pending.set(id, "step #" + id + " " + describeCall(event.method, args[0]));
         const reply = (message: unknown) => {
+          pending.delete(id);
           // A reply can arrive after an abort killed the child; dropping it is correct.
           if (settled) return;
           try {

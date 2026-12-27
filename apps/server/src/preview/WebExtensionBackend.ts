@@ -868,22 +868,29 @@ const make = Effect.gen(function* () {
           return;
         }
         Effect.runPromise(
-          sendRequest(tab.connection, {
-            threadId: tab.threadId,
-            tabId: tab.tabId,
-            operation,
-            input,
-            timeoutMs,
-          }),
+          requireOperation(tab, operation).pipe(
+            Effect.andThen(
+              sendRequest(tab.connection, {
+                threadId: tab.threadId,
+                tabId: tab.tabId,
+                operation,
+                input,
+                timeoutMs,
+              }),
+            ),
+          ),
           { signal },
         ).then(resolve, reject);
       });
-    const targetOf = (target: ScriptTarget) => ({
-      ...(target.locator === undefined ? {} : { locator: target.locator }),
-      ...(target.selector === undefined ? {} : { selector: target.selector }),
-      ...(target.x === undefined ? {} : { x: target.x }),
-      ...(target.y === undefined ? {} : { y: target.y }),
-    });
+    const targetOf = (target: ScriptTarget) =>
+      typeof target === "string"
+        ? { locator: target }
+        : {
+            ...(target.locator === undefined ? {} : { locator: target.locator }),
+            ...(target.selector === undefined ? {} : { selector: target.selector }),
+            ...(target.x === undefined ? {} : { x: target.x }),
+            ...(target.y === undefined ? {} : { y: target.y }),
+          };
     return {
       goto: (url, options) =>
         request("navigate", { url, readiness: options?.readiness, timeoutMs: options?.timeoutMs }),
@@ -910,6 +917,11 @@ const make = Effect.gen(function* () {
           signal,
         });
       },
+      url: async () => withoutDataPayload(tab.url ?? ""),
+      hover: (target, options) =>
+        request("hover", { ...targetOf(target), timeoutMs: options?.timeoutMs }),
+      resize: (input) => request("resize", input),
+      setAppearance: (colorScheme) => request("setColorScheme", { colorScheme }),
       click: (target, options) =>
         request("click", {
           ...targetOf(target),
@@ -925,7 +937,8 @@ const make = Effect.gen(function* () {
           timeoutMs: options?.timeoutMs,
         }),
       press: (key, modifiers) => request("press", { key, modifiers }),
-      select: (target, values) => request("select", { ...targetOf(target), values }),
+      select: (target, values, options) =>
+        request("select", { ...targetOf(target), values, timeoutMs: options?.timeoutMs }),
       scroll: (options) =>
         request("scroll", {
           ...(options.deltaX === undefined ? {} : { deltaX: options.deltaX }),

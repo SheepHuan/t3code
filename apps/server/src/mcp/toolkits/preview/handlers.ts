@@ -36,6 +36,7 @@ import {
   toSafeThreadAttachmentSegment,
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
+import { browserTargetUrl } from "@t3tools/shared/preview";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -267,19 +268,14 @@ const handlers = {
   ),
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
   preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
-    Effect.gen(function* () {
-      const opened = yield* invokeTargeted<PreviewAutomationStatus>(
-        "open",
-        normalizePreviewOpenInput(
-          target === undefined && url !== undefined ? { ...input, url } : input,
-        ),
-      );
-      if (target === undefined || opened.tabId === null) return opened;
-      return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
-        target,
-        tabId: opened.tabId,
-      });
-    }),
+    invokeTargeted<PreviewAutomationStatus>(
+      "open",
+      // Older hosts only read url. Resolve the same target for them without a second navigation.
+      normalizePreviewOpenInput({
+        ...input,
+        ...(target ? { target, url: browserTargetUrl(target) } : url === undefined ? {} : { url }),
+      }),
+    ),
   ),
   preview_navigate: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
@@ -297,7 +293,8 @@ const handlers = {
       "snapshot",
       {
         ...operationInput,
-        ...(save === true ? { fullScreenshot: true } : {}),
+        ...(save === true ? (includeImage ? { fullScreenshot: true } : { fullOnly: true }) : {}),
+        ...(includeImage ? { inlineFormat: "jpeg" as const } : {}),
         ...(includeImage === true || save === true ? {} : { pixelsRequired: false }),
       },
     );

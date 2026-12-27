@@ -95,6 +95,26 @@ describe("snapshotPage", () => {
     expect(snapshot.accessibilityTree).toContain("- paragraph: plain text");
   });
 
+  it("preserves live refs across diff snapshots and evicts removed elements", () => {
+    document.body.innerHTML = `<button id="drop">Drop</button><button id="keep">Keep</button>`;
+    const first = snapshotPage();
+    expect(first.accessibilityTree).toContain('- button "Drop" [ref=e1]');
+    expect(first.accessibilityTree).toContain('- button "Keep" [ref=e2]');
+
+    document.getElementById("drop")!.remove();
+    const added = document.createElement("button");
+    added.id = "added";
+    added.textContent = "Added";
+    document.body.append(added);
+
+    const diff = snapshotPage({ diff: true });
+    expect(diff.accessibilityTree).toContain('- button "Keep" [ref=e2]');
+    expect(diff.accessibilityTree).toContain('- button "Added" [ref=e3]');
+    expect(resolveSnapshotRef("e1")).toBeNull();
+    expect(resolveSnapshotRef("e2")).toBe(document.getElementById("keep"));
+    expect(resolveSnapshotRef("e3")).toBe(added);
+  });
+
   it("scopes the walk to a CSS subtree root", () => {
     document.body.innerHTML = `
       <button id="outside">Outside</button>

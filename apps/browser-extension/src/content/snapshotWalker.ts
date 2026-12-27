@@ -12,6 +12,7 @@ export interface SnapshotOptions {
   readonly interactiveOnly?: boolean;
   readonly includeBoxes?: boolean;
   readonly includeVisibleText?: boolean;
+  readonly diff?: boolean;
 }
 
 export interface SnapshotResult {
@@ -37,6 +38,7 @@ interface SnapshotNode {
   readonly value: string | null;
   readonly url: string | null;
   readonly attrs: string[];
+  readonly refId: string | null;
   readonly rect: Rect | null;
   readonly interactive: boolean;
   children: SnapshotNode[];
@@ -165,10 +167,12 @@ const INPUT_ROLES: Record<string, string> = {
 };
 
 const refs = new Map<string, WeakRef<Element>>();
+let elementRefs = new WeakMap<Element, string>();
 let refSequence = 0;
 
 export const resetSnapshotRefs = (): void => {
   refs.clear();
+  elementRefs = new WeakMap<Element, string>();
   refSequence = 0;
 };
 
@@ -442,6 +446,7 @@ const buildNode = (element: Element, state: BuildState): SnapshotNode | null => 
         value: direct,
         url: null,
         attrs: [],
+        refId: null,
         rect: null,
         interactive: false,
         children: [],
@@ -452,8 +457,14 @@ const buildNode = (element: Element, state: BuildState): SnapshotNode | null => 
     if (direct.length > 0) value = direct;
   }
 
-  const refId = interactive ? `e${(refSequence += 1)}` : null;
-  if (refId !== null) refs.set(refId, new WeakRef(element));
+  let refId: string | null = null;
+  if (interactive) {
+    refId =
+      (state.options.diff === true ? elementRefs.get(element) : undefined) ??
+      `e${(refSequence += 1)}`;
+    elementRefs.set(element, refId);
+    refs.set(refId, new WeakRef(element));
+  }
 
   return {
     role,
@@ -461,6 +472,7 @@ const buildNode = (element: Element, state: BuildState): SnapshotNode | null => 
     value,
     url,
     attrs: refId === null ? attrs : [...attrs, `[ref=${refId}]`],
+    refId,
     rect,
     interactive,
     children,
@@ -539,7 +551,9 @@ const renderNode = (
   depth: number,
   secrets: ReadonlySet<string>,
   lines: string[],
+  liveRefs: Set<string>,
 ): void => {
+  if (node.refId !== null) liveRefs.add(node.refId);
   const indent = "  ".repeat(depth);
   const name = node.name === null ? "" : ` ${JSON.stringify(maskSecrets(node.name, secrets))}`;
   const attrs = node.attrs.map((attr) => ` ${attr}`).join("");
@@ -548,7 +562,7 @@ const renderNode = (
     node.value !== null ? `: ${formatValue(maskSecrets(node.value, secrets))}` : hasBody ? ":" : "";
   lines.push(`${indent}- ${node.role}${name}${attrs}${suffix}`);
   if (node.url !== null) lines.push(`${"  ".repeat(depth + 1)}- /url: ${node.url}`);
-  for (const child of node.children) renderNode(child, depth + 1, secrets, lines);
+  for (const child of node.children) renderNode(child, depth + 1, secrets, lines, liveRefs);
 };
 
 const findByText = (needle: string): Element | null => {
@@ -591,7 +605,7 @@ export const snapshotPage = (options: SnapshotOptions = {}): SnapshotResult => {
     height: Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1),
   };
   const rootElement = resolveRoot(options);
-  resetSnapshotRefs();
+  if (options.diff !== true) resetSnapshotRefs();
   const state: BuildState = { options, maskedValues: [], secrets: new Set<string>() };
   let root = buildNode(rootElement, state);
   if (root === null) {
@@ -604,7 +618,15 @@ export const snapshotPage = (options: SnapshotOptions = {}): SnapshotResult => {
   if (options.interactiveOnly === true) root = keepInteractiveOnly(root);
 
   const lines: string[] = [];
-  renderNode(root, 0, state.secrets, lines);
+  const liveRefs = new Set<string>();
+  renderNode(root, 0, state.secrets, lines, liveRefs);
+  for (const [refId, ref] of refs) {
+    if (!liveRefs.has(refId)) {
+      const element = ref.deref();
+      if (element !== undefined) elementRefs.delete(element);
+      refs.delete(refId);
+    }
+  }
   const visibleText =
     options.includeVisibleText === true
       ? truncate(maskSecrets(textOf(rootElement), state.secrets), 40_000)

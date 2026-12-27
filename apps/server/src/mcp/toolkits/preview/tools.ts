@@ -236,7 +236,7 @@ const PreviewWaitForTool = readonlyBrowserTool(
 const PreviewRunTool = browserTool(
   Tool.make("preview_run", {
     description:
-      "Run one async script against the chosen tab instead of a round trip per action. Await `page.goto(url)`, `page.snapshot(opts)`, `page.click(target)`, `page.fill(target, text)`, `page.press(key)`, `page.select(target, values)`, `page.scroll(opts)`, `page.waitFor(opts)`, `page.eval(expression)`, `page.handoff(reason, kind)`; `log(...)` collects progress. Locators are `aria-ref=<ref>` from `preview_snapshot`. Return JSON-serializable data; logs and value are capped at 32 KB. Default timeout 30000ms, max 120000.",
+      "Run an async script on this tab. Await page methods: goto(url), snapshot(opts), click(target), hover(target), fill(target,text), press(key), select(target,values), scroll(opts), waitFor(opts), resize(input), setAppearance(colorScheme), url(), sleep(ms), eval(expression) for DOM, handoff(reason,kind). Targets accept aria-ref=<ref>. log(...) records progress. Return JSON. Logs + result ≤32 KB. Timeout 30000ms, max 120000.",
     parameters: PreviewAutomationRunInput,
     success: Schema.Struct({ ...PreviewAutomationRunResult.fields, ...presentationFields }),
     failure: PreviewToolFailure,
