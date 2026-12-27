@@ -690,10 +690,14 @@ function consumeLinkRefDef(
   return 0;
 }
 
+type ContainerSegment =
+  | { readonly kind: "q" }
+  | { readonly kind: "li"; readonly contentCol: number };
+
 /**
- * O(N) pre-pass computing each line's container prefix, blockquote depth, paragraph-break flag,
- * and blank flag directly from Words' parsed `<li>` ranges (`listItems`), handling arbitrary
- * interleaved list/blockquote nesting, ordered lists (`2.`, `10.`), and lazy continuations.
+ * O(N) pre-pass computing each line's container prefix, paragraph-break flag, and blank flag
+ * directly from Words' parsed `<li>` ranges (`listItems`) and CommonMark container-stack prefix
+ * matching, handling arbitrary interleaved list/blockquote nesting, Tab indents, and lazy lines.
  */
 function computeLineContainers(
   lines: readonly string[],
@@ -712,7 +716,7 @@ function computeLineContainers(
   >();
   let blockIdx = 0;
   let liIdx = 0;
-  let effectiveQuotes = 0;
+  let prevPath: ContainerSegment[] = [];
   let prevWasBreak = true;
 
   for (let idx = 0; idx < n; idx++) {
@@ -728,7 +732,7 @@ function computeLineContainers(
       prefixEnds[idx] = 0;
       paragraphBreaks[idx] = true;
       blanks[idx] = false;
-      effectiveQuotes = 0;
+      prevPath = [];
       prevWasBreak = true;
       continue;
     }
@@ -740,7 +744,8 @@ function computeLineContainers(
     let quoteDepth = 0;
     let levelOriginCol = 0;
     let appliedIndentAtDepth = -1;
-    let startsList = false;
+    let diverged = false;
+    const curPath: ContainerSegment[] = [];
 
     const advanceWs = () => {
       let wsPos = pos;
@@ -799,8 +804,39 @@ function computeLineContainers(
       return true;
     };
 
+    // Match the longest prefix of the open paragraph's container stack (handles empty-<li>
+    // ref-def continuations, nested list+blockquote tabs, and distinguishes lazy vs diverged `>`).
+    if (!prevWasBreak && prevPath.length > 0) {
+      for (const seg of prevPath) {
+        if (seg.kind === "li") {
+          const need = seg.contentCol - (col - levelOriginCol);
+          if (need <= 0 || !consumeColumns(need)) break;
+          appliedIndentAtDepth = quoteDepth;
+          curPath.push(seg);
+        } else {
+          const ws = advanceWs();
+          if (ws.cols >= 4 || ws.wsPos >= line.length || line.charCodeAt(ws.wsPos) !== 62) break;
+          quoteDepth += 1;
+          pos = ws.wsPos + 1;
+          col = ws.wsCol + 1;
+          pendingSpaces = 0;
+          if (pos < line.length && line.charCodeAt(pos) === 32) {
+            pos += 1;
+            col += 1;
+          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += 1;
+            pendingSpaces = step - 1;
+          }
+          levelOriginCol = col;
+          curPath.push(seg);
+        }
+      }
+    }
+
     while (pos < line.length) {
-      if (appliedIndentAtDepth < quoteDepth) {
+      if ((prevWasBreak || diverged) && appliedIndentAtDepth < quoteDepth) {
         appliedIndentAtDepth = quoteDepth;
         const stack = activeListsByQuote.get(quoteDepth);
         if (stack !== undefined) {
@@ -808,7 +844,13 @@ function computeLineContainers(
           const top = stack.at(-1);
           if (top !== undefined && top.startLine < idx) {
             const need = top.contentCol - (col - levelOriginCol);
-            if (need > 0 && consumeColumns(need)) continue;
+            if (need > 0 && consumeColumns(need)) {
+              for (const entry of stack) {
+                if (entry.startLine < idx)
+                  curPath.push({ kind: "li", contentCol: entry.contentCol });
+              }
+              continue;
+            }
           }
         }
       }
@@ -870,6 +912,7 @@ function computeLineContainers(
             col = afterCol;
             pendingSpaces = 0;
           }
+          const contentCol = contentAbsCol - levelOriginCol;
           let stack = activeListsByQuote.get(quoteDepth);
           if (stack === undefined) {
             stack = [];
@@ -878,11 +921,13 @@ function computeLineContainers(
           while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
           stack.push({
             end: nextLi.end,
-            contentCol: contentAbsCol - levelOriginCol,
+            contentCol,
             startLine: idx,
           });
+          curPath.push({ kind: "li", contentCol });
+          appliedIndentAtDepth = quoteDepth;
           liIdx += 1;
-          startsList = true;
+          diverged = true;
           continue;
         }
       }
@@ -902,6 +947,8 @@ function computeLineContainers(
           pendingSpaces = step - 1;
         }
         levelOriginCol = col;
+        curPath.push({ kind: "q" });
+        diverged = true;
         continue;
       }
 
@@ -935,25 +982,18 @@ function computeLineContainers(
       }
     }
 
-    const breaks =
-      idx === 0 ||
-      prevWasBreak ||
-      isBlank ||
-      startsList ||
-      isLeafBreak ||
-      quoteDepth > effectiveQuotes;
+    const breaks = idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak;
     paragraphBreaks[idx] = breaks;
     if (isBlank) {
-      effectiveQuotes = 0;
+      prevPath = [];
       prevWasBreak = true;
     } else if (isLeafBreak) {
-      effectiveQuotes = quoteDepth;
+      prevPath = curPath;
       prevWasBreak = true;
     } else if (breaks) {
-      effectiveQuotes = quoteDepth;
+      prevPath = curPath;
       prevWasBreak = false;
     } else {
-      effectiveQuotes = Math.max(effectiveQuotes, quoteDepth);
       prevWasBreak = false;
     }
   }

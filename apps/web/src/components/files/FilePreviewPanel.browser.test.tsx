@@ -1736,6 +1736,27 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L1",
       },
       {
+        contents: '- > > [a]: u\n> "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '- > > [a]: u\n> "**target**"',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '- - > [a]: u\n  > "**1**"\n1. item',
+        selector: "blockquote strong",
+        matchIndex: 0,
+        text: "1",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
         contents: "- `b\n    c` **target**\n\nb c target",
         selector: "li strong",
         matchIndex: 0,

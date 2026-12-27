@@ -256,6 +256,15 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("**target**\n\n> [a\nb]: target")).toBe("**target**\n\n\n");
     expect(visibleMarkdownSource("**target**\n\n> [a]:\ntarget")).toBe("**target**\n\n\n");
     expect(visibleMarkdownSource('**target**\n\n[a]: url\n    "target"')).toBe("**target**\n\n\n");
+    // Insufficient list indent before `>` opens an independent blockquote instead of a ref-def title.
+    expect(visibleMarkdownSource('- > > [a]: u\n> "**1**"\n1. item')).toBe('\n> "**1**"\n1. item');
+    expect(visibleMarkdownSource('- > > [a]: u\n> "**target**"')).toBe('\n> "**target**"');
+    expect(visibleMarkdownSource('- > [a]: u\n  > "**1**"')).toBe("\n");
+    expect(visibleMarkdownSource('- > [a]: u\n > "**1**"')).toBe('\n > "**1**"');
+    expect(visibleMarkdownSource('1. > [a]: u\n   > "**1**"')).toBe("\n");
+    expect(visibleMarkdownSource('1. > [a]: u\n  > "**1**"')).toBe('\n  > "**1**"');
+    expect(visibleMarkdownSource('- - > [a]: u\n    > "**1**"')).toBe("\n");
+    expect(visibleMarkdownSource('- - > [a]: u\n  > "**1**"')).toBe('\n  > "**1**"');
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);
