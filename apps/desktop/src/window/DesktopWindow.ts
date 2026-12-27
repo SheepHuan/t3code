@@ -104,7 +104,7 @@ const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 const THREAD_POPOUT_SIZE = { width: 1080, height: 800 } as const;
 const BOT_COMPANION_POPOUT_NAME = "t3-bot-companion";
 // Non-macOS binds Ctrl+Alt+Shift+. to `bot.brief.open`, so use Ctrl+Alt+Shift+B there.
-export function botGlobalShortcutAccelerator(platform: NodeJS.Platform): string {
+function botGlobalShortcutAccelerator(platform: NodeJS.Platform): string {
   return platform === "darwin" ? "Command+Shift+Alt+." : "Control+Shift+Alt+B";
 }
 const BOT_COMPANION_POPOUT_SIZE = {
