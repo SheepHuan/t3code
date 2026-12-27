@@ -3442,6 +3442,56 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.each([
+      {
+        label: "HTTPS DNS failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': Could not resolve host: example.com",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl timeout",
+        stderr:
+          "error: RPC failed; curl 28 Operation too slow. Less than 1000 bytes/sec transferred",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "remote hook spoofed curl timeout",
+        stderr: "remote: error: RPC failed; curl 28 Operation timed out",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS HTTP 403 refusal",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 403",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS certificate failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': SSL certificate problem: self signed certificate",
+        expectedReason: undefined,
+      },
+    ])("classifies $label on fetchRemoteTrackingBranch", ({ stderr, expectedReason }) =>
+      Effect.gen(function* () {
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) {
+            return Effect.die("expected Git command");
+          }
+          if (command.args[0] !== "fetch") return Effect.succeed(makeNonRepositoryHandle());
+          return Effect.succeed(makeFailedHandle(stderr));
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const cwd = yield* makeTmpDir();
+        const error = yield* driver
+          .fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: "main" })
+          .pipe(Effect.flip);
+        assert.equal(error.reason, expectedReason);
+      }),
+    );
+
     it.effect("recovers a structurally identified missing cwd as a non-repository", () =>
       Effect.gen(function* () {
         const parent = yield* makeTmpDir();
