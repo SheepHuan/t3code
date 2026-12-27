@@ -1455,6 +1455,9 @@ const make = Effect.gen(function* () {
       );
       const marksCompletedRuns =
         finalBatch.length > 0 && completedRuns.length === finalBatch.length;
+      const isEscalation = finalBatch.some(
+        (item) => item.escalation || item.laneCycleLimit === true,
+      );
       const dispatched = yield* engine
         .dispatch({
           type: "message.dispatch",
@@ -1469,6 +1472,7 @@ const make = Effect.gen(function* () {
             },
             outcome: outcomeForItems(finalBatch),
             summary: summaryForItems(finalBatch),
+            ...(isEscalation ? { escalation: true } : {}),
           },
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
@@ -3953,7 +3957,7 @@ const make = Effect.gen(function* () {
             {
               event,
               thread,
-              escalation: false,
+              escalation: true,
               customSummary: `Pull request fault on "${thread.title}"`,
               customText: `Supervision lane circuit is open for this thread; pull request ${prLabelText} (${link.url}) has ${faultsText}. Ask the user how to proceed.`,
               ...pendingHooksFor(laneWakeEntry, true),

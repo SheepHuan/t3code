@@ -1037,13 +1037,20 @@ export const BotLaneReadResult = Schema.Struct({
 export type BotLaneReadResult = typeof BotLaneReadResult.Type;
 
 /**
- * Every supervision lane thread id starts with this prefix, which also makes the existing
- * `thread.id.startsWith("bot:")` hiding and exclusion rules apply with no schema migration.
+ * Every main Bot router thread id starts with `"bot:"` (excluding supervision lanes under
+ * `BOT_LANE_THREAD_PREFIX`), which also makes existing `thread.id.startsWith("bot:")` hiding and
+ * exclusion rules apply with no schema migration.
  */
+const BOT_THREAD_PREFIX = "bot:";
 export const BOT_LANE_THREAD_PREFIX = "bot:lane:";
 
 export function isBotLaneThreadId(threadId: string | ThreadId): boolean {
   return String(threadId).startsWith(BOT_LANE_THREAD_PREFIX);
+}
+
+export function isBotMainThreadId(threadId: string | ThreadId): boolean {
+  const value = String(threadId);
+  return value.startsWith(BOT_THREAD_PREFIX) && !value.startsWith(BOT_LANE_THREAD_PREFIX);
 }
 
 /** The one lane thread a supervised thread owns, derived deterministically from its id. */

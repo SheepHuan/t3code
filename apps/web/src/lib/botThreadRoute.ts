@@ -1,7 +1,7 @@
 import {
   botLaneTargetThreadId,
   type BotSupervisionLaneSummary,
-  type EnvironmentId,
+  EnvironmentId,
   type ScopedThreadRef,
   type ServerSettings,
   type ThreadId,
@@ -226,4 +226,50 @@ export function isBotRouteLocationForThread(
     return (botLaneTargetThreadId(search.lane) ?? search.lane) === botRoute.search.lane;
   }
   return search.view === undefined || search.view === "router";
+}
+
+/**
+ * Resolves the active main Bot thread for `/bot` (brief or router view) using the same
+ * connected-environment fallback order as `BotPage`.
+ */
+export function resolveActiveBotRouteThreadRef(input: {
+  readonly location:
+    | {
+        readonly pathname: string;
+        readonly search: unknown;
+      }
+    | null
+    | undefined;
+  readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly readServerConfig: (
+    environmentId: EnvironmentId,
+  ) => BotThreadRouteServerConfig | null | undefined;
+}): ScopedThreadRef | null {
+  const { location, connectedEnvironmentIds, primaryEnvironmentId, readServerConfig } = input;
+  if (location?.pathname !== "/bot") return null;
+  const search =
+    typeof location.search === "object" && location.search !== null
+      ? (location.search as { readonly env?: unknown; readonly view?: unknown })
+      : {};
+  if (search.view !== undefined && search.view !== "router") return null;
+  const preferredEnvironmentId =
+    typeof search.env === "string" && search.env.trim().length > 0
+      ? EnvironmentId.make(search.env.trim())
+      : primaryEnvironmentId;
+  const resolveEnabled = (environmentId: EnvironmentId) => {
+    if (!connectedEnvironmentIds.includes(environmentId)) return null;
+    const settings = readServerConfig(environmentId)?.settings;
+    return settings?.botEnabled === true ? { environmentId, settings } : null;
+  };
+  let target = preferredEnvironmentId !== null ? resolveEnabled(preferredEnvironmentId) : null;
+  if (target === null) {
+    for (const environmentId of connectedEnvironmentIds) {
+      target = resolveEnabled(environmentId);
+      if (target !== null) break;
+    }
+  }
+  return target !== null && target.settings.botThreadId !== null
+    ? { environmentId: target.environmentId, threadId: target.settings.botThreadId }
+    : null;
 }

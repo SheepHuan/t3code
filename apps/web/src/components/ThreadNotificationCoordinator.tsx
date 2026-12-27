@@ -29,7 +29,10 @@ import {
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
-import { resolveThreadNavigationRouteNow } from "../lib/botThreadRoute";
+import {
+  resolveActiveBotRouteThreadRef,
+  resolveThreadNavigationRouteNow,
+} from "../lib/botThreadRoute";
 import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
@@ -116,11 +119,22 @@ export function startThreadNotifications(
     !excludedEnvironmentIds.has(environmentId) &&
     (scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`));
 
-  const activeThread = () =>
-    (router.state.matches.at(-1)?.params ?? {}) as {
+  const activeThread = () => {
+    const params = (router.state.matches.at(-1)?.params ?? {}) as {
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
+    if (params.environmentId !== undefined && params.threadId !== undefined) return params;
+    return (
+      resolveActiveBotRouteThreadRef({
+        location: router.state.location,
+        connectedEnvironmentIds: registry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+        primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
+        readServerConfig: (environmentId) =>
+          registry.get(serverEnvironment.configValueAtom(environmentId)),
+      }) ?? {}
+    );
+  };
   /** The thread in the open tab of the route thread's panel. */
   const activePanelThreadId = (byThreadKey = useRightPanelStore.getState().byThreadKey) => {
     const { environmentId, threadId } = activeThread();
@@ -525,6 +539,7 @@ export function startThreadNotifications(
         quiet:
           state.raw.latestRunStopRequested === true ||
           state.raw.latestRunQuiet === true ||
+          state.raw.latestRunCompletionSilent === true ||
           !inProjectScope(environmentId, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });

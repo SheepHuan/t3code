@@ -25,6 +25,7 @@ describe("projectThreadAwarenessV2", () => {
         OrchestrationV2ThreadShell,
         | "activityRunStatus"
         | "latestRunBackgroundWake"
+        | "latestRunCompletionSilent"
         | "latestRunStopRequested"
         | "status"
         | "pendingBackgroundTasks"
@@ -294,5 +295,43 @@ describe("projectThreadAwarenessV2", () => {
         }),
       }),
     ).toMatchObject({ phase: "running", headline: "Agent is working" });
+  });
+
+  it("suppresses completion awareness for latestRunCompletionSilent without dropping approvals, input, or failures", () => {
+    const projectSilent = (overrides: Parameters<typeof v2Thread>[0]) =>
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: {
+          ...v2Thread({ latestRunCompletionSilent: true, ...overrides }),
+          id: "bot:router-1" as ThreadId,
+        },
+      });
+
+    expect(projectSilent({ status: "completed" })).toBeNull();
+    expect(projectSilent({ status: "completed", latestRunCompletionSilent: false }))?.toMatchObject(
+      { phase: "completed" },
+    );
+    expect(projectSilent({ status: "failed" }))?.toMatchObject({ phase: "failed" });
+    expect(
+      projectSilent({
+        status: "completed",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("request-bot-approval"),
+          kind: "command",
+          createdAt: updatedAt,
+        },
+      }),
+    )?.toMatchObject({ phase: "waiting_for_approval" });
+    expect(
+      projectSilent({
+        status: "completed",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("request-bot-input"),
+          kind: "user_input",
+          createdAt: updatedAt,
+        },
+      }),
+    )?.toMatchObject({ phase: "waiting_for_input" });
   });
 });

@@ -1554,6 +1554,7 @@ describe("BotWatchReactor", () => {
           assert.equal(firstWake.threadId, botThreadId);
           assert.equal(firstWake.dispatchMode.type, "queue_after_active");
           assert.equal(firstWake.notification?.source.kind, "monitor");
+          assert.isUndefined(firstWake.notification?.escalation);
           assert.include(
             firstWake.text,
             formatThreadLink({ environmentId: ENV_ID, threadId: workerThreadId }, "Fix CI"),
@@ -1587,6 +1588,7 @@ describe("BotWatchReactor", () => {
             yield* advanceCoalesce;
             const wake = yield* Queue.take(wakes);
             assert.equal(wake.notification?.outcome, "failed");
+            assert.isUndefined(wake.notification?.escalation);
             assert.notInclude(wake.text, "retry limit reached");
           }
 
@@ -1594,6 +1596,7 @@ describe("BotWatchReactor", () => {
           yield* advanceCoalesce;
           const escalation = yield* Queue.take(wakes);
           assert.include(escalation.text, "auto-remediation retry limit reached");
+          assert.isTrue(escalation.notification?.escalation);
 
           // 5th consecutive failure is suppressed.
           yield* publishWorkerFailure();
@@ -6778,6 +6781,8 @@ describe("BotWatchdogService", () => {
               command.text.includes("watchdog circuit opened after repeated failures"),
           );
           assert.lengthOf(alerts, 2);
+          assert.isTrue(alerts[0]?.notification?.escalation);
+          assert.isTrue(alerts[1]?.notification?.escalation);
           assert.notEqual(alerts[0]?.commandId, alerts[1]?.commandId);
           assert.notEqual(alerts[0]?.messageId, alerts[1]?.messageId);
           assert.include(String(alerts[0]?.commandId), "run:alert-a3:circuit_open");
@@ -6860,6 +6865,7 @@ describe("BotWatchdogService", () => {
           assert.include(firstAlert.text, "Restart orphan A");
           assert.include(firstAlert.text, "Restart orphan B");
           assert.equal(String(firstAlert.notification?.summary), "2 Bot watchdog alerts");
+          assert.isTrue(firstAlert.notification?.escalation);
           const escalations = yield* Ref.get(escalationsRef);
           assert.deepEqual(
             escalations
@@ -6890,6 +6896,8 @@ describe("BotWatchdogService", () => {
               command.text.includes("watchdog withheld automatic recovery"),
           );
           assert.lengthOf(alerts, 2);
+          assert.isTrue(alerts[0]?.notification?.escalation);
+          assert.isTrue(alerts[1]?.notification?.escalation);
           const secondAlert = alerts[1]!;
           assert.include(secondAlert.text, "Restart orphan C");
           assert.notInclude(secondAlert.text, "Restart orphan A");
@@ -10636,6 +10644,7 @@ describe("BotSupervisionLaneService", () => {
             assert.include(blockerWake.text, "ask for direction");
             assert.deepEqual(blockerWake.notification?.source, { kind: "monitor" });
             assert.equal(blockerWake.notification?.outcome, "failed");
+            assert.isTrue(blockerWake.notification?.escalation);
           }
           overview = yield* lane.getRouterOverview();
           const blockers = overview.inboxItems.filter((item) => item.kind === "lane_attention");
@@ -17751,6 +17760,7 @@ describe("BotWatchReactor supervision lane policy", () => {
           assert.equal(wake.threadId, botThreadId);
           assert.include(wake.text, "Supervision lane cycle limit reached");
           assert.deepEqual(wake.notification?.source, { kind: "monitor" });
+          assert.isTrue(wake.notification?.escalation);
 
           yield* publishCompleted("run:cycle-6");
           yield* TestClock.adjust(0);
@@ -29714,6 +29724,9 @@ describe("Bot Wave 3 supervision regressions", () => {
             // Let the router wake flush, persist its entry, and release the pending fault lock.
             yield* TestClock.adjust("2 seconds");
             yield* Deferred.await(deliveryWriteCleanedUp);
+            const openCircuitWake = yield* Queue.take(harness.wakes);
+            assert.include(openCircuitWake.text, "Supervision lane circuit is open");
+            assert.isTrue(openCircuitWake.notification?.escalation);
             yield* TestClock.adjust(0);
             yield* Effect.yieldNow;
             yield* Effect.yieldNow;

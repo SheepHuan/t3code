@@ -52,6 +52,9 @@ vi.mock(import("../state/presentation"), async (original) => {
       get environmentIdsAtom() {
         return environmentIdsAtom as never;
       },
+      get connectedEnvironmentIdsAtom() {
+        return environmentIdsAtom as never;
+      },
     },
   };
 });
@@ -172,6 +175,7 @@ const thread = {
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
+  latestRunCompletionSilent: false,
   session: null as { status: string } | null,
   latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null },
 };
@@ -226,6 +230,7 @@ function toV2ThreadShell(input: typeof thread) {
     latestRunCompletedAt: latestTurn.completedAt
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
+    latestRunCompletionSilent: input.latestRunCompletionSilent,
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
@@ -276,8 +281,9 @@ function setup() {
   );
   const routeListeners = new Set<() => void>();
   const route = { params: {} as Record<string, string> };
+  const location = { pathname: "/", search: {} as Record<string, unknown> };
   const router = {
-    state: { matches: [route] },
+    state: { matches: [route], location },
     navigate: state.navigate,
     subscribe: (_event: string, listener: () => void) => {
       routeListeners.add(listener);
@@ -291,6 +297,14 @@ function setup() {
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
+      location.pathname = `/${environmentId}/${threadId}`;
+      location.search = {};
+      for (const listener of routeListeners) listener();
+    },
+    openBotRoute: (search: Record<string, unknown> = {}) => {
+      route.params = {};
+      location.pathname = "/bot";
+      location.search = search;
       for (const listener of routeListeners) listener();
     },
     changeSettings: () => {
@@ -796,3 +810,223 @@ it.each(["macOS notification", "toast"])(
     else expect(TestNotification.sent[0]!.close).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  { label: "desktop notifications", mode: "notifications-and-sound", inApp: false, focused: false },
+  { label: "in-app toasts", mode: "notifications-and-sound", inApp: true, focused: true },
+] as const)(
+  "silences main Bot routine completions while keeping escalations and attention alerts ($label)",
+  async ({ mode, inApp, focused: appFocused }) => {
+    await using app = setup();
+    state.mode = mode;
+    state.inApp = inApp;
+    focused = appFocused;
+    const botId = "bot:main";
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestTurn: { turnId: "routine-1", state: "running", completedAt: null },
+      }),
+    );
+    app.start();
+    app.openThread("one", "other-thread");
+
+    // Routine Bot completion stays completely silent (no toast, no sound, no OS notification, no badge).
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestRunCompletionSilent: true,
+        latestTurn: {
+          turnId: "routine-1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      }),
+    );
+    await getMessages();
+    await Promise.resolve();
+    expect(TestNotification.sent).toEqual([]);
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(state.sound).not.toHaveBeenCalled();
+    expect(state.badge).toHaveBeenLastCalledWith(0);
+
+    // High-signal approval, input, failed, and escalation completion still notify normally.
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestRunCompletionSilent: true,
+        hasPendingApprovals: true,
+        pendingRequestId: "bot-approval-1",
+        latestTurn: {
+          turnId: "routine-1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      }),
+    );
+    const expectedCount = () =>
+      inApp ? state.toast.mock.calls.length : TestNotification.sent.length;
+    await vi.waitFor(() => expect(expectedCount()).toBe(1));
+
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        hasPendingUserInput: true,
+        pendingRequestId: "bot-input-1",
+        latestTurn: { turnId: "esc-1", state: "running", completedAt: null },
+      }),
+    );
+    await vi.waitFor(() => expect(expectedCount()).toBe(2));
+
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestRunCompletionSilent: false,
+        latestTurn: {
+          turnId: "esc-1",
+          state: "completed",
+          completedAt: "2026-09-13T07:02:00.000Z",
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(expectedCount()).toBe(3));
+
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestRunCompletionSilent: false,
+        latestTurn: {
+          turnId: "fail-1",
+          state: "error",
+          completedAt: "2026-09-13T07:03:00.000Z",
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(expectedCount()).toBe(4));
+    expect(state.sound).toHaveBeenCalledTimes(4);
+    const titles = inApp
+      ? state.toast.mock.calls.map(([arg]) => (arg as { title: string }).title)
+      : TestNotification.sent.map(({ title }) => title);
+    expect(titles).toEqual([
+      "Approval needed",
+      "Input needed",
+      "Thread completed",
+      "Thread failed",
+    ]);
+  },
+);
+
+it("suppresses Bot toasts while on /bot and closes residual Bot toasts on entering /bot", async () => {
+  await using app = setup();
+  state.mode = "notifications";
+  state.inApp = true;
+  focused = true;
+  const botId = ThreadId.make("bot:main");
+  registry.set(configAtomById("one"), {
+    workItemDelivery: false,
+    environment: { capabilities: {} },
+    settings: { botEnabled: true, botThreadId: botId },
+  });
+  state.toast.mockReturnValue("bot-toast-1");
+  state.shells.set(
+    "one",
+    shell({
+      id: botId,
+      title: "Bot",
+      latestTurn: { turnId: "esc-1", state: "running", completedAt: null },
+    }),
+  );
+  app.start();
+  app.openThread("one", "other-thread");
+
+  // Away from /bot: escalation completion shows a toast.
+  state.shells.set(
+    "one",
+    shell({
+      id: botId,
+      title: "Bot",
+      latestRunCompletionSilent: false,
+      latestTurn: {
+        turnId: "esc-1",
+        state: "completed",
+        completedAt: "2026-09-13T07:01:00.000Z",
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledTimes(1));
+
+  // Navigating into /bot closes the residual Bot toast.
+  app.openBotRoute({ env: "one" });
+  expect(state.closeToast).toHaveBeenCalledWith("bot-toast-1");
+
+  // Staying on /bot (brief, router view, or default env) suppresses new escalation toasts.
+  for (const [index, search] of [{ env: "one" }, { env: "one", view: "router" }, {}].entries()) {
+    app.openBotRoute(search);
+    const turnId = `esc-active-${index}`;
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestTurn: { turnId, state: "running", completedAt: null },
+      }),
+    );
+    state.shells.set(
+      "one",
+      shell({
+        id: botId,
+        title: "Bot",
+        latestRunCompletionSilent: false,
+        latestTurn: {
+          turnId,
+          state: "completed",
+          completedAt: `2026-09-13T07:0${index + 2}:00.000Z`,
+        },
+      }),
+    );
+    await getMessages();
+    await Promise.resolve();
+  }
+  expect(state.toast).toHaveBeenCalledTimes(1);
+
+  // Moving to /bot?view=ledger shows the escalation toast again, and returning to router closes it.
+  state.toast.mockReturnValue("bot-toast-2");
+  app.openBotRoute({ env: "one", view: "ledger" });
+  state.shells.set(
+    "one",
+    shell({
+      id: botId,
+      title: "Bot",
+      latestTurn: { turnId: "esc-ledger", state: "running", completedAt: null },
+    }),
+  );
+  state.shells.set(
+    "one",
+    shell({
+      id: botId,
+      title: "Bot",
+      latestRunCompletionSilent: false,
+      latestTurn: {
+        turnId: "esc-ledger",
+        state: "completed",
+        completedAt: "2026-09-13T07:09:00.000Z",
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(state.toast).toHaveBeenCalledTimes(2));
+
+  app.openBotRoute({ env: "one", view: "router" });
+  expect(state.closeToast).toHaveBeenCalledWith("bot-toast-2");
+});
