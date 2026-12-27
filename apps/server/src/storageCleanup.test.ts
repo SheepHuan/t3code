@@ -10318,11 +10318,34 @@ it.effect(
             updatedAt: "2026-06-08T12:00:00.000Z",
           } as GitManager.GitBranchPullRequest,
         });
+        const checksBeforeMergedRemoval = fixture.branchChangedChecks();
         const removedMergedDetached = yield* fixture.service.runNow;
         expect(fixture.workspaceRemovals()).toBe(1);
         expect(
           removedMergedDetached.entries.find((entry) => entry.threadId === settledThread.id),
         ).toMatchObject({ outcome: "removed" });
+        // Only the initial inspection runs rev-list; beforeRemove short-circuits when detached HEAD still equals mergedHead.
+        expect(fixture.branchChangedChecks() - checksBeforeMergedRemoval).toBe(1);
+
+        // Moving detached HEAD to a different unmerged commit before removal must still block cleanup.
+        fixture.beforeWorkspaceRemoval(
+          fs
+            .writeFileString(`${worktree}/tracked.txt`, "raced detached commit\n")
+            .pipe(
+              Effect.andThen(command(worktree, ["commit", "-am", "raced detached commit"])),
+              Effect.orDie,
+              Effect.asVoid,
+            ),
+        );
+        const racedDetachedCommit = yield* fixture.service.runNow;
+        expect(fixture.workspaceRemovals()).toBe(1);
+        expect(
+          racedDetachedCommit.entries.find((entry) => entry.threadId === settledThread.id),
+        ).toMatchObject({
+          outcome: "failed",
+          reason: "Detached worktree state changed since inspection.",
+        });
+        fixture.beforeWorkspaceRemoval(Effect.void);
 
         // Reachable detached checkout on main: unsettled top-level thread stays kept even if main matches a merged PR.
         yield* command(worktree, ["checkout", "--detach", "main"]);

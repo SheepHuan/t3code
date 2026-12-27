@@ -1759,6 +1759,13 @@ const make = Effect.gen(function* () {
     // Removal keeps branches but drops a detached HEAD, so only commits held elsewhere are safe.
     if (parsedHead.kind === "detached") {
       if (
+        parsedHead.sha !== undefined &&
+        mergedHead !== undefined &&
+        parsedHead.sha === mergedHead.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
         commonDirKey !== null &&
         parsedHead.sha !== undefined &&
         detachedReachableCache !== undefined
