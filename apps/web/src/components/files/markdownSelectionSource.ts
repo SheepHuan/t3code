@@ -21,6 +21,8 @@ interface VerbatimSpan {
   readonly start: number;
   readonly end: number;
   readonly replacement: string;
+  /** When true, newlines in `replacement` advance `source`/`lineStarts` without breaking `searchable` lines. */
+  readonly collapseSearchableNewlines?: boolean;
 }
 
 export interface VisibleMarkdownProjection {
@@ -287,14 +289,18 @@ function findNextBlankLine(
   return state.nextBreakPos;
 }
 
+interface InlineHtmlMatch {
+  readonly end: number;
+  readonly keepVerbatim: boolean;
+}
+
 function findInlineHtmlEnd(
   text: string,
   openAngle: number,
   openAngleLine: number,
   lineContainers: LineContainers,
   state: HtmlScanState,
-  keepTagfiltered = false,
-): number {
+): InlineHtmlMatch | null {
   const next = text.charCodeAt(openAngle + 1);
   if (next === 63) {
     // Processing instruction `<?...?>` (cannot cross a blank line).
@@ -303,7 +309,7 @@ function findInlineHtmlEnd(
       state.nextPiClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
     }
     const blank = findNextBlankLine(text, openAngle + 2, lineContainers, state);
-    return state.nextPiClose < blank ? state.nextPiClose + 1 : -1;
+    return state.nextPiClose < blank ? { end: state.nextPiClose + 1, keepVerbatim: false } : null;
   }
   if (next === 33) {
     if (text.startsWith("<![CDATA[", openAngle)) {
@@ -312,7 +318,9 @@ function findInlineHtmlEnd(
         state.nextCdataClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
       }
       const blank = findNextBlankLine(text, openAngle + 9, lineContainers, state);
-      return state.nextCdataClose < blank ? state.nextCdataClose + 2 : -1;
+      return state.nextCdataClose < blank
+        ? { end: state.nextCdataClose + 2, keepVerbatim: false }
+        : null;
     }
     const afterBang = text.charCodeAt(openAngle + 2);
     if (isAsciiLetter(afterBang)) {
@@ -321,13 +329,13 @@ function findInlineHtmlEnd(
         state.nextDeclClose = idx >= 0 ? idx : Number.POSITIVE_INFINITY;
       }
       const blank = findNextBlankLine(text, openAngle + 3, lineContainers, state);
-      return state.nextDeclClose < blank ? state.nextDeclClose : -1;
+      return state.nextDeclClose < blank ? { end: state.nextDeclClose, keepVerbatim: false } : null;
     }
-    return -1;
+    return null;
   }
   HTML_TAG_START.lastIndex = openAngle;
-  if (!HTML_TAG_START.test(text)) return -1;
-  return findHtmlTagEnd(text, openAngle, openAngleLine, lineContainers, state, keepTagfiltered);
+  if (!HTML_TAG_START.test(text)) return null;
+  return findHtmlTagEnd(text, openAngle, openAngleLine, lineContainers, state);
 }
 
 /**
@@ -432,9 +440,9 @@ function hiddenSpansForLink(
         noCommentCloseAfter = i;
       }
       const htmlEnd = findInlineHtmlEnd(raw, i, curLine, lineContainers, htmlState);
-      if (htmlEnd >= 0) {
-        curLine += countNewlines(raw, i, htmlEnd + 1);
-        i = htmlEnd + 1;
+      if (htmlEnd !== null) {
+        curLine += countNewlines(raw, i, htmlEnd.end + 1);
+        i = htmlEnd.end + 1;
         continue;
       }
     }
@@ -495,6 +503,58 @@ function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
   if (matchHtmlBlockStart(line, i, false) > 0) return true;
   if (scanFootnoteDefCandidate(line) !== null) return true;
   return false;
+}
+
+function isFootnoteLeafBreak(line: string, startCol: number, inOpenParagraph: boolean): boolean {
+  if (leadingColumns(line, startCol) >= 4) return true;
+  const i = skipLineWhitespace(line, 0);
+  const ch = line[i];
+  if (ch === undefined) return false;
+  if (ch === "#") {
+    let h = i;
+    while (h < line.length && h - i < 6 && line[h] === "#") h += 1;
+    return h === line.length || isSpaceOrTab(line.charCodeAt(h));
+  }
+  if (ch === "=" || ch === "-") {
+    let runEnd = i;
+    while (runEnd < line.length && line[runEnd] === ch) runEnd += 1;
+    if (skipLineWhitespace(line, runEnd) === line.length) {
+      if (inOpenParagraph) return true;
+      if (ch === "-" && runEnd - i >= 3) return true;
+    }
+  }
+  if (ch === "-" || ch === "*" || ch === "_") {
+    let count = 0;
+    let ok = true;
+    for (let k = i; k < line.length; k++) {
+      if (line[k] === ch) count += 1;
+      else if (!isSpaceOrTab(line.charCodeAt(k))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && count >= 3) return true;
+  }
+  return false;
+}
+
+function isGfmTagfilteredStart(text: string, openAngle: number): boolean {
+  let i = openAngle + 1;
+  if (i >= text.length) return false;
+  if (text.charCodeAt(i) === 47) i += 1;
+  if (i >= text.length || !isAsciiLetter(text.charCodeAt(i))) return false;
+  const start = i;
+  i += 1;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45) i += 1;
+    else break;
+  }
+  const after = i < text.length ? text.charCodeAt(i) : -1;
+  if (after !== 32 && after !== 9 && after !== 10 && after !== 12 && after !== 47 && after !== 62) {
+    return false;
+  }
+  return GFM_TAGFILTER_TAGS.has(text.slice(start, i).toLowerCase());
 }
 
 function skipLineWhitespace(line: string, start: number): number {
@@ -1609,15 +1669,14 @@ function findHtmlTagEnd(
   openAngleLine: number,
   lineContainers: LineContainers,
   state: HtmlScanState,
-  keepTagfiltered = false,
-): number {
+): InlineHtmlMatch | null {
   const len = text.length;
   let i = openAngle + 1;
   let curLine = openAngleLine;
-  if (i >= len) return -1;
+  if (i >= len) return null;
   const closing = text.charCodeAt(i) === 47;
   if (closing) i += 1;
-  if (i >= len || !isAsciiLetter(text.charCodeAt(i))) return -1;
+  if (i >= len || !isAsciiLetter(text.charCodeAt(i))) return null;
   const tagNameStart = i;
   i += 1;
   while (i < len) {
@@ -1625,9 +1684,7 @@ function findHtmlTagEnd(
     if (isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45) i += 1;
     else break;
   }
-  if (keepTagfiltered && GFM_TAGFILTER_TAGS.has(text.slice(tagNameStart, i).toLowerCase())) {
-    return -1;
-  }
+  const keepVerbatim = GFM_TAGFILTER_TAGS.has(text.slice(tagNameStart, i).toLowerCase());
 
   const skipTagWs = (): boolean => {
     let sawWs = false;
@@ -1651,7 +1708,7 @@ function findHtmlTagEnd(
 
   if (closing) {
     skipTagWs();
-    return i < len && text.charCodeAt(i) === 62 ? i : -1;
+    return i < len && text.charCodeAt(i) === 62 ? { end: i, keepVerbatim } : null;
   }
 
   const attrPositions: number[] = [];
@@ -1669,9 +1726,9 @@ function findHtmlTagEnd(
     const sawWs = skipTagWs();
     if (i >= len) break;
     const code = text.charCodeAt(i);
-    if (code === 62) return i;
+    if (code === 62) return { end: i, keepVerbatim };
     if (code === 47) {
-      if (i + 1 < len && text.charCodeAt(i + 1) === 62) return i + 1;
+      if (i + 1 < len && text.charCodeAt(i + 1) === 62) return { end: i + 1, keepVerbatim };
       break;
     }
     if (!sawWs || !isAttrNameStart(code)) break;
@@ -1715,7 +1772,7 @@ function findHtmlTagEnd(
           state.failedMask ??= new Uint8Array(len);
           for (const pos of visited) state.failedMask[pos]! |= quoteBit;
           markFailedAttrs();
-          return -1;
+          return null;
         }
       } else {
         const unquotedStart = i;
@@ -1734,7 +1791,7 @@ function findHtmlTagEnd(
     }
   }
   markFailedAttrs();
-  return -1;
+  return null;
 }
 
 interface ProjectionBuilder {
@@ -1756,19 +1813,62 @@ function appendVerbatimToProjection(builder: ProjectionBuilder, text: string): v
   }
 }
 
+function appendHiddenNewlinesToProjection(builder: ProjectionBuilder, count: number): void {
+  if (count <= 0) return;
+  builder.source += "\n".repeat(count);
+  const pos = builder.searchable.length;
+  for (let i = 0; i < count; i++) builder.lineStarts.push(pos);
+}
+
+/** Appends raw HTML text (e.g. GFM tagfiltered tags), decoding HTML entities without Markdown escapes. */
+function appendHtmlDecodedText(builder: ProjectionBuilder, text: string): void {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\n") {
+      builder.source += "\n";
+      builder.searchable += "\n";
+      builder.lineStarts.push(builder.searchable.length);
+      i += 1;
+      continue;
+    }
+    if (ch === "&") {
+      HTML_ENTITY.lastIndex = i;
+      const entity = HTML_ENTITY.exec(text);
+      if (entity) {
+        const decoded = decodeHTML(entity[0]).replace(/[\r\n]/g, " ");
+        builder.source += decoded;
+        builder.searchable += decoded;
+        i = HTML_ENTITY.lastIndex;
+        continue;
+      }
+    }
+    builder.source += ch;
+    builder.searchable += ch;
+    i += 1;
+  }
+}
+
 /** Linear inline prose pass over text outside Words-parsed code blocks, links, images, and comments. */
 function appendInlineProse(
   builder: ProjectionBuilder,
   chunk: string,
+  chunkStartOffset: number,
   startLine: number,
   lineContainers: LineContainers,
 ): void {
   const backtickClosers = computeNextBacktickClosers(chunk, startLine, lineContainers);
   const htmlState = createHtmlScanState(startLine);
+  const htmlBlocks = lineContainers.htmlBlockSpans;
+  let hbIdx = 0;
   let curLine = startLine;
   let i = 0;
 
   while (i < chunk.length) {
+    const abs = chunkStartOffset + i;
+    while (hbIdx < htmlBlocks.length && htmlBlocks[hbIdx]!.end <= abs) hbIdx += 1;
+    const curHb = htmlBlocks[hbIdx];
+    const inHtmlBlock = curHb !== undefined && curHb.start <= abs && curHb.end > abs;
     const ch = chunk[i]!;
 
     if (ch === "\n") {
@@ -1780,7 +1880,7 @@ function appendInlineProse(
       continue;
     }
 
-    if (ch === "`") {
+    if (ch === "`" && !inHtmlBlock) {
       const closeEnd = backtickClosers.get(i);
       if (closeEnd !== undefined) {
         const codeSpan = chunk.slice(i, closeEnd);
@@ -1811,19 +1911,26 @@ function appendInlineProse(
     }
 
     if (ch === "<") {
-      const end = findInlineHtmlEnd(chunk, i, curLine, lineContainers, htmlState, true);
-      if (end >= 0) {
-        const nlCount = countNewlines(chunk, i, end + 1);
-        if (nlCount > 0) {
-          appendVerbatimToProjection(builder, "\n".repeat(nlCount));
-          curLine += nlCount;
+      const match = findInlineHtmlEnd(chunk, i, curLine, lineContainers, htmlState);
+      if (match !== null) {
+        const nlCount = countNewlines(chunk, i, match.end + 1);
+        if (match.keepVerbatim) {
+          appendHtmlDecodedText(builder, chunk.slice(i, match.end + 1));
+        } else if (nlCount > 0) {
+          appendHiddenNewlinesToProjection(builder, nlCount);
         }
-        i = end + 1;
+        curLine += nlCount;
+        i = match.end + 1;
         continue;
       }
     }
 
-    if (ch === "\\" && i + 1 < chunk.length && ESCAPABLE_PUNCTUATION.test(chunk[i + 1]!)) {
+    if (
+      !inHtmlBlock &&
+      ch === "\\" &&
+      i + 1 < chunk.length &&
+      ESCAPABLE_PUNCTUATION.test(chunk[i + 1]!)
+    ) {
       const escaped = chunk[i + 1]!;
       builder.source += escaped;
       builder.searchable += escaped;
@@ -1849,6 +1956,133 @@ function appendInlineProse(
   }
 }
 
+function scanFootnoteDefBody(
+  lines: readonly string[],
+  startLine: number,
+  cand: NonNullable<ReturnType<typeof scanFootnoteDefCandidate>>,
+  firstBodyLine: string,
+  firstStartCol: number,
+  options: {
+    readonly isOffsetBlocked?: (offset: number) => boolean;
+    readonly lineStarts?: readonly number[];
+    readonly onContinuationLine?: (text: string) => void;
+  },
+): number {
+  let endLine = startLine;
+  let sawBlank = false;
+  let openFence: ReturnType<typeof matchFenceDelimiter> = null;
+  let openHtmlType = 0;
+  let inOpenParagraph = false;
+
+  if (!isBlankLine(firstBodyLine)) {
+    const firstCols = leadingColumns(firstBodyLine, firstStartCol);
+    if (firstCols < 4) {
+      const firstNonWs = skipLineWhitespace(firstBodyLine, 0);
+      openFence = matchFenceDelimiter(firstBodyLine.slice(firstNonWs));
+      if (openFence === null) {
+        const htmlType = matchHtmlBlockStart(firstBodyLine, firstNonWs, true);
+        if (htmlType > 0) {
+          openHtmlType =
+            htmlType <= 5 && htmlBlockLineCloses(htmlType, firstBodyLine.slice(firstNonWs))
+              ? 0
+              : htmlType;
+        } else if (!isFootnoteLeafBreak(firstBodyLine, firstStartCol, false)) {
+          inOpenParagraph = true;
+        }
+      }
+    }
+  }
+
+  for (let k = startLine + 1; k < lines.length; k++) {
+    if (options.isOffsetBlocked !== undefined && options.lineStarts !== undefined) {
+      if (options.isOffsetBlocked(options.lineStarts[k]!)) break;
+    }
+    const stripped = stripExactContainerPrefix(lines[k]!, cand.quoteDepth, cand.listIndent);
+    if (stripped === null) break;
+    if (openFence !== null) {
+      const dedented =
+        leadingColumns(stripped.rest, stripped.startCol) >= 4
+          ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
+          : stripped;
+      options.onContinuationLine?.(dedented.rest);
+      endLine = k;
+      if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) {
+        openFence = null;
+      }
+      inOpenParagraph = false;
+      continue;
+    }
+    if (openHtmlType > 0) {
+      if (isBlankLine(stripped.rest)) {
+        if (openHtmlType >= 6) {
+          openHtmlType = 0;
+          sawBlank = true;
+        } else {
+          endLine = k;
+        }
+        options.onContinuationLine?.("");
+        inOpenParagraph = false;
+        continue;
+      }
+      if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
+        const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
+        options.onContinuationLine?.(dedented.rest);
+        endLine = k;
+        if (openHtmlType <= 5 && htmlBlockLineCloses(openHtmlType, dedented.rest)) {
+          openHtmlType = 0;
+        }
+        inOpenParagraph = false;
+        continue;
+      }
+      break;
+    }
+    if (isBlankLine(stripped.rest)) {
+      sawBlank = true;
+      inOpenParagraph = false;
+      options.onContinuationLine?.("");
+      continue;
+    }
+    if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
+      sawBlank = false;
+      const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
+      options.onContinuationLine?.(dedented.rest);
+      endLine = k;
+      const dedCols = leadingColumns(dedented.rest, dedented.startCol);
+      if (dedCols >= 4) {
+        inOpenParagraph = false;
+      } else {
+        const firstNonWs = skipLineWhitespace(dedented.rest, 0);
+        openFence = matchFenceDelimiter(dedented.rest.slice(firstNonWs));
+        if (openFence !== null) {
+          inOpenParagraph = false;
+        } else {
+          const htmlType = matchHtmlBlockStart(dedented.rest, firstNonWs, !inOpenParagraph);
+          if (htmlType > 0) {
+            openHtmlType =
+              htmlType <= 5 && htmlBlockLineCloses(htmlType, dedented.rest.slice(firstNonWs))
+                ? 0
+                : htmlType;
+            inOpenParagraph = false;
+          } else if (isFootnoteLeafBreak(dedented.rest, dedented.startCol, inOpenParagraph)) {
+            inOpenParagraph = false;
+          } else {
+            inOpenParagraph = true;
+          }
+        }
+      }
+      continue;
+    }
+    if (!sawBlank && inOpenParagraph && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
+      options.onContinuationLine?.(stripped.rest);
+      endLine = k;
+      continue;
+    }
+    break;
+  }
+
+  return endLine;
+}
+
 function collectFootnoteDefSpans(
   lines: readonly string[],
   lineStarts: readonly number[],
@@ -1870,42 +2104,24 @@ function collectFootnoteDefSpans(
     const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
     if (cand === null || isOffsetBlocked(lineStart + cand.bracketOffset)) continue;
 
-    let endLine = i;
-    let sawBlank = false;
-    let openFence = matchFenceDelimiter(line.slice(cand.afterColonOffset).trimStart());
-    for (let k = i + 1; k < lines.length; k++) {
-      if (isOffsetBlocked(lineStarts[k]!)) break;
-      const stripped = stripExactContainerPrefix(lines[k]!, cand.quoteDepth, cand.listIndent);
-      if (stripped === null) break;
-      if (openFence !== null) {
-        const dedented =
-          leadingColumns(stripped.rest, stripped.startCol) >= 4
-            ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
-            : stripped;
-        endLine = k;
-        if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) {
-          openFence = null;
-        }
-        continue;
-      }
-      if (isBlankLine(stripped.rest)) {
-        sawBlank = true;
-        continue;
-      }
-      if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
-        sawBlank = false;
-        const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-        openFence = matchFenceDelimiter(dedented.rest);
-        endLine = k;
-        continue;
-      }
-      if (!sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
-        endLine = k;
-        continue;
-      }
-      break;
+    const afterColon = line.slice(cand.afterColonOffset);
+    let firstBodyLine: string;
+    let firstStartCol: number;
+    if (afterColon.startsWith(" ")) {
+      firstBodyLine = afterColon.slice(1);
+      firstStartCol = cand.afterColonCol + 1;
+    } else if (afterColon.startsWith("\t")) {
+      const step = 4 - (cand.afterColonCol % 4);
+      firstBodyLine = " ".repeat(step - 1) + afterColon.slice(1);
+      firstStartCol = cand.afterColonCol + 1;
+    } else {
+      firstBodyLine = afterColon;
+      firstStartCol = cand.afterColonCol;
     }
-
+    const endLine = scanFootnoteDefBody(lines, i, cand, firstBodyLine, firstStartCol, {
+      isOffsetBlocked,
+      lineStarts,
+    });
     const spanEnd = lineStarts[endLine]! + lines[endLine]!.length;
     spans.push({
       start: lineStart,
@@ -1934,10 +2150,61 @@ function mergeOffsetRanges(
   return merged;
 }
 
+function lineIndexAtOffset(lineStarts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid]! <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Finds where `wordsHast`'s `matchSpecialHtmlTokenEnd` stops an unclosed `<!--` inside `[start, limit)`:
+ * at the first post-prefix `>` (inclusive) or first post-prefix non-tagfiltered `<` (exclusive),
+ * skipping container prefixes (`> `) stripped by Words and repeated `<!--` tokens.
+ */
+function findUnclosedCommentEndInHtmlBlock(
+  normalized: string,
+  start: number,
+  limit: number,
+  lines: readonly string[],
+  lineStarts: readonly number[],
+  prefixEnds: readonly number[],
+): number {
+  const scanStart = start + 4;
+  if (scanStart >= limit) return limit;
+  const startLine = lineIndexAtOffset(lineStarts, scanStart);
+  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
+    const lineStart = lineStarts[lineIdx]!;
+    if (lineStart >= limit) break;
+    const lineEnd = Math.min(limit, lineStart + lines[lineIdx]!.length);
+    const contentStart = Math.max(lineStart + (prefixEnds[lineIdx] ?? 0), scanStart);
+    for (let p = contentStart; p < lineEnd; p++) {
+      const c = normalized.charCodeAt(p);
+      if (c === 62) return p + 1;
+      if (c === 60) {
+        if (normalized.startsWith("<!--", p)) {
+          p += 3;
+          continue;
+        }
+        if (isGfmTagfilteredStart(normalized, p)) continue;
+        return p;
+      }
+    }
+  }
+  return limit;
+}
+
 function clampCommentsToHtmlBlocks(
   normalized: string,
   comments: readonly SelectionOffsetRange[],
   htmlBlocks: readonly SelectionOffsetRange[],
+  lines: readonly string[],
+  lineStarts: readonly number[],
+  prefixEnds: readonly number[],
 ): readonly SelectionOffsetRange[] {
   if (comments.length === 0 || htmlBlocks.length === 0) return comments;
   const clamped: SelectionOffsetRange[] = [];
@@ -1952,7 +2219,14 @@ function clampCommentsToHtmlBlocks(
       while (hbIdx < htmlBlocks.length && htmlBlocks[hbIdx]!.end <= comment.start) hbIdx += 1;
       const hb = htmlBlocks[hbIdx];
       if (hb !== undefined && hb.start <= comment.start && hb.end > comment.start) {
-        end = Math.min(end, hb.end);
+        end = findUnclosedCommentEndInHtmlBlock(
+          normalized,
+          comment.start,
+          Math.min(end, hb.end),
+          lines,
+          lineStarts,
+          prefixEnds,
+        );
       }
     }
     clamped.push({ start: comment.start, end });
@@ -1962,19 +2236,28 @@ function clampCommentsToHtmlBlocks(
     let nextOpener = normalized.indexOf("<!--", lastCommentEnd);
     for (let k = hbIdx; k < htmlBlocks.length && nextOpener >= 0; k++) {
       const hb = htmlBlocks[k]!;
-      if (hb.start < lastCommentEnd) continue;
+      if (hb.end <= lastCommentEnd) continue;
       while (
         nextOpener >= 0 &&
-        (nextOpener < hb.start ||
+        (nextOpener < Math.max(hb.start, lastCommentEnd) ||
           normalized.startsWith("<!-->", nextOpener) ||
           normalized.startsWith("<!--->", nextOpener))
       ) {
         nextOpener = normalized.indexOf("<!--", nextOpener + 4);
       }
       if (nextOpener >= 0 && nextOpener < hb.end) {
-        clamped.push({ start: nextOpener, end: hb.end });
-        lastCommentEnd = hb.end;
-        nextOpener = normalized.indexOf("<!--", hb.end);
+        const end = findUnclosedCommentEndInHtmlBlock(
+          normalized,
+          nextOpener,
+          hb.end,
+          lines,
+          lineStarts,
+          prefixEnds,
+        );
+        clamped.push({ start: nextOpener, end });
+        lastCommentEnd = end;
+        nextOpener = normalized.indexOf("<!--", end);
+        if (end < hb.end) k -= 1;
       }
     }
   }
@@ -2025,6 +2308,9 @@ function projectWithWords(
     normalized,
     rawComments,
     lineContainers.htmlBlockSpans,
+    lines,
+    lineStarts,
+    lineContainers.prefixEnds,
   );
   const footnoteBlocked = mergeOffsetRanges([
     ...structure.codeBlocks,
@@ -2079,6 +2365,7 @@ function projectWithWords(
       start: comment.start,
       end: comment.end,
       replacement: keepNewlines(normalized, comment.start, comment.end),
+      collapseSearchableNewlines: true,
     });
   }
 
@@ -2108,16 +2395,26 @@ function projectWithWords(
       while (spanLineIdx + 1 < lineStarts.length && lineStarts[spanLineIdx + 1]! <= cursor) {
         spanLineIdx += 1;
       }
-      appendInlineProse(builder, normalized.slice(cursor, span.start), spanLineIdx, lineContainers);
+      appendInlineProse(
+        builder,
+        normalized.slice(cursor, span.start),
+        cursor,
+        spanLineIdx,
+        lineContainers,
+      );
     }
-    appendVerbatimToProjection(builder, span.replacement);
+    if (span.collapseSearchableNewlines) {
+      appendHiddenNewlinesToProjection(builder, span.replacement.length);
+    } else {
+      appendVerbatimToProjection(builder, span.replacement);
+    }
     cursor = span.end;
   }
   if (cursor < normalized.length) {
     while (spanLineIdx + 1 < lineStarts.length && lineStarts[spanLineIdx + 1]! <= cursor) {
       spanLineIdx += 1;
     }
-    appendInlineProse(builder, normalized.slice(cursor), spanLineIdx, lineContainers);
+    appendInlineProse(builder, normalized.slice(cursor), cursor, spanLineIdx, lineContainers);
   }
   return builder;
 }
@@ -2192,39 +2489,9 @@ export function visibleFootnoteProjection(
   }
 
   const extracted: string[] = [firstBodyLine];
-  let sawBlank = false;
-  let openFence = matchFenceDelimiter(firstBodyLine);
-
-  for (let index = defStartLine + 1; index < lines.length; index++) {
-    const stripped = stripExactContainerPrefix(lines[index]!, cand.quoteDepth, cand.listIndent);
-    if (stripped === null) break;
-    if (openFence !== null) {
-      const dedented =
-        leadingColumns(stripped.rest, stripped.startCol) >= 4
-          ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
-          : stripped;
-      extracted.push(dedented.rest);
-      if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) openFence = null;
-      continue;
-    }
-    if (isBlankLine(stripped.rest)) {
-      sawBlank = true;
-      extracted.push("");
-      continue;
-    }
-    if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
-      sawBlank = false;
-      const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-      openFence = matchFenceDelimiter(dedented.rest);
-      extracted.push(dedented.rest);
-      continue;
-    }
-    if (!sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
-      extracted.push(stripped.rest);
-      continue;
-    }
-    break;
-  }
+  scanFootnoteDefBody(lines, defStartLine, cand, firstBodyLine, 0, {
+    onContinuationLine: (text) => extracted.push(text),
+  });
   while (extracted.length > 1 && extracted.at(-1) === "") extracted.pop();
 
   const referenceDefinitions = normalized.includes("]:")

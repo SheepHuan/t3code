@@ -7,8 +7,68 @@ export const VOID = new Set(
 // Unlike CommonMark, an HTML parser keeps `=` in an unquoted attribute value (`src=a.png?size=2`).
 // As in an HTML parser, an attribute can follow a quoted value directly, and a `/` after a space
 // or quote that does not end the tag (`<img src="a" / >`) separates attributes like a space.
-export const TAG =
-  /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
+export const ELEMENT_TAG =
+  /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>/y;
+
+export interface HtmlTagScanState {
+  nextCommentClose: number;
+  nextPiClose: number;
+  nextGt: number;
+}
+
+export function createHtmlTagScanState(): HtmlTagScanState {
+  return {
+    nextCommentClose: -1,
+    nextPiClose: -1,
+    nextGt: -1,
+  };
+}
+
+/**
+ * Matches a non-element HTML token (`<!--...-->`, `<!...>`, `<?...?>`) at `at` in strictly O(N)
+ * amortized time. Unclosed `<!--` stops before the next `<` (preserving following tags like
+ * `</blockquote>` or `<b>`) or after the next `>`.
+ */
+export function matchSpecialHtmlTokenEnd(
+  html: string,
+  at: number,
+  state: HtmlTagScanState,
+): number {
+  const next = html.charCodeAt(at + 1);
+  if (next === 33) {
+    if (html.startsWith("<!--", at)) {
+      if (html.charCodeAt(at + 4) === 62) return at + 5;
+      if (html.charCodeAt(at + 4) === 45 && html.charCodeAt(at + 5) === 62) return at + 6;
+      if (state.nextCommentClose < at + 4) {
+        const close = html.indexOf("-->", at + 4);
+        state.nextCommentClose = close >= 0 ? close : Number.POSITIVE_INFINITY;
+      }
+      if (state.nextCommentClose < Number.POSITIVE_INFINITY) return state.nextCommentClose + 3;
+      const nextLt = html.indexOf("<", at + 4);
+      if (state.nextGt < at + 4) {
+        const gt = html.indexOf(">", at + 4);
+        state.nextGt = gt >= 0 ? gt : Number.POSITIVE_INFINITY;
+      }
+      if (state.nextGt < Number.POSITIVE_INFINITY && (nextLt < 0 || state.nextGt < nextLt)) {
+        return state.nextGt + 1;
+      }
+      return nextLt >= 0 ? nextLt : html.length;
+    }
+    if (state.nextGt < at + 2) {
+      const gt = html.indexOf(">", at + 2);
+      state.nextGt = gt >= 0 ? gt : Number.POSITIVE_INFINITY;
+    }
+    return state.nextGt < Number.POSITIVE_INFINITY ? state.nextGt + 1 : -1;
+  }
+  if (next === 63) {
+    if (state.nextPiClose < at + 2) {
+      const close = html.indexOf("?>", at + 2);
+      state.nextPiClose = close >= 0 ? close : Number.POSITIVE_INFINITY;
+    }
+    return state.nextPiClose < Number.POSITIVE_INFINITY ? state.nextPiClose + 2 : -1;
+  }
+  return -1;
+}
 
 // Start tags an HTML parser closes an open `<p>` for.
 export const CLOSES_PARAGRAPH = new Set(
@@ -88,7 +148,8 @@ export function htmlBlocks(
   readBlock: (start: number) => { readonly end: number; readonly size: number },
 ): HtmlBlock[] {
   const blocks: HtmlBlock[] = [];
-  const tag = new RegExp(TAG.source, "y");
+  const tag = new RegExp(ELEMENT_TAG.source, "y");
+  const scanState = createHtmlTagScanState();
   const open: string[] = [];
   let svgDepth = 0;
   let start = 0;
@@ -109,6 +170,17 @@ export function htmlBlocks(
       open.pop();
       if (parent === "svg") svgDepth--;
     } else {
+      const nextCode = html.charCodeAt(at + 1);
+      if (nextCode === 33 || nextCode === 63) {
+        const specialEnd = matchSpecialHtmlTokenEnd(html, at, scanState);
+        if (specialEnd >= 0) {
+          last = specialEnd;
+          continue;
+        }
+        last = at + 1;
+        size++;
+        continue;
+      }
       tag.lastIndex = at;
       const match = tag.exec(html);
       if (!match) {
@@ -117,8 +189,7 @@ export function htmlBlocks(
         continue;
       }
       last = tag.lastIndex;
-      const tagName = match[2]?.toLowerCase();
-      if (!tagName) continue;
+      const tagName = match[2]!.toLowerCase();
       let implied = false;
       if (match[1]) {
         const heading = HEADING.test(tagName);

@@ -417,6 +417,27 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource('[a <script title="]">hi</script>](https://example.com)')).toBe(
       '[a <script title="]">hi</script>]',
     );
+    // Footnote indented HTML blocks close paragraph continuation; unclosed comments stop at post-prefix
+    // `<`/`>`; GFM tagfiltered attributes and HTML block bodies preserve backslashes without unescaping.
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    <pre>example</pre>\nnext")).toBe(
+      "ref[^a]\n\n\n\nnext",
+    );
+    expect(visibleFootnoteSource("ref[^a]\n\n[^a]: note\n    <pre>example</pre>\nnext", 2)).toBe(
+      "note\nexample",
+    );
+    expect(visibleMarkdownSource("> <!--\n> <b>visible</b>\nnext")).toBe("> \nvisible\nnext");
+    expect(
+      visibleMarkdownSource('<script>\nconst s = "<!--";\nconst ok = a > b;\n</script>\nvisible'),
+    ).toBe('<script>\nconst s = "\n b;\n</script>\nvisible');
+    expect(visibleMarkdownSource('words <script data-pattern="\\d+\\.\\d+">hi</script> end')).toBe(
+      'words <script data-pattern="\\d+\\.\\d+">hi</script> end',
+    );
+    expect(visibleMarkdownSource("<script>\nconst a = /\\./;\n</script>\nend")).toBe(
+      "<script>\nconst a = /\\./;\n</script>\nend",
+    );
+    expect(visibleMarkdownSource("words <script>const a = /\\./;</script> end")).toBe(
+      "words <script>const a = /./;</script> end",
+    );
     // Large definition/footnote batches must not overflow the JS argument stack when merging spans.
     const manyRefs = "[a]: u\n".repeat(150_000) + "A & B";
     expect(visibleMarkdownSource(manyRefs).endsWith("\nA & B")).toBe(true);

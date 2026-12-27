@@ -29,7 +29,18 @@ import {
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
 import { createHeadingIds, rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
-import { CLOSES_PARAGRAPH, hastSize, type HtmlBlock, htmlBlocks, TAG, VOID } from "./htmlBlocks";
+import {
+  CLOSES_PARAGRAPH,
+  createHtmlTagScanState,
+  ELEMENT_TAG,
+  hastSize,
+  type HtmlBlock,
+  htmlBlocks,
+  matchSpecialHtmlTokenEnd,
+  VOID,
+} from "./htmlBlocks";
+
+const MAX_HTML_STACK_DEPTH = 256;
 
 /** What a kind of message adds to chat Markdown. Pass a stable object: renderers cache by it. */
 export interface MarkdownExtensions {
@@ -229,18 +240,41 @@ function tokenize(
     if (previous?.type === "text") previous.value += value;
     else parent.children.push({ type: "text", value } as Text);
   };
-  const tags = new RegExp(TAG);
-  tags.lastIndex = last;
+  const tag = new RegExp(ELEMENT_TAG.source, "y");
+  const scanState = createHtmlTagScanState();
   let isWholeBlock = false;
-  for (const match of html.matchAll(tags)) {
+  let searchFrom = last;
+  for (let at = html.indexOf("<", searchFrom); at >= 0; at = html.indexOf("<", searchFrom)) {
+    const nextCode = html.charCodeAt(at + 1);
+    if (nextCode === 33 || nextCode === 63) {
+      const specialEnd = matchSpecialHtmlTokenEnd(html, at, scanState);
+      if (specialEnd < 0) {
+        searchFrom = at + 1;
+        continue;
+      }
+      if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
+        isWholeBlock = !anchors.some((anchor) => anchor !== null);
+        if (isWholeBlock) break;
+      }
+      text(at);
+      last = specialEnd;
+      searchFrom = last;
+      continue;
+    }
+    tag.lastIndex = at;
+    const match = tag.exec(html);
+    if (!match) {
+      searchFrom = at + 1;
+      continue;
+    }
     if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
       isWholeBlock = !anchors.some((anchor) => anchor !== null);
       if (isWholeBlock) break;
     }
-    text(match.index);
-    last = match.index + match[0].length;
-    const tagName = match[2]?.toLowerCase();
-    if (!tagName) continue;
+    text(at);
+    last = tag.lastIndex;
+    searchFrom = last;
+    const tagName = match[2]!.toLowerCase();
     // An HTML parser reads `</br>` as `<br>`, without its attributes.
     const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
     if (match[1] && !endBreak) {
@@ -382,13 +416,14 @@ function tokenize(
       );
     }
     // The HTML parser ignores `/>` on elements that are not void, such as `<a/>`.
-    if (!VOID.has(tagName) && (!match[4] || !inSvg)) {
+    if (!VOID.has(tagName) && (!match[4] || !inSvg) && stack.length < MAX_HTML_STACK_DEPTH) {
       stack.push(element);
       if (tagName === "svg") svgDepth++;
     }
     // An HTML parser drops the line ending right after `<pre>` and `<listing>`.
     if (!inSvg && (tagName === "pre" || tagName === "listing")) {
       last += /^(?:\r\n?|\n)/.exec(html.slice(last, last + 2))?.[0].length ?? 0;
+      searchFrom = last;
     }
   }
   const end = isWholeBlock ? last : html.length;

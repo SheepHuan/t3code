@@ -602,4 +602,20 @@ describe("Codex question blocks", () => {
     const copied = `${markdown}\n\n<p data-sourcepos="0-5">x</p>`;
     expect(blocksHtml(copied)).toEqual([toHtml(wordsHast(copied, options)).trim()]);
   });
+
+  it("keeps repeated unclosed HTML comments linear and bounded in nesting depth", () => {
+    const repeatedQuoteComments = "> <!--\n> x\nvisible\n\n".repeat(4_000);
+    const quoteBlocks = wordsBlocks(repeatedQuoteComments, false);
+    expect(quoteBlocks.blocks.length).toBeGreaterThan(100);
+    expect(toHtml(quoteBlocks.hast(0, 2, false))).toContain("visible");
+
+    const repeatedScriptComments = "<script>\n<!--\n</script>\n\nnext\n\n".repeat(4_000);
+    const scriptBlocks = wordsBlocks(repeatedScriptComments, false);
+    expect(scriptBlocks.blocks.length).toBeGreaterThan(100);
+    expect(toHtml(scriptBlocks.hast(0, 2, false))).toContain("next");
+
+    const deeplyNestedDivs = `${"<div>".repeat(1_000)}ok`;
+    const divBlocks = wordsBlocks(deeplyNestedDivs, false);
+    expect(toHtml(divBlocks.hast(0, divBlocks.blocks.length, false))).toContain("ok");
+  });
 });
