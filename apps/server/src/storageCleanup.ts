@@ -90,6 +90,7 @@ import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { resolveLinkedWorktreeFastPath } from "./vcs/linkedWorktreeFastPath.ts";
 import { worktreeStartShaConfigKey } from "./vcs/worktreeBranchConfig.ts";
 import { type Gitlink, makeWorktreeFileInspection } from "./vcs/worktreeFileInspection.ts";
 import {
@@ -307,7 +308,7 @@ function reclaimableFileBytes(stat: FileSystem.File.Info) {
 
 type ParsedGitHead =
   | { readonly kind: "symbolic"; readonly ref: string }
-  | { readonly kind: "detached" };
+  | { readonly kind: "detached"; readonly sha?: string };
 
 const parseGitHeadFile = (content: string): ParsedGitHead | null => {
   const trimmed = trimAsciiWhitespace(content);
@@ -321,7 +322,9 @@ const parseGitHeadFile = (content: string): ParsedGitHead | null => {
       ? { kind: "symbolic", ref: target }
       : null;
   }
-  return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(trimmed) ? { kind: "detached" } : null;
+  return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(trimmed)
+    ? { kind: "detached", sha: trimmed.toLowerCase() }
+    : null;
 };
 
 const worktreeCleanupEnabled = (rules: WorktreeCleanupRules) =>
@@ -1488,6 +1491,32 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const hasGitPathOverrideEnv = (env: NodeJS.ProcessEnv): boolean =>
+    Boolean(env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_INDEX_FILE);
+
+  // Shared by enclosing StorageCleanup worktree inspection spans without per-call child spans.
+  const resolveLinkedWorktreeFast = Effect.fnUntraced(function* (worktreePath: string) {
+    const env = yield* HostProcess.Environment;
+    if (hasGitPathOverrideEnv(env)) return null;
+    const realWorktree = yield* fs.realPath(worktreePath).pipe(Effect.orElseSucceed(() => null));
+    if (realWorktree === null) return null;
+    return yield* resolveLinkedWorktreeFastPath(realWorktree).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+  });
+
+  // Shared by enclosing worktree lock checks; falls back to git rev-parse on non-standard layouts.
+  const resolveWorktreeGitDir = Effect.fnUntraced(function* (worktreePath: string) {
+    const linked = yield* resolveLinkedWorktreeFast(worktreePath);
+    if (linked !== null) return linked.gitDir;
+    return (yield* git.execute({
+      operation: "StorageCleanup.worktreeLock",
+      cwd: worktreePath,
+      args: ["rev-parse", "--absolute-git-dir"],
+    })).stdout.trim();
+  });
+
   // Avoid statusDetailsLocal, which also diffs and counts for every worktree.
   // Task-folder checkouts pass undefined to accept any branch: no thread branch follows them,
   // and removal keeps branches. "detached" is a detached HEAD on no branch, which only a merged
@@ -1496,6 +1525,7 @@ const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null | undefined,
     mergedHead?: string,
+    detachedReachableCache?: ReadonlyMap<string, boolean>,
   ) {
     const failure = (detail: string) =>
       new GitCommandError({
@@ -1535,26 +1565,41 @@ const make = Effect.gen(function* () {
       "MERGE_AUTOSTASH",
       "BISECT_LOG",
     ];
-    const paths = yield* read([
-      "rev-parse",
-      "--git-path",
-      "index",
-      "--git-path",
-      "HEAD",
-      ...operations.flatMap((name) => ["--git-path", name]),
-    ]);
-    if (paths === null) return true;
-    const [index, headPath, ...states] = paths.stdout.trimEnd().split(/\r?\n/);
-    if (!index || !headPath || states.length !== operations.length) return true;
-    if (yield* fs.exists(`${path.resolve(cwd, index)}.lock`))
+    let indexPath: string;
+    let headPath: string;
+    let statePaths: ReadonlyArray<string>;
+    let commonDirKey: string | null = null;
+    const linked = yield* resolveLinkedWorktreeFast(cwd);
+    if (linked !== null) {
+      indexPath = path.join(linked.gitDir, "index");
+      headPath = path.join(linked.gitDir, "HEAD");
+      statePaths = operations.map((name) => path.join(linked.gitDir, name));
+      commonDirKey = pathKey(linked.commonDir);
+    } else {
+      const paths = yield* read([
+        "rev-parse",
+        "--git-path",
+        "index",
+        "--git-path",
+        "HEAD",
+        ...operations.flatMap((name) => ["--git-path", name]),
+      ]);
+      if (paths === null) return true;
+      const [index, rawHeadPath, ...states] = paths.stdout.trimEnd().split(/\r?\n/);
+      if (!index || !rawHeadPath || states.length !== operations.length) return true;
+      indexPath = path.resolve(cwd, index);
+      headPath = path.resolve(cwd, rawHeadPath);
+      statePaths = states.map((state) => path.resolve(cwd, state));
+    }
+    if (yield* fs.exists(`${indexPath}.lock`))
       return yield* failure(
         "Git index is locked. Status will resume when the index lock is removed.",
       );
     // Even on a branch, a paused merge can have clean status and hold edits only in its autostash.
-    for (const state of states) {
-      if (yield* fs.exists(path.resolve(cwd, state))) return true;
+    for (const state of statePaths) {
+      if (yield* fs.exists(state)) return true;
     }
-    const headContent = yield* fs.readFileString(path.resolve(cwd, headPath)).pipe(Effect.option);
+    const headContent = yield* fs.readFileString(headPath).pipe(Effect.option);
     let parsedHead = Option.isSome(headContent) ? parseGitHeadFile(headContent.value) : null;
     if (parsedHead === null) {
       // Detached HEAD exits 1; full refs avoid shortening when a tag shares the branch name.
@@ -1567,6 +1612,16 @@ const make = Effect.gen(function* () {
     }
     // Removal keeps branches but drops a detached HEAD, so only commits held elsewhere are safe.
     if (parsedHead.kind === "detached") {
+      if (
+        commonDirKey !== null &&
+        parsedHead.sha !== undefined &&
+        detachedReachableCache !== undefined
+      ) {
+        const cachedReachable = detachedReachableCache.get(`${commonDirKey}\0${parsedHead.sha}`);
+        if (cachedReachable === true) return false;
+        if (cachedReachable === false)
+          return parsedHead.sha !== mergedHead?.toLowerCase() && "detached";
+      }
       const unreachable = yield* read([
         "rev-list",
         "--max-count=1",
@@ -1578,7 +1633,11 @@ const make = Effect.gen(function* () {
       if (unreachable === null) return true;
       // The first commit listed is HEAD itself: a reachable HEAD has no unreachable ancestor.
       const detachedHead = unreachable.stdout.trim();
-      return detachedHead !== "" && detachedHead !== mergedHead && "detached";
+      return (
+        detachedHead !== "" &&
+        detachedHead.toLowerCase() !== mergedHead?.toLowerCase() &&
+        "detached"
+      );
     }
     const name = parsedHead.ref.startsWith("refs/heads/")
       ? parsedHead.ref.slice("refs/heads/".length)
@@ -2169,11 +2228,7 @@ const make = Effect.gen(function* () {
     const worktreeLockReason = Effect.fn("StorageCleanup.worktreeLockReason")(function* (
       worktreePath: string,
     ) {
-      const gitDirectory = (yield* git.execute({
-        operation: "StorageCleanup.worktreeLock",
-        cwd: worktreePath,
-        args: ["rev-parse", "--absolute-git-dir"],
-      })).stdout.trim();
+      const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
       if (yield* fs.exists(path.join(gitDirectory, "locked"))) return "worktree is locked";
       return null;
     });
@@ -2930,12 +2985,14 @@ const make = Effect.gen(function* () {
       readonly detached: boolean;
       readonly settledOwner: OrchestrationV2ThreadShell | undefined;
     };
+    const sweepDetachedReachable = new Map<string, boolean>();
     const workspacePathReasonCache = yield* Cache.makeWith(
       (resourcePath: string) => worktreePathReason(resourcePath),
       { capacity: 512, timeToLive: () => Duration.infinity },
     );
     const workspaceBranchChangedCache = yield* Cache.makeWith(
-      (resourcePath: string) => branchChanged(resourcePath, undefined),
+      (resourcePath: string) =>
+        branchChanged(resourcePath, undefined, undefined, sweepDetachedReachable),
       { capacity: 512, timeToLive: () => Duration.infinity },
     );
     const workspaceIntegrationInputs = new Map<string, WorkspaceIntegrationInput>();
@@ -3359,9 +3416,105 @@ const make = Effect.gen(function* () {
                 continue;
               prewarmGroups.push(group);
             }
-            // Prewarm independent workspace groups concurrently so GitHub head-PR lookups
-            // share one GraphQL batch window instead of sleeping 500ms serially per worktree.
+            // Batch detached-HEAD reachability per repository before prewarming so repos with
+            // thousands of refs do not repeat `git rev-list --not --branches --remotes` per worktree.
             if (prewarmGroups.length >= 2) {
+              const DETACHED_REACHABILITY_BATCH_SIZE = 200;
+              const byCommonDir = new Map<
+                string,
+                { readonly sampleCwd: string; readonly shas: Set<string>; worktreeCount: number }
+              >();
+              for (const group of prewarmGroups) {
+                if (
+                  !group.resources.some((resource) => resource.present && resource.branch === null)
+                )
+                  continue;
+                if (typeof (yield* prepareWorkspaceGroup(group)) === "string") continue;
+                for (const resource of group.resources) {
+                  if (!resource.present || resource.branch !== null) continue;
+                  const linked = yield* resolveLinkedWorktreeFast(resource.path);
+                  if (linked === null) continue;
+                  let headSha = workspaceResourceHeads.get(pathKey(resource.path))?.toLowerCase();
+                  if (!headSha || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(headSha)) {
+                    const headContent = yield* fs
+                      .readFileString(path.join(linked.gitDir, "HEAD"))
+                      .pipe(Effect.option);
+                    const parsed = Option.isSome(headContent)
+                      ? parseGitHeadFile(headContent.value)
+                      : null;
+                    if (parsed?.kind !== "detached" || parsed.sha === undefined) continue;
+                    headSha = parsed.sha;
+                  }
+                  const commonKey = pathKey(linked.commonDir);
+                  if (sweepDetachedReachable.has(`${commonKey}\0${headSha}`)) continue;
+                  const bucket = byCommonDir.get(commonKey);
+                  if (bucket !== undefined) {
+                    bucket.shas.add(headSha);
+                    bucket.worktreeCount += 1;
+                  } else {
+                    byCommonDir.set(commonKey, {
+                      sampleCwd: resource.path,
+                      shas: new Set([headSha]),
+                      worktreeCount: 1,
+                    });
+                  }
+                }
+              }
+              const batchTargets = [...byCommonDir.entries()].filter(
+                ([, bucket]) => bucket.worktreeCount >= 2,
+              );
+              if (batchTargets.length > 0) {
+                yield* Effect.forEach(
+                  batchTargets,
+                  ([commonKey, { sampleCwd, shas }]) =>
+                    Effect.gen(function* () {
+                      const allShas = [...shas];
+                      for (
+                        let start = 0;
+                        start < allShas.length;
+                        start += DETACHED_REACHABILITY_BATCH_SIZE
+                      ) {
+                        const remaining = new Set(
+                          allShas.slice(start, start + DETACHED_REACHABILITY_BATCH_SIZE),
+                        );
+                        while (remaining.size > 0) {
+                          const result = yield* git
+                            .execute({
+                              operation: "StorageCleanup.branchChanged",
+                              cwd: sampleCwd,
+                              args: [
+                                "rev-list",
+                                "--max-count=1",
+                                ...remaining,
+                                "--not",
+                                "--branches",
+                                "--remotes",
+                              ],
+                              env: { LC_ALL: "C" },
+                              allowNonZeroExit: true,
+                            })
+                            .pipe(Effect.option);
+                          if (Option.isNone(result) || result.value.exitCode !== 0) break;
+                          const unreachableSha = result.value.stdout.trim().toLowerCase();
+                          if (unreachableSha === "") {
+                            for (const sha of remaining) {
+                              sweepDetachedReachable.set(`${commonKey}\0${sha}`, true);
+                            }
+                            break;
+                          }
+                          if (!remaining.has(unreachableSha)) {
+                            // Clock skew where an ancestor has a newer committer timestamp than its tip;
+                            // leave remaining commits uncached so branchChanged verifies them individually.
+                            break;
+                          }
+                          sweepDetachedReachable.set(`${commonKey}\0${unreachableSha}`, false);
+                          remaining.delete(unreachableSha);
+                        }
+                      }
+                    }),
+                  { concurrency: WORKTREE_INTEGRATION_PREWARM_CONCURRENCY, discard: true },
+                );
+              }
               yield* Effect.forEach(
                 prewarmGroups,
                 (group) => prewarmWorkspaceGroup(group).pipe(Effect.ignore),
@@ -5901,11 +6054,7 @@ const make = Effect.gen(function* () {
                       ))?.type !== "File"
                     )
                       return "worktree metadata is missing; files were retained";
-                    const gitDirectory = (yield* git.execute({
-                      operation: "StorageCleanup.worktreeLock",
-                      cwd: worktreePath,
-                      args: ["rev-parse", "--absolute-git-dir"],
-                    })).stdout.trim();
+                    const gitDirectory = yield* resolveWorktreeGitDir(worktreePath);
                     if (yield* fs.exists(path.join(gitDirectory, "locked")))
                       return "worktree is locked";
                     if (yield* branchChanged(worktreePath, branch.name))
@@ -5974,19 +6123,23 @@ const make = Effect.gen(function* () {
                 );
                 if (
                   latest?.sha !== branch.sha ||
-                  (worktreeExists && latest.worktreePath !== worktreePath)
+                  (worktreePath === null
+                    ? latest.worktreePath !== null
+                    : worktreeExists && latest.worktreePath !== worktreePath)
                 )
                   return "branch or checkout changed since check";
                 // A branch created for a worktree that never got a commit of its own is not merged
                 // work; a live thread keeps it so the branch can back a recreated checkout. Only
                 // worktrees created after this marker existed qualify; legacy ones wait for the
                 // branch to be recreated or the thread to archive.
-                const startSha = yield* git.readConfigValue(
-                  cwd,
-                  worktreeStartShaConfigKey(branch.name),
-                );
-                if (startSha !== null && startSha === branch.sha && activeRelated.length > 0)
-                  return "branch has no commits of its own";
+                if (activeRelated.length > 0) {
+                  const startSha = yield* git.readConfigValue(
+                    cwd,
+                    worktreeStartShaConfigKey(branch.name),
+                  );
+                  if (startSha !== null && startSha === branch.sha)
+                    return "branch has no commits of its own";
+                }
                 // Right before deletion, re-read references so a workspace created during this
                 // inspection still keeps its branch. This also refreshes the cache for later branches.
                 const freshReferences = yield* loadWorkspaceReferences(true);
@@ -6032,12 +6185,12 @@ const make = Effect.gen(function* () {
                       .pruneWorktrees({ cwd, path: branch.worktreePath, branch: branch.name })
                       .pipe(Effect.ignoreCause({ log: true }));
                   }
+                  const latest = (yield* readBranches(cwd, branch.name)).find(
+                    (candidate) => candidate.name === branch.name,
+                  );
+                  if (latest?.sha !== branch.sha || latest.worktreePath !== null)
+                    return keep("branch or checkout changed since check");
                 }
-                const latest = (yield* readBranches(cwd, branch.name)).find(
-                  (candidate) => candidate.name === branch.name,
-                );
-                if (latest?.sha !== branch.sha || latest.worktreePath !== null)
-                  return keep("branch or checkout changed since check");
                 if (!enabled(yield* settingsService.getSettings, project.id))
                   return keep("automatic cleanup is disabled");
                 yield* git.deleteLocalBranch({

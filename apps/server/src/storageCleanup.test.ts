@@ -563,7 +563,10 @@ const cleanupFixture = (
             gitInspections++;
             if (input.operation === "StorageCleanup.listRemotes") remoteListCalls++;
             if (input.operation === "StorageCleanup.integratedBranch") integratedBranchChecks++;
-            if (input.operation === "StorageCleanup.branchChanged" && input.args[0] === "rev-parse")
+            if (
+              input.operation === "StorageCleanup.branchChanged" &&
+              (input.args[0] === "rev-parse" || input.args[0] === "rev-list")
+            )
               branchChangedChecks++;
             if (input.operation === "StorageCleanup.localChanges") localChangesChecks++;
             const subcommand = (() => {
@@ -3733,6 +3736,80 @@ describe("merged local branch cleanup", () => {
         }).pipe(Effect.withTracer(tracer)),
       );
     },
+  );
+
+  it.live(
+    "skips startSha config and duplicate branch reads when removing an unattached merged branch and uses the linked-worktree fast path for lock checks",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const readConfigKeys: Array<string> = [];
+          const singleBranchReads: Array<ReadonlyArray<string>> = [];
+          const worktreeLockSpawns: Array<string> = [];
+          const fixture = yield* cleanupFixture().pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, {
+              ...git,
+              readConfigValue: (cwd, key) => {
+                readConfigKeys.push(key);
+                return git.readConfigValue(cwd, key);
+              },
+              execute: (input) => {
+                if (
+                  input.operation === "StorageCleanup.readLocalBranches" &&
+                  input.args.at(-1)?.startsWith("refs/heads/") &&
+                  input.args.at(-1) !== "refs/heads/"
+                ) {
+                  singleBranchReads.push(input.args);
+                }
+                if (input.operation === "StorageCleanup.worktreeLock") {
+                  worktreeLockSpawns.push(input.cwd);
+                }
+                return git.execute(input);
+              },
+            }),
+          );
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+
+          // 1. Unattached merged branch with no active threads: skips startSha config and duplicate readLocalBranches.
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          const unattachedReport = yield* fixture.service.runNow;
+          expect(unattachedReport.counts.failed).toBe(0);
+          expect(unattachedReport.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              path: "feature",
+              outcome: "removed",
+            }),
+          );
+          expect(readConfigKeys.filter((key) => key.startsWith("branch.feature."))).toEqual([]);
+          expect(singleBranchReads).toHaveLength(1);
+
+          // 2. Locked linked worktree: detects lock via fast path without spawning git rev-parse --absolute-git-dir.
+          const lockedWorktree = `${fixture.config.worktreesDir}/locked-merged-wt`;
+          yield* fixture.command(fixture.repo, [
+            "worktree",
+            "add",
+            "-b",
+            "locked-merged",
+            lockedWorktree,
+          ]);
+          yield* fixture.command(fixture.repo, ["worktree", "lock", lockedWorktree]);
+          const lockedReport = yield* fixture.service.runNow;
+          expect(lockedReport.counts.failed).toBe(0);
+          expect(lockedReport.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              path: "locked-merged",
+              outcome: "kept",
+              reason: "Worktree is locked",
+            }),
+          );
+          expect(worktreeLockSpawns).toEqual([]);
+        }),
+      ),
   );
 });
 
@@ -7971,15 +8048,14 @@ describe("storage cleanup reports and local file policies", () => {
             }),
           );
 
-          // Switched branch: avoids symbolic-ref and keeps the worktree while reconciling branch.
+          // Switched branch: avoids both git rev-parse --git-path and symbolic-ref on standard linked worktrees.
           yield* command(worktree, ["switch", "-c", "renamed"]);
           expect((yield* service.runNow).entries[0]).toMatchObject({
             outcome: "kept",
             reason: "Repository or branch changed",
           });
           expect(threadBranches()).toEqual(["renamed"]);
-          expect(branchChangedCommands.some((args) => args[0] === "symbolic-ref")).toBe(false);
-          expect(branchChangedCommands.some((args) => args.includes("HEAD"))).toBe(true);
+          expect(branchChangedCommands).toEqual([]);
 
           // Reftable sentinel in HEAD: falls back to symbolic-ref and still detects branch change.
           branchChangedCommands.length = 0;
@@ -10371,6 +10447,123 @@ it.effect(
         );
         expect(fixture.branchChangedChecks()).toBe(0);
         expect(fixture.localChangesChecks()).toBe(0);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.live(
+  "batches detached-HEAD reachability checks per repository without spawning rev-parse --git-path",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const branchChangedCommands: Array<ReadonlyArray<string>> = [];
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnMerge: true,
+          worktreeUnchanged: true,
+          worktreeSettledAfterDays: 7,
+        }).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, {
+            ...git,
+            execute: (input) => {
+              if (input.operation === "StorageCleanup.branchChanged") {
+                branchChangedCommands.push(input.args);
+              }
+              return git.execute(input);
+            },
+          }),
+        );
+        const { fs, repo, command } = fixture;
+        // Create a second commit on main so two reachable detached worktrees sit on distinct SHAs.
+        const firstMainSha = (yield* command(repo, ["rev-parse", "main"])).stdout.trim();
+        yield* fs.writeFileString(`${repo}/second.txt`, "second\n");
+        yield* command(repo, ["add", "second.txt"]);
+        yield* command(repo, ["commit", "-m", "second"]);
+        const secondMainSha = (yield* command(repo, ["rev-parse", "main"])).stdout.trim();
+
+        const wtReachableA = `${fixture.config.worktreesDir}/detached-batch-a`;
+        const wtReachableB = `${fixture.config.worktreesDir}/detached-batch-b`;
+        const wtUnreachable = `${fixture.config.worktreesDir}/detached-batch-unreachable`;
+        yield* command(repo, ["worktree", "add", "--detach", wtReachableA, firstMainSha]);
+        yield* command(repo, ["worktree", "add", "--detach", wtReachableB, secondMainSha]);
+        yield* command(repo, ["worktree", "add", "--detach", wtUnreachable, secondMainSha]);
+        yield* fs.writeFileString(`${wtUnreachable}/tracked.txt`, "unreachable detached\n");
+        yield* command(wtUnreachable, ["commit", "-am", "unreachable detached"]);
+        const unreachableSha = (yield* command(wtUnreachable, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const realA = yield* fs.realPath(wtReachableA);
+        const realB = yield* fs.realPath(wtReachableB);
+        const realUnreachable = yield* fs.realPath(wtUnreachable);
+        const makeWorkspace = (id: string, checkoutRoot: string) => {
+          const base = workspaceFixture();
+          return {
+            ...base,
+            id: WorkspaceRevisionId.make(id),
+            projectId: ProjectId.make("project-1"),
+            resources: [{ ...base.resources[0]!, checkoutRoot }],
+            bindings: [
+              {
+                ...base.bindings[0]!,
+                executionPath: checkoutRoot,
+                sourcePathAtBind: repo,
+                launchBranch: null,
+              },
+            ],
+          };
+        };
+
+        // Keep all three unsettled so cleanup inspects them via prewarmGroups without deleting.
+        const activeAt = at(-2 * 60 * 60 * 1_000);
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("detached-batch-a"),
+            branch: null,
+            worktreePath: realA,
+            workspace: makeWorkspace("ws-detached-a", realA),
+            status: "completed",
+            settledAt: null,
+            updatedAt: activeAt,
+          }),
+          shell({
+            id: ThreadId.make("detached-batch-b"),
+            branch: null,
+            worktreePath: realB,
+            workspace: makeWorkspace("ws-detached-b", realB),
+            status: "completed",
+            settledAt: null,
+            updatedAt: activeAt,
+          }),
+          shell({
+            id: ThreadId.make("detached-batch-unreachable"),
+            branch: null,
+            worktreePath: realUnreachable,
+            workspace: makeWorkspace("ws-detached-unreachable", realUnreachable),
+            status: "completed",
+            settledAt: at(-10 * DAY_MS),
+            updatedAt: at(-10 * DAY_MS),
+          }),
+        ]);
+
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(
+          report.entries.find(
+            (entry) => entry.threadId === ThreadId.make("detached-batch-unreachable"),
+          ),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: "Has commits beyond the project branch",
+        });
+        expect(fixture.workspaceRemovals()).toBe(0);
+        expect(branchChangedCommands.some((args) => args[0] === "rev-parse")).toBe(false);
+        const revListCommands = branchChangedCommands.filter((args) => args[0] === "rev-list");
+        // Batch pass peels the unreachable tip once, then proves both remaining reachable SHAs in 1 call.
+        expect(revListCommands).toHaveLength(2);
+        expect(revListCommands[0]).toContain(firstMainSha);
+        expect(revListCommands[0]).toContain(secondMainSha);
+        expect(revListCommands[0]).toContain(unreachableSha);
+        expect(revListCommands[1]).not.toContain(unreachableSha);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
