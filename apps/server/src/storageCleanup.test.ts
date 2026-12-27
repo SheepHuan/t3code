@@ -752,7 +752,12 @@ const cleanupFixture = (
                       ]
                     : outboxStatus !== null &&
                         strings.join("").includes("orchestration_v2_effect_outbox")
-                      ? [{ status: outboxStatus }]
+                      ? deletedThreads.length > 0
+                        ? deletedThreads.map((thread) => ({
+                            threadId: thread.id,
+                            status: outboxStatus,
+                          }))
+                        : [{ status: outboxStatus }]
                       : strings.join("").includes("deleted_at IS NOT NULL AS deleted") ||
                           strings.join("").includes('AS "threadId", 0 AS deleted')
                         ? [
@@ -1819,6 +1824,239 @@ describe("checkpoint ref cleanup", () => {
         expect(yield* remaining("checkpoint_scopes")).toEqual(kept);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
+  );
+
+  it.effect(
+    "scopes checkpoint ref and deleted-branch cleanup to projectIds on automatic project sweeps and batches pending-deletion SQLite queries",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const rawSql = yield* SqlClient.SqlClient;
+          let outboxQueries = 0;
+          let restoreQueries = 0;
+          const countingSql = new Proxy(rawSql, {
+            apply(target, thisArg, argArray) {
+              const strings = argArray[0];
+              if (Array.isArray(strings)) {
+                const text = strings.join("");
+                if (
+                  text.includes("FROM orchestration_v2_effect_outbox") &&
+                  text.includes("SELECT DISTINCT thread_id")
+                ) {
+                  outboxQueries += 1;
+                }
+                if (
+                  text.includes("FROM workspace_restores") &&
+                  text.includes("SELECT DISTINCT thread_id")
+                ) {
+                  restoreQueries += 1;
+                }
+              }
+              return Reflect.apply(target, thisArg, argArray);
+            },
+          });
+
+          const fixture = yield* checkpointCleanupFixture(countingSql, {
+            ...disabledCleanup,
+            worktreeOnDelete: true,
+          });
+          const { sql, fs, repo, worktree, command, addThread, listRefs } = fixture;
+          const repoB = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-scoped-b-" }),
+          );
+          yield* command(repoB, ["init", "-b", "main"]);
+          yield* command(repoB, ["config", "user.email", "cleanup@example.test"]);
+          yield* command(repoB, ["config", "user.name", "Cleanup test"]);
+          yield* fs.writeFileString(`${repoB}/tracked.txt`, "original\n");
+          yield* command(repoB, ["add", "."]);
+          yield* command(repoB, ["commit", "-m", "initial"]);
+
+          const timestamp = DateTime.formatIso(at(0));
+          yield* sql`INSERT INTO projection_projects ${sql.insert({
+            project_id: "project-2",
+            title: "Other project",
+            workspace_root: repoB,
+            scripts_json: "[]",
+            created_at: timestamp,
+            updated_at: timestamp,
+            deleted_at: null,
+          })}`;
+          fixture.setProjectRoots([repo, repoB]);
+
+          const events = yield* Queue.unbounded<{
+            readonly event: OrchestrationV2DomainEvent;
+            readonly delivered: Deferred.Deferred<void>;
+          }>();
+          yield* fixture.activate(
+            Stream.fromQueue(events).pipe(
+              Stream.flatMap(({ event, delivered }) =>
+                Stream.make(event).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                  ),
+                ),
+              ),
+            ),
+          );
+          yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* fixture.service.drain;
+
+          // Seed deleted threads across project-1 (2 ready + 1 busy outbox) and project-2 (1 ready).
+          yield* command(repo, ["worktree", "remove", "--force", worktree]);
+          yield* command(repo, ["branch", "deleted-p1-a"]);
+          yield* command(repo, ["branch", "deleted-p1-b"]);
+          yield* command(repo, ["branch", "deleted-p1-busy"]);
+          yield* command(repoB, ["branch", "deleted-p2"]);
+
+          const insertDeletedBranchThread = (
+            id: string,
+            projectId: ProjectId,
+            branch: string,
+            wtPath: string,
+          ) =>
+            sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+              thread_id: id,
+              project_id: projectId,
+              title: id,
+              default_provider: "codex",
+              runtime_mode: "full-access",
+              interaction_mode: "default",
+              created_at: timestamp,
+              updated_at: timestamp,
+              archived_at: null,
+              deleted_at: timestamp,
+              payload_json: JSON.stringify(
+                shell({
+                  id: ThreadId.make(id),
+                  projectId,
+                  branch,
+                  worktreePath: wtPath,
+                  deletedAt: at(0),
+                }),
+              ),
+            })}`;
+
+          yield* addThread("cp-p1", { deleted: true, legacyOnly: true });
+          yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+            thread_id: "cp-p2",
+            project_id: "project-2",
+            title: "cp-p2",
+            default_provider: "codex",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+            created_at: timestamp,
+            updated_at: timestamp,
+            archived_at: null,
+            deleted_at: timestamp,
+            payload_json: JSON.stringify({ worktreePath: null, forkedFrom: null }),
+          })}`;
+          const p2Ref = legacyCheckpointRef("cp-p2", 0);
+          yield* command(repoB, ["update-ref", p2Ref, "HEAD"]);
+
+          yield* insertDeletedBranchThread(
+            "del-p1-a",
+            ProjectId.make("project-1"),
+            "deleted-p1-a",
+            `${fixture.config.worktreesDir}/del-p1-a`,
+          );
+          yield* insertDeletedBranchThread(
+            "del-p1-b",
+            ProjectId.make("project-1"),
+            "deleted-p1-b",
+            `${fixture.config.worktreesDir}/del-p1-b`,
+          );
+          yield* insertDeletedBranchThread(
+            "del-p1-busy",
+            ProjectId.make("project-1"),
+            "deleted-p1-busy",
+            `${fixture.config.worktreesDir}/del-p1-busy`,
+          );
+          yield* insertDeletedBranchThread(
+            "del-p2",
+            ProjectId.make("project-2"),
+            "deleted-p2",
+            `${fixture.config.worktreesDir}/del-p2`,
+          );
+          yield* sql`INSERT INTO orchestration_v2_effect_outbox ${sql.insert({
+            effect_id: "eff-busy",
+            command_id: "cmd-busy",
+            thread_id: "del-p1-busy",
+            effect_type: "thread.cleanup",
+            payload_json: "{}",
+            status: "pending",
+            available_at: timestamp,
+            created_at: timestamp,
+            updated_at: timestamp,
+          })}`;
+
+          const touchedRepoBOps: string[] = [];
+          fixture.setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              if (
+                input.cwd === repoB &&
+                (input.operation === "StorageCleanup.checkpointRepository" ||
+                  input.operation === "StorageCleanup.deletedBranchRepository")
+              ) {
+                touchedRepoBOps.push(input.operation);
+              }
+            }),
+          );
+          outboxQueries = 0;
+          restoreQueries = 0;
+
+          // Trigger a project-1 scoped sweep via thread.deleted.
+          const delivered = yield* Deferred.make<void>();
+          yield* Queue.offer(events, {
+            event: {
+              id: EventId.make("evt-del-p1"),
+              type: "thread.deleted",
+              threadId: ThreadId.make("del-p1-a"),
+              occurredAt: at(0),
+              payload: shell({
+                id: ThreadId.make("del-p1-a"),
+                projectId: ProjectId.make("project-1"),
+              }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+
+          // Project-1's ready refs & branches are cleaned while busy outbox thread stays protected.
+          expect(yield* listRefs(repo)).toEqual([]);
+          const p1Branches = (yield* command(repo, ["branch", "--format=%(refname:short)"])).stdout
+            .trim()
+            .split("\n");
+          expect(p1Branches).not.toContain("deleted-p1-a");
+          expect(p1Branches).not.toContain("deleted-p1-b");
+          expect(p1Branches).toContain("deleted-p1-busy");
+          // Unrelated project-2 was not touched during the project-1 scoped sweep.
+          expect(touchedRepoBOps).toEqual([]);
+          expect(yield* listRefs(repoB)).toEqual([p2Ref]);
+          expect(
+            (yield* command(repoB, ["branch", "--format=%(refname:short)"])).stdout
+              .trim()
+              .split("\n"),
+          ).toContain("deleted-p2");
+          // Pending-deletion queries ran once in batch instead of N+1 per deleted thread.
+          expect(outboxQueries).toBe(1);
+          expect(restoreQueries).toBe(1);
+
+          // A full sweep cleans project-2's remaining deleted checkpoint ref and branch.
+          yield* fixture.service.runNow;
+          expect(yield* listRefs(repoB)).toEqual([]);
+          expect(
+            (yield* command(repoB, ["branch", "--format=%(refname:short)"])).stdout
+              .trim()
+              .split("\n"),
+          ).not.toContain("deleted-p2");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
   );
 
   it.live("keeps a deinitialized submodule's scope until its refs can be listed", () =>

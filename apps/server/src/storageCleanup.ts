@@ -6760,10 +6760,14 @@ const make = Effect.gen(function* () {
   });
   // Rows leave in short transactions so a large backlog never holds the writer for long.
   const CHECKPOINT_ROW_BATCH_SIZE = 50;
-  const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
+  const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* (
+    projectIds?: ReadonlySet<ProjectId>,
+  ) {
+    if (projectIds !== undefined && projectIds.size === 0) return;
     // Forks display their source history even after its thread is deleted. Keep
     // that ancestry, including deleted intermediate forks and archived children.
-    const rows = yield* sql<{
+    type CheckpointCleanupRow = {
+      projectId: string | null;
       threadId: string;
       worktreePath: string | null;
       workspaceRoot: string | null;
@@ -6773,58 +6777,122 @@ const make = Effect.gen(function* () {
       repositoryPath: string | null;
       repositoryScope: number | null;
       hasWorkspaceResources: number | null;
-    }>`
-      WITH RECURSIVE deleted_candidates AS MATERIALIZED (
-        SELECT t.thread_id,
-          t.project_id,
-          CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
-            AS "worktreePath"
-        FROM orchestration_v2_projection_threads t
-        WHERE t.deleted_at IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM orchestration_v2_effect_outbox e
-            WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
+    };
+    const pushDownProjectFilter =
+      projectIds !== undefined && projectIds.size <= 500 && typeof sql.in === "function";
+    const rows = yield* (
+      pushDownProjectFilter
+        ? sql<CheckpointCleanupRow>`
+          WITH RECURSIVE deleted_candidates AS MATERIALIZED (
+            SELECT t.thread_id,
+              t.project_id,
+              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
+                AS "worktreePath"
+            FROM orchestration_v2_projection_threads t
+            WHERE t.deleted_at IS NOT NULL
+              AND ${sql.in("t.project_id", [...projectIds])}
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_effect_outbox e
+                WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
+              )
+          ), retained_checkpoint_threads(thread_id) AS (
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+            FROM orchestration_v2_projection_threads t
+            WHERE EXISTS (SELECT 1 FROM deleted_candidates)
+              AND t.deleted_at IS NULL
+              AND (CASE WHEN json_valid(t.payload_json)
+                THEN json_extract(t.payload_json, '$.forkedFrom.type') END) = 'run'
+              AND CASE WHEN json_valid(t.payload_json)
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
+            UNION
+            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            FROM orchestration_v2_projection_threads t
+            JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
+            WHERE json_valid(t.payload_json)
+              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
+          ), cleanup_scopes AS MATERIALIZED (
+          SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
+            d."worktreePath" AS "worktreePath",
+            p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
+            json_extract(s.payload_json, '$.cwd') AS cwd, s.payload_json AS scope_json,
+            json_type(s.payload_json, '$.repositoryPath') = 'text' AS "repositoryScope",
+            (json_type(s.payload_json, '$.workspace.resources') = 'array'
+              AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
+          FROM deleted_candidates d
+          LEFT JOIN projection_projects p ON p.project_id = d.project_id
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
+          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
           )
-      ), retained_checkpoint_threads(thread_id) AS (
-        SELECT CASE WHEN json_valid(t.payload_json)
-          THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
-        FROM orchestration_v2_projection_threads t
-        WHERE EXISTS (SELECT 1 FROM deleted_candidates)
-          AND t.deleted_at IS NULL
-          AND (CASE WHEN json_valid(t.payload_json)
-            THEN json_extract(t.payload_json, '$.forkedFrom.type') END) = 'run'
-          AND CASE WHEN json_valid(t.payload_json)
-            THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
-        UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
-        FROM orchestration_v2_projection_threads t
-        JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-        WHERE json_valid(t.payload_json)
-          AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-          AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
-      ), cleanup_scopes AS MATERIALIZED (
-      SELECT d.thread_id AS "threadId",
-        d."worktreePath" AS "worktreePath",
-        p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
-        json_extract(s.payload_json, '$.cwd') AS cwd, s.payload_json AS scope_json,
-        json_type(s.payload_json, '$.repositoryPath') = 'text' AS "repositoryScope",
-        (json_type(s.payload_json, '$.workspace.resources') = 'array'
-          AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
-      FROM deleted_candidates d
-      LEFT JOIN projection_projects p ON p.project_id = d.project_id
-      LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
-      WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
-      )
-      SELECT threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
-        NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
-      FROM cleanup_scopes
-      UNION ALL
-      SELECT c.threadId, NULL, NULL, c.scopeId AS "ownerScopeId",
-        c.scopeId || ':resource:' || json_extract(r.value, '$.id'),
-        json_extract(r.value, '$.checkoutRoot'), json_extract(r.value, '$.identity.commonDir'),
-        1 AS "repositoryScope", 0 AS "hasWorkspaceResources"
-      FROM cleanup_scopes c, json_each(c.scope_json, '$.workspace.resources') r
-    `.pipe(NodeSqliteClient.readOnly);
+          SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
+            NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
+          FROM cleanup_scopes
+          UNION ALL
+          SELECT c.projectId, c.threadId, NULL, NULL, c.scopeId AS "ownerScopeId",
+            c.scopeId || ':resource:' || json_extract(r.value, '$.id'),
+            json_extract(r.value, '$.checkoutRoot'), json_extract(r.value, '$.identity.commonDir'),
+            1 AS "repositoryScope", 0 AS "hasWorkspaceResources"
+          FROM cleanup_scopes c, json_each(c.scope_json, '$.workspace.resources') r
+        `
+        : sql<CheckpointCleanupRow>`
+          WITH RECURSIVE deleted_candidates AS MATERIALIZED (
+            SELECT t.thread_id,
+              t.project_id,
+              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
+                AS "worktreePath"
+            FROM orchestration_v2_projection_threads t
+            WHERE t.deleted_at IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_effect_outbox e
+                WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
+              )
+          ), retained_checkpoint_threads(thread_id) AS (
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+            FROM orchestration_v2_projection_threads t
+            WHERE EXISTS (SELECT 1 FROM deleted_candidates)
+              AND t.deleted_at IS NULL
+              AND (CASE WHEN json_valid(t.payload_json)
+                THEN json_extract(t.payload_json, '$.forkedFrom.type') END) = 'run'
+              AND CASE WHEN json_valid(t.payload_json)
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
+            UNION
+            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            FROM orchestration_v2_projection_threads t
+            JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
+            WHERE json_valid(t.payload_json)
+              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
+          ), cleanup_scopes AS MATERIALIZED (
+          SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
+            d."worktreePath" AS "worktreePath",
+            p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
+            json_extract(s.payload_json, '$.cwd') AS cwd, s.payload_json AS scope_json,
+            json_type(s.payload_json, '$.repositoryPath') = 'text' AS "repositoryScope",
+            (json_type(s.payload_json, '$.workspace.resources') = 'array'
+              AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
+          FROM deleted_candidates d
+          LEFT JOIN projection_projects p ON p.project_id = d.project_id
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
+          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
+          )
+          SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
+            NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
+          FROM cleanup_scopes
+          UNION ALL
+          SELECT c.projectId, c.threadId, NULL, NULL, c.scopeId AS "ownerScopeId",
+            c.scopeId || ':resource:' || json_extract(r.value, '$.id'),
+            json_extract(r.value, '$.checkoutRoot'), json_extract(r.value, '$.identity.commonDir'),
+            1 AS "repositoryScope", 0 AS "hasWorkspaceResources"
+          FROM cleanup_scopes c, json_each(c.scope_json, '$.workspace.resources') r
+        `
+    ).pipe(NodeSqliteClient.readOnly);
+    const scopedRows =
+      projectIds !== undefined && !pushDownProjectFilter
+        ? rows.filter((row) => row.projectId !== null && projectIds.has(row.projectId as ProjectId))
+        : rows;
+    if (scopedRows.length === 0) return;
     const targets = new Map<string, Set<string>>();
     // A scope's rows are the only record of its ref prefix, so they go only once a complete
     // listing of the repository holding its refs has been cleaned. Git answers from an enclosing
@@ -6837,7 +6905,7 @@ const make = Effect.gen(function* () {
       Array<{ scopeId: string; removedWorktree: string | null; isCommonDir: boolean }>
     >();
     const cleanedScopeIds = new Set<string>();
-    for (const row of rows) {
+    for (const row of scopedRows) {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
       const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
@@ -7039,14 +7107,28 @@ const make = Effect.gen(function* () {
       }>,
       liveThreads: ReadonlyArray<OrchestrationV2ThreadShell>,
       projects: ReadonlyArray<{ readonly id: ProjectId; readonly workspaceRoot: string }>,
+      projectIds?: ReadonlySet<ProjectId>,
     ) {
       if (!anyWorktreePolicy(serverSettings, (rules) => rules.worktreeOnDelete)) return;
-      const deletedRows = yield* sql<{ payload_json: string; workspaceRoot: string }>`
-        SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
-        FROM orchestration_v2_projection_threads t
-        JOIN projection_projects p ON p.project_id = t.project_id
-        WHERE t.deleted_at IS NOT NULL
-      `.pipe(NodeSqliteClient.readOnly);
+      if (projectIds !== undefined && projectIds.size === 0) return;
+      const pushDownProjectFilter =
+        projectIds !== undefined && projectIds.size <= 500 && typeof sql.in === "function";
+      const deletedRows = yield* (
+        pushDownProjectFilter
+          ? sql<{ payload_json: string; workspaceRoot: string }>`
+            SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
+            FROM orchestration_v2_projection_threads t
+            JOIN projection_projects p ON p.project_id = t.project_id
+            WHERE t.deleted_at IS NOT NULL
+              AND ${sql.in("t.project_id", [...projectIds])}
+          `
+          : sql<{ payload_json: string; workspaceRoot: string }>`
+            SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
+            FROM orchestration_v2_projection_threads t
+            JOIN projection_projects p ON p.project_id = t.project_id
+            WHERE t.deleted_at IS NOT NULL
+          `
+      ).pipe(NodeSqliteClient.readOnly);
       if (deletedRows.length === 0 && removedDeletedBranches.length === 0) return;
       const isWorktreeDevHome =
         (yield* resolveWorktreeT3Home(config.baseDir)) === path.resolve(config.baseDir);
@@ -7096,26 +7178,7 @@ const make = Effect.gen(function* () {
         if (cached !== undefined) return cached;
         return yield* resolveCommonDirUncached(resolved);
       });
-      const isThreadDeletionPending = Effect.fn("StorageCleanup.isThreadDeletionPending")(
-        function* (threadId: ThreadId) {
-          if (pendingSettleScripts.has(threadId)) return true;
-          const outbox = yield* sql<{ status: string }>`
-            SELECT status FROM orchestration_v2_effect_outbox
-            WHERE thread_id = ${threadId} AND status NOT IN ('succeeded', 'cancelled')
-            LIMIT 1
-          `.pipe(NodeSqliteClient.readOnly);
-          if (outbox.length > 0) return true;
-          const restores = yield* sql<{ stage: string }>`
-            SELECT stage FROM workspace_restores
-            WHERE thread_id = ${threadId} AND stage != 'complete'
-            LIMIT 1
-          `.pipe(NodeSqliteClient.readOnly);
-          return restores.length > 0;
-        },
-      );
-      const isManagedPath = Effect.fn("StorageCleanup.isManagedBranchWorktreePath")(function* (
-        targetPath: string,
-      ) {
+      const isManagedPath = Effect.fnUntraced(function* (targetPath: string) {
         if (isWslSharePath(targetPath)) return false;
         const resolved = path.resolve(targetPath);
         const real = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
@@ -7147,12 +7210,40 @@ const make = Effect.gen(function* () {
         ThreadId,
         { readonly projectId: ProjectId; readonly title: string; readonly busy: boolean }
       >();
+      const decodedDeletedThreads: Array<{
+        readonly thread: Effect.Success<ReturnType<typeof decodeCleanupThread>>;
+        readonly workspaceRoot: string;
+      }> = [];
       for (const row of deletedRows) {
         if (typeof row.payload_json !== "string") continue;
         const decoded = yield* decodeCleanupThread(row.payload_json).pipe(Effect.option);
         if (Option.isNone(decoded)) continue;
-        const thread = decoded.value;
-        const busy = yield* isThreadDeletionPending(thread.id);
+        if (projectIds !== undefined && !projectIds.has(decoded.value.projectId)) continue;
+        decodedDeletedThreads.push({ thread: decoded.value, workspaceRoot: row.workspaceRoot });
+      }
+      const pendingDeletionThreadIds = new Set<string>();
+      if (decodedDeletedThreads.length > 0) {
+        const [pendingOutboxRows, pendingRestoreRows] = yield* Effect.all([
+          sql<{ threadId: string | null }>`
+            SELECT DISTINCT thread_id AS "threadId"
+            FROM orchestration_v2_effect_outbox
+            WHERE status NOT IN ('succeeded', 'cancelled')
+          `.pipe(NodeSqliteClient.readOnly),
+          sql<{ threadId: string | null }>`
+            SELECT DISTINCT thread_id AS "threadId"
+            FROM workspace_restores
+            WHERE stage != 'complete'
+          `.pipe(NodeSqliteClient.readOnly),
+        ]);
+        for (const row of pendingOutboxRows) {
+          if (typeof row.threadId === "string") pendingDeletionThreadIds.add(row.threadId);
+        }
+        for (const row of pendingRestoreRows) {
+          if (typeof row.threadId === "string") pendingDeletionThreadIds.add(row.threadId);
+        }
+      }
+      for (const { thread, workspaceRoot } of decodedDeletedThreads) {
+        const busy = pendingSettleScripts.has(thread.id) || pendingDeletionThreadIds.has(thread.id);
         deletedThreadMeta.set(thread.id, {
           projectId: thread.projectId,
           title: thread.title,
@@ -7174,7 +7265,7 @@ const make = Effect.gen(function* () {
             const commonDir = yield* resolveCommonDir(resource.identity.commonDir);
             if (commonDir === null) continue;
             const binding = bindingsByResource.get(resource.id);
-            const sourceCwd = binding?.sourcePathAtBind ?? row.workspaceRoot;
+            const sourceCwd = binding?.sourcePathAtBind ?? workspaceRoot;
             if (binding?.launchBranch != null) {
               addCandidate({
                 commonDir,
@@ -7206,16 +7297,14 @@ const make = Effect.gen(function* () {
             }
           }
         } else if (thread.worktreePath !== null && thread.branch !== null) {
-          if (
-            pathKey(path.resolve(thread.worktreePath)) === pathKey(path.resolve(row.workspaceRoot))
-          )
+          if (pathKey(path.resolve(thread.worktreePath)) === pathKey(path.resolve(workspaceRoot)))
             continue;
           if (!(yield* isManagedPath(thread.worktreePath))) continue;
-          const commonDir = yield* resolveCommonDir(row.workspaceRoot);
+          const commonDir = yield* resolveCommonDir(workspaceRoot);
           if (commonDir === null) continue;
           addCandidate({
             commonDir,
-            sourceCwd: row.workspaceRoot,
+            sourceCwd: workspaceRoot,
             branch: thread.branch,
             projectId: thread.projectId,
             threadId: thread.id,
@@ -7223,10 +7312,13 @@ const make = Effect.gen(function* () {
           });
         }
       }
-      const snapshotRows = yield* sql<{ groupId: string; payloadJson: string }>`
-        SELECT group_id AS "groupId", payload_json AS "payloadJson"
-        FROM managed_worktree_snapshots
-      `.pipe(NodeSqliteClient.readOnly);
+      const snapshotRows =
+        deletedThreadMeta.size === 0
+          ? []
+          : yield* sql<{ groupId: string; payloadJson: string }>`
+              SELECT group_id AS "groupId", payload_json AS "payloadJson"
+              FROM managed_worktree_snapshots
+            `.pipe(NodeSqliteClient.readOnly);
       for (const row of snapshotRows) {
         if (typeof row.payloadJson !== "string") continue;
         const decoded = yield* decodeCleanupSnapshot(row.payloadJson).pipe(Effect.option);
@@ -7884,7 +7976,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    yield* cleanCheckpointRefs().pipe(
+    yield* cleanCheckpointRefs(projectIds).pipe(
       Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
     );
     yield* retryLeftovers(entries).pipe(
@@ -7947,6 +8039,7 @@ const make = Effect.gen(function* () {
       deletedWorktrees.removedDeletedBranches,
       deletedWorktrees.liveThreads,
       deletedWorktrees.projects,
+      projectIds,
     ).pipe(
       Effect.catch((cause) => Effect.logWarning("deleted thread branch cleanup failed", { cause })),
     );
