@@ -2106,7 +2106,7 @@ function scanFootnoteDefBody(
 function collectFootnoteDefSpans(
   lines: readonly string[],
   lineStarts: readonly number[],
-  listIndents: readonly number[],
+  listIndents: readonly (readonly number[] | undefined)[],
   blocked: readonly { readonly start: number; readonly end: number }[],
 ): readonly VerbatimSpan[] {
   const spans: VerbatimSpan[] = [];
@@ -2121,7 +2121,7 @@ function collectFootnoteDefSpans(
     const lineStart = lineStarts[i]!;
     const line = lines[i]!;
     if (!line.includes("[^")) continue;
-    const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
+    const cand = scanFootnoteDefCandidate(line, listIndents[i]);
     if (cand === null || isOffsetBlocked(lineStart + cand.bracketOffset)) continue;
 
     const firstBody = splitFootnoteFirstBodyLine(line, cand);
@@ -2479,7 +2479,7 @@ export function visibleFootnoteProjection(
   if (startLine === undefined) return null;
 
   const structure = markdownSelectionStructure(normalized);
-  const cand = scanFootnoteDefCandidate(startLine, structure.listIndents[defStartLine] ?? 0);
+  const cand = scanFootnoteDefCandidate(startLine, structure.listIndents[defStartLine]);
   if (cand === null) return null;
 
   const firstBody = splitFootnoteFirstBodyLine(startLine, cand);

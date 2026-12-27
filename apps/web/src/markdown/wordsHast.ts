@@ -2183,34 +2183,49 @@ function advanceLeadingColumns(
   return remaining === 0 ? { next: pos, col, pendingSpaces: pending } : null;
 }
 
-function stripBlockquotePrefixForList(line: string): {
-  readonly depth: number;
-  readonly next: number;
+function scanLinePrefixToOffset(
+  line: string,
+  fromPos: number,
+  fromCol: number,
+  fromQuoteDepth: number,
+  fromQuoteStartCol: number,
+  targetPos: number,
+): {
   readonly col: number;
-  readonly pendingSpaces: number;
+  readonly quoteDepth: number;
+  readonly quoteStartCol: number;
 } {
-  let pos = 0;
-  let col = 0;
-  let pendingSpaces = 0;
-  let depth = 0;
-  while (pos < line.length) {
-    const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
-    if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
-    depth += 1;
-    pos = ws.next + 1;
-    col = ws.endCol + 1;
-    pendingSpaces = 0;
-    if (line[pos] === " ") {
-      pos += 1;
+  let pos = fromPos;
+  let col = fromCol;
+  let quoteDepth = fromQuoteDepth;
+  let quoteStartCol = fromQuoteStartCol;
+  while (pos < targetPos && pos < line.length) {
+    const code = line.charCodeAt(pos);
+    if (code === 62) {
+      quoteDepth += 1;
       col += 1;
-    } else if (line[pos] === "\t") {
-      const step = 4 - (col % 4);
       pos += 1;
+      if (pos < targetPos && line.charCodeAt(pos) === 32) {
+        col += 1;
+        pos += 1;
+        quoteStartCol = col;
+      } else if (pos < targetPos && line.charCodeAt(pos) === 9) {
+        const step = 4 - (col % 4);
+        quoteStartCol = col + 1;
+        col += step;
+        pos += 1;
+      } else {
+        quoteStartCol = col;
+      }
+    } else if (code === 9) {
+      col += 4 - (col % 4);
+      pos += 1;
+    } else {
       col += 1;
-      pendingSpaces = step - 1;
+      pos += 1;
     }
   }
-  return { depth, next: pos, col, pendingSpaces };
+  return { col, quoteDepth, quoteStartCol };
 }
 
 function matchListMarker(
@@ -2269,20 +2284,26 @@ function matchListMarker(
   };
 }
 
-function columnAtOffset(
-  line: string,
-  fromPos: number,
-  fromCol: number,
-  pendingSpaces: number,
-  targetPos: number,
+function matchLargestListIndent(
+  stack: readonly { readonly startLine: number; readonly contentCol: number }[],
+  lineIdx: number,
+  columns: number,
 ): number {
-  let col = fromCol + pendingSpaces;
-  for (let i = fromPos; i < targetPos && i < line.length; i++) {
-    const code = line.charCodeAt(i);
-    if (code === 9) col += 4 - (col % 4);
-    else col += 1;
+  if (stack.length === 0 || stack[0]!.contentCol > columns) return 0;
+  let lo = 0;
+  let hi = stack.length - 1;
+  let matched = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const entry = stack[mid]!;
+    if (entry.contentCol <= columns) {
+      if (entry.startLine < lineIdx) matched = entry.contentCol;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return col;
+  return matched;
 }
 
 export interface SelectionCodeBlockSpan {
@@ -2301,7 +2322,7 @@ export interface MarkdownSelectionStructure {
   readonly links: readonly SelectionOffsetRange[];
   readonly images: readonly SelectionOffsetRange[];
   readonly listItems: readonly SelectionOffsetRange[];
-  readonly listIndents: readonly number[];
+  readonly listIndents: readonly (readonly number[] | undefined)[];
 }
 
 function selectionRenderOptions(math: boolean): RenderOptions {
@@ -2332,8 +2353,8 @@ function collectListIndentsFromItems(
   lines: readonly string[],
   lineStarts: readonly number[],
   rawItems: readonly SelectionOffsetRange[],
-): readonly number[] {
-  const indents: number[] = new Array(lines.length).fill(0);
+): readonly (readonly number[] | undefined)[] {
+  const indents: Array<readonly number[] | undefined> = new Array(lines.length).fill(undefined);
   if (rawItems.length === 0) return indents;
 
   // Compute each Words-parsed <li>'s starting line, blockquote depth, and content indent in O(N).
@@ -2346,42 +2367,48 @@ function collectListIndentsFromItems(
   }> = [];
   let scanLine = 0;
   let cachedLine = -1;
-  let cachedBq: ReturnType<typeof stripBlockquotePrefixForList> | null = null;
   let cachedPos = 0;
   let cachedCol = 0;
+  let cachedQuoteDepth = 0;
+  let cachedQuoteStartCol = 0;
   for (const item of rawItems) {
     while (scanLine + 1 < lines.length && lineStarts[scanLine + 1]! <= item.start) {
       scanLine += 1;
     }
     const line = lines[scanLine]!;
     const liPosInLine = item.start - lineStarts[scanLine]!;
-    if (cachedLine !== scanLine) {
+    if (cachedLine !== scanLine || liPosInLine < cachedPos) {
       cachedLine = scanLine;
-      cachedBq = stripBlockquotePrefixForList(line);
-      cachedPos = cachedBq.next;
-      cachedCol = cachedBq.col + cachedBq.pendingSpaces;
+      cachedPos = 0;
+      cachedCol = 0;
+      cachedQuoteDepth = 0;
+      cachedQuoteStartCol = 0;
     }
-    const bq = cachedBq!;
-    if (liPosInLine < bq.next) continue;
-    const colAtMarker =
-      liPosInLine >= cachedPos
-        ? columnAtOffset(line, cachedPos, cachedCol, 0, liPosInLine)
-        : columnAtOffset(line, bq.next, bq.col, bq.pendingSpaces, liPosInLine);
+    const scanned = scanLinePrefixToOffset(
+      line,
+      cachedPos,
+      cachedCol,
+      cachedQuoteDepth,
+      cachedQuoteStartCol,
+      liPosInLine,
+    );
     cachedPos = liPosInLine;
-    cachedCol = colAtMarker;
-    const colsBeforeMarker = colAtMarker - bq.col;
-    const marker = matchListMarker(line, liPosInLine, colAtMarker, 0);
+    cachedCol = scanned.col;
+    cachedQuoteDepth = scanned.quoteDepth;
+    cachedQuoteStartCol = scanned.quoteStartCol;
+    const colsBeforeMarker = scanned.col - scanned.quoteStartCol;
+    const marker = matchListMarker(line, liPosInLine, scanned.col, 0);
     if (marker === null) continue;
     parsed.push({
       start: item.start,
       end: item.end,
       startLine: scanLine,
-      quoteDepth: bq.depth,
+      quoteDepth: scanned.quoteDepth,
       contentCol: colsBeforeMarker + marker.width,
     });
   }
 
-  // Sweep lines once with a nested stack of open <li>s (amortized O(1) per line, O(N) total).
+  // Sweep lines once; match per-depth enclosing list indents only on footnote candidate lines.
   const activeByDepth = new Map<
     number,
     Array<{ readonly end: number; readonly startLine: number; readonly contentCol: number }>
@@ -2392,46 +2419,49 @@ function collectListIndentsFromItems(
     const line = lines[i]!;
     const lineEnd = lineStart + line.length;
 
-    let d = 0;
-    let pPos = 0;
-    let pCol = 0;
-    let pPending = 0;
-    while (true) {
-      const stack = activeByDepth.get(d);
-      if (stack !== undefined) {
-        while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
-      }
-      const ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
-      if (stack !== undefined) {
-        let matched = 0;
-        for (let k = stack.length - 1; k >= 0; k--) {
-          if (
-            stack[k]!.startLine < i &&
-            (ws.next === line.length || ws.columns >= stack[k]!.contentCol)
-          ) {
-            matched = stack[k]!.contentCol;
-            break;
+    if (line.includes("[^")) {
+      let depthIndents: number[] | null = null;
+      let d = 0;
+      let pPos = 0;
+      let pCol = 0;
+      let pPending = 0;
+      while (true) {
+        const stack = activeByDepth.get(d);
+        if (stack !== undefined) {
+          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+        }
+        let ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
+        if (stack !== undefined && stack.length > 0) {
+          const matched = matchLargestListIndent(stack, i, ws.columns);
+          if (matched > 0) {
+            const stripped = advanceLeadingColumns(line, pPos, pCol, pPending, matched);
+            if (stripped !== null) {
+              depthIndents ??= [];
+              while (depthIndents.length < d) depthIndents.push(0);
+              depthIndents.push(matched);
+              pPos = stripped.next;
+              pCol = stripped.col;
+              pPending = stripped.pendingSpaces;
+              ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
+            }
           }
         }
-        if (matched > 0) {
-          indents[i] = matched;
-          break;
+        if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
+        d += 1;
+        pPos = ws.next + 1;
+        pCol = ws.endCol + 1;
+        pPending = 0;
+        if (line[pPos] === " ") {
+          pPos += 1;
+          pCol += 1;
+        } else if (line[pPos] === "\t") {
+          const step = 4 - (pCol % 4);
+          pPos += 1;
+          pCol += 1;
+          pPending = step - 1;
         }
       }
-      if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
-      d += 1;
-      pPos = ws.next + 1;
-      pCol = ws.endCol + 1;
-      pPending = 0;
-      if (line[pPos] === " ") {
-        pPos += 1;
-        pCol += 1;
-      } else if (line[pPos] === "\t") {
-        const step = 4 - (pCol % 4);
-        pPos += 1;
-        pCol += 1;
-        pPending = step - 1;
-      }
+      if (depthIndents !== null) indents[i] = depthIndents;
     }
 
     while (itemIdx < parsed.length && parsed[itemIdx]!.start <= lineEnd) {
@@ -2644,36 +2674,29 @@ export function markdownSelectionStructure(
  */
 export function scanFootnoteDefCandidate(
   line: string,
-  enclosingListIndent = 0,
+  enclosingListIndents?: readonly number[],
 ): FootnoteDefCandidate | null {
   let pos = 0;
   let col = 0;
   let pendingSpaces = 0;
   const containers: FootnoteContainerStep[] = [];
   let continuationPrefix = "";
-  let appliedEnclosingList = false;
+  let quoteDepth = 0;
+  let appliedEnclosingAtDepth = -1;
 
   while (pos < line.length) {
-    if (!appliedEnclosingList && enclosingListIndent > 0) {
-      const bqPeek = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
-      if (
-        bqPeek.columns < enclosingListIndent &&
-        bqPeek.columns < 4 &&
-        bqPeek.next < line.length &&
-        line[bqPeek.next] === ">"
-      ) {
-        // Consume enclosing blockquotes before stripping list continuation indentation.
-      } else {
-        const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingListIndent);
-        if (stripped !== null) {
-          containers.push({ kind: "list", width: enclosingListIndent });
-          continuationPrefix += " ".repeat(enclosingListIndent);
-          pos = stripped.next;
-          col = stripped.col;
-          pendingSpaces = stripped.pendingSpaces;
-        }
-        appliedEnclosingList = true;
+    const enclosingIndent =
+      appliedEnclosingAtDepth < quoteDepth ? (enclosingListIndents?.[quoteDepth] ?? 0) : 0;
+    if (enclosingIndent > 0) {
+      const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingIndent);
+      if (stripped !== null) {
+        containers.push({ kind: "list", width: enclosingIndent });
+        continuationPrefix += " ".repeat(enclosingIndent);
+        pos = stripped.next;
+        col = stripped.col;
+        pendingSpaces = stripped.pendingSpaces;
       }
+      appliedEnclosingAtDepth = quoteDepth;
     }
 
     const ws = leadingWhitespaceColumns(line, pos, col, pendingSpaces);
@@ -2684,6 +2707,7 @@ export function scanFootnoteDefCandidate(
     if (ch === ">") {
       containers.push({ kind: "quote" });
       continuationPrefix += `${" ".repeat(ws.columns)}> `;
+      quoteDepth += 1;
       pos = p + 1;
       col = ws.endCol + 1;
       pendingSpaces = 0;
@@ -2708,7 +2732,7 @@ export function scanFootnoteDefCandidate(
         pos = afterMarker.next;
         col = afterMarker.endCol;
         pendingSpaces = 0;
-        appliedEnclosingList = true;
+        appliedEnclosingAtDepth = quoteDepth;
         continue;
       }
       break;
@@ -2731,7 +2755,7 @@ export function scanFootnoteDefCandidate(
           pos = afterMarker.next;
           col = afterMarker.endCol;
           pendingSpaces = 0;
-          appliedEnclosingList = true;
+          appliedEnclosingAtDepth = quoteDepth;
           continue;
         }
       }
@@ -2959,7 +2983,7 @@ export function markdownRenderedFootnoteLines(
     const lineStart = lineStarts[i]!;
     const line = lines[i]!;
     if (!line.includes("[^")) continue;
-    const cand = scanFootnoteDefCandidate(line, structure.listIndents[i] ?? 0);
+    const cand = scanFootnoteDefCandidate(line, structure.listIndents[i]);
     if (cand === null) continue;
     const bracketPos = lineStart + cand.bracketOffset;
     while (

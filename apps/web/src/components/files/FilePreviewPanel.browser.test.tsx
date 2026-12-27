@@ -2076,6 +2076,20 @@ describe("source file highlight quoting", () => {
         expectedLineLabel: "Comment on lines L5",
       },
       {
+        contents: "- x\n  > 10. ref[^a]\n  >\n  >     [^a]: next",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- > 10. ref[^a]\n  >\n  >     [^a]: [x]: url\n  >     next",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "next",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
         contents: "- `b\n    c` **target**\n\nb c target",
         selector: "li strong",
         matchIndex: 0,
