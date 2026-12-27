@@ -2284,20 +2284,20 @@ function matchListMarker(
   };
 }
 
-function matchLargestListIndent(
+function matchLargestListIndentIdx(
   stack: readonly { readonly startLine: number; readonly contentCol: number }[],
   lineIdx: number,
   columns: number,
 ): number {
-  if (stack.length === 0 || stack[0]!.contentCol > columns) return 0;
+  if (stack.length === 0 || stack[0]!.contentCol > columns) return -1;
   let lo = 0;
   let hi = stack.length - 1;
-  let matched = 0;
+  let matched = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const entry = stack[mid]!;
     if (entry.contentCol <= columns) {
-      if (entry.startLine < lineIdx) matched = entry.contentCol;
+      if (entry.startLine < lineIdx) matched = mid;
       lo = mid + 1;
     } else {
       hi = mid - 1;
@@ -2322,7 +2322,7 @@ export interface MarkdownSelectionStructure {
   readonly links: readonly SelectionOffsetRange[];
   readonly images: readonly SelectionOffsetRange[];
   readonly listItems: readonly SelectionOffsetRange[];
-  readonly listIndents: readonly (readonly number[] | undefined)[];
+  readonly listIndents: readonly (readonly (readonly number[])[] | undefined)[];
 }
 
 function selectionRenderOptions(math: boolean): RenderOptions {
@@ -2353,8 +2353,10 @@ function collectListIndentsFromItems(
   lines: readonly string[],
   lineStarts: readonly number[],
   rawItems: readonly SelectionOffsetRange[],
-): readonly (readonly number[] | undefined)[] {
-  const indents: Array<readonly number[] | undefined> = new Array(lines.length).fill(undefined);
+): readonly (readonly (readonly number[])[] | undefined)[] {
+  const indents: Array<readonly (readonly number[])[] | undefined> = new Array(lines.length).fill(
+    undefined,
+  );
   if (rawItems.length === 0) return indents;
 
   // Compute each Words-parsed <li>'s starting line, blockquote depth, and content indent in O(N).
@@ -2408,7 +2410,7 @@ function collectListIndentsFromItems(
     });
   }
 
-  // Sweep lines once; match per-depth enclosing list indents only on footnote candidate lines.
+  // Sweep lines once; match per-depth individual list widths only on footnote candidate lines.
   const activeByDepth = new Map<
     number,
     Array<{ readonly end: number; readonly startLine: number; readonly contentCol: number }>
@@ -2420,7 +2422,7 @@ function collectListIndentsFromItems(
     const lineEnd = lineStart + line.length;
 
     if (line.includes("[^")) {
-      let depthIndents: number[] | null = null;
+      let depthIndents: Array<readonly number[]> | null = null;
       let d = 0;
       let pPos = 0;
       let pCol = 0;
@@ -2432,13 +2434,23 @@ function collectListIndentsFromItems(
         }
         let ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
         if (stack !== undefined && stack.length > 0) {
-          const matched = matchLargestListIndent(stack, i, ws.columns);
-          if (matched > 0) {
-            const stripped = advanceLeadingColumns(line, pPos, pCol, pPending, matched);
+          const matchedIdx = matchLargestListIndentIdx(stack, i, ws.columns);
+          if (matchedIdx >= 0) {
+            const totalWidth = stack[matchedIdx]!.contentCol;
+            const stripped = advanceLeadingColumns(line, pPos, pCol, pPending, totalWidth);
             if (stripped !== null) {
+              const widths: number[] = [];
+              let prevCol = 0;
+              for (let k = 0; k <= matchedIdx; k++) {
+                const col = stack[k]!.contentCol;
+                if (col > prevCol) {
+                  widths.push(col - prevCol);
+                  prevCol = col;
+                }
+              }
               depthIndents ??= [];
-              while (depthIndents.length < d) depthIndents.push(0);
-              depthIndents.push(matched);
+              while (depthIndents.length < d) depthIndents.push([]);
+              depthIndents.push(widths);
               pPos = stripped.next;
               pCol = stripped.col;
               pPending = stripped.pendingSpaces;
@@ -2674,7 +2686,7 @@ export function markdownSelectionStructure(
  */
 export function scanFootnoteDefCandidate(
   line: string,
-  enclosingListIndents?: readonly number[],
+  enclosingListIndents?: readonly (readonly number[])[],
 ): FootnoteDefCandidate | null {
   let pos = 0;
   let col = 0;
@@ -2685,13 +2697,17 @@ export function scanFootnoteDefCandidate(
   let appliedEnclosingAtDepth = -1;
 
   while (pos < line.length) {
-    const enclosingIndent =
-      appliedEnclosingAtDepth < quoteDepth ? (enclosingListIndents?.[quoteDepth] ?? 0) : 0;
-    if (enclosingIndent > 0) {
-      const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingIndent);
+    const enclosingWidths =
+      appliedEnclosingAtDepth < quoteDepth ? enclosingListIndents?.[quoteDepth] : undefined;
+    if (enclosingWidths !== undefined && enclosingWidths.length > 0) {
+      let totalWidth = 0;
+      for (const w of enclosingWidths) totalWidth += w;
+      const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, totalWidth);
       if (stripped !== null) {
-        containers.push({ kind: "list", width: enclosingIndent });
-        continuationPrefix += " ".repeat(enclosingIndent);
+        for (const w of enclosingWidths) {
+          containers.push({ kind: "list", width: w });
+        }
+        continuationPrefix += " ".repeat(totalWidth);
         pos = stripped.next;
         col = stripped.col;
         pendingSpaces = stripped.pendingSpaces;
@@ -3158,21 +3174,38 @@ const FOOTNOTE_PROBE_OPTIONS: RenderOptions = {
 
 function openPrefixForContainers(containers: readonly FootnoteContainerStep[]): string {
   let out = "";
+  let contSoFar = "";
   for (const step of containers) {
     if (step.kind === "quote") {
       out += "> ";
+      contSoFar += "> ";
       continue;
     }
     let remaining = step.width;
     while (remaining > 0) {
-      // Split cumulative list indents into valid CommonMark markers (width 2..11, never leaving 1).
-      const chunk = remaining <= 11 ? remaining : remaining - 11 === 1 ? 10 : 11;
-      if (chunk <= 4) {
-        out += `-${" ".repeat(Math.max(1, chunk - 1))}`;
+      // Preserve each real CommonMark list level's exact width (2..17) so partial-indent
+      // continuations see identical container boundaries; put 15..17-col markers with leading
+      // spaces on a continuation line so those spaces cannot merge with an outer list marker.
+      if (remaining <= 17) {
+        if (remaining <= 4) {
+          out += `-${" ".repeat(Math.max(1, remaining - 1))}`;
+        } else if (remaining <= 11) {
+          out += `${"1".repeat(remaining - 2)}. `;
+        } else if (remaining <= 14) {
+          out += `111111111.${" ".repeat(remaining - 10)}`;
+        } else {
+          const lead = remaining - 14;
+          if (contSoFar.length > 0) out += `x\n${contSoFar}\n${contSoFar}`;
+          out += `${" ".repeat(lead)}111111111.    `;
+        }
+        contSoFar += " ".repeat(remaining);
+        remaining = 0;
       } else {
+        const chunk = remaining - 11 === 1 ? 10 : 11;
         out += `${"1".repeat(chunk - 2)}. `;
+        contSoFar += " ".repeat(chunk);
+        remaining -= chunk;
       }
-      remaining -= chunk;
     }
   }
   return out;

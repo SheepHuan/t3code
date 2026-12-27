@@ -2106,7 +2106,7 @@ function scanFootnoteDefBody(
 function collectFootnoteDefSpans(
   lines: readonly string[],
   lineStarts: readonly number[],
-  listIndents: readonly (readonly number[] | undefined)[],
+  listIndents: readonly (readonly (readonly number[])[] | undefined)[],
   blocked: readonly { readonly start: number; readonly end: number }[],
 ): readonly VerbatimSpan[] {
   const spans: VerbatimSpan[] = [];

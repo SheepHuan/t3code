@@ -638,6 +638,22 @@ describe("visibleMarkdownSource", () => {
       "- > 11111111. 11111111. 11111111. ref[^a]\n  >\n  > " + " ".repeat(30) + "[^a]: first\nnext";
     expect(markdownRenderedFootnoteLines(cumulative30IndentFootnote)).toEqual([2]);
     expect(visibleFootnoteSource(cumulative30IndentFootnote, 2)).toBe("first\nnext");
+    // Individual list level boundaries (6+6 vs 10+2) must stay intact for partial-indent lines.
+    const splitBoundaryFootnote =
+      "1111. 1111. ref[^a]\n\n" + " ".repeat(12) + "[^a]: **first**\n" + " ".repeat(10) + "- `**`";
+    expect(markdownRenderedFootnoteLines(splitBoundaryFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(splitBoundaryFootnote, 2)).toBe("**first**\n- `**`");
+    // Leading-space wide inner list marker (6 + 17 = 23) stays distinct from outer list marker.
+    const wideLeadingSpaceInnerList =
+      "1111. x\n\n" +
+      " ".repeat(6) +
+      "   111111111.    ref[^a]\n\n" +
+      " ".repeat(23) +
+      "[^a]: first\n" +
+      " ".repeat(10) +
+      "- next";
+    expect(markdownRenderedFootnoteLines(wideLeadingSpaceInnerList)).toEqual([4]);
+    expect(visibleFootnoteSource(wideLeadingSpaceInnerList, 4)).toBe("first\n- next");
     const lazyAcrossQuoteFootnote = "ref[^a]\n\n- > [^a]: note\nnext";
     expect(visibleFootnoteSource(lazyAcrossQuoteFootnote, 2)).toBe("note\nnext");
     expect(visibleMarkdownSource(lazyAcrossQuoteFootnote)).toBe("ref[^a]\n\n\n");
