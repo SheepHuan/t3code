@@ -114,17 +114,46 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("\\` and `A &amp; B`")).toBe("` and `A &amp; B`");
     expect(visibleMarkdownSource("\\``A &amp; B`")).toBe("``A &amp; B`");
     expect(visibleMarkdownSource("[x](https://a.com/`b) and `A &amp; B`")).toBe(
-      "x and `A &amp; B`",
+      "[x] and `A &amp; B`",
     );
     expect(visibleMarkdownSource("arr[0][1]")).toBe("arr[0][1]");
     expect(visibleMarkdownSource("arr[0][1]\n\n[1]:")).toBe("arr[0][1]\n\n[1]:");
-    expect(visibleMarkdownSource("[x]: /ok\n\n[x]: foo\\ bar")).toBe("\n\nx: foo\\ bar");
+    expect(visibleMarkdownSource("[x]: /ok\n\n[x]: foo\\ bar")).toBe("\n\n[x]: foo\\ bar");
     expect(visibleMarkdownSource("    A &amp; B")).toBe("A &amp; B");
     expect(visibleMarkdownSource("  \tA &amp; B")).toContain("A &amp; B");
     expect(visibleMarkdownSource(">  \tA &amp; B")).toBe(">  \tA & B");
     expect(visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C")).toBe(
-      "Read\n\n\n\nABC",
+      "[Read]\n\n\n\nABC",
     );
+    // Multiline links with code spans or nested images keep every line at its original line index.
+    expect(visibleMarkdownSource("[a `b\nc` **target**](https://example.com)")).toBe(
+      "[a `b\nc` **target**]",
+    );
+    expect(visibleMarkdownSource("[![alt\nmore](image)hello](url)")).toBe("[\nhello]");
+    // Spoofed raw HTML data-sourcepos tags and short HTML comments cannot corrupt real code/list spans.
+    expect(
+      visibleMarkdownSource(
+        '<pre data-sourcepos="36-67"></pre>\n\n    A &amp; B\n    A &amp;amp; B',
+      ),
+    ).toBe("\n\nA &amp; B\nA &amp;amp; B");
+    expect(visibleMarkdownSource("<!-->\n\n    A &amp; B\n    A &amp;amp; B")).toBe(
+      "<!-->\n\nA &amp; B\nA &amp;amp; B",
+    );
+    expect(visibleMarkdownSource("<!--->\n\n    A &amp; B\n    A &amp;amp; B")).toBe(
+      "<!--->\n\nA &amp; B\nA &amp;amp; B",
+    );
+    expect(
+      markdownRenderedFootnoteLines(
+        '- item\n\n    [^a]: same\n\ntext[^a]\n\n<li data-sourcepos="0-22">text</li>',
+      ),
+    ).toEqual([2]);
+    // Unclosed raw HTML data-sourcepos tags before a footnote section stay strictly O(N).
+    const unclosedRawTags =
+      "hello[^n]\n\n<div>\n" +
+      '<a data-sourcepos="0-1">'.repeat(8_192) +
+      "\n</div>\n\n[^n]:\n\n        foot";
+    expect(markdownRenderedFootnoteLines(unclosedRawTags)).toEqual([6]);
+    expect(visibleMarkdownSource(unclosedRawTags).split("\n")).toHaveLength(9);
     // Fence inside list followed by indented code, nested list fence, and hr/comment/quote list breaks.
     expect(
       visibleMarkdownSource("- ~~~\n  foo\n  ~~~\n\n      A &amp; B\n      A &amp;amp; B"),

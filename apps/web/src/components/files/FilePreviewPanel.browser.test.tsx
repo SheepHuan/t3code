@@ -1551,6 +1551,41 @@ describe("source file highlight quoting", () => {
         text: "[^a]: same",
         expectedLineLabel: "Comment on lines L4",
       },
+      {
+        contents: "[a `b\nc` **target**](https://example.com)",
+        selector: "a strong",
+        matchIndex: 0,
+        text: "target",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "[![alt\nmore](image)hello](url)",
+        selector: "a",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: '<pre data-sourcepos="36-67"></pre>\n\n    A &amp; B\n    A &amp;amp; B',
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: "<!-->\n\n    A &amp; B\n    A &amp;amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L3",
+      },
+      {
+        contents: '- item\n\n    [^a]: same\n\ntext[^a]\n\n<li data-sourcepos="0-22">text</li>',
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "same",
+        expectedLineLabel: "Comment on lines L3",
+      },
     ] as const;
 
     for (const testCase of positiveCases) {

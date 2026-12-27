@@ -6,6 +6,7 @@ import {
   markdownSelectionStructure,
   scanFootnoteDefCandidate,
   type SelectionCodeBlockSpan,
+  type SelectionOffsetRange,
 } from "~/markdown/wordsHast";
 
 const HTML_TAG_START = /<\/?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])/y;
@@ -193,19 +194,106 @@ function formatCodeBlockSpan(source: string, block: SelectionCodeBlockSpan): str
 }
 
 /**
- * Formats a Words-parsed `<a>` link into line-aligned visible link text, replacing hidden URLs
- * and defined reference labels while preserving exact line counts.
+ * Given a Words-confirmed Markdown `<a>` span `[start, end)`, returns the hidden syntax span(s)
+ * to strip (e.g. `(destination "title")` or `[ref]` or `<`/`>` autolink delimiters) while leaving
+ * the visible link label intact at its exact original source line numbers.
  */
-function formatLinkSpan(source: string, start: number, end: number, text: string): string {
-  const targetNewlines = countNewlines(source, start, end);
-  const lines = text.split("\n");
-  if (lines.length - 1 === targetNewlines) return text;
-  if (lines.length - 1 < targetNewlines) {
-    return text + "\n".repeat(targetNewlines - (lines.length - 1));
+function hiddenSpansForLink(
+  source: string,
+  start: number,
+  end: number,
+  images: readonly SelectionOffsetRange[],
+  imageStartIdx: number,
+): readonly VerbatimSpan[] {
+  const raw = source.slice(start, end);
+  if (raw.length === 0) return [];
+  // CommonMark `<https://...>` / `<user@host>` autolink: strip only `<` and `>` (never multiline).
+  if (raw[0] === "<" && raw[raw.length - 1] === ">") {
+    return [{ start, end, replacement: raw.slice(1, -1) }];
   }
-  const clamped = lines.slice(0, targetNewlines + 1);
-  clamped[targetNewlines] = lines.slice(targetNewlines).join(" ");
-  return clamped.join("\n");
+  // Bare GFM autolink (`https://...`, `www....`, email): no hidden syntax.
+  if (raw[0] !== "[") return [];
+
+  // Scan the link label `[...]` to locate its closing `]`, skipping escapes, inline code spans,
+  // raw HTML tags/comments, nested `<img>` spans, and balanced nested brackets.
+  const backtickClosers = computeNextBacktickClosers(raw);
+  const failedHtmlMask: { value: Uint8Array | null } = { value: null };
+  let noCommentCloseAfter = Number.POSITIVE_INFINITY;
+  let imgIdx = imageStartIdx;
+  let depth = 0;
+  let labelClose = -1;
+  let i = 0;
+
+  while (i < raw.length) {
+    const abs = start + i;
+    while (imgIdx < images.length && images[imgIdx]!.end <= abs) imgIdx += 1;
+    const img = images[imgIdx];
+    if (img !== undefined && img.start === abs && img.end <= end) {
+      i = img.end - start;
+      continue;
+    }
+
+    const ch = raw[i]!;
+    if (ch === "\\" && i + 1 < raw.length && ESCAPABLE_PUNCTUATION.test(raw[i + 1]!)) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const closeEnd = backtickClosers.get(i);
+      if (closeEnd !== undefined) {
+        i = closeEnd;
+      } else {
+        let runEnd = i + 1;
+        while (runEnd < raw.length && raw.charCodeAt(runEnd) === 96) runEnd += 1;
+        i = runEnd;
+      }
+      continue;
+    }
+    if (ch === "<") {
+      if (raw.startsWith("<!-->", i)) {
+        i += 5;
+        continue;
+      }
+      if (raw.startsWith("<!--->", i)) {
+        i += 6;
+        continue;
+      }
+      if (i < noCommentCloseAfter && raw.startsWith("<!--", i)) {
+        const close = raw.indexOf("-->", i + 4);
+        if (close >= 0) {
+          i = close + 3;
+          continue;
+        }
+        noCommentCloseAfter = i;
+      }
+      HTML_TAG_START.lastIndex = i;
+      if (HTML_TAG_START.test(raw)) {
+        const tagEnd = findHtmlTagEnd(raw, i, failedHtmlMask);
+        if (tagEnd >= 0) {
+          i = tagEnd + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "[") {
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        labelClose = i;
+        break;
+      }
+    }
+    i += 1;
+  }
+
+  if (labelClose < 0) {
+    // Unrecognized link shape: hide conservatively rather than risking a wrong-line match.
+    return [{ start, end, replacement: keepNewlines(source, start, end) }];
+  }
+  const tailStart = start + labelClose + 1;
+  if (tailStart >= end) return [];
+  return [{ start: tailStart, end, replacement: keepNewlines(source, tailStart, end) }];
 }
 
 function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
@@ -622,12 +710,17 @@ function projectWithWords(
       replacement: formatCodeBlockSpan(normalized, block),
     });
   }
+  let linkImgIdx = 0;
   for (const link of structure.links) {
-    spans.push({
-      start: link.start,
-      end: link.end,
-      replacement: formatLinkSpan(normalized, link.start, link.end, link.text),
-    });
+    while (
+      linkImgIdx < structure.images.length &&
+      structure.images[linkImgIdx]!.end <= link.start
+    ) {
+      linkImgIdx += 1;
+    }
+    spans.push(
+      ...hiddenSpansForLink(normalized, link.start, link.end, structure.images, linkImgIdx),
+    );
   }
   for (const img of structure.images) {
     spans.push({

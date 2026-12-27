@@ -2175,12 +2175,6 @@ export interface SelectionCodeBlockSpan {
   readonly text: string;
 }
 
-export interface SelectionLinkSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
 export interface SelectionOffsetRange {
   readonly start: number;
   readonly end: number;
@@ -2188,7 +2182,7 @@ export interface SelectionOffsetRange {
 
 export interface MarkdownSelectionStructure {
   readonly codeBlocks: readonly SelectionCodeBlockSpan[];
-  readonly links: readonly SelectionLinkSpan[];
+  readonly links: readonly SelectionOffsetRange[];
   readonly images: readonly SelectionOffsetRange[];
   readonly listIndents: readonly number[];
 }
@@ -2351,23 +2345,6 @@ function parseSourceposAttr(
   return start < sourceLength && end > start ? { start, end } : null;
 }
 
-function stripTagsAndDecode(fragment: string): string {
-  let out = "";
-  let i = 0;
-  while (i < fragment.length) {
-    const lt = fragment.indexOf("<", i);
-    if (lt < 0) {
-      out += decode(fragment.slice(i));
-      break;
-    }
-    if (lt > i) out += decode(fragment.slice(i, lt));
-    const gt = findHtmlTagClose(fragment, lt, fragment.length);
-    if (gt < 0) break;
-    i = gt + 1;
-  }
-  return out;
-}
-
 function findRealFootnotesSectionStart(
   html: string,
   source: string,
@@ -2375,43 +2352,42 @@ function findRealFootnotesSectionStart(
 ): number {
   const idx = html.lastIndexOf(FOOTNOTES_SECTION_TAG);
   if (idx < 0 || !html.trimEnd().endsWith("</section>")) return -1;
-  if (!/data-footnotes/i.test(source)) return idx;
+  if (options.escapeHtml || !/data-footnotes/i.test(source)) return idx;
   const escapedHtml = decoder.decode(
     renderToHtml(source, { ...options, escapeHtml: true }, source),
   );
   return escapedHtml.includes(FOOTNOTES_SECTION_TAG) ? idx : -1;
 }
 
-function scanHtmlStructureSpans(
-  html: string,
-  limit: number,
+/**
+ * Scans Words' `escapeHtml: true` body HTML (already sliced before `<section data-footnotes>`),
+ * where every `<pre>`, `<a>`, `<img>`, and `<li>` tag is guaranteed to be Words-generated rather
+ * than spoofed raw HTML or unclosed raw tags.
+ */
+function scanEscapedBodyHtmlSpans(
+  bodyHtml: string,
   offsetOf: (byte: number) => number,
   sourceLength: number,
 ): {
   readonly codeBlocks: SelectionCodeBlockSpan[];
-  readonly links: SelectionLinkSpan[];
+  readonly links: SelectionOffsetRange[];
   readonly images: SelectionOffsetRange[];
   readonly listItems: SelectionOffsetRange[];
 } {
   const codeBlocks: SelectionCodeBlockSpan[] = [];
-  const links: SelectionLinkSpan[] = [];
+  const links: SelectionOffsetRange[] = [];
   const images: SelectionOffsetRange[] = [];
   const listItems: SelectionOffsetRange[] = [];
 
+  const limit = bodyHtml.length;
   let i = 0;
   let noPreClose = false;
-  let noAnchorClose = false;
   while (i < limit) {
-    const lt = html.indexOf("<", i);
-    if (lt < 0 || lt >= limit) break;
-    if (html.startsWith("<!--", lt)) {
-      const close = html.indexOf("-->", lt + 4);
-      i = close < 0 || close + 3 > limit ? limit : close + 3;
-      continue;
-    }
-    const gt = findHtmlTagClose(html, lt, limit);
+    const lt = bodyHtml.indexOf("<", i);
+    if (lt < 0) break;
+    const gt = findHtmlTagClose(bodyHtml, lt, limit);
     if (gt < 0) break;
-    const tag = html.slice(lt, gt + 1);
+    const tag = bodyHtml.slice(lt, gt + 1);
     i = gt + 1;
 
     if (!tag.includes('data-sourcepos="')) continue;
@@ -2419,23 +2395,18 @@ function scanHtmlStructureSpans(
     if (range === null) continue;
 
     if (tag.startsWith("<pre ") && !noPreClose) {
-      const codeOpenEnd = html.indexOf(">", i);
-      const closeIdx = html.indexOf("</code></pre>", i);
+      const codeOpenEnd = bodyHtml.indexOf(">", i);
+      const closeIdx = bodyHtml.indexOf("</code></pre>", i);
       if (closeIdx < 0) {
         noPreClose = true;
-      } else if (codeOpenEnd >= 0 && closeIdx >= codeOpenEnd && closeIdx < limit) {
-        const text = decode(html.slice(codeOpenEnd + 1, closeIdx));
+      } else if (codeOpenEnd >= 0 && closeIdx >= codeOpenEnd) {
+        const text = decode(bodyHtml.slice(codeOpenEnd + 1, closeIdx));
         codeBlocks.push({ ...range, text });
         i = closeIdx + "</code></pre>".length;
       }
-    } else if (tag.startsWith("<a ") && !noAnchorClose) {
-      const closeIdx = html.indexOf("</a>", i);
-      if (closeIdx < 0) {
-        noAnchorClose = true;
-      } else if (closeIdx < limit) {
-        links.push({ ...range, text: stripTagsAndDecode(html.slice(i, closeIdx)) });
-        i = closeIdx + "</a>".length;
-      }
+    } else if (tag.startsWith("<a ")) {
+      // Only record the link's own offset range; keep scanning inside so nested <img> spans are collected.
+      links.push(range);
     } else if (tag.startsWith("<img ")) {
       images.push(range);
     } else if (tag.startsWith("<li ")) {
@@ -2469,53 +2440,18 @@ function renderSourceHtmlForSelection(
   return { html, offsetOf, preparedSource };
 }
 
-function extractSelectionStructureFromHtml(
-  html: string,
-  limit: number,
+function extractSelectionStructureFromEscapedHtml(
+  escapedHtml: string,
   offsetOf: (byte: number) => number,
-  source: string,
   sourceLength: number,
   lines: readonly string[],
-  options: RenderOptions,
 ): MarkdownSelectionStructure {
-  let scanned = scanHtmlStructureSpans(html, limit, offsetOf, sourceLength);
-  if (/data-sourcepos/i.test(source)) {
-    const escapedHtml = decoder.decode(
-      renderToHtml(source, { ...options, escapeHtml: true, sourcePositions: true }, source),
-    );
-    const escapedLimit = escapedHtml.lastIndexOf(FOOTNOTES_SECTION_TAG);
-    const trusted = scanHtmlStructureSpans(
-      escapedHtml,
-      escapedLimit >= 0 ? escapedLimit : escapedHtml.length,
-      offsetOf,
-      sourceLength,
-    );
-    const filterTrusted = <T extends SelectionOffsetRange>(
-      claimed: readonly T[],
-      real: readonly SelectionOffsetRange[],
-    ): T[] => {
-      const realCounts = new Map<string, number>();
-      for (const r of real) {
-        const key = `${r.start}-${r.end}`;
-        realCounts.set(key, (realCounts.get(key) ?? 0) + 1);
-      }
-      const claimedCounts = new Map<string, number>();
-      for (const c of claimed) {
-        const key = `${c.start}-${c.end}`;
-        claimedCounts.set(key, (claimedCounts.get(key) ?? 0) + 1);
-      }
-      return claimed.filter((c) => {
-        const key = `${c.start}-${c.end}`;
-        return (claimedCounts.get(key) ?? 0) <= (realCounts.get(key) ?? 0);
-      });
-    };
-    scanned = {
-      codeBlocks: filterTrusted(scanned.codeBlocks, trusted.codeBlocks),
-      links: filterTrusted(scanned.links, trusted.links),
-      images: filterTrusted(scanned.images, trusted.images),
-      listItems: filterTrusted(scanned.listItems, trusted.listItems),
-    };
-  }
+  const fnStart = escapedHtml.lastIndexOf(FOOTNOTES_SECTION_TAG);
+  const bodyHtml =
+    fnStart >= 0 && escapedHtml.trimEnd().endsWith("</section>")
+      ? escapedHtml.slice(0, fnStart)
+      : escapedHtml;
+  const scanned = scanEscapedBodyHtmlSpans(bodyHtml, offsetOf, sourceLength);
   const lineStarts = computeLineStarts(lines);
   const listIndents = collectListIndentsFromItems(lines, lineStarts, scanned.listItems);
   return {
@@ -2527,10 +2463,8 @@ function extractSelectionStructureFromHtml(
 }
 
 /**
- * Extracts Words-exact code blocks, links, images, and enclosing list-item indents for LF-normalized
- * `markdown` directly from Words' HTML output (linear O(N), avoiding full HAST construction).
- * Optional `extraDefinitions` (from the full file) are appended past `markdown.length` so
- * reference links in single-piece or footnote slices resolve without shifting source offsets.
+ * Extracts Words-exact code blocks, links, images, and list indents from `escapeHtml: true` HTML
+ * (linear O(N), immune to spoofed raw HTML `data-sourcepos`). Appends `extraDefinitions` past EOF.
  */
 export function markdownSelectionStructure(
   normalizedMarkdown: string,
@@ -2541,17 +2475,16 @@ export function markdownSelectionStructure(
       ? `\n\n${options.extraDefinitions.join("\n")}`
       : "";
   const full = normalizedMarkdown + extra;
-  const renderOptions = selectionRenderOptions(options.math === true);
-  const { html, offsetOf, preparedSource } = renderSourceHtmlForSelection(full, renderOptions);
-  const fnStart = findRealFootnotesSectionStart(html, preparedSource, renderOptions);
-  return extractSelectionStructureFromHtml(
+  const renderOptions: RenderOptions = {
+    ...selectionRenderOptions(options.math === true),
+    escapeHtml: true,
+  };
+  const { html, offsetOf } = renderSourceHtmlForSelection(full, renderOptions);
+  return extractSelectionStructureFromEscapedHtml(
     html,
-    fnStart >= 0 ? fnStart : html.length,
     offsetOf,
-    preparedSource,
     normalizedMarkdown.length,
     normalizedMarkdown.split("\n"),
-    renderOptions,
   );
 }
 
@@ -2897,14 +2830,18 @@ export function markdownRenderedFootnoteLines(
   );
   if (actualSig.items.length === 0) return [];
 
-  const structure = extractSelectionStructureFromHtml(
-    actualRender.html,
-    actualFnStart,
+  const escapedHtml = decoder.decode(
+    renderToHtml(
+      actualRender.preparedSource,
+      { ...renderOptions, escapeHtml: true, sourcePositions: true },
+      normalized,
+    ),
+  );
+  const structure = extractSelectionStructureFromEscapedHtml(
+    escapedHtml,
     actualRender.offsetOf,
-    actualRender.preparedSource,
     normalized.length,
     lines,
-    renderOptions,
   );
   const lineStarts = computeLineStarts(lines);
   const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
