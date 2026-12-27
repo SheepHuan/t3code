@@ -30,6 +30,7 @@ import {
   IsoDateTime,
   type ProjectId,
   type TagId,
+  type ThreadId,
   resolveCanonicalTagIds,
   resolveRepositoryKey,
 } from "@t3tools/contracts";
@@ -56,7 +57,11 @@ import { resolveBotWorkspaceDir } from "./botCharter.ts";
 import {
   applyMmr,
   buildCorpusTermStats,
+  extractHandoffSearchQuery,
   formatHandoffBlock,
+  hasNearDuplicateConflict,
+  higherMemoryTrust,
+  mergeMemoryDetails,
   normalizeMemoryDetail,
   normalizeMemorySummary,
   parseMemoryMarkdownDocument,
@@ -113,8 +118,17 @@ export class BotMemoryService extends Context.Service<
       input: Exclude<BotMemoryMutateInput, { readonly action: "dream" }>,
     ) => Effect.Effect<BotMemoryMutateResult, BotMemoryError>;
     readonly packForHandoff: (
-      input: BotMemoryPackInput & { readonly projectId?: ProjectId | undefined },
+      input: BotMemoryPackInput & {
+        readonly projectId?: ProjectId | undefined;
+        readonly title?: string | undefined;
+      },
     ) => Effect.Effect<BotMemoryPackResult, BotMemoryError>;
+    readonly recordHandoffRecall: (input: {
+      readonly threadId: ThreadId;
+      readonly memoryIds: ReadonlyArray<BotMemoryId>;
+      readonly mode: "router_selected" | "auto";
+      readonly handoffId?: string | undefined;
+    }) => Effect.Effect<void>;
     readonly getL0Summary: () => Effect.Effect<BotMemorySummarySnapshot, BotMemoryError>;
     readonly exportMarkdown: () => Effect.Effect<string, BotMemoryError>;
     readonly replaceFromMarkdown: (
@@ -684,8 +698,7 @@ const make = Effect.gen(function* () {
 
       const needsFallbackScan =
         candidateMap.size < limit * 3 ||
-        terms.asciiTokens.some((token) => token.length < 3) ||
-        terms.hasShortExpansionToken ||
+        terms.hasUnindexedShortToken ||
         terms.cjkSingleChars.length > 0;
       if (needsFallbackScan) {
         const scopedItems = yield* store.listActiveInScopes({
@@ -715,7 +728,8 @@ const make = Effect.gen(function* () {
         const scopedWithEmbeddings = yield* store.listActiveEmbeddingsInScopes({
           scopes,
           kinds: input.kinds,
-          limit: 500,
+          activeModelId: queryVec.modelId,
+          limit: 2_000,
         });
         const embeddingById = new Map<BotMemoryId, StoredMemoryEmbedding | null>();
         for (const entry of scopedWithEmbeddings) {
@@ -868,27 +882,29 @@ const make = Effect.gen(function* () {
           const propagationExplicit = input.propagationPolicy !== undefined;
 
           // Heuristic near-duplicate guard within the same scope & compatible propagation policy.
+          // Never overwrite when numeric/entity/polarity conflicts exist (e.g. port 8081 vs 8082).
           const existingInScope = yield* store.listActiveInScopes({
             scopes: [scope],
             limit: 120,
           });
           for (const candidate of existingInScope) {
             if (candidate.propagationPolicy !== propagationPolicy) continue;
-            const sim = tokenJaccardSimilarity(candidate.summary, summary);
+            const isExactSummary = candidate.summary.toLowerCase() === summary.toLowerCase();
+            const sim = isExactSummary ? 1 : tokenJaccardSimilarity(candidate.summary, summary);
             if (
-              sim >= NEAR_DUPLICATE_JACCARD_THRESHOLD ||
-              candidate.summary.toLowerCase() === summary.toLowerCase()
+              (isExactSummary || sim >= NEAR_DUPLICATE_JACCARD_THRESHOLD) &&
+              !hasNearDuplicateConflict(candidate.summary, summary, candidate.detail, detail)
             ) {
               if (pinned && !candidate.pinned) {
                 yield* enforcePinBudget(candidate.id, nowMs, nowIso, selfEnvId);
               }
-              const mergedDetail =
-                detail.length > candidate.detail.length ? detail : candidate.detail;
+              const mergedDetail = mergeMemoryDetails(detail, candidate.detail);
               const updated = yield* store.update(candidate.id, {
                 kind,
                 summary,
                 detail: mergedDetail,
                 pinned: pinned || candidate.pinned,
+                trust: higherMemoryTrust(candidate.trust, trust),
                 confidence: Math.max(candidate.confidence, input.confidence ?? 0.85),
                 propagationExplicit: propagationExplicit ? true : undefined,
                 hlcPhysicalMs: nowMs,
@@ -1140,19 +1156,25 @@ const make = Effect.gen(function* () {
       const fetched = yield* store.getByIds(input.ids);
       items = fetched.filter((item) => item.status === "active").slice(0, maxItems);
     } else if (input.query !== undefined && input.query.trim().length > 0) {
-      const found = yield* search({
-        query: input.query,
-        projectId: input.projectId,
-        repositoryKey: input.repositoryKey,
-        tagIds: input.tagIds,
-        limit: maxItems,
-        minScore:
-          mode === "auto" ? BOT_MEMORY_AUTO_HANDOFF_MIN_SCORE : BOT_MEMORY_SEARCH_DEFAULT_MIN_SCORE,
-        gateMode: mode === "auto" ? "auto" : "router",
-        recordRecall: false,
-      });
-      if (found.items.length > 0) {
-        items = yield* store.getByIds(found.items.map((item) => item.id));
+      const effectiveQuery =
+        mode === "auto" ? extractHandoffSearchQuery(input.query, input.title) : input.query.trim();
+      if (effectiveQuery.length > 0) {
+        const found = yield* search({
+          query: effectiveQuery,
+          projectId: input.projectId,
+          repositoryKey: input.repositoryKey,
+          tagIds: input.tagIds,
+          limit: maxItems,
+          minScore:
+            mode === "auto"
+              ? BOT_MEMORY_AUTO_HANDOFF_MIN_SCORE
+              : BOT_MEMORY_SEARCH_DEFAULT_MIN_SCORE,
+          gateMode: mode === "auto" ? "auto" : "router",
+          recordRecall: false,
+        });
+        if (found.items.length > 0) {
+          items = yield* store.getByIds(found.items.map((item) => item.id));
+        }
       }
     }
 
@@ -1179,6 +1201,26 @@ const make = Effect.gen(function* () {
       charCount: block.length,
       disabled: false,
     };
+  });
+
+  const recordHandoffRecall: BotMemoryService["Service"]["recordHandoffRecall"] = Effect.fn(
+    "BotMemoryService.recordHandoffRecall",
+  )(function* (input) {
+    if (input.memoryIds.length === 0) return;
+    const { nowMs, nowIso } = yield* nowParts();
+    const logId =
+      input.handoffId !== undefined && input.handoffId.length > 0
+        ? input.handoffId
+        : yield* random.uuidV4().pipe(Effect.orElseSucceed(() => `handoff-${nowMs}`));
+    yield* store
+      .recordRecall({
+        logId,
+        threadId: input.threadId,
+        memoryIds: input.memoryIds,
+        channel: `handoff:${input.mode}`,
+        nowIso,
+      })
+      .pipe(Effect.ignore);
   });
 
   const getL0Summary: BotMemoryService["Service"]["getL0Summary"] = Effect.fn(
@@ -1429,6 +1471,7 @@ const make = Effect.gen(function* () {
     search,
     mutate,
     packForHandoff,
+    recordHandoffRecall,
     getL0Summary,
     exportMarkdown,
     replaceFromMarkdown,

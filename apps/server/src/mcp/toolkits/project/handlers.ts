@@ -1018,6 +1018,7 @@ const launchesThread = McpToolAccess.startsThreads(
           const packed = yield* botMemoryOpt.value
             .packForHandoff({
               query: launchMessageText,
+              ...(input.title === undefined ? {} : { title: input.title }),
               projectId,
               tagIds: input.tagId === undefined ? undefined : [input.tagId],
               mode: "auto",
