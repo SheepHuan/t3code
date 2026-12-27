@@ -9450,69 +9450,6 @@
   "ad94ebace96568ff": "Applies to matching requests in this thread session",
   "01109f6dc929d9ec": "Open thread to answer",
   "2accfc339966c330": "Clarify in chat",
-  "a5dcda70e2f4395f": [["running"], " active · ", ["pending"], " needs your call"],
-  "b8ad64aebdaecc72": [["running"], " active · ", ["failed"], " failed"],
-  "5779b5c3c1b75982": [["running"], " active · Error"],
-  "66c20b263c2283d8": [["active"], " active"],
-  "c6d0a5732e68519a": [["total"], " supervised · All clear"],
-  "9b6508414d225974": "Standing by",
-  "73181721c4381b46": [
-    ["pending"],
-    " waiting for your call · ",
-    ["failed"],
-    " failed · Click to inspect"
-  ],
-  "8258de0bf1fab10e": [
-    ["pending"],
-    " waiting for your call · Supervision error · Click to inspect"
-  ],
-  "ecd5fa1e65f2fb3f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised task failed"],
-        "other": [["count"], " supervised tasks failed"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "6a4a48ccc11638b3": "Supervision error detected · Click to inspect",
-  "15bdb7597cf553f2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " item needs your call"],
-        "other": [["count"], " items need your call"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "3b0a6be7b1a4cc62": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised task running"],
-        "other": [["count"], " supervised tasks running"]
-      }
-    ],
-    " · Click to inspect"
-  ],
-  "8fe59e9a1d2c1861": [
-    "Supervising ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ],
-    " · All clear"
-  ],
-  "68e39fd8fd0743da": "No supervised tasks yet · Click to open mission panel",
   "0c003ac70be5809a": "Toggle mission panel",
   "539d38c5988b2c26": "More Bot options",
   "30744965b7824336": "Off",
