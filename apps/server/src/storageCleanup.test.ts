@@ -3605,6 +3605,135 @@ describe("merged local branch cleanup", () => {
         }),
       ),
   );
+
+  it.effect.each(["local-missing", "http-unreachable"] as const)(
+    "reuses unreachable remote failures across phases and keeps worktrees without failing integrationReason spans (%s)",
+    (remoteKind) => {
+      const spans: Tracer.NativeSpan[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      return runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* cleanupFixture(
+            { ...disabledCleanup, worktreeOnMerge: true },
+            { autoDeleteMergedBranches: true },
+          );
+          const remote = yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+          yield* fixture.command(remote, ["init", "--bare", "-b", "main"]);
+          yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
+          yield* fixture.command(fixture.repo, ["push", "-u", "origin", "main"]);
+          yield* fixture.command(fixture.repo, ["remote", "set-head", "origin", "main"]);
+
+          const worktreeTwo = `${fixture.config.worktreesDir}/feature-two`;
+          yield* fixture.command(fixture.repo, [
+            "worktree",
+            "add",
+            "-b",
+            "feature-two",
+            worktreeTwo,
+          ]);
+          for (const [index, worktreePath] of [fixture.worktree, worktreeTwo].entries()) {
+            yield* fixture.fs.writeFileString(`${worktreePath}/work-${index}.txt`, "work\n");
+            yield* fixture.command(worktreePath, ["add", "."]);
+            yield* fixture.command(worktreePath, ["commit", "-m", `work ${index}`]);
+          }
+          fixture.setThreads([
+            shell({
+              id: ThreadId.make("thread-1"),
+              projectId: ProjectId.make("project-1"),
+              branch: "feature",
+              worktreePath: fixture.worktree,
+              settledAt: at(-2 * DAY_MS),
+            }),
+            shell({
+              id: ThreadId.make("thread-2"),
+              projectId: ProjectId.make("project-1"),
+              branch: "feature-two",
+              worktreePath: worktreeTwo,
+              settledAt: at(-2 * DAY_MS),
+            }),
+          ]);
+          if (remoteKind === "http-unreachable") {
+            yield* fixture.command(fixture.repo, ["config", "http.proxy", ""]);
+            yield* fixture.command(fixture.repo, ["config", "https.proxy", ""]);
+            yield* fixture.command(fixture.repo, [
+              "remote",
+              "set-url",
+              "origin",
+              "http://127.0.0.1:1/missing.git",
+            ]);
+          } else {
+            yield* fixture.command(fixture.repo, [
+              "remote",
+              "set-url",
+              "origin",
+              `${remote}/missing`,
+            ]);
+          }
+
+          const withBranchCleanup = yield* fixture.service.runNow;
+          expect(fixture.fetchCalls()).toBe(0);
+          expect(withBranchCleanup.counts.failed).toBe(1);
+          expect(withBranchCleanup.entries.filter((entry) => entry.kind === "worktree")).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+            expect.objectContaining({
+              path: worktreeTwo,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+          ]);
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+          expect(yield* fixture.fs.exists(worktreeTwo)).toBe(true);
+          expect(
+            spans.filter(
+              (span) =>
+                span.name === "StorageCleanup.integrationReason" &&
+                span.status._tag === "Ended" &&
+                Exit.isFailure(span.status.exit),
+            ),
+          ).toEqual([]);
+
+          fixture.setSettings({ autoDeleteMergedBranches: false });
+          const worktreeOnly = yield* fixture.service.runNow;
+          expect(fixture.fetchCalls()).toBe(1);
+          expect(worktreeOnly.counts.failed).toBe(0);
+          expect(worktreeOnly.entries.filter((entry) => entry.kind === "worktree")).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+            expect.objectContaining({
+              path: worktreeTwo,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+          ]);
+          expect(
+            spans.filter((span) => span.name === "StorageCleanup.integrationReason").length,
+          ).toBeGreaterThanOrEqual(4);
+          expect(
+            spans.filter(
+              (span) =>
+                span.name === "StorageCleanup.integrationReason" &&
+                span.status._tag === "Ended" &&
+                Exit.isFailure(span.status.exit),
+            ),
+          ).toEqual([]);
+        }).pipe(Effect.withTracer(tracer)),
+      );
+    },
+  );
 });
 
 it.live("removes a worktree whose ignored folder holds a gitfile pointing nowhere", () =>

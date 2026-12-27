@@ -892,6 +892,10 @@ function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
     if (reason === "ref_not_found" && GIT_NOT_A_COMMIT_PATTERN.test(diagnostics)) continue;
     return reason;
   }
+  const retryReason = fetchRetryReason(diagnostics);
+  if (retryReason === "network" || retryReason === "timeout") {
+    return "remote_unreachable";
+  }
   return null;
 }
 

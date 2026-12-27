@@ -52,6 +52,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import type { PlatformError } from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -289,6 +290,10 @@ function cleanupFailureReason(error: { readonly message: string }) {
   return isGitCommandError(error)
     ? `${error.command}: ${error.detail.split(/\r?\n/)[0]}${error.reason ? ` (${error.reason})` : ""}`
     : (error.message.split(/\r?\n/)[0] ?? error.message);
+}
+
+function isRemoteUnavailableGitError(error: GitCommandError): boolean {
+  return error.reason === "remote_unreachable" || error.detail.toLowerCase().includes("timed out");
 }
 
 function reclaimableFileBytes(stat: FileSystem.File.Info) {
@@ -619,7 +624,8 @@ const make = Effect.gen(function* () {
   const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
   // Default remote-tracking ref refreshes shared by branch and worktree cleanup within one sweep.
   // Failures are cached too, so one broken repository costs one fetch per sweep.
-  const sweepRefreshedDefaultRefs = new Map<string, Exit.Exit<void, GitCommandError>>();
+  const sweepRefreshedDefaultRefs = new Map<string, Result.Result<void, GitCommandError>>();
+  const sweepFailedRemotes = new Map<string, GitCommandError>();
   const sweepRemoteHeads = new Map<string, string>();
   const nextPrBranch = new Map<string, string>();
   const sweepMergedCommitsByBase = new Map<string, ReadonlySet<string>>();
@@ -2362,6 +2368,7 @@ const make = Effect.gen(function* () {
           branch ??= sweepRemoteHeads.get(`${pathKey(repositoryCwd)}\0${remote}`) ?? null;
           if (branch === null) {
             const remoteCacheKey = `${pathKey(repositoryCwd)}\0${remote}`;
+            if (sweepFailedRemotes.has(remoteCacheKey)) return null;
             const cached =
               trigger !== "manual" ? remoteDefaultBranchCache.get(remoteCacheKey) : undefined;
             if (cached !== undefined && cached.checkedAt <= now && now < cached.expiresAt) {
@@ -2414,15 +2421,23 @@ const make = Effect.gen(function* () {
           const existing = sweepRefreshedDefaultRefs.get(refreshKey);
           if (existing !== undefined) return existing;
           const { repositoryCwd, remote, branch } = refreshDefaultRefInputs.get(refreshKey)!;
-          const refresh = yield* Effect.exit(
+          const remoteCacheKey = `${pathKey(repositoryCwd)}\0${remote}`;
+          const failedRemote = sweepFailedRemotes.get(remoteCacheKey);
+          if (failedRemote !== undefined) {
+            remoteDefaultBranchCache.delete(remoteCacheKey);
+            const failed = Result.fail(failedRemote);
+            sweepRefreshedDefaultRefs.set(refreshKey, failed);
+            return failed;
+          }
+          const refresh = yield* Effect.result(
             git.fetchRemoteTrackingBranch({
               cwd: repositoryCwd,
               remoteName: remote,
               remoteBranch: branch,
             }),
           );
-          if (Exit.isFailure(refresh)) {
-            remoteDefaultBranchCache.delete(`${pathKey(repositoryCwd)}\0${remote}`);
+          if (Result.isFailure(refresh)) {
+            remoteDefaultBranchCache.delete(remoteCacheKey);
           }
           sweepRefreshedDefaultRefs.set(refreshKey, refresh);
           return refresh;
@@ -2437,7 +2452,7 @@ const make = Effect.gen(function* () {
     ) => {
       const refreshKey = `${pathKey(repositoryCwd)}\0${defaultRef}`;
       refreshDefaultRefInputs.set(refreshKey, { repositoryCwd, remote, branch });
-      return Cache.get(refreshDefaultRefCache, refreshKey).pipe(Effect.flatten);
+      return Cache.get(refreshDefaultRefCache, refreshKey);
     };
     const mergedCommitsByBaseInputs = new Map<
       string,
@@ -2661,7 +2676,13 @@ const make = Effect.gen(function* () {
         branch = yield* resolveDefaultBranch(repositoryCwd, remote);
         if (branch === null) return { eligible: false, reason: "default branch is unavailable" };
         defaultRef = `refs/remotes/${remote}/${branch}`;
-        yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
+        const refreshed = yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
+        if (Result.isFailure(refreshed)) {
+          if (isRemoteUnavailableGitError(refreshed.failure)) {
+            return { eligible: false, reason: "remote default branch is unavailable" };
+          }
+          return yield* refreshed.failure;
+        }
       }
       const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
       const rememberIntegratedBranch = (cacheKey: string, value: boolean) => {
@@ -5471,20 +5492,30 @@ const make = Effect.gen(function* () {
                 defaultHead = cachedHeads.defaultHead;
                 remoteHeads = cachedHeads.remoteHeads;
               } else {
-                const heads = yield* git.execute({
-                  operation: "StorageCleanup.mainBranches",
-                  cwd,
-                  args: [
-                    "ls-remote",
-                    "--symref",
-                    "--",
-                    remote,
-                    "HEAD",
-                    "refs/heads/main",
-                    "refs/heads/master",
-                  ],
-                  timeoutMs: 20_000,
-                });
+                const heads = yield* git
+                  .execute({
+                    operation: "StorageCleanup.mainBranches",
+                    cwd,
+                    args: [
+                      "ls-remote",
+                      "--symref",
+                      "--",
+                      remote,
+                      "HEAD",
+                      "refs/heads/main",
+                      "refs/heads/master",
+                    ],
+                    timeoutMs: 20_000,
+                  })
+                  .pipe(
+                    Effect.tapError((error) =>
+                      Effect.sync(() => {
+                        for (const targetCwd of cwds) {
+                          sweepFailedRemotes.set(`${pathKey(targetCwd)}\0${remote}`, error);
+                        }
+                      }),
+                    ),
+                  );
                 if (heads.stdoutTruncated) return false;
                 defaultHead = /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(heads.stdout)?.[1];
                 const parsedHeads = new Map<string, string | null>();
@@ -5516,7 +5547,7 @@ const make = Effect.gen(function* () {
               if (defaultHead) sweepRemoteHeads.set(`${pathKey(cwd)}\0${remote}`, defaultHead);
               const recordRefreshedDefaultRef = (
                 trackingRef: string,
-                refresh: Exit.Exit<void, GitCommandError>,
+                refresh: Result.Result<void, GitCommandError>,
               ) => {
                 for (const targetCwd of cwds) {
                   sweepRefreshedDefaultRefs.set(`${pathKey(targetCwd)}\0${trackingRef}`, refresh);
@@ -5537,15 +5568,15 @@ const make = Effect.gen(function* () {
                 const localSha =
                   remoteSha === null ? undefined : localTrackingRefs.get(trackingRef);
                 if (localSha !== undefined && localSha.toLowerCase() === remoteSha) {
-                  recordRefreshedDefaultRef(trackingRef, Exit.void);
+                  recordRefreshedDefaultRef(trackingRef, Result.succeed(undefined));
                   baseSet.add(localSha);
                   continue;
                 }
-                const refreshExit = yield* Effect.exit(
+                const refreshResult = yield* Effect.result(
                   git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: name }),
                 );
-                recordRefreshedDefaultRef(trackingRef, refreshExit);
-                yield* refreshExit;
+                recordRefreshedDefaultRef(trackingRef, refreshResult);
+                if (Result.isFailure(refreshResult)) return yield* refreshResult.failure;
                 baseRefs.push(trackingRef);
               }
               return true;
@@ -7200,6 +7231,7 @@ const make = Effect.gen(function* () {
     // cross-sweep negative cache so the user sees fresh answers.
     sweepPullRequests.clear();
     sweepRefreshedDefaultRefs.clear();
+    sweepFailedRemotes.clear();
     sweepRemoteHeads.clear();
     sweepMergedCommitsByBase.clear();
     if (trigger === "manual") {
