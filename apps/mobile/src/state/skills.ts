@@ -72,8 +72,9 @@ const readTrustedPeerEnvironmentIds = Effect.fn("mobile.skills.readTrustedPeerEn
     }
     const list = yield* awaitSubscriptionAtomValue(
       atomRegistry,
-      peerLinkEnvironment.list({ environmentId, input: {} }),
+      peerLinkEnvironment.list({ environmentId, input: { skipProbe: true } }),
       DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS,
+      { waitForSettled: true },
     );
     if (list === undefined) return undefined;
     const now = yield* DateTime.now;
