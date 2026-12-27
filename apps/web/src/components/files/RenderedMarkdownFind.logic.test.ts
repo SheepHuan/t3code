@@ -296,6 +296,28 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource('- > - x\n> -   y\n>     > [a]: u\n>   > "**1**"\n1. item')).toBe(
       '- > - x\n> -   y\n\n>   > "**1**"\n1. item',
     );
+    // Setext heading underlines (`===`, `=`, `-`, `--`) and single-line HTML blocks end the block
+    // so immediately following hidden link definitions are masked (while lazy `===` stays prose).
+    expect(visibleMarkdownSource('Title\n===\n[a]: x "A &amp; B"\nA & B')).toBe(
+      "Title\n===\n\nA & B",
+    );
+    expect(visibleMarkdownSource('Title\n=\n[a]: x "A &amp; B"\nA & B')).toBe("Title\n=\n\nA & B");
+    expect(visibleMarkdownSource('Title\n-\n[a]: x "A &amp; B"\nA & B')).toBe("Title\n-\n\nA & B");
+    expect(visibleMarkdownSource('Title\n--\n[a]: x "A &amp; B"\nA & B')).toBe(
+      "Title\n--\n\nA & B",
+    );
+    expect(visibleMarkdownSource('> Title\n> ===\n> [a]: x "A &amp; B"\n> A & B')).toBe(
+      "> Title\n> ===\n\n> A & B",
+    );
+    expect(visibleMarkdownSource('- Title\n  ===\n  [a]: x "A &amp; B"\n  A & B')).toBe(
+      "- Title\n  ===\n\n  A & B",
+    );
+    expect(visibleMarkdownSource('> Title\n===\n[a]: x "A &amp; B"\nA & B')).toBe(
+      '> Title\n===\n[a]: x "A & B"\nA & B',
+    );
+    expect(visibleMarkdownSource('[a]: u\n---\n[b]: v "A &amp; B"\nA & B')).toBe("\n---\n\nA & B");
+    expect(visibleMarkdownSource('<?php ?>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
+    expect(visibleMarkdownSource('<!DOCTYPE html>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);

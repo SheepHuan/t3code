@@ -227,6 +227,8 @@ interface LineContainers {
   readonly paragraphBreaks: readonly boolean[];
   /** Whether each line is blank after its container prefix. */
   readonly blanks: readonly boolean[];
+  /** Whether each line matched a Setext heading underline (`===`, `=`, `-`, `--`, `---`). */
+  readonly setextUnderlines: readonly boolean[];
 }
 
 interface HtmlScanState {
@@ -716,6 +718,7 @@ function computeLineContainers(
   const prefixEnds: number[] = new Array(n);
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
+  const setextUnderlines: boolean[] = new Array(n).fill(false);
 
   const activeListsByQuote: OpenListItem[][] = [];
   let pendingEmptyDepths: number[] = [];
@@ -1064,6 +1067,7 @@ function computeLineContainers(
     blanks[idx] = isBlank;
 
     let isLeafBreak = false;
+    let isSetextUnderline = false;
     if (!isBlank && contentWs.cols < 4) {
       const cp = contentWs.wsPos;
       const ch = line[cp]!;
@@ -1071,7 +1075,31 @@ function computeLineContainers(
         let h = cp;
         while (h < line.length && h - cp < 6 && line[h] === "#") h += 1;
         if (h === line.length || isSpaceOrTab(line.charCodeAt(h))) isLeafBreak = true;
-      } else if (ch === "-" || ch === "*" || ch === "_") {
+      } else if (ch === "=" || ch === "-") {
+        let runEnd = cp;
+        while (runEnd < line.length && line[runEnd] === ch) runEnd += 1;
+        let tail = runEnd;
+        while (tail < line.length && isSpaceOrTab(line.charCodeAt(tail))) tail += 1;
+        if (tail === line.length) {
+          if (!prevWasBreak && !diverged && curPath.length === prevPath.length) {
+            isSetextUnderline = ch === "=" || runEnd - cp < 3;
+            isLeafBreak = true;
+          } else if (ch === "-" && runEnd - cp >= 3) {
+            isLeafBreak = true;
+          }
+        } else if (ch === "-") {
+          let count = 0;
+          let ok = true;
+          for (let k = cp; k < line.length; k++) {
+            if (line[k] === "-") count += 1;
+            else if (!isSpaceOrTab(line.charCodeAt(k))) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok && count >= 3) isLeafBreak = true;
+        }
+      } else if (ch === "*" || ch === "_") {
         let count = 0;
         let ok = true;
         for (let k = cp; k < line.length; k++) {
@@ -1082,8 +1110,22 @@ function computeLineContainers(
           }
         }
         if (ok && count >= 3) isLeafBreak = true;
+      } else if (ch === "<") {
+        // CommonMark Type 3/4/5 single-line HTML blocks (`<?...?>`, `<!A...>`, `<![CDATA[...]]>`)
+        // end on the same line, so a following line begins a fresh block.
+        const next = line.charCodeAt(cp + 1);
+        if (next === 63 && line.indexOf("?>", cp + 2) >= 0) {
+          isLeafBreak = true;
+        } else if (
+          next === 33 &&
+          ((line.startsWith("<![CDATA[", cp) && line.indexOf("]]>", cp + 9) >= 0) ||
+            (isAsciiLetter(line.charCodeAt(cp + 2)) && line.indexOf(">", cp + 3) >= 0))
+        ) {
+          isLeafBreak = true;
+        }
       }
     }
+    setextUnderlines[idx] = isSetextUnderline;
 
     const breaks = idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak;
     paragraphBreaks[idx] = breaks;
@@ -1131,7 +1173,7 @@ function computeLineContainers(
     pendingEmptyDepths = newEmptyDepths;
   }
 
-  return { prefixEnds, paragraphBreaks, blanks };
+  return { prefixEnds, paragraphBreaks, blanks, setextUnderlines };
 }
 
 function stripLeadingSpacesAndTabs(text: string): string {
@@ -1620,15 +1662,29 @@ function projectWithWords(
     const unclosedTitleLimits = new Map<string, number>();
     let blockIdx = 0;
     let prevEndedRefDef = false;
+    let suppressNextRefDef = false;
     for (let i = 0; i < lines.length; i++) {
       const lineStart = lineStarts[i]!;
       while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
       const cur = blocked[blockIdx];
       if (cur !== undefined && cur.start <= lineStart && cur.end > lineStart) {
         prevEndedRefDef = false;
+        suppressNextRefDef = false;
         continue;
       }
-      if (!lineContainers.paragraphBreaks[i] && !prevEndedRefDef) continue;
+      // A line matching Setext syntax right after a consumed link ref def is a plain paragraph,
+      // not a Setext heading, so the line after it cannot start a new link ref def.
+      if (prevEndedRefDef && lineContainers.setextUnderlines[i]) {
+        prevEndedRefDef = false;
+        suppressNextRefDef = true;
+        continue;
+      }
+      const blockedByFakeSetext = suppressNextRefDef;
+      suppressNextRefDef = false;
+      if (blockedByFakeSetext || (!lineContainers.paragraphBreaks[i] && !prevEndedRefDef)) {
+        prevEndedRefDef = false;
+        continue;
+      }
       const consumed = consumeLinkRefDef(
         lines,
         i,
