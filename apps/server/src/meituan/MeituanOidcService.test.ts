@@ -689,6 +689,152 @@ it.effect(
 );
 
 it.effect(
+  "fetchWithMtcurl backs off failed fetches per clientId and resets on credential update, invalidateAudience, or bypassFailureCooldown",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const localBin = path.join(home, ".local", "bin");
+      const mtcurlPath = path.join(localBin, "mtcurl");
+      yield* fs.makeDirectory(localBin, { recursive: true });
+      yield* fs.writeFileString(mtcurlPath, "#!/bin/sh\n");
+      yield* fs.chmod(mtcurlPath, 0o755);
+
+      const pkgDir = path.join(
+        home,
+        ".local",
+        "share",
+        "mtcurl-oidc",
+        "node_modules",
+        "@mtfe",
+        "sso-web-oidc-cli",
+      );
+      yield* fs.makeDirectory(pkgDir, { recursive: true });
+      yield* fs.writeFileString(path.join(pkgDir, "package.json"), "{}");
+
+      const storageDir = path.join(home, ".sso-web-oidc-cli-storage");
+      const storagePath = path.join(storageDir, "product_f29616e499.json");
+      yield* fs.makeDirectory(storageDir, { recursive: true });
+      yield* fs.writeFileString(storagePath, JSON.stringify({ access_token: "expired-1" }));
+
+      yield* TestClock.setTime(1_000_000);
+      let catpawMode: "fail" | "succeed" = "fail";
+      let fridayMode: "fail" | "succeed" = "succeed";
+      let catpawSpawns = 0;
+      let fridaySpawns = 0;
+
+      const fakeRunner: ProcessRunner.ProcessRunner["Service"] = {
+        run: (input) =>
+          Effect.sync(() => {
+            const isCatpaw = input.args.some((arg) => arg.includes(MEITUAN_OIDC_AUDIENCE_CATPAW));
+            if (isCatpaw) catpawSpawns += 1;
+            else fridaySpawns += 1;
+            const ok = isCatpaw ? catpawMode === "succeed" : fridayMode === "succeed";
+            return {
+              code: ChildProcessSpawner.ExitCode(ok ? 0 : 1),
+              timedOut: false,
+              stdout: ok ? JSON.stringify({ status_code: 200, body: { ok: true } }) : "",
+              stderr: ok ? "" : "non-interactive local-oidc login required",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      };
+
+      const catpawInput = {
+        url: "https://catpaw.test/api/quota",
+        clientId: MEITUAN_OIDC_AUDIENCE_CATPAW,
+        appName: "catpaw-console",
+        baseUrl: "https://catpaw.test",
+      };
+      const fridayInput = {
+        url: "https://friday.test/api/quota",
+        clientId: MEITUAN_OIDC_AUDIENCE_FRIDAY,
+        appName: "friday",
+        baseUrl: "https://friday.test",
+      };
+
+      yield* Effect.gen(function* () {
+        const oidc = yield* makeMeituanOidcService({
+          origin: "https://ssosv.test",
+          storagePath,
+        });
+
+        // 1. First failure triggers 5-minute cooldown for catpaw without blocking friday.
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(1);
+        expect((yield* oidc.fetchWithMtcurl(fridayInput))?.status).toBe(200);
+        expect(fridaySpawns).toBe(1);
+
+        yield* TestClock.adjust("4 minutes");
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(1);
+
+        // 2. Second consecutive failure after 5m backs off to 10m.
+        yield* TestClock.adjust("1 minute");
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(2);
+
+        yield* TestClock.adjust("9 minutes");
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(2);
+
+        // 3. Updating disk credentials immediately resets cooldown.
+        catpawMode = "succeed";
+        yield* fs.writeFileString(storagePath, JSON.stringify({ access_token: "fresh-2" }));
+        expect((yield* oidc.fetchWithMtcurl(catpawInput))?.status).toBe(200);
+        expect(catpawSpawns).toBe(3);
+
+        // 4. Subsequent failure resets to 5m, and bypassFailureCooldown probes immediately.
+        catpawMode = "fail";
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(4);
+
+        yield* TestClock.adjust("1 minute");
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(4);
+
+        catpawMode = "succeed";
+        expect(
+          (yield* oidc.fetchWithMtcurl({ ...catpawInput, bypassFailureCooldown: true }))?.status,
+        ).toBe(200);
+        expect(catpawSpawns).toBe(5);
+
+        // 5. invalidateAudience clears cooldown for that clientId.
+        catpawMode = "fail";
+        expect(yield* oidc.fetchWithMtcurl(catpawInput)).toBeNull();
+        expect(catpawSpawns).toBe(6);
+        yield* oidc.invalidateAudience(MEITUAN_OIDC_AUDIENCE_CATPAW);
+        catpawMode = "succeed";
+        expect((yield* oidc.fetchWithMtcurl(catpawInput))?.status).toBe(200);
+        expect(catpawSpawns).toBe(7);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(HostProcess.HomeDirectory, home),
+            Layer.succeed(HostProcess.Environment, { PATH: "" }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, fakeRunner),
+          ),
+        ),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FetchHttpClient.layer,
+          ServerSettings.ServerSettingsService.layerTest(),
+        ),
+      ),
+    ),
+);
+
+it.effect(
   "caches failed audience token exchanges per audience and clears them on forceRefresh, invalidateAudience and root refresh",
   () =>
     Effect.gen(function* () {

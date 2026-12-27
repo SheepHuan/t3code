@@ -642,6 +642,7 @@ interface ReadSourceOptions {
   readonly providerInstances?: ServerSettings["providerInstances"];
   readonly zenCookieAutoSync?: ZenCookieAutoSyncSettings;
   readonly forceRefreshOpenAiCosts?: boolean;
+  readonly forceRefreshMeituanOidc?: boolean;
 }
 
 /** @public */
@@ -826,7 +827,11 @@ export const make = Effect.gen(function* () {
       const managementKey = yield* readManagementKey(config);
       if (config.kind === "http") {
         if (config.format === "meituanOidc") {
-          const rawAccounts = yield* readMeituanOidcAccounts({ http, oidc: meituanOidc });
+          const rawAccounts = yield* readMeituanOidcAccounts({
+            http,
+            oidc: meituanOidc,
+            ...(options?.forceRefreshMeituanOidc ? { forceRefresh: true } : {}),
+          });
           const quotaAccounts = rawAccounts.map((account) =>
             applyHttpQuotaAccountBindings(account, config, options?.providerInstances),
           );
@@ -1117,6 +1122,7 @@ export const make = Effect.gen(function* () {
           ...(settings?.zenCookieAutoSync === undefined
             ? {}
             : { zenCookieAutoSync: settings.zenCookieAutoSync }),
+          ...(!options.respectBackoff ? { forceRefreshMeituanOidc: true } : {}),
         });
       },
       { concurrency: "unbounded" },
@@ -1144,6 +1150,7 @@ export const make = Effect.gen(function* () {
         providerInstances: settings.providerInstances,
         zenCookieAutoSync: settings.zenCookieAutoSync,
         forceRefreshOpenAiCosts: true,
+        forceRefreshMeituanOidc: true,
       });
       const previous = yield* Ref.get(stateRef);
       yield* publish([...previous.filter((source) => source.id !== id), snapshot]);

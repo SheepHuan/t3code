@@ -14,6 +14,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -45,6 +46,9 @@ const AUDIENCE_TOKEN_TTL_MS = 25 * 60_000;
 const ROOT_REFRESH_FAILURE_COOLDOWN_MS = 5 * 60_000;
 const ROOT_REFRESH_FAILURE_MAX_COOLDOWN_MS = 60 * 60_000;
 const AUDIENCE_EXCHANGE_FAILURE_COOLDOWN_MS = 15 * 60_000;
+const MTCURL_FAILURE_COOLDOWN_MS = 5 * 60_000;
+const MTCURL_FAILURE_MAX_COOLDOWN_MS = 60 * 60_000;
+const MAX_FAILED_MTCURL_FETCHES = 64;
 const MTCURL_SDK_DIR_CACHE_TTL_MS = 5 * 60_000;
 const MTCURL_BIN_CACHE_TTL_MS = 5 * 60_000;
 const KEEPALIVE_INTERVAL = "6 hours" as const;
@@ -75,6 +79,7 @@ export interface MeituanOidcMtcurlFetchInput {
   readonly baseUrl: string;
   readonly authHeaderName?: string;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly bypassFailureCooldown?: boolean;
 }
 
 export interface MeituanOidcMtcurlFetchResult {
@@ -117,6 +122,13 @@ function rootRefreshFailureCooldownMs(failures: number): number {
   return Math.min(
     ROOT_REFRESH_FAILURE_COOLDOWN_MS * 2 ** Math.max(0, failures - 1),
     ROOT_REFRESH_FAILURE_MAX_COOLDOWN_MS,
+  );
+}
+
+function mtcurlFailureCooldownMs(failures: number): number {
+  return Math.min(
+    MTCURL_FAILURE_COOLDOWN_MS * 2 ** Math.max(0, failures - 1),
+    MTCURL_FAILURE_MAX_COOLDOWN_MS,
   );
 }
 
@@ -239,6 +251,10 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
   // A failed audience exchange is cached briefly so refresh cycles that fall back to mtcurl do not
   // pay for a doomed token-exchange round trip on every poll.
   const failedAudienceExchanges = new Map<string, number>();
+  const failedMtcurlFetches = new Map<
+    string,
+    { readonly stamp: string; readonly failedAtMs: number; readonly failures: number }
+  >();
   let failedRootRefresh: {
     readonly fingerprint: string;
     readonly failedAtMs: number;
@@ -260,6 +276,45 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
         new TextEncoder().encode(`${accessToken}\0${refreshToken}\0${attestation}`),
       )
       .pipe(Effect.map(Hex.encode), Effect.orDie);
+
+  const statStamp = (targetPath: string) =>
+    fs.stat(targetPath).pipe(
+      Effect.map((info) => {
+        const mtime = Option.isSome(info.mtime) ? String(info.mtime.value.getTime()) : "";
+        return `${mtime}:${String(info.size)}`;
+      }),
+      Effect.orElseSucceed(() => "missing"),
+    );
+
+  const mtcurlCredentialStamp = (targetClientId: string) => {
+    const storageDir = path.dirname(storagePath);
+    const clientStoragePath =
+      targetClientId !== clientId && /^[a-zA-Z0-9._-]+$/u.test(targetClientId)
+        ? path.join(storageDir, `product_${targetClientId}.json`)
+        : null;
+    return Effect.all(
+      [
+        fs.readFileString(storagePath).pipe(Effect.orElseSucceed(() => "")),
+        clientStoragePath
+          ? fs.readFileString(clientStoragePath).pipe(Effect.orElseSucceed(() => ""))
+          : Effect.succeed(""),
+        statStamp(storageDir),
+        statStamp(path.join(home, ".mtcurl")),
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(
+      Effect.flatMap(([rootContent, clientContent, storageDirStat, mtcurlDirStat]) =>
+        digest
+          .digest(
+            Digest.sha256,
+            new TextEncoder().encode(
+              `${rootContent}\0${clientContent}\0${storageDirStat}\0${mtcurlDirStat}`,
+            ),
+          )
+          .pipe(Effect.map(Hex.encode), Effect.orDie),
+      ),
+    );
+  };
 
   const oidcSdkPackagePath = (dir: string) =>
     path.join(dir, "node_modules", "@mtfe", "sso-web-oidc-cli", "package.json");
@@ -288,6 +343,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
     failedRootRefresh = null;
     // New root credentials may make previously rejected audiences exchange successfully.
     failedAudienceExchanges.clear();
+    failedMtcurlFetches.clear();
   });
 
   const readBoundedBody = (response: HttpClientResponse.HttpClientResponse) =>
@@ -451,6 +507,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
         audienceCache.clear();
       }
       failedAudienceExchanges.clear();
+      failedMtcurlFetches.clear();
       failedRootRefresh = null;
       return true;
     },
@@ -592,6 +649,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
       const target = audience.trim();
       audienceCache.delete(target);
       failedAudienceExchanges.delete(target);
+      failedMtcurlFetches.delete(target);
     });
 
   const exchangeCodeForRootTokens = Effect.fn("MeituanOidcService.exchangeCodeForRootTokens")(
@@ -622,6 +680,7 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
       }).pipe(rootLock.withPermits(1));
       audienceCache.clear();
       failedAudienceExchanges.clear();
+      failedMtcurlFetches.clear();
       return true;
     },
   );
@@ -843,6 +902,44 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
       const mtcurl = yield* resolveMtcurlBin();
       if (!mtcurl) return null;
 
+      const targetClientId = input.clientId.trim();
+      const stamp = yield* mtcurlCredentialStamp(targetClientId);
+      const checkNowMs = yield* Clock.currentTimeMillis;
+      let priorFailures = 0;
+      const previousFailure = failedMtcurlFetches.get(targetClientId);
+      if (previousFailure !== undefined) {
+        if (previousFailure.stamp !== stamp || checkNowMs < previousFailure.failedAtMs) {
+          failedMtcurlFetches.delete(targetClientId);
+        } else {
+          const cooldownMs = mtcurlFailureCooldownMs(previousFailure.failures);
+          if (
+            input.bypassFailureCooldown !== true &&
+            checkNowMs - previousFailure.failedAtMs < cooldownMs
+          ) {
+            yield* Effect.annotateCurrentSpan("meituan.oidc.mtcurl_outcome", "cooldown");
+            return null;
+          }
+          priorFailures = previousFailure.failures;
+        }
+      }
+
+      const recordMtcurlFailure = Effect.fnUntraced(function* () {
+        const failedAtMs = yield* Clock.currentTimeMillis;
+        const postStamp = yield* mtcurlCredentialStamp(targetClientId);
+        failedMtcurlFetches.delete(targetClientId);
+        if (failedMtcurlFetches.size >= MAX_FAILED_MTCURL_FETCHES) {
+          const oldest = failedMtcurlFetches.keys().next().value;
+          if (oldest !== undefined) failedMtcurlFetches.delete(oldest);
+        }
+        failedMtcurlFetches.set(targetClientId, {
+          stamp: postStamp,
+          failedAtMs,
+          failures: priorFailures + 1,
+        });
+        yield* Effect.annotateCurrentSpan("meituan.oidc.mtcurl_outcome", "failed");
+        return null;
+      });
+
       const sdkDir = yield* detectMtcurlOidcSdkDir();
       const appConfig = encodeUnknownJson({
         name: input.appName,
@@ -879,12 +976,18 @@ export const makeMeituanOidcService = Effect.fn("MeituanOidcService.make")(funct
           outputMode: "truncate",
         })
         .pipe(Effect.orElseSucceed(() => null));
-      if (!result || result.code !== 0 || result.timedOut) return null;
+      if (!result || result.code !== 0 || result.timedOut) {
+        return yield* recordMtcurlFailure();
+      }
 
       const decoded = yield* decodeMtcurlEnvelope(result.stdout.trim()).pipe(
         Effect.orElseSucceed(() => null),
       );
-      if (!decoded) return null;
+      if (!decoded) {
+        return yield* recordMtcurlFailure();
+      }
+      failedMtcurlFetches.delete(targetClientId);
+      yield* Effect.annotateCurrentSpan("meituan.oidc.mtcurl_outcome", "ok");
       const body =
         typeof decoded.body === "string"
           ? decoded.body
