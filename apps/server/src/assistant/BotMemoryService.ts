@@ -67,6 +67,7 @@ import {
   parseMemoryMarkdownDocument,
   renderMemoriesAsMarkdown,
   scoreMemoryItem,
+  scoreMemoryItemDetailed,
   toCompactMemoryItem,
   tokenJaccardSimilarity,
   tokenizeMemoryQuery,
@@ -76,9 +77,9 @@ import * as BotMemoryEmbeddingService from "./BotMemoryEmbeddingService.ts";
 import * as BotMemoryStore from "./BotMemoryStore.ts";
 import {
   fuseHybridMemories,
+  prescreenEmbeddings,
   type HybridFusionCandidate,
   type QuantizedEmbeddingInt8,
-  type StoredMemoryEmbedding,
 } from "./botMemoryVector.ts";
 
 const NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.85;
@@ -86,6 +87,7 @@ const EMBEDDING_BACKFILL_BATCH_SIZE = 32;
 const EMBEDDING_BACKFILL_DEFAULT_LIMIT = 200;
 const EMBEDDING_FORCE_REINDEX_MAX_LIMIT = 2_000;
 const BOT_MEMORY_MARKDOWN_LIMIT = 500;
+const HYBRID_VECTOR_PRESCREEN_MIN_TOP_K = 60;
 
 function formatMemoryPassage(item: Pick<BotMemoryItem, "summary" | "detail">): string {
   return item.detail.trim().length > 0 ? `${item.summary}\n${item.detail}` : item.summary;
@@ -725,78 +727,95 @@ const make = Effect.gen(function* () {
       }
 
       if (queryVec !== null) {
-        const scopedWithEmbeddings = yield* store.listActiveEmbeddingsInScopes({
+        const scopedVectors = yield* store.listActiveEmbeddingVectorsInScopes({
           scopes,
           kinds: input.kinds,
           activeModelId: queryVec.modelId,
-          limit: 2_000,
         });
-        const embeddingById = new Map<BotMemoryId, StoredMemoryEmbedding | null>();
-        for (const entry of scopedWithEmbeddings) {
-          embeddingById.set(entry.item.id, entry.embedding);
-          if (
-            entry.embedding !== null &&
-            entry.embedding.model === queryVec.modelId &&
-            !candidateMap.has(entry.item.id)
-          ) {
-            candidateMap.set(entry.item.id, entry.item);
-          }
-        }
-        const mergedCandidates = Array.from(candidateMap.values());
-        const corpusStats = buildCorpusTermStats(mergedCandidates);
-        const hybridCandidates: ReadonlyArray<HybridFusionCandidate> = mergedCandidates.map(
-          (item) => ({
-            item,
-            sparseScore: scoreMemoryItem({
-              item,
-              terms,
-              nowMs,
-              ftsRankNormalized: ftsRankById.get(item.id),
-              corpusStats,
-            }),
-            embedding: embeddingById.get(item.id) ?? null,
-          }),
-        );
-        const fused = fuseHybridMemories({
-          candidates: hybridCandidates,
+        const prescreened = prescreenEmbeddings({
+          entries: scopedVectors,
           queryEmbedding: queryVec.embedding,
           activeModelId: queryVec.modelId,
-          gateMode: input.gateMode ?? "router",
-          minSparseScore: minScore,
-          limit,
+          topK: Math.max(HYBRID_VECTOR_PRESCREEN_MIN_TOP_K, limit * 4),
+          includeCosineIds: new Set(candidateMap.keys()),
         });
+        if (prescreened !== null) {
+          const missingIds = prescreened.topEntries
+            .map((entry) => entry.id)
+            .filter((id) => !candidateMap.has(id));
+          if (missingIds.length > 0) {
+            const fetchedItems = yield* store.getByIds(missingIds);
+            for (const item of fetchedItems) {
+              if (item.status === "active") {
+                candidateMap.set(item.id, item);
+              }
+            }
+          }
 
-        if (
-          input.recordRecall !== false &&
-          fused.length > 0 &&
-          input.callerThreadId !== undefined
-        ) {
-          const logId = yield* random.uuidV4().pipe(Effect.orElseSucceed(() => `recall-${nowMs}`));
-          yield* store
-            .recordRecall({
-              logId,
-              threadId: input.callerThreadId,
-              memoryIds: fused.map((entry) => entry.item.id),
-              channel: "search",
-              nowIso,
-            })
-            .pipe(Effect.ignore);
+          const mergedCandidates = Array.from(candidateMap.values());
+          const corpusStats = buildCorpusTermStats(mergedCandidates, terms);
+          const hybridCandidates: ReadonlyArray<HybridFusionCandidate> = mergedCandidates.map(
+            (item) => {
+              const lexical = scoreMemoryItemDetailed({
+                item,
+                terms,
+                nowMs,
+                ftsRankNormalized: ftsRankById.get(item.id),
+                corpusStats,
+              });
+              return {
+                item,
+                sparseScore: lexical.score,
+                entityConflict: lexical.entityConflict,
+                embedding: null,
+                precomputedCosine: prescreened.cosineById.get(item.id) ?? null,
+              };
+            },
+          );
+          const fused = fuseHybridMemories({
+            candidates: hybridCandidates,
+            queryEmbedding: queryVec.embedding,
+            activeModelId: queryVec.modelId,
+            gateMode: input.gateMode ?? "router",
+            minSparseScore: minScore,
+            limit,
+            corpusDistribution: prescreened.distribution,
+          });
+
+          if (
+            input.recordRecall !== false &&
+            fused.length > 0 &&
+            input.callerThreadId !== undefined
+          ) {
+            const logId = yield* random
+              .uuidV4()
+              .pipe(Effect.orElseSucceed(() => `recall-${nowMs}`));
+            yield* store
+              .recordRecall({
+                logId,
+                threadId: input.callerThreadId,
+                memoryIds: fused.map((entry) => entry.item.id),
+                channel: "search",
+                nowIso,
+              })
+              .pipe(Effect.ignore);
+          }
+
+          return {
+            items: fused.map((entry) =>
+              toCompactMemoryItem(entry.item, {
+                score: entry.score,
+                includeDetail: input.includeDetail,
+              }),
+            ),
+            totalCandidates: fused.length,
+            truncated: false,
+          };
         }
-
-        return {
-          items: fused.map((entry) =>
-            toCompactMemoryItem(entry.item, {
-              score: entry.score,
-              includeDetail: input.includeDetail,
-            }),
-          ),
-          totalCandidates: fused.length,
-          truncated: false,
-        };
       }
 
       const candidates = Array.from(candidateMap.values());
-      const corpusStats = buildCorpusTermStats(candidates);
+      const corpusStats = buildCorpusTermStats(candidates, terms);
       const scored: Array<ScoredMemoryCandidate> = [];
       for (const item of candidates) {
         const score = scoreMemoryItem({

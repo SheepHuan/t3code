@@ -1050,8 +1050,69 @@ export function tokenizeMemoryQuery(query: string): MemoryQueryTerms {
  */
 export function buildCorpusTermStats(
   items: ReadonlyArray<Pick<BotMemoryItem, "summary" | "detail">>,
+  terms?: MemoryQueryTerms,
 ): CorpusTermStats {
   const docFreq = new Map<string, number>();
+  if (terms !== undefined) {
+    if (items.length < 6) return { docCount: items.length, docFreq };
+    const asciiTargets = new Set<string>();
+    const cjkTargets = new Set<string>();
+    for (const tok of terms.asciiTokens) asciiTargets.add(tok);
+    for (const stem of terms.asciiStems.values()) asciiTargets.add(stem);
+    for (const bg of terms.cjkBigrams) cjkTargets.add(bg);
+    for (const concept of terms.expandedConcepts) {
+      for (const tok of concept.matchedAsciiTokens) asciiTargets.add(tok);
+      for (const bg of concept.matchedCjkBigrams) cjkTargets.add(bg);
+    }
+    if (asciiTargets.size === 0 && cjkTargets.size === 0) {
+      return { docCount: items.length, docFreq };
+    }
+    const cjkList = [...cjkTargets];
+    const hasAscii = asciiTargets.size > 0;
+    const seen = new Set<string>();
+    for (const item of items) {
+      const text = `${item.summary}\n${item.detail}`.normalize("NFC").toLowerCase();
+      for (let i = 0; i < cjkList.length; i += 1) {
+        const bg = cjkList[i]!;
+        if (text.includes(bg)) {
+          docFreq.set(bg, (docFreq.get(bg) ?? 0) + 1);
+        }
+      }
+      if (hasAscii) {
+        seen.clear();
+        for (const match of text.matchAll(ASCII_TOKEN_RE)) {
+          const raw = stripTrailingTokenPunctuation(match[0]);
+          if (raw.length <= 1) continue;
+          const hasDelim =
+            raw.includes("/") || raw.includes(":") || raw.includes("_") || raw.includes("-");
+          if (!hasDelim) {
+            if (STOPWORDS.has(raw)) continue;
+            if (asciiTargets.has(raw)) seen.add(raw);
+            if (raw.length >= 4) {
+              const stem = stemEnglishToken(raw);
+              if (stem.length >= 3 && asciiTargets.has(stem)) seen.add(stem);
+            }
+          } else {
+            const subParts = raw.split(/[/:_-]+/).filter((part) => part.length > 0);
+            const candidates = subParts.length > 1 ? [raw, ...subParts] : [raw];
+            for (const token of candidates) {
+              if (token.length <= 1 || STOPWORDS.has(token)) continue;
+              if (asciiTargets.has(token)) seen.add(token);
+              if (token.length >= 4) {
+                const stem = stemEnglishToken(token);
+                if (stem.length >= 3 && asciiTargets.has(stem)) seen.add(stem);
+              }
+            }
+          }
+        }
+        for (const term of seen) {
+          docFreq.set(term, (docFreq.get(term) ?? 0) + 1);
+        }
+      }
+    }
+    return { docCount: items.length, docFreq };
+  }
+
   for (const item of items) {
     const text = `${item.summary}\n${item.detail}`.normalize("NFC").toLowerCase();
     const seen = new Set<string>();
@@ -1156,7 +1217,7 @@ export function buildFts5OrQuery(
   return selected.map(quoteFts5Term).join(" OR ");
 }
 
-function computeScopeWeight(scopeKind: BotMemoryScopeKind): number {
+export function computeScopeWeight(scopeKind: BotMemoryScopeKind): number {
   switch (scopeKind) {
     case "env":
       return 1.3;
@@ -1230,7 +1291,7 @@ function toSimilarityTokenSet(text: string): ReadonlySet<string> {
   return tokens;
 }
 
-function tokenSetJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+function tokenSetJaccard<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): number {
   if (a.size === 0 || b.size === 0) return 0;
   const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
   let intersection = 0;
@@ -1438,7 +1499,7 @@ function computeLexicalRelevance(input: {
   readonly terms: MemoryQueryTerms;
   readonly ftsRankNormalized?: number | undefined;
   readonly corpusStats?: CorpusTermStats | undefined;
-}): number {
+}): { readonly relevance: number; readonly entityConflict: boolean } {
   const { summary, detail, terms, ftsRankNormalized, corpusStats } = input;
   const summaryLower = summary.normalize("NFC").toLowerCase();
   const detailLower = detail.normalize("NFC").toLowerCase();
@@ -1449,7 +1510,10 @@ function computeLexicalRelevance(input: {
   const totalLiteralUnits =
     terms.asciiTokens.length + terms.cjkBigrams.length + terms.cjkSingleChars.length;
   if (totalLiteralUnits === 0 && terms.expandedConcepts.length === 0) {
-    return terms.normalized.length > 0 && fullLower.includes(terms.normalized) ? 0.8 : 0;
+    return {
+      relevance: terms.normalized.length > 0 && fullLower.includes(terms.normalized) ? 0.8 : 0,
+      entityConflict: false,
+    };
   }
 
   // Tokens/bigrams absorbed into a triggered concept group are scored once inside that concept
@@ -1661,7 +1725,20 @@ function computeLexicalRelevance(input: {
       ? 0.2 * Math.min(1, ftsRankNormalized) * Math.min(1, coverage * 1.4)
       : 0;
 
-  if (!hasRealMatch) return 0;
+  // Check factual numeric contradictions before the !hasRealMatch exit so cross-lingual
+  // zero-overlap pairs (e.g. "30-gallon" vs "20 加仑") still block vector resurrection.
+  let hasNumericConflict = false;
+  if (phraseBonus === 0 && terms.factualNumericTokens.length > 0) {
+    const candidateNums = extractFactualNumberSet(fullLower);
+    if (
+      candidateNums.size > 0 &&
+      !terms.factualNumericTokens.some((num) => candidateNums.has(num))
+    ) {
+      hasNumericConflict = true;
+    }
+  }
+
+  if (!hasRealMatch) return { relevance: 0, entityConflict: hasNumericConflict };
 
   // Suppress noisy single weak matches on multi-unit queries so generic concepts ("i18n", "test", "release")
   // cannot leak unrelated memories or break abstention.
@@ -1670,32 +1747,24 @@ function computeLexicalRelevance(input: {
 
   // Entity-level abstention guard: penalize conflicting factual numbers (e.g. port 9999 vs 7890,
   // 30-gallon vs 20-gallon) or candidates that matched only generic hypernyms while missing a zero-DF target.
+  // Only actual numeric contradictions set `entityConflict` to block semantic vector recall;
+  // generic-hypernym zero-DF misses remain a sparse-only penalty so paraphrases still recall via vectors.
   let entityMissPenalty = 1.0;
-  if (phraseBonus === 0) {
-    if (terms.factualNumericTokens.length > 0) {
-      const candidateNums = extractFactualNumberSet(fullLower);
-      if (
-        candidateNums.size > 0 &&
-        !terms.factualNumericTokens.some((num) => candidateNums.has(num))
-      ) {
-        entityMissPenalty *= 0.25;
-      }
-    }
-    if (
-      entityMissPenalty === 1.0 &&
-      missingZeroDfSpecificCount >= 1 &&
-      matchedSpecificCount === 0
-    ) {
-      entityMissPenalty *= 0.25;
-    }
+  if (hasNumericConflict) {
+    entityMissPenalty *= 0.25;
+  } else if (phraseBonus === 0 && missingZeroDfSpecificCount >= 1 && matchedSpecificCount === 0) {
+    entityMissPenalty *= 0.25;
   }
 
-  return Math.min(
-    1,
-    (coverage * 0.72 + phraseBonus + summaryBonus + ftsBonus) *
-      singleWeakHitPenalty *
-      entityMissPenalty,
-  );
+  return {
+    relevance: Math.min(
+      1,
+      (coverage * 0.72 + phraseBonus + summaryBonus + ftsBonus) *
+        singleWeakHitPenalty *
+        entityMissPenalty,
+    ),
+    entityConflict: hasNumericConflict,
+  };
 }
 
 export interface ScoredMemoryCandidate {
@@ -1703,21 +1772,26 @@ export interface ScoredMemoryCandidate {
   readonly score: number;
 }
 
-export function scoreMemoryItem(input: {
+export interface MemoryLexicalScoreDetail {
+  readonly score: number;
+  readonly entityConflict: boolean;
+}
+
+export function scoreMemoryItemDetailed(input: {
   readonly item: BotMemoryItem;
   readonly terms: MemoryQueryTerms;
   readonly nowMs: number;
   readonly ftsRankNormalized?: number | undefined;
   readonly corpusStats?: CorpusTermStats | undefined;
-}): number {
-  const lexical = computeLexicalRelevance({
+}): MemoryLexicalScoreDetail {
+  const { relevance: lexical, entityConflict } = computeLexicalRelevance({
     summary: input.item.summary,
     detail: input.item.detail,
     terms: input.terms,
     ftsRankNormalized: input.ftsRankNormalized,
     corpusStats: input.corpusStats,
   });
-  if (lexical <= 0) return 0;
+  if (lexical <= 0) return { score: 0, entityConflict };
   const updatedAtMs = Date.parse(input.item.updatedAt);
   const safeUpdatedAtMs = Number.isNaN(updatedAtMs) ? input.nowMs : updatedAtMs;
   const pinnedBoost = input.item.pinned ? 1.12 : 1.0;
@@ -1732,7 +1806,42 @@ export function scoreMemoryItem(input: {
     ) *
     computeTrustWeight(input.item.trust) *
     pinnedBoost;
-  return Math.round(score * 1000) / 1000;
+  return { score: Math.round(score * 1000) / 1000, entityConflict };
+}
+
+export function scoreMemoryItem(input: {
+  readonly item: BotMemoryItem;
+  readonly terms: MemoryQueryTerms;
+  readonly nowMs: number;
+  readonly ftsRankNormalized?: number | undefined;
+  readonly corpusStats?: CorpusTermStats | undefined;
+}): number {
+  return scoreMemoryItemDetailed(input).score;
+}
+
+const MMR_DETAIL_PREFIX_CHARS = 240;
+
+function toMmrSimilarityKeys(summary: string, detail: string): ReadonlySet<string | number> {
+  const lead =
+    detail.length > MMR_DETAIL_PREFIX_CHARS
+      ? `${summary} ${detail.slice(0, MMR_DETAIL_PREFIX_CHARS)}`
+      : detail.length > 0
+        ? `${summary} ${detail}`
+        : summary;
+  const normalized = lead.normalize("NFC").toLowerCase();
+  const keys = new Set<string | number>();
+  for (const match of normalized.matchAll(ASCII_TOKEN_RE)) {
+    const token = stripTrailingTokenPunctuation(match[0]);
+    if (token.length >= 2 && !STOPWORDS.has(token)) {
+      keys.add(token);
+    }
+  }
+  for (const [run] of normalized.matchAll(CJK_RUN_RE)) {
+    for (let i = 1; i < run.length; i += 1) {
+      keys.add((run.charCodeAt(i - 1) << 16) | run.charCodeAt(i));
+    }
+  }
+  return keys;
 }
 
 export function applyMmr(
@@ -1741,11 +1850,12 @@ export function applyMmr(
   lambda = 0.7,
 ): ReadonlyArray<ScoredMemoryCandidate> {
   if (candidates.length <= 1 || limit <= 0) return candidates.slice(0, Math.max(0, limit));
-  const pool = [...candidates].toSorted((a, b) => b.score - a.score);
+  const poolLimit = Math.max(limit * 4, 32);
+  const pool = [...candidates].toSorted((a, b) => b.score - a.score).slice(0, poolLimit);
   const count = pool.length;
   const maxSelected = Math.min(limit, count);
   const tokenSets = pool.map((candidate) =>
-    toSimilarityTokenSet(`${candidate.item.summary} ${candidate.item.detail}`),
+    toMmrSimilarityKeys(candidate.item.summary, candidate.item.detail),
   );
   const selectedMask = new Uint8Array(count);
   const maxSims = new Float64Array(count);
@@ -2251,7 +2361,7 @@ export function isCorrectionRelevantToMemory(
     terms.expandedConcepts.length;
   if (unitCount === 0) return false;
 
-  const lexical = computeLexicalRelevance({
+  const { relevance: lexical } = computeLexicalRelevance({
     summary: item.summary,
     detail: item.detail,
     terms,

@@ -58,6 +58,7 @@ import * as BotService from "./BotService.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
 import {
   applyMmr,
+  buildCorpusTermStats,
   buildFts5OrQuery,
   detectCaptureSignal,
   detectCorrectionSignal,
@@ -69,9 +70,15 @@ import {
   parseLegacyMemoryMarkdown,
   redactSensitiveMemoryText,
   scoreMemoryItem,
+  scoreMemoryItemDetailed,
   tokenizeMemoryQuery,
 } from "./botMemoryScoring.ts";
-import { cosineInt8, fuseHybridMemories, quantizeEmbeddingInt8 } from "./botMemoryVector.ts";
+import {
+  cosineInt8,
+  fuseHybridMemories,
+  prescreenEmbeddings,
+  quantizeEmbeddingInt8,
+} from "./botMemoryVector.ts";
 
 const ENV_ID = EnvironmentId.make("env:bot-memory-test");
 
@@ -883,6 +890,887 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
           assert.isAtLeast(spikeAuto.itemCount, 1);
           assert.include(spikeAuto.memoryIds, dogMemory.item!.id);
           assert.notInclude(spikeAuto.memoryIds, repoBLeak.item!.id);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+
+  it.effect(
+    "preserves 4-tier scope priority, rejects anisotropic noise & entity-conflict vector resurrection, promotes strong semantic outliers, and scans >2,000 embeddings without truncation",
+    () =>
+      Effect.gen(function* () {
+        const repoKey = "github.com/acme/hybrid-fix";
+        const tagId = "tag:hybrid-fix" as unknown as Parameters<
+          BotMemoryService.BotMemoryService["Service"]["search"]
+        >[0]["tagIds"] extends ReadonlyArray<infer T> | undefined
+          ? T
+          : never;
+
+        // Shared anisotropic e5-style hub (~0.78 baseline) with dedicated orthogonal concept blocks.
+        const hub = 0.885;
+        const makeAnisoVec = (block: number, hubOverride = hub) =>
+          makeBlockUnitVector([
+            [0, hubOverride],
+            [block, Math.sqrt(Math.max(0, 1 - hubOverride * hubOverride))],
+          ]);
+
+        // Noisy negative query: cosines cluster around ~0.785 with a tiny +0.025 wiggle (0.810) that
+        // previously produced fake z > 2.5 when std collapsed to ~0.008.
+        const noisyNegQueryVec = makeBlockUnitVector([
+          [0, 0.888],
+          [19, 0.055],
+          [23, Math.sqrt(1 - 0.888 * 0.888 - 0.055 * 0.055)],
+        ]);
+        const proxyConflictQueryVec = makeBlockUnitVector([
+          [0, 0.9],
+          [2, 0.43],
+          [23, Math.sqrt(1 - 0.9 * 0.9 - 0.43 * 0.43)],
+        ]);
+        const prefSemanticQueryVec = makeBlockUnitVector([
+          [0, 0.9],
+          [3, 0.43],
+          [23, Math.sqrt(1 - 0.9 * 0.9 - 0.43 * 0.43)],
+        ]);
+        const scopeProbeVec = makeAnisoVec(4);
+        const needleVec = makeAnisoVec(5);
+        const needleQueryVec = makeBlockUnitVector([
+          [0, 0.9],
+          [5, 0.43],
+          [23, Math.sqrt(1 - 0.9 * 0.9 - 0.43 * 0.43)],
+        ]);
+
+        const loader: BotMemoryEmbeddingService.LocalOnnxEmbeddingLoader["Service"] = {
+          embed: (input) =>
+            Effect.sync(() =>
+              input.texts.map((text) => {
+                if (text.startsWith("query: ")) {
+                  const q = text.slice("query: ".length);
+                  if (q.includes("port 9999") || q.includes("30-gallon")) {
+                    return proxyConflictQueryVec;
+                  }
+                  if (q.includes("weekend recipe")) return prefSemanticQueryVec;
+                  if (q.includes("alpha_hybrid_scope")) return scopeProbeVec;
+                  if (q.includes("oldest needle beyond 2000")) return needleQueryVec;
+                  return noisyNegQueryVec;
+                }
+                if (text.includes("127.0.0.1:7890") || text.includes("20-gallon")) {
+                  return makeAnisoVec(2);
+                }
+                if (text.includes("低脂生酮三文鱼")) return makeAnisoVec(3);
+                if (text.includes("alpha_hybrid_scope")) return scopeProbeVec;
+                if (text.includes("深层冷启动档案")) return needleVec;
+                const match = /aniso-bg-(\d+)/.exec(text);
+                const idx = match ? Number(match[1]) : 0;
+                // Spread background hub slightly (0.87..0.89) with one noisy +0.026 bump on block 19 (~0.81, raw z > 3).
+                if (idx === 0) return makeAnisoVec(19, hub);
+                return makeAnisoVec(6 + (idx % 12), 0.875 + (idx % 5) * 0.003);
+              }),
+            ),
+        };
+
+        const testLayer = makeTestLayers({
+          settings: {
+            botThreadMemoryHandoff: "auto",
+            botMemoryEmbedding: {
+              ...DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
+              mode: "local_onnx",
+              localModelId: "Xenova/multilingual-e5-small",
+            },
+          },
+          localOnnxLoader: loader,
+        });
+
+        yield* Effect.gen(function* () {
+          const memory = yield* BotMemoryService.BotMemoryService;
+          const store = yield* BotMemoryStore.BotMemoryStore;
+
+          // 1) 4-tier scope priority in deliberately scrambled insertion order (global, env, tag, repo).
+          const sharedSummary = "多作用域熔断阈值配置 alpha_hybrid_scope 统一标准";
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "lesson",
+            summary: sharedSummary,
+          });
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "env",
+            kind: "lesson",
+            summary: sharedSummary,
+          });
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "tag",
+            scopeKey: String(tagId),
+            kind: "lesson",
+            summary: sharedSummary,
+          });
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: repoKey,
+            kind: "lesson",
+            summary: sharedSummary,
+          });
+
+          // 2) Entity-conflict candidates with extreme vector similarity that MUST NOT resurrect.
+          const proxy7890 = yield* memory.mutate({
+            action: "create",
+            scopeKind: "env",
+            kind: "fact",
+            summary: "本机开发代理端口为 127.0.0.1:7890",
+          });
+          const tank20 = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "fact",
+            summary: "Home aquarium has a 20-gallon tank with tropical plants",
+          });
+
+          // 3) Pure semantic preference outlier vs weak generic-word lexical distractor.
+          const strongPref = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "平时晚餐严格执行低脂生酮三文鱼高蛋白饮食",
+          });
+          const weakLexicalDistractor = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "episode",
+            summary: "aniso-bg-1 weekend notes mentioning recipe ideas from a generic newsletter",
+          });
+
+          for (let i = 0; i < 16; i += 1) {
+            yield* memory.mutate({
+              action: "create",
+              scopeKind: "global",
+              kind: "fact",
+              summary: `aniso-bg-${i} 背景归档条目编号 ${i} 常规巡检状态正常`,
+            });
+          }
+          yield* memory.mutate({ action: "reindex", force: true });
+
+          // Assert 1: Hybrid strictly preserves env > repo > tag > global without 1.0 truncation.
+          const prioSearch = yield* memory.search({
+            query: "alpha_hybrid_scope 熔断阈值",
+            repositoryKey: repoKey,
+            tagIds: [tagId],
+            gateMode: "router",
+            limit: 4,
+          });
+          assert.deepStrictEqual(
+            prioSearch.items.map((item) => item.scopeKind),
+            ["env", "repo", "tag", "global"],
+          );
+          assert.isAbove(prioSearch.items[0]!.score ?? 0, prioSearch.items[1]!.score ?? 0);
+          assert.isAbove(prioSearch.items[1]!.score ?? 0, prioSearch.items[2]!.score ?? 0);
+          assert.isAbove(prioSearch.items[2]!.score ?? 0, prioSearch.items[3]!.score ?? 0);
+
+          // Assert 1b: Strong semantic preference outlier outranks weak generic lexical distractor.
+          const prefSearch = yield* memory.search({
+            query: "suggest a healthy weekend recipe for dinner tonight",
+            gateMode: "router",
+            limit: 3,
+          });
+          assert.strictEqual(prefSearch.items[0]?.id, strongPref.item!.id);
+          assert.notStrictEqual(prefSearch.items[0]?.id, weakLexicalDistractor.item!.id);
+
+          // Assert 2a: Anisotropic ~0.78 baseline noise with tiny std abstains cleanly in router & auto modes.
+          const negRouter = yield* memory.search({
+            query: "明天天气预报适合带伞出门吗",
+            repositoryKey: repoKey,
+            tagIds: [tagId],
+            gateMode: "router",
+          });
+          assert.strictEqual(negRouter.items.length, 0);
+          const negAuto = yield* memory.search({
+            query: "明天天气预报适合带伞出门吗",
+            repositoryKey: repoKey,
+            tagIds: [tagId],
+            gateMode: "auto",
+          });
+          assert.strictEqual(negAuto.items.length, 0);
+
+          // Assert 2b: Sparse numeric/entity conflict is NEVER resurrected by pure vector bypass.
+          const portConflict = yield* memory.search({
+            query: "local proxy port 9999 configuration",
+            repositoryKey: repoKey,
+            gateMode: "router",
+          });
+          assert.isFalse(portConflict.items.some((item) => item.id === proxy7890.item!.id));
+
+          const tankConflict = yield* memory.search({
+            query: "How many fish are in my 30-gallon tank?",
+            gateMode: "router",
+          });
+          assert.isFalse(tankConflict.items.some((item) => item.id === tank20.item!.id));
+
+          // Assert 2c: Low-baseline isotropic vector space still recalls cleanly in router mode.
+          const isoQuery = quantizeEmbeddingInt8(makeBlockUnitVector([[0, 1]]));
+          const isoNowIso = IsoDateTime.make("2026-12-27T00:00:00.000Z");
+          const isoCandidates = Array.from({ length: 8 }, (_, idx) => ({
+            item: {
+              id: BotMemoryId.make(`iso-${idx}`),
+              scopeKind: "global" as const,
+              scopeKey: "global",
+              kind: "fact" as const,
+              summary: `Isotropic item ${idx}`,
+              detail: "",
+              pinned: false,
+              status: "active" as const,
+              supersededBy: null,
+              trust: "user_explicit" as const,
+              confidence: 0.9,
+              recallCount: 0,
+              helpfulCount: 0,
+              contradictedCount: 0,
+              lastRecalledAt: null,
+              sourceThreadId: null,
+              sourceRunId: null,
+              sourceEnvironmentId: ENV_ID,
+              propagationPolicy: "local-only" as const,
+              createdAt: isoNowIso,
+              updatedAt: isoNowIso,
+              deletedAt: null,
+            },
+            sparseScore: 0,
+            embedding: {
+              model: "openai_compatible:test",
+              ...quantizeEmbeddingInt8(
+                idx === 3
+                  ? makeBlockUnitVector([
+                      [0, 0.65],
+                      [1, Math.sqrt(1 - 0.65 * 0.65)],
+                    ])
+                  : makeBlockUnitVector([[idx + 2, 1]]),
+              ),
+            },
+          }));
+          const isoRes = fuseHybridMemories({
+            candidates: isoCandidates,
+            queryEmbedding: isoQuery,
+            activeModelId: "openai_compatible:test",
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+          });
+          assert.strictEqual(isoRes[0]?.item.id, BotMemoryId.make("iso-3"));
+
+          // Assert 3: >2,000 active rows scan without truncation; oldest zero-overlap needle is recalled #1.
+          const modelId = "local_onnx:Xenova/multilingual-e5-small";
+          const now = yield* DateTime.now;
+          const oldestDateTime = DateTime.subtract(now, { seconds: 3_000 });
+          const baseMs = DateTime.toEpochMillis(oldestDateTime);
+          const oldestId = BotMemoryId.make("needle-oldest-row-0");
+          const oldestIso = IsoDateTime.make(DateTime.formatIso(oldestDateTime));
+          const qNeedle = quantizeEmbeddingInt8(needleVec);
+          const qBg = quantizeEmbeddingInt8(makeAnisoVec(12, hub));
+
+          yield* store.insert({
+            id: oldestId,
+            scopeKind: "global",
+            scopeKey: "global",
+            kind: "fact",
+            summary: "深层冷启动档案：零词面重叠的远古目标记录",
+            detail: "",
+            pinned: false,
+            status: "active",
+            supersededBy: null,
+            trust: "user_explicit",
+            confidence: 0.9,
+            sourceThreadId: null,
+            sourceRunId: null,
+            sourceEnvironmentId: ENV_ID,
+            propagationPolicy: "local-only",
+            hlcPhysicalMs: baseMs,
+            hlcLogical: 0,
+            hlcEnvironmentId: ENV_ID,
+            nowIso: oldestIso,
+          });
+          yield* store.updateEmbedding({
+            id: oldestId,
+            model: modelId,
+            dim: qNeedle.dim,
+            bytes: qNeedle.bytes,
+            scale: qNeedle.scale,
+            nowIso: oldestIso,
+          });
+
+          for (let i = 1; i <= 2_120; i += 1) {
+            const id = BotMemoryId.make(`bulk-scale-${i}`);
+            const tsDateTime = DateTime.add(oldestDateTime, { seconds: i });
+            const tsMs = DateTime.toEpochMillis(tsDateTime);
+            const tsIso = IsoDateTime.make(DateTime.formatIso(tsDateTime));
+            yield* store.insert({
+              id,
+              scopeKind: "global",
+              scopeKey: "global",
+              kind: "fact",
+              summary: `常规海量填充记忆记录编号 ${i}`,
+              detail: "",
+              pinned: false,
+              status: "active",
+              supersededBy: null,
+              trust: "bot_observed",
+              confidence: 0.7,
+              sourceThreadId: null,
+              sourceRunId: null,
+              sourceEnvironmentId: ENV_ID,
+              propagationPolicy: "local-only",
+              hlcPhysicalMs: tsMs,
+              hlcLogical: 0,
+              hlcEnvironmentId: ENV_ID,
+              nowIso: tsIso,
+            });
+            yield* store.updateEmbedding({
+              id,
+              model: modelId,
+              dim: qBg.dim,
+              bytes: qBg.bytes,
+              scale: qBg.scale,
+              nowIso: tsIso,
+            });
+          }
+
+          const scannedVectors = yield* store.listActiveEmbeddingVectorsInScopes({
+            scopes: [{ scopeKind: "global", scopeKey: "global" }],
+            activeModelId: modelId,
+          });
+          assert.isAbove(scannedVectors.length, 2_120);
+
+          const prescreened = prescreenEmbeddings({
+            entries: scannedVectors,
+            queryEmbedding: quantizeEmbeddingInt8(needleQueryVec),
+            activeModelId: modelId,
+            topK: 60,
+          });
+          assert.isNotNull(prescreened);
+          assert.strictEqual(prescreened!.topEntries[0]?.id, oldestId);
+          assert.strictEqual(prescreened!.distribution.sampleCount, scannedVectors.length);
+
+          const needleSearch = yield* memory.search({
+            query: "oldest needle beyond 2000",
+            includeEnv: false,
+            gateMode: "router",
+            limit: 5,
+          });
+          assert.strictEqual(needleSearch.items[0]?.id, oldestId);
+
+          // Assert 4: Large-corpus logarithmic anisotropic gate tightening rejects marginal tail noise
+          // (cos=0.825 on median=0.78, std=0.02 -> gateZ=2.25, rg=0.205) that would pass a small corpus,
+          // while keeping strong semantic outliers (cos=0.86 -> gateZ=4.0, rg=0.364).
+          const borderItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("aniso-border"),
+            summary: "Marginal anisotropic tail candidate",
+          };
+          const strongItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("aniso-strong"),
+            summary: "Strong anisotropic semantic hit",
+          };
+          const smallCorpusRes = fuseHybridMemories({
+            candidates: [
+              {
+                item: borderItem,
+                sparseScore: 0,
+                embedding: null,
+                precomputedCosine: 0.825,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 40,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.02,
+              topCosine: 0.825,
+            },
+          });
+          assert.strictEqual(smallCorpusRes.length, 1);
+
+          const largeCorpusRes = fuseHybridMemories({
+            candidates: [
+              {
+                item: borderItem,
+                sparseScore: 0,
+                embedding: null,
+                precomputedCosine: 0.825,
+              },
+              {
+                item: strongItem,
+                sparseScore: 0,
+                embedding: null,
+                precomputedCosine: 0.86,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 1_000,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.02,
+              topCosine: 0.86,
+            },
+          });
+          assert.deepStrictEqual(
+            largeCorpusRes.map((entry) => entry.item.id),
+            [strongItem.id],
+          );
+
+          // Assert 5 (Finding 1 & 2): Zero-overlap cross-lingual numeric conflict still flags entityConflict
+          // and blocks vector resurrection, whereas generic-hypernym zero-DF overlap only penalizes sparse score.
+          const crossLangNumericItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("cross-lang-20-gallon"),
+            summary: "家里鱼缸容量是 20 加仑，养了热带鱼",
+          };
+          const crossLangQueryTerms = tokenizeMemoryQuery(
+            "How many fish are in my 30-gallon tank?",
+          );
+          const crossLangScored = scoreMemoryItemDetailed({
+            item: crossLangNumericItem,
+            terms: crossLangQueryTerms,
+            nowMs: DateTime.toEpochMillis(now),
+          });
+          assert.strictEqual(crossLangScored.score, 0);
+          assert.isTrue(crossLangScored.entityConflict);
+          const blockedCrossLang = fuseHybridMemories({
+            candidates: [
+              {
+                item: crossLangNumericItem,
+                sparseScore: crossLangScored.score,
+                entityConflict: crossLangScored.entityConflict,
+                embedding: null,
+                precomputedCosine: 0.99,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 40,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.02,
+              topCosine: 0.99,
+            },
+          });
+          assert.strictEqual(blockedCrossLang.length, 0);
+
+          const supperPrefItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("generic-overlap-supper"),
+            summary: "I prefer low-carb keto salmon food in the evenings",
+          };
+          const supperPool = [
+            supperPrefItem,
+            ...Array.from({ length: 6 }, (_, idx) => ({
+              ...isoCandidates[0]!.item,
+              id: BotMemoryId.make(`supper-bg-${idx}`),
+              summary: `Unrelated engineering note ${idx} about caching`,
+            })),
+          ];
+          const supperTerms = tokenizeMemoryQuery("What food do I prefer for supper?");
+          const supperStats = buildCorpusTermStats(supperPool, supperTerms);
+          const supperScored = scoreMemoryItemDetailed({
+            item: supperPrefItem,
+            terms: supperTerms,
+            corpusStats: supperStats,
+            nowMs: DateTime.toEpochMillis(now),
+          });
+          assert.isFalse(supperScored.entityConflict);
+          const recalledSupper = fuseHybridMemories({
+            candidates: [
+              {
+                item: supperPrefItem,
+                sparseScore: supperScored.score,
+                entityConflict: supperScored.entityConflict,
+                embedding: null,
+                precomputedCosine: 0.92,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 40,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.02,
+              topCosine: 0.92,
+            },
+          });
+          assert.strictEqual(recalledSupper[0]?.item.id, supperPrefItem.id);
+
+          // Assert 6 (Finding 3 & 4): Transitive cosine tie-breaking is order-independent, and
+          // rejected anisotropic noise cannot flip a stronger env lexical hit.
+          const tieA = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("tie-a"),
+            summary: "Alpha",
+          };
+          const tieB = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("tie-b"),
+            summary: "Beta",
+          };
+          const tieC = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("tie-c"),
+            summary: "Gamma",
+          };
+          const tieDist = {
+            sampleCount: 40,
+            mean: 0.72,
+            median: 0.72,
+            std: 0.02,
+            topCosine: 0.8000016,
+          };
+          const candA = { item: tieA, sparseScore: 0.5, embedding: null, precomputedCosine: 0.8 };
+          const candB = {
+            item: tieB,
+            sparseScore: 0.49,
+            embedding: null,
+            precomputedCosine: 0.8000008,
+          };
+          const candC = {
+            item: tieC,
+            sparseScore: 0.48,
+            embedding: null,
+            precomputedCosine: 0.8000016,
+          };
+          const runTiePerm = (cands: ReadonlyArray<typeof candA>) =>
+            fuseHybridMemories({
+              candidates: cands,
+              queryEmbedding: qNeedle,
+              activeModelId: modelId,
+              gateMode: "router",
+              minSparseScore: 0.22,
+              limit: 5,
+              corpusDistribution: tieDist,
+            }).map((entry) => ({ id: entry.item.id, score: entry.score }));
+          const permABC = runTiePerm([candA, candB, candC]);
+          const permACB = runTiePerm([candA, candC, candB]);
+          const permBAC = runTiePerm([candB, candA, candC]);
+          assert.deepStrictEqual(permABC, permACB);
+          assert.deepStrictEqual(permABC, permBAC);
+          assert.deepStrictEqual(
+            permABC.map((entry) => entry.id),
+            [tieC.id, tieB.id, tieA.id],
+          );
+
+          const strongEnvItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("strong-env-lexical"),
+            scopeKind: "env" as const,
+            scopeKey: String(ENV_ID),
+            summary: "Environment deployment rule",
+          };
+          const noisyGlobalItem = {
+            ...isoCandidates[0]!.item,
+            id: BotMemoryId.make("noisy-global-lexical"),
+            scopeKind: "global" as const,
+            scopeKey: "global",
+            summary: "Global weak mention",
+          };
+          const noiseProtected = fuseHybridMemories({
+            candidates: [
+              { item: strongEnvItem, sparseScore: 1.15, embedding: null, precomputedCosine: 0.784 },
+              {
+                item: noisyGlobalItem,
+                sparseScore: 0.75,
+                embedding: null,
+                precomputedCosine: 0.805,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 40,
+              mean: 0.785,
+              median: 0.785,
+              std: 0.006,
+              topCosine: 0.805,
+            },
+          });
+          assert.strictEqual(noiseProtected[0]?.item.id, strongEnvItem.id);
+
+          // Tight-spread cluster just below median=0.55 also respects the effective-std floor.
+          const subThresholdProtected = fuseHybridMemories({
+            candidates: [
+              { item: strongEnvItem, sparseScore: 1.15, embedding: null, precomputedCosine: 0.539 },
+              {
+                item: noisyGlobalItem,
+                sparseScore: 0.85,
+                embedding: null,
+                precomputedCosine: 0.56,
+              },
+            ],
+            queryEmbedding: isoQuery,
+            activeModelId: "openai_compatible:test",
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 40,
+              mean: 0.54,
+              median: 0.54,
+              std: 0.006,
+              topCosine: 0.56,
+            },
+          });
+          assert.strictEqual(subThresholdProtected[0]?.item.id, strongEnvItem.id);
+
+          // Small-sample (<4) rejected vector candidates get 0 boost in both router and auto modes.
+          const smallSampleNoBoost = fuseHybridMemories({
+            candidates: [
+              { item: strongEnvItem, sparseScore: 1.05, embedding: null, precomputedCosine: null },
+              {
+                item: noisyGlobalItem,
+                sparseScore: 0.78,
+                embedding: null,
+                precomputedCosine: 0.79,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 3,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.01,
+              topCosine: 0.79,
+            },
+          });
+          assert.strictEqual(smallSampleNoBoost[0]?.item.id, strongEnvItem.id);
+          assert.strictEqual(smallSampleNoBoost[1]?.score, 0.78);
+          const smallSampleAutoNoBoost = fuseHybridMemories({
+            candidates: [
+              { item: strongEnvItem, sparseScore: 1.05, embedding: null, precomputedCosine: null },
+              {
+                item: noisyGlobalItem,
+                sparseScore: 0.78,
+                embedding: null,
+                precomputedCosine: 0.95,
+              },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "auto",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 3,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.01,
+              topCosine: 0.95,
+            },
+          });
+          assert.strictEqual(smallSampleAutoNoBoost[0]?.item.id, strongEnvItem.id);
+          assert.strictEqual(smallSampleAutoNoBoost[1]?.score, 0.78);
+
+          // Assert 7 (Finding 5 & 7): listActiveEmbeddingVectorsInScopes orders newest-first with
+          // exact scope-pair filtering; small-sample (<4) gating & buildCorpusTermStats fast-path hold.
+          const newestGlobalId = BotMemoryId.make("newest-global-row");
+          const newestGlobalDateTime = DateTime.add(now, { seconds: 10 });
+          const newestGlobalIso = IsoDateTime.make(DateTime.formatIso(newestGlobalDateTime));
+          yield* store.insert({
+            id: newestGlobalId,
+            scopeKind: "global",
+            scopeKey: "global",
+            kind: "fact",
+            summary: "最新创建的全局向量记忆记录",
+            detail: "",
+            pinned: false,
+            status: "active",
+            supersededBy: null,
+            trust: "user_explicit",
+            confidence: 0.9,
+            sourceThreadId: null,
+            sourceRunId: null,
+            sourceEnvironmentId: ENV_ID,
+            propagationPolicy: "local-only",
+            hlcPhysicalMs: DateTime.toEpochMillis(newestGlobalDateTime),
+            hlcLogical: 0,
+            hlcEnvironmentId: ENV_ID,
+            nowIso: newestGlobalIso,
+          });
+          yield* store.updateEmbedding({
+            id: newestGlobalId,
+            model: modelId,
+            dim: qBg.dim,
+            bytes: qBg.bytes,
+            scale: qBg.scale,
+            nowIso: newestGlobalIso,
+          });
+          const newestLimited = yield* store.listActiveEmbeddingVectorsInScopes({
+            scopes: [{ scopeKind: "global", scopeKey: "global" }],
+            activeModelId: modelId,
+            limit: 1,
+          });
+          assert.strictEqual(newestLimited.length, 1);
+          assert.strictEqual(newestLimited[0]?.id, newestGlobalId);
+
+          // Exact (scope_kind, scope_key) pair filtering must exclude cross-product distractors.
+          const pairRepoA = BotMemoryId.make("pair-repo-a");
+          const pairTagB = BotMemoryId.make("pair-tag-b");
+          const pairCrossDistractor = BotMemoryId.make("pair-repo-b-cross");
+          for (const [id, scopeKind, scopeKey] of [
+            [pairRepoA, "repo", "pair-key-a"],
+            [pairTagB, "tag", "pair-key-b"],
+            [pairCrossDistractor, "repo", "pair-key-b"],
+          ] as const) {
+            yield* store.insert({
+              id,
+              scopeKind,
+              scopeKey,
+              kind: "fact",
+              summary: `Scope pair item ${id}`,
+              detail: "",
+              pinned: false,
+              status: "active",
+              supersededBy: null,
+              trust: "user_explicit",
+              confidence: 0.9,
+              sourceThreadId: null,
+              sourceRunId: null,
+              sourceEnvironmentId: ENV_ID,
+              propagationPolicy: "local-only",
+              hlcPhysicalMs: DateTime.toEpochMillis(newestGlobalDateTime),
+              hlcLogical: 0,
+              hlcEnvironmentId: ENV_ID,
+              nowIso: newestGlobalIso,
+            });
+            yield* store.updateEmbedding({
+              id,
+              model: modelId,
+              dim: qBg.dim,
+              bytes: qBg.bytes,
+              scale: qBg.scale,
+              nowIso: newestGlobalIso,
+            });
+          }
+          const exactPairRows = yield* store.listActiveEmbeddingVectorsInScopes({
+            scopes: [
+              { scopeKind: "repo", scopeKey: "pair-key-a" },
+              { scopeKind: "tag", scopeKey: "pair-key-b" },
+            ],
+            activeModelId: modelId,
+          });
+          const exactPairIds = new Set(exactPairRows.map((row) => row.id));
+          assert.isTrue(exactPairIds.has(pairRepoA));
+          assert.isTrue(exactPairIds.has(pairTagB));
+          assert.isFalse(exactPairIds.has(pairCrossDistractor));
+
+          const smallItem1 = { ...isoCandidates[0]!.item, id: BotMemoryId.make("small-1") };
+          const smallItem2 = { ...isoCandidates[0]!.item, id: BotMemoryId.make("small-2") };
+          const smallSinglePass = fuseHybridMemories({
+            candidates: [
+              { item: smallItem1, sparseScore: 0, embedding: null, precomputedCosine: 0.4 },
+            ],
+            queryEmbedding: isoQuery,
+            activeModelId: "openai_compatible:test",
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: { sampleCount: 1, mean: 0.4, median: 0.4, std: 0, topCosine: 0.4 },
+          });
+          assert.strictEqual(smallSinglePass.length, 1);
+          const smallAutoReject = fuseHybridMemories({
+            candidates: [
+              { item: smallItem1, sparseScore: 0, embedding: null, precomputedCosine: 0.95 },
+            ],
+            queryEmbedding: isoQuery,
+            activeModelId: "openai_compatible:test",
+            gateMode: "auto",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 3,
+              mean: 0.6,
+              median: 0.6,
+              std: 0.2,
+              topCosine: 0.95,
+            },
+          });
+          assert.strictEqual(smallAutoReject.length, 0);
+          const smallAnisoNoiseReject = fuseHybridMemories({
+            candidates: [
+              { item: smallItem1, sparseScore: 0, embedding: null, precomputedCosine: 0.79 },
+              { item: smallItem2, sparseScore: 0, embedding: null, precomputedCosine: 0.77 },
+            ],
+            queryEmbedding: qNeedle,
+            activeModelId: modelId,
+            gateMode: "router",
+            minSparseScore: 0.22,
+            limit: 5,
+            corpusDistribution: {
+              sampleCount: 2,
+              mean: 0.78,
+              median: 0.78,
+              std: 0.01,
+              topCosine: 0.79,
+            },
+          });
+          assert.strictEqual(smallAnisoNoiseReject.length, 0);
+
+          const eqCorpus = [
+            {
+              summary: "Migrated auth/session_token handler in payments-api",
+              detail: "并发部署必须开启灰度发布",
+            },
+            {
+              summary: "Retrying failed webhooks with exponential backoff",
+              detail: "单测检查重试策略",
+            },
+            { summary: "Database connection pooling for Postgres 16", detail: "连接池配置优化" },
+            { summary: "Android ProGuard R8 keep rules", detail: "混淆保留 JNI 回调" },
+            { summary: "Desktop Electron SQLite rebuild guide", detail: "原生模块编译" },
+            {
+              summary: "Prefer Chinese PR descriptions and concise bullet points",
+              detail: "提交规范与审查模板",
+            },
+          ];
+          const eqTerms = tokenizeMemoryQuery("auth/session_token retrying 灰度发布 PR 并发");
+          const fastStats = buildCorpusTermStats(eqCorpus, eqTerms);
+          const fullStats = buildCorpusTermStats(eqCorpus);
+          assert.strictEqual(fastStats.docCount, fullStats.docCount);
+          const queriedTerms = new Set<string>([
+            ...eqTerms.asciiTokens,
+            ...eqTerms.asciiStems.values(),
+            ...eqTerms.cjkBigrams,
+            ...eqTerms.expandedConcepts.flatMap((c) => [
+              ...c.matchedAsciiTokens,
+              ...c.matchedCjkBigrams,
+            ]),
+          ]);
+          for (const term of queriedTerms) {
+            assert.strictEqual(
+              fastStats.docFreq.get(term) ?? 0,
+              fullStats.docFreq.get(term) ?? 0,
+              `DF mismatch for term "${term}"`,
+            );
+          }
         }).pipe(Effect.provide(testLayer));
       }),
   );
@@ -1887,13 +2775,11 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
           const afterMetaKeeper = yield* memory.get(phaseAMetaKeeper.item!.id);
           assert.strictEqual(afterMetaKeeper?.trust, "user_explicit");
           assert.strictEqual((yield* memory.get(phaseAMetaDup.item!.id))?.status, "superseded");
-          const preservedEmbeddings = yield* store.listActiveEmbeddingsInScopes({
+          const preservedEmbeddings = yield* store.listActiveEmbeddingVectorsInScopes({
             scopes: [{ scopeKind: "repo", scopeKey: "github.com/acme/pay" }],
             activeModelId: "local_onnx:test",
           });
-          assert.isTrue(
-            preservedEmbeddings.some((row) => row.item.id === phaseAMetaKeeper.item!.id),
-          );
+          assert.isTrue(preservedEmbeddings.some((row) => row.id === phaseAMetaKeeper.item!.id));
 
           // Phase B merged item inherited user_explicit trust, pinned=true, and source details.
           const supersededB1 = yield* memory.get(phaseBPinnedSource.item!.id);
