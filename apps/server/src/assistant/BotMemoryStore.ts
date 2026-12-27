@@ -100,6 +100,19 @@ export interface BotMemoryFtsCandidate {
   readonly ftsRankNormalized: number;
 }
 
+export interface BotMemoryEmbeddingVectorRow {
+  readonly id: BotMemoryId;
+  readonly embedding: StoredMemoryEmbedding;
+}
+
+interface BotMemoryVectorScanRow {
+  readonly id: string;
+  readonly embedding_model?: string | null | undefined;
+  readonly embedding_dim: number | null;
+  readonly embedding_i8: Uint8Array | Buffer | ArrayBuffer | null;
+  readonly embedding_scale: number | null;
+}
+
 interface BotMemoryRow {
   readonly id: string;
   readonly scope_kind: string;
@@ -134,7 +147,9 @@ interface BotMemoryRow {
   readonly embedding_updated_at: string | null;
 }
 
-function rowToEmbedding(row: BotMemoryRow): StoredMemoryEmbedding | null {
+function rowToEmbedding(
+  row: Pick<BotMemoryRow, "embedding_model" | "embedding_dim" | "embedding_i8" | "embedding_scale">,
+): StoredMemoryEmbedding | null {
   if (
     row.embedding_model === null ||
     row.embedding_model.length === 0 ||
@@ -242,18 +257,12 @@ export class BotMemoryStore extends Context.Service<
       readonly kinds?: ReadonlyArray<BotMemoryKind> | undefined;
       readonly limit?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<BotMemoryItem>, BotMemoryError>;
-    readonly listActiveEmbeddingsInScopes: (input: {
+    readonly listActiveEmbeddingVectorsInScopes: (input: {
       readonly scopes: ReadonlyArray<BotMemoryScopeSelector>;
       readonly kinds?: ReadonlyArray<BotMemoryKind> | undefined;
       readonly activeModelId?: string | undefined;
       readonly limit?: number | undefined;
-    }) => Effect.Effect<
-      ReadonlyArray<{
-        readonly item: BotMemoryItem;
-        readonly embedding: StoredMemoryEmbedding | null;
-      }>,
-      BotMemoryError
-    >;
+    }) => Effect.Effect<ReadonlyArray<BotMemoryEmbeddingVectorRow>, BotMemoryError>;
     readonly updateEmbedding: (input: {
       readonly id: BotMemoryId;
       readonly model: string;
@@ -590,24 +599,50 @@ const make = Effect.gen(function* () {
     return filterRowsByScopesAndKinds(rows, input.scopes, input.kinds);
   });
 
-  const listActiveEmbeddingsInScopes: BotMemoryStore["Service"]["listActiveEmbeddingsInScopes"] =
-    Effect.fn("BotMemoryStore.listActiveEmbeddingsInScopes")(function* (input) {
+  const listActiveEmbeddingVectorsInScopes: BotMemoryStore["Service"]["listActiveEmbeddingVectorsInScopes"] =
+    Effect.fn("BotMemoryStore.listActiveEmbeddingVectorsInScopes")(function* (input) {
       if (input.scopes.length === 0) return [];
-      const limit = input.limit ?? 2_000;
-      const scopeKeys = Array.from(new Set(input.scopes.map((s) => s.scopeKey)));
-      const rows = yield* sql<BotMemoryRow>`
-        SELECT * FROM bot_memories
+      const limit = input.limit ?? 20_000;
+      const seenScopes = new Set<string>();
+      const uniqueScopes: Array<BotMemoryScopeSelector> = [];
+      for (const scope of input.scopes) {
+        const key = `${scope.scopeKind}\0${scope.scopeKey}`;
+        if (seenScopes.has(key)) continue;
+        seenScopes.add(key);
+        uniqueScopes.push(scope);
+      }
+      const scopePredicates = uniqueScopes.map(
+        (scope) => sql`(scope_kind = ${scope.scopeKind} AND scope_key = ${scope.scopeKey})`,
+      );
+      const kinds = input.kinds !== undefined && input.kinds.length > 0 ? input.kinds : null;
+      const rows = yield* sql<BotMemoryVectorScanRow>`
+        SELECT id,
+          ${input.activeModelId === undefined ? sql`embedding_model,` : sql``}
+          embedding_dim, embedding_i8, embedding_scale
+        FROM bot_memories
         WHERE status = 'active'
-          AND ${sql.in("scope_key", scopeKeys)}
+          AND (${sql.or(scopePredicates)})
+          ${kinds !== null ? sql`AND ${sql.in("kind", kinds)}` : sql``}
           AND embedding_i8 IS NOT NULL
           ${input.activeModelId !== undefined ? sql`AND embedding_model = ${input.activeModelId}` : sql``}
-        ORDER BY pinned DESC, updated_at DESC
+        ORDER BY updated_at DESC
         LIMIT ${limit}
       `.pipe(Effect.mapError(ioError));
-      return filterMatchingRows(rows, input.scopes, input.kinds).map((row) => ({
-        item: rowToItem(row),
-        embedding: rowToEmbedding(row),
-      }));
+      const matched: Array<BotMemoryEmbeddingVectorRow> = [];
+      for (const row of rows) {
+        const embedding = rowToEmbedding({
+          embedding_model: input.activeModelId ?? row.embedding_model ?? null,
+          embedding_dim: row.embedding_dim,
+          embedding_i8: row.embedding_i8,
+          embedding_scale: row.embedding_scale,
+        });
+        if (embedding === null) continue;
+        matched.push({
+          id: BotMemoryId.make(row.id),
+          embedding,
+        });
+      }
+      return matched;
     });
 
   const updateEmbedding: BotMemoryStore["Service"]["updateEmbedding"] = Effect.fn(
@@ -1825,7 +1860,7 @@ const make = Effect.gen(function* () {
     list,
     listPinned,
     listActiveInScopes,
-    listActiveEmbeddingsInScopes,
+    listActiveEmbeddingVectorsInScopes,
     updateEmbedding,
     clearAllEmbeddings,
     listNeedingEmbedding,
