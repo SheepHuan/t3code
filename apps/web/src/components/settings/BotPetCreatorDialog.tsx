@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { disambiguateCustomBotPetId } from "@t3tools/client-runtime/state/botPets";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -235,7 +236,11 @@ export function BotPetCreatorDialog({
       const stem = file.name.replace(/\.[^.]+$/, "").trim();
       const resolvedName = name.trim().length > 0 ? name : stem || gt`My Pet`;
       if (name.trim().length === 0) setName(resolvedName);
-      if (!idEditedManually) setCustomId(slugifyBotPetId(resolvedName));
+      if (!idEditedManually) {
+        setCustomId(
+          disambiguateCustomBotPetId(slugifyBotPetId(resolvedName), mergedCatalog.activeById),
+        );
+      }
     }
     void regenerate(file, mode);
   };
@@ -293,7 +298,11 @@ export function BotPetCreatorDialog({
   const handleNameChange = (nextName: string) => {
     setName(nextName);
     if (!isEditMode && !idEditedManually) {
-      setCustomId(nextName.trim().length > 0 ? slugifyBotPetId(nextName) : "");
+      setCustomId(
+        nextName.trim().length > 0
+          ? disambiguateCustomBotPetId(slugifyBotPetId(nextName), mergedCatalog.activeById)
+          : "",
+      );
     }
   };
 
@@ -319,6 +328,12 @@ export function BotPetCreatorDialog({
           name: BotPetName.make(name.trim()),
           format: generated.format,
           frames: generated.frames,
+          ...(isEditMode
+            ? {
+                expectedUpdatedAt: editingPet.updatedAt,
+                expectedDigest: editingPet.digest,
+              }
+            : { createOnly: true }),
         },
       });
       if (result._tag === "Failure") {

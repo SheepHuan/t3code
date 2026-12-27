@@ -52,7 +52,10 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: { ensureBot: { kind: "ensureBot" } },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
-vi.mock("../../state/use-composer-drafts", () => ({ setComposerDraftText: vi.fn() }));
+vi.mock("../../state/use-composer-drafts", () => ({
+  appendComposerDraftText: vi.fn(),
+  getComposerDraftSnapshot: () => ({ text: "", attachments: [] }),
+}));
 vi.mock("../../lib/foreground-handoff", () => ({
   beginForegroundHandoff: () => mocks.endHandoff,
 }));

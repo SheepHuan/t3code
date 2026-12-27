@@ -63,6 +63,7 @@ import {
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
+import { applyBotBriefHandoffSelection } from "./botSuperAgent.logic";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import {
   useAllEnvironmentsBotData,
@@ -1079,7 +1080,16 @@ export function BotBriefView({
                   {botData.targets.map((target) => (
                     <MenuItem
                       key={target.environmentId}
-                      onClick={() => setHandoffEnvironmentId(target.environmentId)}
+                      onClick={() => {
+                        const next = applyBotBriefHandoffSelection({
+                          activeFilterEnvId: validFilterEnvId,
+                          selectedHandoffEnvId: target.environmentId,
+                        });
+                        setHandoffEnvironmentId(next.nextHandoffEnvId);
+                        if (validFilterEnvId !== null) {
+                          setFilterEnvironmentId(next.nextFilterEnvId);
+                        }
+                      }}
                     >
                       <span data-privacy="project">{target.label}</span>
                     </MenuItem>

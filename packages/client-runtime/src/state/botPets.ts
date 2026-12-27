@@ -7,9 +7,10 @@ import {
   type BotPetPackManifest,
   type BotPetSyncResult,
   compareBotPetManifestVersion,
-  type CustomBotPetId,
+  CustomBotPetId,
   type EnvironmentId,
   type ExecutionEnvironmentCapabilities,
+  isValidCustomBotPetId,
   mergeBotPetManifests,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -92,6 +93,89 @@ export function deriveMergedBotPetCatalog(
   return { activePacks, allPacks, activeById, sourceEnvIdByPetId, sourceEnvIdByDigest };
 }
 
+export interface CustomBotPetSyncCount {
+  readonly syncedCount: number;
+  readonly totalCapableCount: number;
+}
+
+/**
+ * Computes per-pet sync progress across all connected pet-capable environments using already
+ * subscribed catalog snapshots (zero extra RPC calls). Counts a machine as synced only when both
+ * content digest and display name match the winning manifest.
+ */
+export function deriveCustomBotPetSyncCounts(input: {
+  readonly mergedCatalog: MergedBotPetCatalog;
+  readonly capableEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly snapshotsByEnv: ReadonlyMap<EnvironmentId, BotPetCatalogSnapshot | undefined>;
+}): ReadonlyMap<CustomBotPetId, CustomBotPetSyncCount> {
+  const totalCapableCount = input.capableEnvironmentIds.length;
+  const counts = new Map<CustomBotPetId, CustomBotPetSyncCount>();
+  if (input.mergedCatalog.activePacks.length === 0) return counts;
+
+  for (const winner of input.mergedCatalog.activePacks) {
+    let syncedCount = 0;
+    for (const environmentId of input.capableEnvironmentIds) {
+      const snapshot = input.snapshotsByEnv.get(environmentId);
+      if (snapshot === undefined) continue;
+      const matched = snapshot.packs.some(
+        (pack) =>
+          pack.id === winner.id &&
+          pack.deletedAt === null &&
+          pack.digest === winner.digest &&
+          pack.name === winner.name,
+      );
+      if (matched) syncedCount += 1;
+    }
+    counts.set(winner.id, { syncedCount, totalCapableCount });
+  }
+  return counts;
+}
+
+/** Derives a valid lowercase CustomBotPetId from any Unicode pet name. */
+export function slugifyCustomBotPetId(input: string): CustomBotPetId {
+  const ascii = input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  if (ascii.length > 0 && isValidCustomBotPetId(ascii)) {
+    return CustomBotPetId.make(ascii);
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(36).slice(0, 6) || "1";
+  const candidate = ascii.length > 0 ? `${ascii}-pet` : `pet-${suffix}`;
+  return CustomBotPetId.make(isValidCustomBotPetId(candidate) ? candidate : `pet-${suffix}`);
+}
+
+/**
+ * Picks a collision-free custom pet id when creating a new pet with the same name as an existing
+ * active pet (`mochi` -> `mochi-2`, `mochi-3`, ...).
+ */
+export function disambiguateCustomBotPetId(
+  baseId: CustomBotPetId,
+  existingIds: ReadonlySet<string> | ReadonlyMap<CustomBotPetId, unknown>,
+): CustomBotPetId {
+  const hasId = (id: CustomBotPetId): boolean =>
+    existingIds instanceof Map ? existingIds.has(id) : existingIds.has(id);
+  if (!hasId(baseId)) return baseId;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const tail = `-${suffix}`;
+    const stem = baseId.slice(0, Math.max(1, 48 - tail.length)).replace(/-+$/g, "") || "pet";
+    const candidate = `${stem}${tail}`;
+    if (isValidCustomBotPetId(candidate)) {
+      const typed = CustomBotPetId.make(candidate);
+      if (!hasId(typed)) return typed;
+    }
+  }
+  return baseId;
+}
+
 export interface ReconcileConnectedBotPetsEnvironment {
   readonly environmentId: EnvironmentId;
   readonly capabilities?: Pick<ExecutionEnvironmentCapabilities, "botPets"> | undefined;
@@ -129,6 +213,11 @@ export interface ReconcileConnectedBotPetsResult<E = unknown> {
   readonly merged: MergedBotPetCatalog;
   readonly eligibleEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly skippedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /**
+   * Capable, writable environments whose initial catalog snapshot was not ready yet. Unlike
+   * permanent read-only or legacy environments, these are worth retrying shortly.
+   */
+  readonly pendingEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly appliedEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly transferredPackCount: number;
   readonly failures: ReadonlyArray<ReconcileConnectedBotPetsFailure<E>>;
@@ -137,7 +226,8 @@ export interface ReconcileConnectedBotPetsResult<E = unknown> {
 /**
  * Reconciles custom Bot pet packs automatically across all connected machines advertising
  * `capabilities.botPets` and granting `settings:write`. Uses content-hash deduplication so
- * pack bytes are downloaded only when a target lacks the winning digest.
+ * pack bytes are downloaded only when a target lacks the winning digest, and sends at most one
+ * pack per `syncApply` RPC call so WebSocket payloads stay bounded.
  */
 export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBotPets")(function* <
   E = unknown,
@@ -147,16 +237,18 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
     ReconcileConnectedBotPetsEnvironment & { readonly snapshot: BotPetCatalogSnapshot }
   > = [];
   const skippedEnvironmentIds: Array<EnvironmentId> = [];
+  const pendingEnvironmentIds: Array<EnvironmentId> = [];
 
   for (const env of input.environments) {
     if (seen.has(env.environmentId)) continue;
     seen.add(env.environmentId);
-    if (
-      env.capabilities?.botPets === true &&
-      env.hasWritePermission &&
-      env.snapshot !== undefined
-    ) {
-      eligible.push({ ...env, snapshot: env.snapshot });
+    if (env.capabilities?.botPets === true && env.hasWritePermission) {
+      if (env.snapshot !== undefined) {
+        eligible.push({ ...env, snapshot: env.snapshot });
+      } else {
+        skippedEnvironmentIds.push(env.environmentId);
+        pendingEnvironmentIds.push(env.environmentId);
+      }
     } else {
       skippedEnvironmentIds.push(env.environmentId);
     }
@@ -171,6 +263,7 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
       merged,
       eligibleEnvironmentIds,
       skippedEnvironmentIds,
+      pendingEnvironmentIds,
       appliedEnvironmentIds: [],
       transferredPackCount: 0,
       failures: [],
@@ -193,12 +286,21 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
       continue;
     }
 
-    const fetchedPacks: Array<BotPetPackData> = [];
-    const manifestsToSend: Array<BotPetPackManifest> = [...diff.changed];
+    // Group missing manifests by unique digest so identical image bytes are sent once per digest.
+    const packsByDigest = new Map<
+      BotPetDigest,
+      { readonly pack: BotPetPackData; readonly manifests: Array<BotPetPackManifest> }
+    >();
 
     for (const ref of diff.missingFromLocal) {
       const winner = merged.activeById.get(ref.id);
       if (winner === undefined || winner.digest !== ref.digest) continue;
+
+      const existingBatch = packsByDigest.get(ref.digest);
+      if (existingBatch !== undefined) {
+        existingBatch.manifests.push(winner);
+        continue;
+      }
 
       let packData = cache.get(ref.digest);
       if (packData === undefined) {
@@ -238,25 +340,36 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
         packData = fetched;
       }
 
-      fetchedPacks.push({
-        manifest: winner,
-        frames: packData.frames,
+      packsByDigest.set(ref.digest, {
+        pack: { manifest: winner, frames: packData.frames },
+        manifests: [winner],
       });
-      manifestsToSend.push(winner);
     }
 
-    if (manifestsToSend.length === 0 && fetchedPacks.length === 0) {
+    const packBatches = [...packsByDigest.values()];
+    if (diff.changed.length === 0 && packBatches.length === 0) {
       continue;
     }
 
-    const applied = yield* input.transport
-      .syncApply(target.environmentId, {
-        payload: {
-          manifests: manifestsToSend,
-          ...(fetchedPacks.length > 0 ? { packs: fetchedPacks } : {}),
-        },
-      })
-      .pipe(
+    // Send at most 1 pack per syncApply RPC so WebSocket frames stay below size limits.
+    const payloads: Array<{
+      readonly manifests: ReadonlyArray<BotPetPackManifest>;
+      readonly packs?: ReadonlyArray<BotPetPackData>;
+    }> = [];
+    if (packBatches.length === 0) {
+      payloads.push({ manifests: [...diff.changed] });
+    } else {
+      packBatches.forEach((batch, index) => {
+        payloads.push({
+          manifests: index === 0 ? [...diff.changed, ...batch.manifests] : batch.manifests,
+          packs: [batch.pack],
+        });
+      });
+    }
+
+    let targetApplied = false;
+    for (const payload of payloads) {
+      const applied = yield* input.transport.syncApply(target.environmentId, { payload }).pipe(
         Effect.matchEffect({
           onFailure: (error) => {
             const failure: ReconcileConnectedBotPetsFailure<E> = {
@@ -278,9 +391,14 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
         }),
       );
 
-    if (applied !== null) {
+      if (applied !== null) {
+        targetApplied = true;
+        transferredPackCount += payload.packs?.length ?? 0;
+      }
+    }
+
+    if (targetApplied) {
       appliedEnvironmentIds.push(target.environmentId);
-      transferredPackCount += fetchedPacks.length;
     }
   }
 
@@ -288,11 +406,188 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
     merged,
     eligibleEnvironmentIds,
     skippedEnvironmentIds,
+    pendingEnvironmentIds,
     appliedEnvironmentIds,
     transferredPackCount,
     failures,
   };
 });
+
+const BRIDGE_SYNC_DEBOUNCE_MS = 250;
+const BRIDGE_SYNC_RETRY_BASE_MS = 1_000;
+const BRIDGE_SYNC_RETRY_MAX_MS = 30_000;
+const BRIDGE_SYNC_MAX_RETRIES = 5;
+
+export interface CreateBotPetBridgeSyncOptions {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly capableEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly mergedCatalogAtom: Atom.Atom<MergedBotPetCatalog>;
+  readonly getEnvironmentSnapshotAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<BotPetCatalogSnapshot, unknown>>;
+  /** Optional write-permission map atom so granting write access later triggers a fresh reconcile. */
+  readonly writePermissionsAtom?: Atom.Atom<ReadonlyMap<EnvironmentId, boolean>> | undefined;
+  readonly subscribeAtomChanges: <A>(atom: Atom.Atom<A>, listener: () => void) => () => void;
+  readonly runReconcile: () => Promise<
+    | {
+        readonly _tag: "Success";
+        readonly value: Pick<ReconcileConnectedBotPetsResult, "failures"> & {
+          readonly pendingEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
+        };
+      }
+    | { readonly _tag: string }
+  >;
+}
+
+/**
+ * Shared client-side bridge scheduler used by both Web and Mobile. Retries with bounded
+ * exponential backoff only on transient reconcile failures or still-loading snapshots, never
+ * spinning on permanent read-only or legacy environments.
+ */
+export function createBotPetBridgeSync(deps: CreateBotPetBridgeSyncOptions): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  let rerunPending = false;
+  let disposed = false;
+  let lastReconcileSignature = "";
+  let lastObservedSignature = "";
+  let retryAttempts = 0;
+
+  const computeSignature = (): { readonly readyCount: number; readonly signature: string } => {
+    const envIds = deps.registry.get(deps.capableEnvironmentIdsAtom);
+    if (envIds.length < 2) return { readyCount: envIds.length, signature: "" };
+    const perms =
+      deps.writePermissionsAtom !== undefined
+        ? deps.registry.get(deps.writePermissionsAtom)
+        : undefined;
+    const parts: Array<string> = [];
+    let readyCount = 0;
+    for (const envId of envIds) {
+      const snap = deps.registry.get(deps.getEnvironmentSnapshotAtom(envId));
+      if (!AsyncResult.isSuccess(snap)) continue;
+      readyCount += 1;
+      const canWrite = perms?.get(envId);
+      const writeTag = canWrite === undefined ? "" : canWrite ? ":rw" : ":ro";
+      const items = snap.value.packs
+        .map(
+          (pack) =>
+            `${pack.id}@${pack.digest}:${pack.name}:${pack.updatedAt}:${pack.deletedAt ?? ""}`,
+        )
+        .join(",");
+      parts.push(`${envId}${writeTag}=[${items}]`);
+    }
+    return { readyCount, signature: parts.join("|") };
+  };
+
+  const schedule = (delayMs = BRIDGE_SYNC_DEBOUNCE_MS) => {
+    if (disposed) return;
+    if (timer !== null) clearTimeout(timer);
+    // oxlint-disable-next-line effecttsgo/global-timers -- imperative client bridge debounce/backoff scheduler used by Web and Mobile runtimes
+    timer = setTimeout(() => {
+      timer = null;
+      runOnce();
+    }, delayMs);
+  };
+
+  const scheduleRetry = () => {
+    lastReconcileSignature = "";
+    if (retryAttempts >= BRIDGE_SYNC_MAX_RETRIES) return;
+    const backoffMs = Math.min(
+      BRIDGE_SYNC_RETRY_MAX_MS,
+      BRIDGE_SYNC_RETRY_BASE_MS * 2 ** retryAttempts,
+    );
+    retryAttempts += 1;
+    schedule(backoffMs);
+  };
+
+  const onCatalogOrEnvChange = () => {
+    if (disposed) return;
+    const { readyCount, signature } = computeSignature();
+    if (readyCount < 2) {
+      lastReconcileSignature = "";
+      lastObservedSignature = "";
+      retryAttempts = 0;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return;
+    }
+    if (signature !== lastObservedSignature) {
+      lastObservedSignature = signature;
+      retryAttempts = 0;
+    }
+    schedule(BRIDGE_SYNC_DEBOUNCE_MS);
+  };
+
+  const runOnce = () => {
+    if (disposed) return;
+    const { readyCount, signature } = computeSignature();
+    if (readyCount < 2) {
+      lastReconcileSignature = "";
+      lastObservedSignature = "";
+      retryAttempts = 0;
+      return;
+    }
+    if (signature === lastReconcileSignature) return;
+    if (running) {
+      rerunPending = true;
+      return;
+    }
+    running = true;
+    void deps
+      .runReconcile()
+      .then(
+        (result) => {
+          if (disposed) return;
+          const clean =
+            result._tag === "Success" &&
+            "value" in result &&
+            result.value.failures.length === 0 &&
+            (result.value.pendingEnvironmentIds?.length ?? 0) === 0;
+          if (clean) {
+            if (computeSignature().readyCount >= 2) {
+              lastReconcileSignature = signature;
+            }
+            retryAttempts = 0;
+            return;
+          }
+          scheduleRetry();
+        },
+        () => {
+          if (disposed) return;
+          scheduleRetry();
+        },
+      )
+      .finally(() => {
+        running = false;
+        if (disposed) return;
+        if (rerunPending) {
+          rerunPending = false;
+          schedule(BRIDGE_SYNC_DEBOUNCE_MS);
+        }
+      });
+  };
+
+  const unsubCatalog = deps.subscribeAtomChanges(deps.mergedCatalogAtom, onCatalogOrEnvChange);
+  const unsubEnvs = deps.subscribeAtomChanges(deps.capableEnvironmentIdsAtom, onCatalogOrEnvChange);
+  const unsubPerms =
+    deps.writePermissionsAtom !== undefined
+      ? deps.subscribeAtomChanges(deps.writePermissionsAtom, onCatalogOrEnvChange)
+      : null;
+  onCatalogOrEnvChange();
+
+  return () => {
+    disposed = true;
+    unsubCatalog();
+    unsubEnvs();
+    unsubPerms?.();
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+}
 
 export interface CreateBotPetAtomsOptions {
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
@@ -335,6 +630,16 @@ export function createBotPetAtoms<R, E>(
     tag: WS_METHODS.botPetsDelete,
   });
   const syncPermissions = createCommandPermissions(runtime, WS_METHODS.botPetsSyncApply);
+  const syncWritePermissionsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, boolean>> = Atom.make(
+    (get) => {
+      const envIds = get(options.connectedEnvironmentIdsAtom);
+      const map = new Map<EnvironmentId, boolean>();
+      for (const envId of envIds) {
+        map.set(envId, get(syncPermissions.permissionAtom(envId)));
+      }
+      return map;
+    },
+  ).pipe(Atom.withLabel("bot-pet-sync-write-permissions"));
 
   const mergedCatalogAtom: Atom.Atom<MergedBotPetCatalog> = Atom.make((get) => {
     const envIds = get(options.connectedEnvironmentIdsAtom);
@@ -424,6 +729,7 @@ export function createBotPetAtoms<R, E>(
   return {
     environmentBotPetsAtom,
     mergedCatalogAtom,
+    syncWritePermissionsAtom,
     readCachedPack,
     fetchPack,
     upsert,

@@ -179,14 +179,13 @@ export function WorkspaceNativeTabs(props: {
   const customBotPetPack = useCustomBotPetPack(parseCustomBotPetId(botPetStyle));
   const botPendingCount = useActiveBotPendingCount();
   const botBadgeValue = formatBotTabBadgeCount(botPendingCount) ?? undefined;
+  const botCustomNavIconUri = customBotPetPack?.nativeNavIconUri ?? null;
   const botTabIcon =
-    customBotPetPack !== null &&
-    customBotPetPack.format === "webp" &&
-    customBotPetPack.byState.idle !== undefined
+    botCustomNavIconUri !== null
       ? ({
           type: "imageSource",
           imageSource: {
-            uri: customBotPetPack.byState.idle,
+            uri: botCustomNavIconUri,
             width: 24,
             height: 24,
             scale: PixelRatio.get(),
@@ -226,8 +225,14 @@ export function WorkspaceNativeTabs(props: {
   const { colors } = useControlTheme();
   const barColors = workspaceBottomNavigationColors(colors);
   const itemAppearance = {
-    normal: { tabBarItemIconColor: barColors.unselectedColor },
-    selected: { tabBarItemIconColor: barColors.selectedColor },
+    normal: {
+      tabBarItemIconColor: barColors.unselectedColor,
+      tabBarItemBadgeBackgroundColor: "#FA5151",
+    },
+    selected: {
+      tabBarItemIconColor: barColors.selectedColor,
+      tabBarItemBadgeBackgroundColor: "#FA5151",
+    },
   };
   const barAppearance = {
     tabBarBackgroundColor: barColors.containerColor,

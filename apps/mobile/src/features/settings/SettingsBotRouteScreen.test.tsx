@@ -40,7 +40,8 @@ const { Children, mocks } = vi.hoisted(() => ({
     removeCustomPet: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
     reconcileCustomPets: vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
     dispatch: vi.fn(),
-    setComposerDraftText: vi.fn(),
+    existingComposerDraftText: "",
+    appendComposerDraftText: vi.fn(),
     savePreferences: vi.fn(async (_patch: Record<string, unknown>) => ({ _tag: "Success" })),
     writeSettings: vi.fn(
       async (
@@ -167,13 +168,20 @@ vi.mock("../../components/ui/ListChoiceRow", () => ({
   ListChoiceRow: ({
     label,
     selected,
+    disabled,
     onPress,
   }: {
     label: ReactNode;
     selected?: boolean;
+    disabled?: boolean;
     onPress?: () => void;
   }) => (
-    <button data-row="choice" data-selected={String(selected)} onClick={onPress}>
+    <button
+      data-row="choice"
+      data-selected={String(selected)}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {label}
     </button>
   ),
@@ -242,7 +250,8 @@ vi.mock("../../state/botPets", () => ({
   }),
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
-  setComposerDraftText: (...args: unknown[]) => mocks.setComposerDraftText(...args),
+  appendComposerDraftText: (...args: unknown[]) => mocks.appendComposerDraftText(...args),
+  getComposerDraftSnapshot: () => ({ text: mocks.existingComposerDraftText, attachments: [] }),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: (environmentId: string | null) =>
@@ -387,7 +396,7 @@ beforeEach(() => {
   mocks.selectedTargets = [];
   mocks.devicePetStyleOverride = null;
   mocks.devicePetStyleOverridesByEnv = {};
-  mocks.supportsBotPets = false;
+  mocks.supportsBotPets = true;
   mocks.writableEnvironmentIds = null;
   mocks.activeEnvPetIds = new Set();
   mocks.customPets = [];
@@ -400,7 +409,8 @@ beforeEach(() => {
   mocks.removeCustomPet.mockClear();
   mocks.reconcileCustomPets.mockClear();
   mocks.dispatch.mockClear();
-  mocks.setComposerDraftText.mockClear();
+  mocks.existingComposerDraftText = "";
+  mocks.appendComposerDraftText.mockClear();
   mocks.savePreferences.mockClear();
   mocks.writeSettings.mockClear();
   mocks.toggleEnvironment.mockClear();
@@ -726,6 +736,14 @@ describe("SettingsBotRouteScreen", () => {
     expect(writes()[1]).toEqual([
       { environmentId: id("legacy"), patch: { botEntryPlacement: "corner_pet" } },
     ]);
+
+    // Older servers lacking capabilities.botPets disable server pet style & entry placement writes while keeping device overrides usable.
+    mocks.supportsBotPets = false;
+    renderScreen("legacy");
+    expect(iconButton("Pixel cat")?.disabled).toBe(true);
+    expect(buttonByLabel("Top bar capsule")?.disabled).toBe(true);
+    await act(async () => iconButton("This device: Pixel cat")!.click());
+    expect(mocks.savePreferences).toHaveBeenCalledWith({ botPetStyleOverride: "pixel_cat" });
   });
 
   it("queues a second change on the same environment without crossing machines", async () => {
@@ -960,13 +978,14 @@ describe("SettingsBotRouteScreen", () => {
     expect(iconButton("Edit Mochi")).not.toBeNull();
     expect(iconButton("Delete Mochi")).not.toBeNull();
 
-    // Create mode opens sheet and supports Stylize with Bot Skill handoff.
+    // Create mode opens sheet and supports Stylize with Bot Skill handoff while preserving existing unsent draft text.
+    mocks.existingComposerDraftText = "Keep my unsent task";
     act(() => buttonByLabel("Create from photo")!.click());
     expect(sheetTitles()).toContain("Create custom pet");
     act(() => buttonByLabel("Stylize with Bot Skill")!.click());
-    expect(mocks.setComposerDraftText).toHaveBeenCalledWith(
+    expect(mocks.appendComposerDraftText).toHaveBeenCalledWith(
       "a:thread:bot-a",
-      expect.stringContaining("/t3-bot-pet-creator"),
+      expect.stringMatching(/^\n\n\/t3-bot-pet-creator/),
     );
     expect(mocks.dispatch).toHaveBeenCalledWith({
       type: "PUSH",
@@ -997,6 +1016,8 @@ describe("SettingsBotRouteScreen", () => {
         name: "Mochi Deluxe",
         format: "svg",
         frames: { idle: "PHN2Zz48L3N2Zz4=" },
+        expectedUpdatedAt: "2026-04-01T00:00:00.000Z",
+        expectedDigest: "a".repeat(64),
       },
     });
     expect(mocks.reconcileCustomPets).toHaveBeenCalledWith({});
@@ -1050,11 +1071,11 @@ describe("SettingsBotRouteScreen", () => {
       botPetStyleOverridesByEnv: { c: "pixel_cat" },
     });
 
-    // Stylize with Bot Skill when botThreadId is null calls ensureBot before setting draft and pushing Bot.
+    // Stylize with Bot Skill when botThreadId is null calls ensureBot before appending draft and pushing Bot.
     act(() => buttonByLabel("Create from photo")!.click());
     await act(async () => buttonByLabel("Stylize with Bot Skill")!.click());
     expect(mocks.ensureBot).toHaveBeenCalledWith({ environmentId: id("a"), input: {} });
-    expect(mocks.setComposerDraftText).toHaveBeenCalledWith(
+    expect(mocks.appendComposerDraftText).toHaveBeenCalledWith(
       "a:thread:ensured-bot",
       expect.stringContaining("/t3-bot-pet-creator"),
     );

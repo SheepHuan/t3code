@@ -3,6 +3,7 @@ import {
   formatBotInboxPrimaryActionLabel,
   formatBotInboxSettledActionLabel,
   formatBotInboxSubject,
+  isBotApprovalPreviewTruncated,
   resolveBotInboxPrimaryKind,
   upsertSettledReceipt,
   visibleSettledReceipts,
@@ -393,7 +394,8 @@ export function useMobileMultiEnvBotInboxActions(options: UseMobileMultiEnvBotIn
       approval === undefined ||
       approval.responseCapability !== "live" ||
       requestThreadId === null ||
-      !canOperateOn(environmentId)
+      !canOperateOn(environmentId) ||
+      (decision !== "decline" && isBotApprovalPreviewTruncated(item))
     ) {
       return;
     }

@@ -377,7 +377,7 @@ export const layer = HttpApiBuilder.group(
                 if (error.reason === "invalid" || error.reason === "too_large") {
                   return new EnvironmentHttpBadRequestError({ message: error.message });
                 }
-                if (error.reason === "limit_reached") {
+                if (error.reason === "limit_reached" || error.reason === "conflict") {
                   return new EnvironmentHttpConflictError({ message: error.message });
                 }
                 return new EnvironmentHttpInternalServerError({ message: error.message });

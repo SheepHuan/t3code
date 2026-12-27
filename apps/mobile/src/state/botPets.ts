@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createBotPetAtoms, type MergedBotPetCatalog } from "@t3tools/client-runtime/state/botPets";
+import {
+  createBotPetAtoms,
+  createBotPetBridgeSync,
+  type MergedBotPetCatalog,
+} from "@t3tools/client-runtime/state/botPets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   BOT_PET_PACK_STATES,
@@ -16,6 +20,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "./atom-registry";
 import { deriveCustomBotPetSyncCounts, type CustomBotPetSyncCount } from "./botPets.logic";
+import { rasterizeStaticSvgToPngDataUri } from "./botPetSvgRasterizer";
 import { connectedEnvironmentIdsAtom } from "./presentation";
 import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
@@ -77,6 +82,8 @@ const EMPTY_ENVIRONMENT_BOT_PET_IDS_ATOM = Atom.make(EMPTY_ENVIRONMENT_BOT_PET_I
 
 const environmentBotPetIdsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get): ReadonlySet<CustomBotPetId> => {
+    const capableIds = get(botPetCapableEnvironmentIdsAtom);
+    if (!capableIds.includes(environmentId)) return EMPTY_ENVIRONMENT_BOT_PET_IDS;
     const snapshot = get(botPetAtoms.environmentBotPetsAtom({ environmentId, input: {} }));
     if (!AsyncResult.isSuccess(snapshot)) return EMPTY_ENVIRONMENT_BOT_PET_IDS;
     const ids = new Set<CustomBotPetId>();
@@ -137,6 +144,11 @@ export interface RenderedMobileBotPetPack {
   readonly digest: BotPetDigest;
   readonly format: BotPetPackData["manifest"]["format"];
   readonly byState: Readonly<Partial<Record<BotPetPackState, string>>>;
+  /**
+   * Raster data URI (`image/webp` or rasterized 72x72 `image/png` for SVG packs) usable directly
+   * by iOS UIKit tab bars, native tabs, and toolbars.
+   */
+  readonly nativeNavIconUri: string | null;
 }
 
 const MAX_RENDERED_PACKS = 48;
@@ -178,10 +190,19 @@ function materializeMobilePack(pack: BotPetPackData): RenderedMobileBotPetPack {
         : decodeBase64Utf8(encoded);
   }
 
+  const idleFrame = byState.idle;
+  const nativeNavIconUri =
+    idleFrame === undefined
+      ? null
+      : pack.manifest.format === "webp"
+        ? idleFrame
+        : rasterizeStaticSvgToPngDataUri(idleFrame, 72);
+
   const entry: RenderedMobileBotPetPack = {
     digest: pack.manifest.digest,
     format: pack.manifest.format,
     byState,
+    nativeNavIconUri,
   };
   renderedPackCache.set(pack.manifest.digest, entry);
   while (renderedPackCache.size > MAX_RENDERED_PACKS) {
@@ -245,127 +266,25 @@ export function useCustomBotPetPack(petId: CustomBotPetId | null): RenderedMobil
   return cachedPack;
 }
 
-const BRIDGE_SYNC_DEBOUNCE_MS = 250;
-const BRIDGE_SYNC_INITIAL_RETRY_MS = 2_000;
-const BRIDGE_SYNC_MAX_RETRY_MS = 30_000;
-
 /**
  * Automatically bridges custom Bot pet packs across all connected environments advertising
  * `capabilities.botPets` whenever 2+ machines are connected and their catalogs differ.
  */
 export function installBotPetBridgeSync(): () => void {
-  let disposed = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
-  let rerunPending = false;
-  let lastReconcileSignature = "";
-  let retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
-
-  const computeSignature = (): { readonly readyCount: number; readonly signature: string } => {
-    const envIds = appAtomRegistry.get(botPetCapableEnvironmentIdsAtom);
-    if (envIds.length < 2) return { readyCount: envIds.length, signature: "" };
-    const parts: Array<string> = [];
-    let readyCount = 0;
-    for (const envId of envIds) {
-      const snap = appAtomRegistry.get(
-        botPetAtoms.environmentBotPetsAtom({ environmentId: envId, input: {} }),
-      );
-      if (!AsyncResult.isSuccess(snap)) continue;
-      readyCount += 1;
-      const items = snap.value.packs
-        .map(
-          (pack) =>
-            `${pack.id}@${pack.digest}:${pack.name}:${pack.updatedAt}:${pack.deletedAt ?? ""}`,
-        )
-        .join(",");
-      parts.push(`${envId}=[${items}]`);
-    }
-    return { readyCount, signature: parts.join("|") };
-  };
-
-  const schedule = (delayMs = BRIDGE_SYNC_DEBOUNCE_MS) => {
-    if (disposed) return;
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      runOnce();
-    }, delayMs);
-  };
-
-  const runOnce = () => {
-    if (disposed) return;
-    const { readyCount, signature } = computeSignature();
-    if (readyCount < 2) {
-      lastReconcileSignature = "";
-      retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
-      return;
-    }
-    if (signature === lastReconcileSignature) return;
-    if (running) {
-      rerunPending = true;
-      return;
-    }
-    running = true;
-    void runAtomCommand(
-      appAtomRegistry,
-      botPetAtoms.reconcileConnected,
-      {},
-      { label: "reconcile connected bot pets", reportFailure: false },
-    )
-      .then(
-        (result) => {
-          const fullyReconciled =
-            result._tag === "Success" &&
-            result.value.failures.length === 0 &&
-            result.value.skippedEnvironmentIds.length === 0;
-          if (fullyReconciled) {
-            lastReconcileSignature = signature;
-            retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
-            return true;
-          }
-          lastReconcileSignature = "";
-          return false;
-        },
-        () => {
-          lastReconcileSignature = "";
-          return false;
-        },
-      )
-      .then((fullyReconciled) => {
-        running = false;
-        if (disposed) return;
-        if (rerunPending) {
-          rerunPending = false;
-          schedule(BRIDGE_SYNC_DEBOUNCE_MS);
-          return;
-        }
-        if (!fullyReconciled) {
-          const delay = retryDelayMs;
-          retryDelayMs = Math.min(retryDelayMs * 2, BRIDGE_SYNC_MAX_RETRY_MS);
-          schedule(delay);
-        }
-      });
-  };
-
-  const handleCatalogChange = () => {
-    retryDelayMs = BRIDGE_SYNC_INITIAL_RETRY_MS;
-    schedule(BRIDGE_SYNC_DEBOUNCE_MS);
-  };
-
-  const unsubCatalog = appAtomRegistry.subscribe(
-    botPetAtoms.mergedCatalogAtom,
-    handleCatalogChange,
-  );
-  const unsubEnvs = appAtomRegistry.subscribe(botPetCapableEnvironmentIdsAtom, handleCatalogChange);
-  schedule(BRIDGE_SYNC_DEBOUNCE_MS);
-
-  return () => {
-    disposed = true;
-    unsubCatalog();
-    unsubEnvs();
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
+  return createBotPetBridgeSync({
+    registry: appAtomRegistry,
+    capableEnvironmentIdsAtom: botPetCapableEnvironmentIdsAtom,
+    mergedCatalogAtom: botPetAtoms.mergedCatalogAtom,
+    getEnvironmentSnapshotAtom: (environmentId) =>
+      botPetAtoms.environmentBotPetsAtom({ environmentId, input: {} }),
+    writePermissionsAtom: botPetAtoms.syncWritePermissionsAtom,
+    subscribeAtomChanges: (atom, listener) => appAtomRegistry.subscribe(atom, listener),
+    runReconcile: () =>
+      runAtomCommand(
+        appAtomRegistry,
+        botPetAtoms.reconcileConnected,
+        {},
+        { label: "reconcile connected bot pets", reportFailure: false },
+      ),
+  });
 }

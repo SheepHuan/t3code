@@ -23,6 +23,8 @@ import {
   type EnvironmentId,
   IsoDateTime,
   mergeBotPetManifests,
+  parseBotPetTimestampMs,
+  validateBotPetTimestampMs,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
@@ -46,13 +48,18 @@ import { lock } from "proper-lockfile";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
-import { validateBotPetPackFrames, type ValidatedBotPetFrames } from "./botPetValidation.ts";
+import {
+  computeBotPetFramesDigest,
+  validateBotPetPackFrames,
+  type ValidatedBotPetFrames,
+} from "./botPetValidation.ts";
 
 const CATALOG_FILE_NAME = ".catalog.json";
 const BLOBS_DIR_NAME = "blobs";
 const LOCK_FILE_NAME = ".t3-bot-pets.lock";
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
-const MAX_RETAINED_TOMBSTONES = 64;
+/** Retains a generous tombstone history (~100 KB worst-case) so long-offline peers do not resurrect deleted pets. */
+const MAX_RETAINED_TOMBSTONES = 512;
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -108,15 +115,27 @@ function toStorageError(message: string, cause?: unknown): BotPetError {
   return new BotPetError({ reason: "storage", message });
 }
 
-function bumpIsoAfter(nowIso: IsoDateTime, existingIso: IsoDateTime): IsoDateTime {
-  const nowDt = DateTime.makeUnsafe(nowIso);
-  const existingDt = DateTime.makeUnsafe(existingIso);
-  if (DateTime.toEpochMillis(nowDt) > DateTime.toEpochMillis(existingDt)) {
-    return nowIso;
+function bumpIsoAfter(nowMs: number, existingIso: string): IsoDateTime {
+  const existingMs = parseBotPetTimestampMs(existingIso);
+  const nextMs = existingMs !== null && existingMs >= nowMs ? existingMs + 1 : nowMs;
+  return IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nextMs)));
+}
+
+function assertValidTimestamp(
+  value: string,
+  nowMs: number,
+  label: string,
+): Effect.Effect<number, BotPetError> {
+  const parsed = validateBotPetTimestampMs(value, nowMs);
+  if (parsed === null) {
+    return Effect.fail(
+      new BotPetError({
+        reason: "invalid",
+        message: `Invalid or out-of-range ${label} timestamp "${value}".`,
+      }),
+    );
   }
-  return IsoDateTime.make(
-    DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(existingDt) + 1)),
-  );
+  return Effect.succeed(parsed);
 }
 
 function readFileGuardedBytes(filePath: string, maxBytes: number): Uint8Array | null {
@@ -152,13 +171,37 @@ function readFileGuardedBytes(filePath: string, maxBytes: number): Uint8Array | 
   }
 }
 
-function listAvailableDigestsSync(botPetsDir: string): Set<string> {
+function listAvailableDigestsSync(
+  botPetsDir: string,
+  options?: {
+    readonly strict?: boolean | undefined;
+    readonly expectNonEmpty?: boolean | undefined;
+  },
+): Set<string> {
+  const strict = options?.strict === true;
   const blobsDir = NodePath.join(botPetsDir, BLOBS_DIR_NAME);
   const digests = new Set<string>();
   let entries: Array<NodeFS.Dirent>;
   try {
     entries = NodeFS.readdirSync(blobsDir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") {
+      if (strict && options?.expectNonEmpty === true) {
+        throw new BotPetError({
+          reason: "storage",
+          message:
+            "Bot-pets blobs directory is missing while active custom pets exist in the catalog.",
+        });
+      }
+      return digests;
+    }
+    if (strict) {
+      throw new BotPetError({
+        reason: "storage",
+        message: `Could not enumerate bot-pets blobs directory: ${String(error)}`,
+      });
+    }
     return digests;
   }
   for (const entry of entries) {
@@ -255,23 +298,57 @@ export function readCatalogSync(
     }
     return { packs: [] };
   }
-  const digests = listAvailableDigestsSync(botPetsDir);
+  const hasActivePacks = decoded.value.packs.some((pack) => pack.deletedAt === null);
+  const digests = listAvailableDigestsSync(botPetsDir, {
+    strict,
+    expectNonEmpty: hasActivePacks,
+  });
   const validPacks = decoded.value.packs.filter(
     (pack) => pack.deletedAt !== null || digests.has(pack.digest),
   );
   return { packs: validPacks };
 }
 
-function blobDirMatchesManifestSync(botPetsDir: string, manifest: BotPetPackManifest): boolean {
-  const dir = NodePath.join(botPetsDir, BLOBS_DIR_NAME, manifest.digest);
-  const ext = frameExtension(manifest.format);
+function readBlobDecodedFramesSync(
+  botPetsDir: string,
+  digest: BotPetDigest,
+  format: BotPetPackFormat,
+  expectedStates: ReadonlyArray<BotPetPackState>,
+): { readonly frames: Map<BotPetPackState, Uint8Array>; readonly totalBytes: number } | null {
+  const dir = NodePath.join(botPetsDir, BLOBS_DIR_NAME, digest);
+  const ext = frameExtension(format);
+  const frames = new Map<BotPetPackState, Uint8Array>();
   let totalBytes = 0;
-  for (const state of manifest.states) {
+  for (const state of expectedStates) {
     const bytes = readFileGuardedBytes(NodePath.join(dir, `${state}.${ext}`), 256 * 1024);
-    if (bytes === null) return false;
+    if (bytes === null) return null;
+    frames.set(state, bytes);
     totalBytes += bytes.byteLength;
   }
-  return totalBytes === manifest.sizeBytes;
+  return { frames, totalBytes };
+}
+
+function blobDirMatchesManifestSync(botPetsDir: string, manifest: BotPetPackManifest): boolean {
+  const loaded = readBlobDecodedFramesSync(
+    botPetsDir,
+    manifest.digest,
+    manifest.format,
+    manifest.states,
+  );
+  if (loaded === null || loaded.totalBytes !== manifest.sizeBytes) return false;
+  return computeBotPetFramesDigest(manifest.format, loaded.frames) === manifest.digest;
+}
+
+function existingBlobDirMatchesFramesSync(
+  botPetsDir: string,
+  digest: BotPetDigest,
+  format: BotPetPackFormat,
+  decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>,
+): boolean {
+  const expectedStates = [...decodedFrames.keys()];
+  const loaded = readBlobDecodedFramesSync(botPetsDir, digest, format, expectedStates);
+  if (loaded === null) return false;
+  return computeBotPetFramesDigest(format, loaded.frames) === digest;
 }
 
 function writeBlobFramesSync(
@@ -282,28 +359,48 @@ function writeBlobFramesSync(
 ): void {
   const blobsDir = NodePath.join(botPetsDir, BLOBS_DIR_NAME);
   const targetDir = NodePath.join(blobsDir, digest);
-  if (NodeFS.existsSync(targetDir)) return;
+  if (
+    NodeFS.existsSync(targetDir) &&
+    existingBlobDirMatchesFramesSync(botPetsDir, digest, format, decodedFrames)
+  ) {
+    return;
+  }
   NodeFS.mkdirSync(blobsDir, { recursive: true });
-  const stageDir = NodePath.join(
-    blobsDir,
-    `.tmp-${digest.slice(0, 12)}-${NodeCrypto.randomUUID().slice(0, 8)}`,
-  );
+  const suffix = NodeCrypto.randomUUID().slice(0, 8);
+  const stageDir = NodePath.join(blobsDir, `.tmp-${digest.slice(0, 12)}-${suffix}`);
+  const corruptBackupDir = NodePath.join(blobsDir, `.corrupt-${digest.slice(0, 12)}-${suffix}`);
   NodeFS.mkdirSync(stageDir, { recursive: true });
   const ext = frameExtension(format);
+  let movedCorrupt = false;
   try {
     for (const [state, bytes] of decodedFrames) {
       NodeFS.writeFileSync(NodePath.join(stageDir, `${state}.${ext}`), bytes);
+    }
+    if (NodeFS.existsSync(targetDir)) {
+      // Replace a corrupted/incomplete digest directory atomically instead of skipping write.
+      NodeFS.renameSync(targetDir, corruptBackupDir);
+      movedCorrupt = true;
     }
     try {
       NodeFS.renameSync(stageDir, targetDir);
     } catch {
       if (!NodeFS.existsSync(targetDir)) {
+        if (movedCorrupt && NodeFS.existsSync(corruptBackupDir)) {
+          try {
+            NodeFS.renameSync(corruptBackupDir, targetDir);
+          } catch {
+            // Best-effort rollback.
+          }
+        }
         throw new BotPetError({
           reason: "storage",
           message: "Failed to commit custom pet blob directory.",
         });
       }
       NodeFS.rmSync(stageDir, { recursive: true, force: true });
+    }
+    if (movedCorrupt) {
+      NodeFS.rmSync(corruptBackupDir, { recursive: true, force: true });
     }
   } catch (error) {
     NodeFS.rmSync(stageDir, { recursive: true, force: true });
@@ -410,7 +507,12 @@ export const publishBotPetPackToDir = Effect.fn("BotPetService.publishToDir")(fu
     catch: (cause) => toStorageError("Custom pet pack validation failed.", cause),
   });
 
-  const nowIso = input.updatedAt ?? IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+  const serverNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const effectiveNowMs =
+    input.updatedAt !== undefined
+      ? yield* assertValidTimestamp(input.updatedAt, serverNowMs, "updatedAt")
+      : serverNowMs;
+  const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(effectiveNowMs)));
 
   return yield* withBotPetsDirLock(
     botPetsDir,
@@ -420,6 +522,34 @@ export const publishBotPetPackToDir = Effect.fn("BotPetService.publishToDir")(fu
         catch: (cause) => toStorageError("Failed to read bot-pets catalog.", cause),
       });
       const existing = current.packs.find((pack) => pack.id === input.id);
+      if (input.createOnly === true && existing !== undefined && existing.deletedAt === null) {
+        return yield* new BotPetError({
+          reason: "conflict",
+          message: `A custom pet with id "${input.id}" already exists. Choose another ID or edit the existing pet.`,
+        });
+      }
+      if (
+        input.expectedUpdatedAt !== undefined &&
+        (existing === undefined ||
+          existing.deletedAt !== null ||
+          existing.updatedAt !== input.expectedUpdatedAt)
+      ) {
+        return yield* new BotPetError({
+          reason: "conflict",
+          message: `Custom pet "${input.id}" was modified on another device. Reload and try again.`,
+        });
+      }
+      if (
+        input.expectedDigest !== undefined &&
+        (existing === undefined ||
+          existing.deletedAt !== null ||
+          existing.digest !== input.expectedDigest)
+      ) {
+        return yield* new BotPetError({
+          reason: "conflict",
+          message: `Custom pet "${input.id}" frames changed on another device. Reload and try again.`,
+        });
+      }
       const activeOtherCount = current.packs.filter(
         (pack) => pack.deletedAt === null && pack.id !== input.id,
       ).length;
@@ -437,7 +567,8 @@ export const publishBotPetPackToDir = Effect.fn("BotPetService.publishToDir")(fu
         digest: validated.digest,
         states: [...validated.states],
         sizeBytes: validated.sizeBytes,
-        updatedAt: existing !== undefined ? bumpIsoAfter(nowIso, existing.updatedAt) : nowIso,
+        updatedAt:
+          existing !== undefined ? bumpIsoAfter(effectiveNowMs, existing.updatedAt) : nowIso,
         deletedAt: null,
         ...(updatedByEnvironmentId !== undefined ? { updatedByEnvironmentId } : {}),
       };
@@ -479,7 +610,11 @@ export const deleteBotPetPackFromDir = Effect.fn("BotPetService.deleteFromDir")(
   input: BotPetDeleteInput,
   updatedByEnvironmentId?: EnvironmentId,
 ) {
-  const nowIso = input.updatedAt ?? IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+  const serverNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const effectiveNowMs =
+    input.updatedAt !== undefined
+      ? yield* assertValidTimestamp(input.updatedAt, serverNowMs, "updatedAt")
+      : serverNowMs;
 
   return yield* withBotPetsDirLock(
     botPetsDir,
@@ -496,7 +631,7 @@ export const deleteBotPetPackFromDir = Effect.fn("BotPetService.deleteFromDir")(
         });
       }
 
-      const bumpedAt = bumpIsoAfter(nowIso, existing.updatedAt);
+      const bumpedAt = bumpIsoAfter(effectiveNowMs, existing.updatedAt);
       const tombstone: BotPetPackManifest = {
         ...existing,
         updatedAt: bumpedAt,
@@ -635,32 +770,41 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* mutex.withPermits(1)(
         Effect.gen(function* () {
+          const resolveFromSnapshot = (snap: BotPetCatalogSnapshot): BotPetPackData | null => {
+            const manifest = snap.packs.find(
+              (pack) =>
+                pack.id === input.id &&
+                pack.deletedAt === null &&
+                (input.digest === undefined || pack.digest === input.digest),
+            );
+            if (manifest === undefined) return null;
+            if (!blobDirMatchesManifestSync(botPetsDir, manifest)) return null;
+            const frames = readBlobFramesSync(
+              botPetsDir,
+              manifest.digest,
+              manifest.format,
+              manifest.states,
+            );
+            if (frames === null) return null;
+            return { manifest, frames } satisfies BotPetPackData;
+          };
+
           const current = yield* Ref.get(snapshotRef);
-          const manifest = current.packs.find(
-            (pack) =>
-              pack.id === input.id &&
-              pack.deletedAt === null &&
-              (input.digest === undefined || pack.digest === input.digest),
-          );
-          if (manifest === undefined) {
-            return yield* new BotPetError({
-              reason: "not_found",
-              message: `Custom pet pack "${input.id}" was not found.`,
-            });
+          const hit = resolveFromSnapshot(current);
+          if (hit !== null) return hit;
+
+          // Reload once from disk in case an external CLI update raced ahead of the watcher.
+          const disk = readCatalogSync(botPetsDir, { strict: false });
+          if (!snapshotsEqual(current, disk)) {
+            yield* publishLocalState(disk, []);
           }
-          const frames = readBlobFramesSync(
-            botPetsDir,
-            manifest.digest,
-            manifest.format,
-            manifest.states,
-          );
-          if (frames === null) {
-            return yield* new BotPetError({
-              reason: "not_found",
-              message: `Custom pet pack frames for "${input.id}" are missing on disk.`,
-            });
-          }
-          return { manifest, frames } satisfies BotPetPackData;
+          const refreshedHit = resolveFromSnapshot(disk);
+          if (refreshedHit !== null) return refreshedHit;
+
+          return yield* new BotPetError({
+            reason: "not_found",
+            message: `Custom pet pack "${input.id}" was not found or its frames are missing.`,
+          });
         }),
       );
     },
@@ -669,9 +813,11 @@ const make = Effect.gen(function* () {
   const upsert: BotPetService["Service"]["upsert"] = Effect.fn("BotPetService.upsert")(
     function* (input) {
       const selfId = yield* getSelfEnvironmentId;
+      // Normal client upserts always stamp server time so skewed clients cannot poison LWW ordering.
+      const { updatedAt: _ignoredUpdatedAt, ...serverTimedInput } = input;
       return yield* mutex.withPermits(1)(
         Effect.gen(function* () {
-          const result = yield* publishBotPetPackToDir(botPetsDir, input, selfId);
+          const result = yield* publishBotPetPackToDir(botPetsDir, serverTimedInput, selfId);
           yield* publishLocalState(result.snapshot, [result.manifest]);
           return result.manifest;
         }).pipe(Effect.provide(fsAndPathContext)),
@@ -682,9 +828,10 @@ const make = Effect.gen(function* () {
   const remove: BotPetService["Service"]["delete"] = Effect.fn("BotPetService.delete")(
     function* (input) {
       const selfId = yield* getSelfEnvironmentId;
+      const { updatedAt: _ignoredUpdatedAt, ...serverTimedInput } = input;
       return yield* mutex.withPermits(1)(
         Effect.gen(function* () {
-          const result = yield* deleteBotPetPackFromDir(botPetsDir, input, selfId);
+          const result = yield* deleteBotPetPackFromDir(botPetsDir, serverTimedInput, selfId);
           yield* publishLocalState(result.snapshot, [result.manifest]);
           return result.manifest;
         }).pipe(Effect.provide(fsAndPathContext)),
@@ -695,6 +842,30 @@ const make = Effect.gen(function* () {
   const applyRemoteSync: BotPetService["Service"]["applyRemoteSync"] = Effect.fn(
     "BotPetService.applyRemoteSync",
   )(function* (payload, sourceEnvironmentId) {
+    const serverNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    for (const candidate of payload.manifests) {
+      yield* assertValidTimestamp(candidate.updatedAt, serverNowMs, "manifest.updatedAt");
+      if (candidate.deletedAt !== null) {
+        yield* assertValidTimestamp(candidate.deletedAt, serverNowMs, "manifest.deletedAt");
+      }
+    }
+    if (payload.packs !== undefined) {
+      for (const incomingPack of payload.packs) {
+        yield* assertValidTimestamp(
+          incomingPack.manifest.updatedAt,
+          serverNowMs,
+          "pack.manifest.updatedAt",
+        );
+        if (incomingPack.manifest.deletedAt !== null) {
+          yield* assertValidTimestamp(
+            incomingPack.manifest.deletedAt,
+            serverNowMs,
+            "pack.manifest.deletedAt",
+          );
+        }
+      }
+    }
+
     return yield* mutex.withPermits(1)(
       withBotPetsDirLock(
         botPetsDir,
@@ -703,7 +874,14 @@ const make = Effect.gen(function* () {
             try: () => readCatalogSync(botPetsDir, { strict: true }),
             catch: (cause) => toStorageError("Failed to read bot-pets catalog.", cause),
           });
-          const diskDigests = listAvailableDigestsSync(botPetsDir);
+          const diskDigests = yield* Effect.try({
+            try: () =>
+              listAvailableDigestsSync(botPetsDir, {
+                strict: true,
+                expectNonEmpty: current.packs.some((pack) => pack.deletedAt === null),
+              }),
+            catch: (cause) => toStorageError("Failed to enumerate bot-pets blobs.", cause),
+          });
           const validatedIncomingByDigest = new Map<
             BotPetDigest,
             { readonly format: BotPetPackFormat; readonly validated: ValidatedBotPetFrames }
@@ -738,7 +916,9 @@ const make = Effect.gen(function* () {
             }
           }
 
-          // Verify every active remote manifest matches either its validated inline pack or on-disk blob.
+          // Verify every active remote manifest matches either its validated inline pack or a
+          // hash-verified on-disk blob. Corrupt or incomplete local blobs are omitted here so
+          // mergeBotPetManifests requests them in `missingFromLocal` and self-heals on retry.
           const verifiedAvailableDigests = new Set<string>();
           for (const candidate of payload.manifests) {
             if (candidate.deletedAt !== null) continue;
@@ -757,13 +937,10 @@ const make = Effect.gen(function* () {
               verifiedAvailableDigests.add(candidate.digest);
               continue;
             }
-            if (diskDigests.has(candidate.digest)) {
-              if (!blobDirMatchesManifestSync(botPetsDir, candidate)) {
-                return yield* new BotPetError({
-                  reason: "invalid",
-                  message: `Manifest metadata does not match stored blob for "${candidate.id}".`,
-                });
-              }
+            if (
+              diskDigests.has(candidate.digest) &&
+              blobDirMatchesManifestSync(botPetsDir, candidate)
+            ) {
               verifiedAvailableDigests.add(candidate.digest);
             }
           }
@@ -781,6 +958,54 @@ const make = Effect.gen(function* () {
             });
           }
 
+          // Self-heal same-version active pets whose on-disk blob directory was corrupted or truncated.
+          const currentById = new Map(current.packs.map((pack) => [pack.id, pack]));
+          const repairMissingPacks: Array<{
+            readonly id: BotPetPackManifest["id"];
+            readonly digest: BotPetDigest;
+          }> = [];
+          const missingKeys = new Set(
+            merged.missingFromLocal.map((ref) => `${ref.id}:${ref.digest}`),
+          );
+          const digestsToHeal = new Set<BotPetDigest>();
+          for (const candidate of payload.manifests) {
+            if (candidate.deletedAt !== null) continue;
+            const existing = currentById.get(candidate.id);
+            if (
+              existing === undefined ||
+              existing.deletedAt !== null ||
+              existing.digest !== candidate.digest ||
+              compareBotPetManifestVersion(candidate, existing) !== 0
+            ) {
+              continue;
+            }
+            if (blobDirMatchesManifestSync(botPetsDir, candidate)) continue;
+            if (validatedIncomingByDigest.has(candidate.digest)) {
+              digestsToHeal.add(candidate.digest);
+            } else {
+              const key = `${candidate.id}:${candidate.digest}`;
+              if (!missingKeys.has(key)) {
+                missingKeys.add(key);
+                repairMissingPacks.push({ id: candidate.id, digest: candidate.digest });
+              }
+            }
+          }
+
+          for (const digest of digestsToHeal) {
+            const entry = validatedIncomingByDigest.get(digest);
+            if (entry === undefined) continue;
+            yield* Effect.try({
+              try: () =>
+                writeBlobFramesSync(
+                  botPetsDir,
+                  digest,
+                  entry.format,
+                  entry.validated.decodedFrames,
+                ),
+              catch: (cause) => toStorageError("Failed to repair synced pet pack frames.", cause),
+            });
+          }
+
           const nextPacks = retainBoundedTombstones(merged.merged);
           const nextSnapshot: BotPetCatalogSnapshot = { packs: nextPacks };
           if (merged.changed.length > 0) {
@@ -788,7 +1013,7 @@ const make = Effect.gen(function* () {
               nextPacks.filter((pack) => pack.deletedAt === null).map((pack) => pack.digest),
             );
             for (const [digest, entry] of validatedIncomingByDigest) {
-              if (!winningDigests.has(digest)) continue;
+              if (!winningDigests.has(digest) || digestsToHeal.has(digest)) continue;
               yield* Effect.try({
                 try: () =>
                   writeBlobFramesSync(
@@ -827,7 +1052,7 @@ const make = Effect.gen(function* () {
           return {
             changed: [...merged.changed],
             snapshot: nextSnapshot,
-            missingPacks: [...merged.missingFromLocal],
+            missingPacks: [...merged.missingFromLocal, ...repairMissingPacks],
           } satisfies BotPetSyncResult;
         }),
       ).pipe(Effect.provide(fsAndPathContext)),

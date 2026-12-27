@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createBotPetAtoms,
+  createBotPetBridgeSync,
+  deriveCustomBotPetSyncCounts,
+  type CustomBotPetSyncCount,
   type MergedBotPetCatalog,
-  type ReconcileConnectedBotPetsResult,
 } from "@t3tools/client-runtime/state/botPets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -14,7 +16,7 @@ import {
   type CustomBotPetId,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -22,6 +24,8 @@ import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { environmentSummaries } from "./presentation";
 import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
+
+export { createBotPetBridgeSync };
 
 /** Only subscribe/sync custom Bot pets against servers advertising `capabilities.botPets`. */
 const botPetCapableEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
@@ -82,10 +86,7 @@ export function useBotPetDeletePermissions(): ReadonlyMap<EnvironmentId, boolean
   return useAtomValue(botPetDeletePermissionsAtom);
 }
 
-export interface CustomBotPetSyncStatus {
-  readonly syncedCount: number;
-  readonly totalCapableCount: number;
-}
+export type CustomBotPetSyncStatus = CustomBotPetSyncCount;
 
 export function createCustomBotPetSyncCountsAtom(deps: {
   readonly capableEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
@@ -95,44 +96,18 @@ export function createCustomBotPetSyncCountsAtom(deps: {
   ) => Atom.Atom<AsyncResult.AsyncResult<BotPetCatalogSnapshot, unknown>>;
 }): Atom.Atom<ReadonlyMap<CustomBotPetId, CustomBotPetSyncStatus>> {
   return Atom.make((get): ReadonlyMap<CustomBotPetId, CustomBotPetSyncStatus> => {
-    const capableIds = get(deps.capableEnvironmentIdsAtom);
-    const merged = get(deps.mergedCatalogAtom);
-    const totalCapableCount = capableIds.length;
-    const result = new Map<CustomBotPetId, CustomBotPetSyncStatus>();
-    if (merged.activePacks.length === 0) return result;
-    const packsByEnv = new Map<
-      EnvironmentId,
-      ReadonlyMap<CustomBotPetId, { readonly digest: BotPetDigest; readonly name: string }>
-    >();
-    for (const envId of capableIds) {
+    const capableEnvironmentIds = get(deps.capableEnvironmentIdsAtom);
+    const mergedCatalog = get(deps.mergedCatalogAtom);
+    const snapshotsByEnv = new Map<EnvironmentId, BotPetCatalogSnapshot | undefined>();
+    for (const envId of capableEnvironmentIds) {
       const snap = get(deps.getEnvironmentSnapshotAtom(envId));
-      if (!AsyncResult.isSuccess(snap)) continue;
-      const byId = new Map<
-        CustomBotPetId,
-        { readonly digest: BotPetDigest; readonly name: string }
-      >();
-      for (const pack of snap.value.packs) {
-        if (pack.deletedAt === null) {
-          byId.set(pack.id, { digest: pack.digest, name: pack.name });
-        }
-      }
-      packsByEnv.set(envId, byId);
+      snapshotsByEnv.set(envId, AsyncResult.isSuccess(snap) ? snap.value : undefined);
     }
-    for (const pack of merged.activePacks) {
-      let syncedCount = 0;
-      for (const envPacks of packsByEnv.values()) {
-        const candidate = envPacks.get(pack.id);
-        if (
-          candidate !== undefined &&
-          candidate.digest === pack.digest &&
-          candidate.name === pack.name
-        ) {
-          syncedCount += 1;
-        }
-      }
-      result.set(pack.id, { syncedCount, totalCapableCount });
-    }
-    return result;
+    return deriveCustomBotPetSyncCounts({
+      mergedCatalog,
+      capableEnvironmentIds,
+      snapshotsByEnv,
+    });
   }).pipe(Atom.withLabel("web-bot-pet-sync-counts"));
 }
 
@@ -337,159 +312,6 @@ export function useCustomBotPetPackUrls(
   return cachedUrls;
 }
 
-const BRIDGE_SYNC_DEBOUNCE_MS = 250;
-const BRIDGE_SYNC_RETRY_BASE_MS = 1_000;
-const BRIDGE_SYNC_RETRY_MAX_MS = 30_000;
-const BRIDGE_SYNC_MAX_RETRIES = 5;
-
-export function createBotPetBridgeSync(deps: {
-  readonly registry: AtomRegistry.AtomRegistry;
-  readonly capableEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
-  readonly mergedCatalogAtom: Atom.Atom<MergedBotPetCatalog>;
-  readonly getEnvironmentSnapshotAtom: (
-    environmentId: EnvironmentId,
-  ) => Atom.Atom<AsyncResult.AsyncResult<BotPetCatalogSnapshot, unknown>>;
-  readonly subscribeAtomChanges: <A>(atom: Atom.Atom<A>, listener: () => void) => () => void;
-  readonly runReconcile: () => Promise<
-    | {
-        readonly _tag: "Success";
-        readonly value: Pick<ReconcileConnectedBotPetsResult, "failures" | "skippedEnvironmentIds">;
-      }
-    | { readonly _tag: string }
-  >;
-}): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
-  let rerunPending = false;
-  let disposed = false;
-  let lastReconcileSignature = "";
-  let lastObservedSignature = "";
-  let retryAttempts = 0;
-
-  const computeSignature = (): { readonly readyCount: number; readonly signature: string } => {
-    const envIds = deps.registry.get(deps.capableEnvironmentIdsAtom);
-    if (envIds.length < 2) return { readyCount: envIds.length, signature: "" };
-    const parts: Array<string> = [];
-    let readyCount = 0;
-    for (const envId of envIds) {
-      const snap = deps.registry.get(deps.getEnvironmentSnapshotAtom(envId));
-      if (!AsyncResult.isSuccess(snap)) continue;
-      readyCount += 1;
-      const items = snap.value.packs
-        .map(
-          (pack) =>
-            `${pack.id}@${pack.digest}:${pack.name}:${pack.updatedAt}:${pack.deletedAt ?? ""}`,
-        )
-        .join(",");
-      parts.push(`${envId}=[${items}]`);
-    }
-    return { readyCount, signature: parts.join("|") };
-  };
-
-  const schedule = (delayMs = BRIDGE_SYNC_DEBOUNCE_MS) => {
-    if (disposed) return;
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      runOnce();
-    }, delayMs);
-  };
-
-  const scheduleRetry = () => {
-    lastReconcileSignature = "";
-    if (retryAttempts >= BRIDGE_SYNC_MAX_RETRIES) return;
-    const backoffMs = Math.min(
-      BRIDGE_SYNC_RETRY_MAX_MS,
-      BRIDGE_SYNC_RETRY_BASE_MS * 2 ** retryAttempts,
-    );
-    retryAttempts += 1;
-    schedule(backoffMs);
-  };
-
-  const onCatalogOrEnvChange = () => {
-    if (disposed) return;
-    const { readyCount, signature } = computeSignature();
-    if (readyCount < 2) {
-      lastReconcileSignature = "";
-      lastObservedSignature = "";
-      retryAttempts = 0;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      return;
-    }
-    if (signature !== lastObservedSignature) {
-      lastObservedSignature = signature;
-      retryAttempts = 0;
-    }
-    schedule(BRIDGE_SYNC_DEBOUNCE_MS);
-  };
-
-  const runOnce = () => {
-    if (disposed) return;
-    const { readyCount, signature } = computeSignature();
-    if (readyCount < 2) {
-      lastReconcileSignature = "";
-      lastObservedSignature = "";
-      retryAttempts = 0;
-      return;
-    }
-    if (signature === lastReconcileSignature) return;
-    if (running) {
-      rerunPending = true;
-      return;
-    }
-    running = true;
-    void deps
-      .runReconcile()
-      .then(
-        (result) => {
-          if (disposed) return;
-          const clean =
-            result._tag === "Success" &&
-            "value" in result &&
-            result.value.failures.length === 0 &&
-            result.value.skippedEnvironmentIds.length === 0;
-          if (clean) {
-            if (computeSignature().readyCount >= 2) {
-              lastReconcileSignature = signature;
-            }
-            retryAttempts = 0;
-            return;
-          }
-          scheduleRetry();
-        },
-        () => {
-          if (disposed) return;
-          scheduleRetry();
-        },
-      )
-      .finally(() => {
-        running = false;
-        if (disposed) return;
-        if (rerunPending) {
-          rerunPending = false;
-          schedule(BRIDGE_SYNC_DEBOUNCE_MS);
-        }
-      });
-  };
-
-  const unsubCatalog = deps.subscribeAtomChanges(deps.mergedCatalogAtom, onCatalogOrEnvChange);
-  const unsubEnvs = deps.subscribeAtomChanges(deps.capableEnvironmentIdsAtom, onCatalogOrEnvChange);
-  onCatalogOrEnvChange();
-
-  return () => {
-    disposed = true;
-    unsubCatalog();
-    unsubEnvs();
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-}
-
 /**
  * Automatically bridges custom Bot pet packs across all connected environments advertising
  * `capabilities.botPets` whenever 2+ machines are connected and their catalogs differ.
@@ -501,6 +323,7 @@ export function startBotPetBridgeSync(): () => void {
     mergedCatalogAtom: botPetAtoms.mergedCatalogAtom,
     getEnvironmentSnapshotAtom: (environmentId) =>
       botPetAtoms.environmentBotPetsAtom({ environmentId, input: {} }),
+    writePermissionsAtom: botPetAtoms.syncWritePermissionsAtom,
     subscribeAtomChanges,
     runReconcile: () =>
       runAtomCommand(

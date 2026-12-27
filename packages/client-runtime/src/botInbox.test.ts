@@ -30,6 +30,7 @@ import {
   formatIssueTrackerLabel,
   hasBotSupervisionLaneError,
   hasQueueDockContent,
+  isBotApprovalPreviewTruncated,
   parseBotInstructionBullets,
   parseBotMemoryEntries,
   partitionBotRouterInboxItems,
@@ -1495,5 +1496,50 @@ describe("bot router inbox shell reconciliation", () => {
     expect(aggregated.byEnvironment.get(envLinux)).toEqual(
       expect.objectContaining({ environmentId: envLinux, pendingCount: 1, hasDanger: true }),
     );
+  });
+
+  it("blocks direct approval primary action for truncated prompts and skips #714 detail quote lines in markdown memory fallback", () => {
+    const truncatedApproval: BotRouterInboxItem = {
+      ...item("approval-trunc", "approval"),
+      targetThreadId: ThreadId.make("thread:1"),
+      requestThreadId: ThreadId.make("thread:1"),
+      approval: {
+        requestId: "req-1" as never,
+        requestKind: "command",
+        prompt: "echo short",
+        promptTruncated: true,
+        responseCapability: "live",
+      },
+    };
+    expect(isBotApprovalPreviewTruncated(truncatedApproval)).toBe(true);
+    expect(
+      resolveBotInboxPrimaryKind(truncatedApproval, {
+        canAct: true,
+        canMutateWorkItem: true,
+        canRefreshDelivery: true,
+        canConfirmIssueCreate: true,
+        canActOnTriage: true,
+        canRespondToRuntimeRequest: true,
+      }),
+    ).toBeNull();
+
+    expect(parseBotMemoryEntries("# Bot Memory\n\n(No active memories yet.)\n")).toEqual([]);
+    expect(
+      parseBotMemoryEntries(
+        [
+          "# Bot Memory",
+          "",
+          "## Global",
+          "",
+          "- [preference] Prefer concise replies",
+          "  > Keep answers under three bullets.",
+          "  > Avoid boilerplate.",
+          "",
+          "## Local Environment",
+          "",
+          "- [fact] Dev server runs on port 6615",
+        ].join("\n"),
+      ),
+    ).toEqual(["[preference] Prefer concise replies", "[fact] Dev server runs on port 6615"]);
   });
 });

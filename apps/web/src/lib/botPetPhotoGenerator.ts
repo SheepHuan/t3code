@@ -1,12 +1,13 @@
+import { slugifyCustomBotPetId } from "@t3tools/client-runtime/state/botPets";
 import {
   BOT_PET_MAX_PACK_BYTES,
   BOT_PET_PACK_DIMENSION,
   type BotPetPackFormat,
   type BotPetPackFrames,
   type BotPetPackState,
-  CustomBotPetId,
-  isValidCustomBotPetId,
 } from "@t3tools/contracts";
+
+export { slugifyCustomBotPetId as slugifyBotPetId };
 
 export type WebPetCreationMode = "sticker" | "pixel";
 
@@ -15,28 +16,6 @@ export interface GeneratedWebBotPetPack {
   readonly frames: BotPetPackFrames;
   readonly previewDataUrls: Readonly<Record<BotPetPackState, string>>;
   readonly totalBytes: number;
-}
-
-export function slugifyBotPetId(input: string): CustomBotPetId {
-  const ascii = input
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-  if (ascii.length > 0 && isValidCustomBotPetId(ascii)) {
-    return CustomBotPetId.make(ascii);
-  }
-  // Stable non-empty slug when the user names the pet in CJK/emoji.
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const suffix = (hash >>> 0).toString(36).slice(0, 6) || "1";
-  const candidate = ascii.length > 0 ? `${ascii}-pet` : `pet-${suffix}`;
-  return CustomBotPetId.make(isValidCustomBotPetId(candidate) ? candidate : `pet-${suffix}`);
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {

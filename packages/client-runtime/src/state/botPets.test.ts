@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 
 import {
   deriveMergedBotPetCatalog,
+  disambiguateCustomBotPetId,
   reconcileConnectedBotPets,
   type ReconcileConnectedBotPetsTransport,
 } from "./botPets.ts";
@@ -314,6 +315,104 @@ describe("client-runtime botPets sync", () => {
         expect(getPackCalls[0]).toEqual({ envId: envA, id: CustomBotPetId.make("pet-a") });
         expect(packCache.size).toBe(64);
         expect(packCache.has(BotPetDigest.make(sharedDigest))).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "deduplicates identical digests, sends at most one pack per syncApply call, separates pending vs read-only skips, and disambiguates duplicate IDs",
+    () =>
+      Effect.gen(function* () {
+        expect(
+          disambiguateCustomBotPetId(CustomBotPetId.make("mochi"), new Set(["mochi", "mochi-2"])),
+        ).toBe("mochi-3");
+
+        const envReadOnly = EnvironmentId.make("env-ro");
+        const envPending = EnvironmentId.make("env-pending");
+        const digestOne = "4".repeat(64);
+        const digestTwo = "5".repeat(64);
+        const pet1 = makeManifest({
+          id: "clone-a",
+          name: "Clone A",
+          digest: digestOne,
+          updatedAt: "2026-04-02T00:00:00.000Z",
+        });
+        const pet2 = makeManifest({
+          id: "clone-b",
+          name: "Clone B",
+          digest: digestOne,
+          updatedAt: "2026-04-02T00:01:00.000Z",
+        });
+        const pet3 = makeManifest({
+          id: "unique-c",
+          name: "Unique C",
+          digest: digestTwo,
+          updatedAt: "2026-04-02T00:02:00.000Z",
+        });
+
+        const syncApplyPayloads: Array<{
+          readonly manifests: ReadonlyArray<CustomBotPetId>;
+          readonly packCount: number;
+        }> = [];
+
+        const result = yield* reconcileConnectedBotPets({
+          environments: [
+            {
+              environmentId: envA,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [pet1, pet2, pet3] },
+            },
+            {
+              environmentId: envB,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [] },
+            },
+            {
+              environmentId: envReadOnly,
+              capabilities: { botPets: true },
+              hasWritePermission: false,
+              snapshot: { packs: [] },
+            },
+            {
+              environmentId: envPending,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: undefined,
+            },
+          ],
+          transport: {
+            getPack: (_envId, input) =>
+              Effect.succeed({
+                manifest: input.digest === digestOne ? pet1 : pet3,
+                frames: { idle: sampleSvgBase64 },
+              }),
+            syncApply: (_envId, input) => {
+              syncApplyPayloads.push({
+                manifests: input.payload.manifests.map((m) => m.id),
+                packCount: input.payload.packs?.length ?? 0,
+              });
+              return Effect.succeed({
+                changed: input.payload.manifests,
+                snapshot: { packs: input.payload.manifests },
+                missingPacks: [],
+              });
+            },
+          },
+        });
+
+        // Permanent read-only env is in skippedEnvironmentIds but NOT pendingEnvironmentIds.
+        expect(result.skippedEnvironmentIds).toEqual([envReadOnly, envPending]);
+        expect(result.pendingEnvironmentIds).toEqual([envPending]);
+        // 2 unique digests -> 2 syncApply RPC calls, each carrying at most 1 pack; clone-a & clone-b share one pack!
+        expect(syncApplyPayloads).toHaveLength(2);
+        expect(syncApplyPayloads.every((call) => call.packCount === 1)).toBe(true);
+        expect(syncApplyPayloads[0]?.manifests).toEqual([
+          CustomBotPetId.make("clone-a"),
+          CustomBotPetId.make("clone-b"),
+        ]);
+        expect(syncApplyPayloads[1]?.manifests).toEqual([CustomBotPetId.make("unique-c")]);
+        expect(result.transferredPackCount).toBe(2);
       }),
   );
 });

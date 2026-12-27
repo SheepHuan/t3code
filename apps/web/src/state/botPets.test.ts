@@ -276,22 +276,36 @@ describe("botPets web state", () => {
     setEnvSnapshot(ENV_B, []);
     registry.set(capableEnvironmentIdsAtom, [ENV_A, ENV_B]);
 
+    const writePermissionsAtom = Atom.make<ReadonlyMap<EnvironmentId, boolean>>(
+      new Map([
+        [ENV_A, true],
+        [ENV_B, false],
+      ]),
+    );
+
     const runReconcile = vi
       .fn()
+      // First pass: ENV_B is read-only (in skippedEnvironmentIds, NOT pendingEnvironmentIds) -> clean latch, zero retry spin!
+      .mockResolvedValueOnce({
+        _tag: "Success",
+        value: { failures: [], skippedEnvironmentIds: [ENV_B], pendingEnvironmentIds: [] },
+      })
+      // Second pass (after write permission granted): transient failure -> 1s backoff retry.
       .mockResolvedValueOnce({
         _tag: "Success",
         value: {
           failures: [{ stage: "sync-apply", environmentId: ENV_B, error: new Error("blip") }],
           skippedEnvironmentIds: [],
+          pendingEnvironmentIds: [],
         },
       })
       .mockResolvedValueOnce({
         _tag: "Success",
-        value: { failures: [], skippedEnvironmentIds: [] },
+        value: { failures: [], skippedEnvironmentIds: [], pendingEnvironmentIds: [] },
       })
       .mockResolvedValueOnce({
         _tag: "Success",
-        value: { failures: [], skippedEnvironmentIds: [] },
+        value: { failures: [], skippedEnvironmentIds: [], pendingEnvironmentIds: [] },
       });
 
     const stop = createBotPetBridgeSync({
@@ -299,6 +313,7 @@ describe("botPets web state", () => {
       capableEnvironmentIdsAtom,
       mergedCatalogAtom,
       getEnvironmentSnapshotAtom,
+      writePermissionsAtom,
       subscribeAtomChanges,
       runReconcile,
     });
@@ -307,18 +322,32 @@ describe("botPets web state", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(runReconcile).toHaveBeenCalledTimes(1);
 
-    // Transient failure cleared the latch and scheduled a 1s backoff retry.
-    await vi.advanceTimersByTimeAsync(1_000);
+    // Permanent read-only peer must NOT trigger backoff spin retries.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(runReconcile).toHaveBeenCalledTimes(1);
+
+    // Granting write permission triggers a fresh reconcile; transient failure retries after 1s.
+    registry.set(
+      writePermissionsAtom,
+      new Map([
+        [ENV_A, true],
+        [ENV_B, true],
+      ]),
+    );
+    await vi.advanceTimersByTimeAsync(250);
     expect(runReconcile).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(runReconcile).toHaveBeenCalledTimes(3);
 
     // Clean reconciliation latched the signature; no further retries fire while steady.
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(runReconcile).toHaveBeenCalledTimes(2);
+    expect(runReconcile).toHaveBeenCalledTimes(3);
 
     // Peer disconnects (readyCount < 2) and reconnects with the same signature -> must re-sync.
     registry.set(capableEnvironmentIdsAtom, [ENV_A]);
     registry.set(capableEnvironmentIdsAtom, [ENV_A, ENV_B]);
     await vi.advanceTimersByTimeAsync(250);
-    expect(runReconcile).toHaveBeenCalledTimes(3);
+    expect(runReconcile).toHaveBeenCalledTimes(4);
   });
 });

@@ -1,8 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  parseBotMemoryEntries,
-  resolveBotSupervisionLaneState,
-} from "@t3tools/client-runtime/bot-inbox";
+import { resolveBotSupervisionLaneState } from "@t3tools/client-runtime/bot-inbox";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type {
   EnvironmentProject,
@@ -14,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type {
+  BotMemoryListResult,
   EnvironmentId,
   ServerSettingsPatch,
   ThreadId,
@@ -25,12 +23,15 @@ import { useState } from "react";
 
 import { selectBotSupervisedThreads } from "../../lib/bot";
 import { cn } from "../../lib/utils";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { resolveProjectRepositoryKey, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { deriveBotMemoryPreviewEntries, type BotMemoryPreviewEntry } from "./botSuperAgent.logic";
 import type { BotEnvironmentOverviewEntry } from "./useAllEnvironmentsBotData";
 import type { BotDecisionStreamEntry } from "./useMultiEnvBotInboxActions";
 
@@ -208,10 +209,16 @@ export function formatBotSupervisedThreadStatusLabel(
   }
 }
 
-export interface BotMemoryPreviewEntry {
-  readonly key: string;
-  readonly number: number;
-  readonly text: string;
+export type { BotMemoryPreviewEntry };
+
+function isStructuredMemoryList(value: unknown): value is BotMemoryListResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "items" in value &&
+    Array.isArray((value as { readonly items?: unknown }).items) &&
+    "scopeCounts" in value
+  );
 }
 
 export function useBotBrainMachineState(
@@ -226,23 +233,60 @@ export function useBotBrainMachineState(
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
+  const structuredMemoryQuery = useEnvironmentQuery(
+    typeof serverEnvironment.botMemoryList === "function"
+      ? serverEnvironment.botMemoryList({
+          environmentId: target.environmentId,
+          input: {
+            includeInactive: false,
+            limit: maxMemoryPreview,
+          },
+        })
+      : null,
+  );
   const memoryQuery = useEnvironmentQuery(
     serverEnvironment.botMemory({ environmentId: target.environmentId, input: {} }),
   );
   const scheduledTasksQuery = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId: target.environmentId, input: {} }),
   );
+  const allProjects = useProjects();
+  const tagRegistry = useMergedTagRegistry();
   const [savingField, setSavingField] = useState<string | null>(null);
 
-  const memoryEntries = parseBotMemoryEntries(memoryQuery.data?.content ?? "");
-  const entryCounts = new Map<string, number>();
-  const previewEntries: BotMemoryPreviewEntry[] = memoryEntries
-    .slice(0, maxMemoryPreview)
-    .map((text, offset) => {
-      const seen = (entryCounts.get(text) ?? 0) + 1;
-      entryCounts.set(text, seen);
-      return { key: `${text}#${seen}`, number: offset + 1, text };
-    });
+  const structuredData = isStructuredMemoryList(structuredMemoryQuery.data)
+    ? structuredMemoryQuery.data
+    : null;
+
+  const projectLabelByRepoKey = new Map<string, string>();
+  if (structuredData !== null) {
+    for (const project of Array.isArray(allProjects) ? allProjects : []) {
+      if (project.environmentId !== target.environmentId || project.isScratch) continue;
+      const repoKey = resolveProjectRepositoryKey(project);
+      if (repoKey !== null && !projectLabelByRepoKey.has(repoKey)) {
+        projectLabelByRepoKey.set(repoKey, project.title);
+      }
+    }
+  }
+  const tagLabelById = new Map<string, string>();
+  if (structuredData !== null) {
+    for (const tag of Array.isArray(tagRegistry?.tags) ? tagRegistry.tags : []) {
+      tagLabelById.set(String(tag.id), tag.name);
+    }
+  }
+  const previewEntries = deriveBotMemoryPreviewEntries({
+    structuredItems: structuredData?.items ?? null,
+    markdownContent: memoryQuery.data?.content ?? "",
+    maxEntries: maxMemoryPreview,
+    formatScopeLabel: (item) =>
+      item.scopeKind === "global"
+        ? gt({ context: "bot memory scope" })`Global`
+        : item.scopeKind === "env"
+          ? gt({ context: "bot memory scope" })`Local`
+          : item.scopeKind === "repo"
+            ? (projectLabelByRepoKey.get(item.scopeKey) ?? item.scopeKey)
+            : (tagLabelById.get(item.scopeKey) ?? item.scopeKey),
+  });
   const enabledTasksCount = (scheduledTasksQuery.data?.tasks ?? []).filter(
     (task) => task.enabled,
   ).length;
@@ -269,7 +313,10 @@ export function useBotBrainMachineState(
   return {
     canUpdateSettings,
     saving: savingField !== null,
-    memoryLoading: memoryQuery.isPending && memoryQuery.data === null,
+    memoryLoading:
+      structuredData === null &&
+      memoryQuery.data === null &&
+      (structuredMemoryQuery.isPending || memoryQuery.isPending),
     previewEntries,
     enabledTasksCount,
     patchSetting,
@@ -417,6 +464,14 @@ export function BotMemoryPreviewList({
             data-privacy="message"
             className={cn("min-w-0 break-words", !compact && "text-foreground/85")}
           >
+            {entry.scopeLabel !== undefined ? (
+              <span
+                data-privacy="project"
+                className="mr-1.5 inline-block rounded bg-muted px-1.5 py-0.5 align-baseline text-2xs font-medium text-muted-foreground"
+              >
+                {entry.scopeLabel}
+              </span>
+            ) : null}
             {entry.text}
           </span>
         </li>

@@ -166,14 +166,36 @@ export function resolveBotHeaderBadgeState(buckets: BotRouterInboxBuckets): BotH
 }
 
 const STARTER_MEMORY_BOILERPLATE =
-  /^(?:Persistent coordination notes|\(Record user|\(Track ongoing)/i;
+  /^(?:Persistent coordination notes|\(Record user|\(Track ongoing|\(No active memories yet\.\))/i;
+
+const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
+
+/**
+ * Router approval previews cap commands around 1600 chars; prevent blind approval when a prompt
+ * is explicitly marked truncated or appears truncated on older servers.
+ */
+export function isBotApprovalPreviewTruncated(item: BotRouterInboxItem): boolean {
+  if (item.kind !== "approval") return false;
+  if (item.approval?.promptTruncated === true) return true;
+  if (item.approval?.promptTruncated === false) return false;
+  const prompt = item.approval?.prompt?.trim() ?? "";
+  if (prompt.length >= APPROVAL_PREVIEW_TRUNCATION_THRESHOLD) return true;
+  return prompt.length >= 1200 && (prompt.endsWith("…") || prompt.endsWith("..."));
+}
 
 /** Extracts concise bullet lines from `MEMORY.md` for the numbered preview list in the right panel. */
 export function parseBotMemoryEntries(content: string): readonly string[] {
   const entries: string[] = [];
   for (const rawLine of content.replaceAll("\r\n", "\n").split("\n")) {
     const trimmed = rawLine.trim();
-    if (trimmed.length === 0 || trimmed.startsWith("#") || /^[-*_]{3,}$/.test(trimmed)) continue;
+    if (
+      trimmed.length === 0 ||
+      trimmed.startsWith("#") ||
+      trimmed.startsWith(">") ||
+      /^[-*_]{3,}$/.test(trimmed)
+    ) {
+      continue;
+    }
     const stripped = trimmed.replace(/^(?:[-*+]\s+|\d+\.\s+)/, "").trim();
     if (stripped.length === 0 || STARTER_MEMORY_BOILERPLATE.test(stripped)) continue;
     entries.push(stripped);
@@ -252,6 +274,7 @@ export function resolveBotInboxPrimaryKind(
   if (
     item.kind === "approval" &&
     item.approval?.responseCapability === "live" &&
+    !isBotApprovalPreviewTruncated(item) &&
     (permissions.canRespondToRuntimeRequest ?? false) &&
     (item.requestThreadId ?? item.targetThreadId) !== null
   ) {

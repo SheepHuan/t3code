@@ -910,6 +910,8 @@ export function SettingsBotRouteScreen({
     return reason === undefined ? subtitle : gt`${{ subtitle }} · ${{ reason }}`;
   };
   const disabledFor = (key: string) => disabled || managed(key) !== undefined;
+  const botPetStyleDisabled = disabledFor("botPetStyle") || !supportsBotPets;
+  const botEntryPlacementDisabled = disabledFor("botEntryPlacement") || !supportsBotPets;
 
   // Drop an override when the page switches environments. An override for the environment on
   // screen is cleared by the write queue itself, so a rapid toggle never flickers back to an older
@@ -1022,7 +1024,7 @@ export function SettingsBotRouteScreen({
       return;
     }
     const styleRef = customBotPetStyle(pet.id);
-    if (envPetStyle === styleRef && !disabledFor("botPetStyle")) {
+    if (envPetStyle === styleRef && !botPetStyleDisabled) {
       writeOptimistic({ botPetStyle: DEFAULT_BOT_PET_STYLE });
     }
     let overridesChanged = false;
@@ -1202,16 +1204,16 @@ export function SettingsBotRouteScreen({
                               accessibilityLabel={label}
                               accessibilityState={{
                                 selected,
-                                disabled: disabledFor("botPetStyle"),
+                                disabled: botPetStyleDisabled,
                               }}
-                              disabled={disabledFor("botPetStyle")}
+                              disabled={botPetStyleDisabled}
                               onPress={() => writeOptimistic({ botPetStyle: style })}
                               className={cn(
                                 "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-3 py-3.5",
                                 selected
                                   ? "border-primary bg-primary/10"
                                   : "border-border-subtle bg-surface",
-                                disabledFor("botPetStyle") && "opacity-50",
+                                botPetStyleDisabled && "opacity-50",
                               )}
                             >
                               <BotPetIcon
@@ -1260,7 +1262,7 @@ export function SettingsBotRouteScreen({
                                   selected
                                     ? "border-primary bg-primary/10"
                                     : "border-border-subtle bg-surface",
-                                  disabledFor("botPetStyle") && "opacity-50",
+                                  botPetStyleDisabled && "opacity-50",
                                 )}
                               >
                                 <Pressable
@@ -1268,9 +1270,9 @@ export function SettingsBotRouteScreen({
                                   accessibilityLabel={pet.name}
                                   accessibilityState={{
                                     selected,
-                                    disabled: disabledFor("botPetStyle"),
+                                    disabled: botPetStyleDisabled,
                                   }}
-                                  disabled={disabledFor("botPetStyle")}
+                                  disabled={botPetStyleDisabled}
                                   onPress={() => writeOptimistic({ botPetStyle: pet.style })}
                                   className="min-w-0 flex-1 flex-row items-center gap-3 py-0.5"
                                 >
@@ -1477,7 +1479,7 @@ export function SettingsBotRouteScreen({
                         description={m(meta.description)}
                         selected={effectiveEntryPlacement === placement}
                         separated={index > 0}
-                        disabled={disabledFor("botEntryPlacement")}
+                        disabled={botEntryPlacementDisabled}
                         onPress={() => writeOptimistic({ botEntryPlacement: placement })}
                       />
                     );

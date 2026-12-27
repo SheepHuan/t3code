@@ -239,6 +239,24 @@ function validateAndNormalizeSvgFrame(bytes: Uint8Array, state: BotPetPackState)
 }
 
 /**
+ * Computes the canonical SHA-256 content digest for already-decoded custom Bot pet frames.
+ * Used both at validation time and to verify on-disk blob integrity before serving or deduplicating.
+ */
+export function computeBotPetFramesDigest(
+  format: BotPetPackFormat,
+  decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>,
+): BotPetDigest {
+  const hash = NodeCrypto.createHash("sha256");
+  hash.update(`t3-bot-pet-v1:${format}\n`);
+  for (const state of BOT_PET_PACK_STATES) {
+    const bytes = decodedFrames.get(state);
+    if (bytes === undefined) continue;
+    hash.update(`${state}:${Buffer.from(bytes).toString("base64")}\n`);
+  }
+  return BotPetDigest.make(hash.digest("hex"));
+}
+
+/**
  * Validates all frames in a custom Bot pet pack and computes its canonical SHA-256 content digest.
  * Throws `BotPetError` on any safety, format, or size violation.
  */
@@ -291,12 +309,7 @@ export function validateBotPetPackFrames(
     });
   }
 
-  const hash = NodeCrypto.createHash("sha256");
-  hash.update(`t3-bot-pet-v1:${format}\n`);
-  for (const [state, encoded] of canonicalEntries) {
-    hash.update(`${state}:${encoded}\n`);
-  }
-  const digest = BotPetDigest.make(hash.digest("hex"));
+  const digest = computeBotPetFramesDigest(format, decodedFrames);
 
   const canonicalMap = new Map(canonicalEntries);
   const canonicalFrames: BotPetPackFrames = {

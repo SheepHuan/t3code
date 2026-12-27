@@ -38,10 +38,10 @@ import {
   useFetchCustomBotPetPack,
   useMergedBotPetCatalog,
 } from "../../state/botPets";
-import { slugifyMobileBotPetId } from "../../state/botPets.logic";
+import { disambiguateCustomBotPetId, slugifyMobileBotPetId } from "../../state/botPets.logic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { setComposerDraftText } from "../../state/use-composer-drafts";
+import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 
 export { slugifyMobileBotPetId };
 import { BotPetIcon } from "../bot/BotPetIcon";
@@ -175,6 +175,8 @@ export type BotPetCreatorSheetProps =
         readonly format: "webp" | "svg";
         readonly digest: BotPetPackData["manifest"]["digest"];
         readonly sizeBytes: number;
+        readonly updatedAt?: BotPetPackData["manifest"]["updatedAt"] | undefined;
+        readonly states?: BotPetPackData["manifest"]["states"] | undefined;
       };
       readonly onSaved: (style: BotPetStyle) => void;
       readonly onClose: () => void;
@@ -267,7 +269,11 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
   const handleNameChange = (nextName: string) => {
     setName(nextName);
     if (editingPet === null && !idEditedManually) {
-      setCustomId(nextName.trim().length > 0 ? slugifyMobileBotPetId(nextName) : "");
+      setCustomId(
+        nextName.trim().length > 0
+          ? disambiguateCustomBotPetId(slugifyMobileBotPetId(nextName), mergedCatalog.activeById)
+          : "",
+      );
     }
   };
 
@@ -288,7 +294,9 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
       const suggested = stem.length > 0 ? stem.slice(0, 64) : gt`My Pet`;
       setName(suggested);
       if (!idEditedManually) {
-        setCustomId(slugifyMobileBotPetId(suggested));
+        setCustomId(
+          disambiguateCustomBotPetId(slugifyMobileBotPetId(suggested), mergedCatalog.activeById),
+        );
       }
     }
   };
@@ -318,6 +326,14 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
         name: BotPetName.make(trimmedName),
         format,
         frames,
+        ...(editingPet !== null
+          ? {
+              ...(editingPet.updatedAt !== undefined
+                ? { expectedUpdatedAt: editingPet.updatedAt }
+                : {}),
+              expectedDigest: editingPet.digest,
+            }
+          : { createOnly: true }),
       },
     });
     setSaving(false);
@@ -358,7 +374,9 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
       editingPet !== null
         ? gt`/t3-bot-pet-creator Help me stylize or redraw my custom Bot pet "${{ name: trimmedName || editingPet.name }}" (${{ id: editingPet.id }}).`
         : gt`/t3-bot-pet-creator Help me create a custom Bot pet from a photo. I will attach the photo next.`;
-    setComposerDraftText(scopedThreadKey(props.environmentId, botThreadId), prompt);
+    const draftKey = scopedThreadKey(props.environmentId, botThreadId);
+    const existingDraft = getComposerDraftSnapshot(draftKey).text;
+    appendComposerDraftText(draftKey, existingDraft.trim() === "" ? prompt : `\n\n${prompt}`);
     setPreferredBotEnvironmentId(props.environmentId);
     props.onClose();
     navigation.dispatch(StackActions.push("Bot", { environmentId: props.environmentId }));
@@ -391,7 +409,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
         <Text className="text-xs leading-relaxed text-foreground-muted">
           {editingPet !== null
             ? gt`Rename your custom pet, preview all 5 visual states, or replace its photo. Changes sync automatically across connected machines.`
-            : gt`Choose a photo to crop into a crisp 128×128 pet icon. Custom pets sync automatically across all connected machines.`}
+            : gt`Choose a photo to crop into a crisp 128×128 pet icon reused across all states, or use Bot Skill for a 5-state redraw. Custom pets sync automatically across all connected machines.`}
         </Text>
 
         <View className="flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3">
@@ -458,6 +476,11 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
                 );
               })}
             </View>
+            {editingPet !== null && pickedPhoto !== null && (editingPet.states?.length ?? 0) > 1 ? (
+              <Text className="text-2xs text-warning-foreground">
+                {gt`Saving this photo replaces the existing multi-state frames with a single image.`}
+              </Text>
+            ) : null}
             {editingPet !== null && loadingPack && pickedPhoto === null ? (
               <Text className="text-2xs text-foreground-muted">{gt`Loading pet frames…`}</Text>
             ) : null}

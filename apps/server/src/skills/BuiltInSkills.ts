@@ -132,9 +132,25 @@ export const seedBuiltInSkills = Effect.fn("BuiltInSkills.seed")(function* () {
           // Respect explicit deletion or already up-to-date built-in release.
           if (existing.deleted.value !== null) return;
           if (existing.desiredRelease.value.digest === inspected.digest) {
-            yield* skillManager
+            const activated = yield* skillManager
               .tryActivateLocalVersion({ skillId: spec.skillId, digest: inspected.digest })
-              .pipe(Effect.ignore);
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!activated) {
+              // Self-heal when an interrupted first seed wrote the definition before importing
+              // the archive. importVersionArchive still enforces scope/deleted guards without
+              // overwriting user settings.
+              yield* skillManager
+                .importVersionArchive({
+                  skillId: spec.skillId,
+                  digest: inspected.digest,
+                  files: spec.files.map((file) => ({
+                    path: file.path,
+                    contentsBase64: Buffer.from(file.content, "utf8").toString("base64"),
+                    mode: file.mode,
+                  })),
+                })
+                .pipe(Effect.ignore);
+            }
             return;
           }
           // Only auto-upgrade releases that are still on a T3 built-in versionLabel; leave user-published edits untouched.

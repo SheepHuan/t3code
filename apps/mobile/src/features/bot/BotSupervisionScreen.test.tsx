@@ -812,6 +812,39 @@ describe("BotMissionInspector queue tab", () => {
     });
   });
 
+  it("blocks direct Allow and Allow for session when an approval command preview is truncated", async () => {
+    const respondApproval = vi.fn(async () => ({ _tag: "Success", value: {} }));
+    mocks.commands.respondApproval = respondApproval;
+    const truncatedApproval = {
+      ...approvalItem,
+      approval: {
+        ...approvalItem.approval!,
+        prompt: `${"a".repeat(1599)}…`,
+        promptTruncated: true,
+      },
+    };
+    mocks.overview = { ...overview, inboxItems: [truncatedApproval] };
+    renderInspector();
+
+    expect(buttonByLabel("Allow")).toBeUndefined();
+    expect(buttonByLabel("Allow for session")).toBeUndefined();
+    expect(buttonByLabel("Open thread")).toBeDefined();
+    expect(buttonByLabel("Decline")).toBeDefined();
+    expect(container.textContent).toContain(
+      "Command preview is truncated. Inspect the full command in the thread.",
+    );
+
+    await act(async () => buttonByLabel("Decline")!.click());
+    expect(respondApproval).toHaveBeenCalledWith({
+      environmentId: ENV,
+      input: {
+        threadId: THREAD,
+        requestId: "request-approval",
+        decision: "decline",
+      },
+    });
+  });
+
   it("answers a single-choice resumable question with inline options", async () => {
     const respondUserInput = vi.fn(async () => ({ _tag: "Success", value: {} }));
     mocks.commands.respondUserInput = respondUserInput;

@@ -4,6 +4,7 @@ import {
   formatBotInboxSummary,
   formatDeliveryPullRequestShortRef,
   formatIssueTrackerLabel,
+  isBotApprovalPreviewTruncated,
 } from "@t3tools/client-runtime/bot-inbox";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { BotRouterInboxItem, ProjectId, ThreadId } from "@t3tools/contracts";
@@ -166,8 +167,10 @@ export function BotInboxCard({
     approval.responseCapability === "live" &&
     (item.requestThreadId ?? item.targetThreadId) !== null &&
     inbox.permissions.canRespondToRuntimeRequest;
+  const approvalTruncated = isBotApprovalPreviewTruncated(item);
   const supportsSessionApproval =
     canRespondApproval &&
+    !approvalTruncated &&
     (approval.options === undefined ||
       approval.options.some((option) => option.decision === "acceptForSession"));
   const canActOnTriage = triage !== undefined && inbox.permissions.canActOnTriage;
@@ -280,6 +283,13 @@ export function BotInboxCard({
         loading={primary.busy}
         disabled={primary.disabled}
         onPress={primary.run}
+      />
+    ) : item.kind === "approval" && approvalTruncated && openThreadId !== null ? (
+      <Button
+        label={gt`Open thread`}
+        tone="primary"
+        disabled={anyBusy}
+        onPress={() => onOpenThread(openThreadId)}
       />
     ) : item.kind === "lane_attention" ? (
       laneNotice && item.laneThreadId !== null ? (
@@ -541,6 +551,10 @@ export function BotInboxCard({
       {approval !== undefined && approval.responseCapability !== "live" ? (
         <Text className="text-xs leading-normal text-warning-foreground">
           {gt`This request can no longer be approved here. Open the thread to continue.`}
+        </Text>
+      ) : approval !== undefined && approvalTruncated ? (
+        <Text className="text-xs leading-normal text-warning-foreground">
+          {gt`Command preview is truncated. Inspect the full command in the thread.`}
         </Text>
       ) : null}
 

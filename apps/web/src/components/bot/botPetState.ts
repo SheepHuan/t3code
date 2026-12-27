@@ -1,7 +1,10 @@
+import { isBotApprovalPreviewTruncated } from "@t3tools/client-runtime/bot-inbox";
 import { type BotRouterInboxItem } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 
 import type { BotIndicatorState } from "../../lib/bot";
+
+export { isBotApprovalPreviewTruncated };
 
 export type BotPetVisualState =
   | "offline"
@@ -10,8 +13,6 @@ export type BotPetVisualState =
   | "working"
   | "idle"
   | "celebrate";
-
-const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
 
 /**
  * Single source of truth for Bot pet state:
@@ -42,17 +43,6 @@ export function indicatorToPetVisualState(status: BotIndicatorState): BotPetVisu
     case "idle":
       return "idle";
   }
-}
-
-/**
- * Router approval previews cap commands around 1600 chars; prevent blind approval when a prompt
- * appears truncated or when live response capability is unavailable.
- */
-export function isBotApprovalPreviewTruncated(item: BotRouterInboxItem): boolean {
-  if (item.kind !== "approval") return false;
-  const prompt = item.approval?.prompt?.trim() ?? "";
-  if (prompt.length >= APPROVAL_PREVIEW_TRUNCATION_THRESHOLD) return true;
-  return prompt.length >= 1200 && (prompt.endsWith("…") || prompt.endsWith("..."));
 }
 
 export function botDecisionQuestionMsg(item: BotRouterInboxItem): string | Msg {

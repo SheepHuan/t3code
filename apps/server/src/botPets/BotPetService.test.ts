@@ -17,6 +17,8 @@ import {
   type BotPetSyncResult,
 } from "@t3tools/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -28,6 +30,7 @@ import { Command } from "effect/cli";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import { cli } from "../binCli.ts";
@@ -235,10 +238,15 @@ describe("BotPetService", () => {
         expect(synced.missingPacks).toEqual([]);
         expect(synced.changed.map((pack) => pack.id)).toEqual([CustomBotPetId.make("mochi")]);
 
+        const deleteIso = IsoDateTime.make(
+          DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe(created.manifest.updatedAt), { minutes: 1 }),
+          ),
+        );
         const deletedManifest = {
           ...created.manifest,
-          updatedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
-          deletedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+          updatedAt: deleteIso,
+          deletedAt: deleteIso,
         };
         const afterDelete = yield* Effect.gen(function* () {
           const service = yield* BotPetService.BotPetService;
@@ -248,9 +256,7 @@ describe("BotPetService", () => {
           return yield* service.snapshot;
         }).pipe(Effect.provide(makeBotPetLayer(dirB)));
 
-        expect(afterDelete.packs.find((pack) => pack.id === "mochi")?.deletedAt).toBe(
-          "2099-01-01T00:00:00.000Z",
-        );
+        expect(afterDelete.packs.find((pack) => pack.id === "mochi")?.deletedAt).toBe(deleteIso);
 
         const limitError = yield* Effect.gen(function* () {
           const service = yield* BotPetService.BotPetService;
@@ -558,5 +564,357 @@ describe("BotPetService", () => {
         ]);
       }).pipe(Effect.provide(makeBotPetLayer(dir)));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces createOnly and optimistic concurrency guards (expectedUpdatedAt / expectedDigest)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-conflict-" });
+        yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          const first = yield* svc.upsert({
+            id: CustomBotPetId.make("mochi"),
+            name: BotPetName.make("Mochi"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+            createOnly: true,
+          });
+
+          // Second createOnly with same ID fails with conflict instead of silently overwriting.
+          const createConflict = yield* Effect.flip(
+            svc.upsert({
+              id: CustomBotPetId.make("mochi"),
+              name: BotPetName.make("Mochi 2"),
+              format: "svg",
+              frames: { idle: toBase64(VALID_SVG_ALT) },
+              createOnly: true,
+            }),
+          );
+          expect(isBotPetError(createConflict)).toBe(true);
+          expect(createConflict.reason).toBe("conflict");
+
+          // Valid concurrent update advances updatedAt and digest.
+          const updated = yield* svc.upsert({
+            id: CustomBotPetId.make("mochi"),
+            name: BotPetName.make("Mochi v2"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG_ALT) },
+            expectedUpdatedAt: first.updatedAt,
+            expectedDigest: first.digest,
+          });
+          expect(updated.name).toBe("Mochi v2");
+
+          // Stale edit carrying old updatedAt / digest is rejected with conflict.
+          const staleConflict = yield* Effect.flip(
+            svc.upsert({
+              id: CustomBotPetId.make("mochi"),
+              name: BotPetName.make("Stale Rename"),
+              format: "svg",
+              frames: { idle: toBase64(VALID_SVG) },
+              expectedUpdatedAt: first.updatedAt,
+              expectedDigest: first.digest,
+            }),
+          );
+          expect(isBotPetError(staleConflict)).toBe(true);
+          expect(staleConflict.reason).toBe("conflict");
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "refuses mutating writes when blobs directory fails enumeration instead of wiping existing catalog",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-blobs-err-" });
+        const botPetsDir = path.join(dir, "userdata", "bot-pets");
+        const blobsDir = path.join(botPetsDir, "blobs");
+
+        yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          yield* svc.upsert({
+            id: CustomBotPetId.make("keeper"),
+            name: BotPetName.make("Keeper"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+
+        // Replace blobs dir with a regular file so readdirSync throws ENOTDIR.
+        const backupBlobsDir = path.join(botPetsDir, "blobs-backup");
+        yield* fs.rename(blobsDir, backupBlobsDir);
+        yield* fs.writeFileString(blobsDir, "not-a-directory");
+
+        const storageErr = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          return yield* Effect.flip(
+            svc.upsert({
+              id: CustomBotPetId.make("another"),
+              name: BotPetName.make("Another"),
+              format: "svg",
+              frames: { idle: toBase64(VALID_SVG_ALT) },
+            }),
+          );
+        }).pipe(Effect.provide(Layer.fresh(makeBotPetLayer(dir))));
+
+        expect(isBotPetError(storageErr)).toBe(true);
+        expect(storageErr.reason).toBe("storage");
+
+        // Restore blobs directory and confirm the existing pet was preserved intact.
+        yield* fs.remove(blobsDir);
+        yield* fs.rename(backupBlobsDir, blobsDir);
+        const restored = BotPetService.readCatalogSync(botPetsDir, { strict: true });
+        expect(restored.packs.map((pack) => pack.id)).toEqual([CustomBotPetId.make("keeper")]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects unparseable or far-future timestamps and self-heals corrupted on-disk blobs during sync",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-ts-heal-" });
+        const botPetsDir = path.join(dir, "userdata", "bot-pets");
+
+        const created = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          const manifest = yield* svc.upsert({
+            id: CustomBotPetId.make("mochi"),
+            name: BotPetName.make("Mochi"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+            // Skewed client-supplied updatedAt must be ignored on normal RPC upsert.
+            updatedAt: IsoDateTime.make("not-a-date"),
+          });
+          const pack = yield* svc.getPack({ id: manifest.id, digest: manifest.digest });
+          return { manifest, pack };
+        }).pipe(Effect.provide(makeBotPetLayer(dir)));
+
+        expect(Number.isFinite(Date.parse(created.manifest.updatedAt))).toBe(true);
+        expect(created.manifest.updatedAt).not.toBe("not-a-date");
+
+        // Remote sync rejects unparseable and far-future timestamps.
+        const badDateErr = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          return yield* Effect.flip(
+            svc.applyRemoteSync({
+              manifests: [{ ...created.manifest, updatedAt: IsoDateTime.make("not-a-date") }],
+            }),
+          );
+        }).pipe(Effect.provide(Layer.fresh(makeBotPetLayer(dir))));
+        expect(isBotPetError(badDateErr)).toBe(true);
+        expect(badDateErr.reason).toBe("invalid");
+
+        const futureDateErr = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          return yield* Effect.flip(
+            svc.applyRemoteSync({
+              manifests: [
+                { ...created.manifest, updatedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z") },
+              ],
+            }),
+          );
+        }).pipe(Effect.provide(Layer.fresh(makeBotPetLayer(dir))));
+        expect(isBotPetError(futureDateErr)).toBe(true);
+        expect(futureDateErr.reason).toBe("invalid");
+
+        // Tamper with the stored SVG frame using equal-length corrupted bytes.
+        const idlePath = path.join(botPetsDir, "blobs", created.manifest.digest, "idle.svg");
+        const originalBytes = yield* fs.readFile(idlePath);
+        const corruptedBytes = new Uint8Array(originalBytes);
+        corruptedBytes[corruptedBytes.length - 8] = 0x58;
+        yield* fs.writeFile(idlePath, corruptedBytes);
+
+        // First sync pass detects hash mismatch and requests the pack for self-healing.
+        const healCheck = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          return yield* svc.applyRemoteSync({ manifests: [created.manifest] });
+        }).pipe(Effect.provide(Layer.fresh(makeBotPetLayer(dir))));
+        expect(healCheck.missingPacks).toEqual([
+          { id: created.manifest.id, digest: created.manifest.digest },
+        ]);
+
+        // Second sync pass with valid inline pack atomically replaces the corrupt directory.
+        const healed = yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          const res = yield* svc.applyRemoteSync({
+            manifests: [created.manifest],
+            packs: [created.pack],
+          });
+          const reloaded = yield* svc.getPack({
+            id: created.manifest.id,
+            digest: created.manifest.digest,
+          });
+          return { res, reloaded };
+        }).pipe(Effect.provide(Layer.fresh(makeBotPetLayer(dir))));
+        expect(healed.res.missingPacks).toEqual([]);
+        expect(healed.reloaded.frames.idle).toBe(created.pack.frames.idle);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retains more than 64 deletion tombstones so a reconnecting offline peer cannot resurrect a deleted pet",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-tombstones-" });
+        const svcLayer = makeBotPetLayer(dir);
+
+        yield* Effect.gen(function* () {
+          const svc = yield* BotPetService.BotPetService;
+          const victim = yield* svc.upsert({
+            id: CustomBotPetId.make("victim-pet"),
+            name: BotPetName.make("Victim"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+          const victimPack = yield* svc.getPack({ id: victim.id, digest: victim.digest });
+          yield* svc.delete({ id: victim.id });
+
+          // Churn 70 more pets (exceeding the legacy 64 tombstone limit).
+          for (let i = 0; i < 70; i += 1) {
+            const id = CustomBotPetId.make(`churn-${i}`);
+            yield* svc.upsert({
+              id,
+              name: BotPetName.make(`Churn ${i}`),
+              format: "svg",
+              frames: { idle: toBase64(VALID_SVG) },
+            });
+            yield* svc.delete({ id });
+          }
+
+          // Stale offline peer tries to sync back the old victim pet -> tombstone blocks resurrection.
+          yield* svc.applyRemoteSync({
+            manifests: [victim],
+            packs: [victimPack],
+          });
+          const snap = yield* svc.snapshot;
+          const found = snap.packs.find((pack) => pack.id === "victim-pet");
+          expect(found?.deletedAt).not.toBeNull();
+        }).pipe(Effect.provide(svcLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "BotPetSync retries when a peer pack download fails transiently instead of marking synced",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dirA = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-retry-a-" });
+        const dirB = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-retry-b-" });
+        const peerEnvId = EnvironmentId.make("env-peer-retry-b");
+        const layerB = Layer.fresh(makeBotPetLayer(dirB));
+
+        const remotePack = yield* Effect.gen(function* () {
+          const svcB = yield* BotPetService.BotPetService;
+          const manifest = yield* svcB.upsert({
+            id: CustomBotPetId.make("remote-cat"),
+            name: BotPetName.make("Remote Cat"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+          return yield* svcB.getPack({ id: manifest.id, digest: manifest.digest });
+        }).pipe(Effect.provide(layerB));
+
+        let packDownloadAttempts = 0;
+        const firstAttemptDone = yield* Deferred.make<void>();
+        const secondAttemptDone = yield* Deferred.make<void>();
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            if (request.method === "POST" && url.pathname === "/peer/bot-pets/sync") {
+              const result: BotPetSyncResult = {
+                changed: [],
+                snapshot: { packs: [remotePack.manifest] },
+                missingPacks: [],
+              };
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(result), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (
+              request.method === "GET" &&
+              url.pathname ===
+                `/peer/bot-pets/pack/${remotePack.manifest.id}/${remotePack.manifest.digest}`
+            ) {
+              packDownloadAttempts += 1;
+              if (packDownloadAttempts === 1) {
+                yield* Deferred.succeed(firstAttemptDone, undefined);
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response("Temporary failure", { status: 500 }),
+                );
+              }
+              yield* Deferred.succeed(secondAttemptDone, undefined);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(remotePack), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 }));
+          }),
+        );
+
+        const peerLinksStub = Layer.succeed(PeerLinks.PeerLinks, {
+          names: Effect.succeed([{ environmentId: peerEnvId, name: "Peer B" }]),
+          resolve: () =>
+            Effect.succeed({
+              environmentId: peerEnvId,
+              url: "http://peer-b.local",
+              capabilities: { botPets: true },
+            }),
+          peerHttpClient: Effect.succeed(mockHttpClient),
+        } as unknown as PeerLinks.PeerLinks["Service"]);
+
+        const envStub = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local-retry-a")),
+          getDescriptor: Effect.succeed({ environmentId: EnvironmentId.make("env-local-retry-a") }),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const syncLayer = BotPetSync.layer.pipe(
+          Layer.provideMerge(Layer.fresh(makeBotPetLayer(dirA))),
+          Layer.provideMerge(peerLinksStub),
+          Layer.provideMerge(envStub),
+          Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, mockHttpClient)),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const svcA = yield* BotPetService.BotPetService;
+            const sync = yield* BotPetSync.BotPetSync;
+            yield* sync.start;
+            // Wait for the initial forked sync to reach and fail the pack download (HTTP 500).
+            yield* Deferred.await(firstAttemptDone);
+            for (let i = 0; i < 8; i += 1) yield* Effect.yieldNow;
+            expect(packDownloadAttempts).toBe(1);
+            expect((yield* svcA.snapshot).packs).toEqual([]);
+
+            // Advance past the 3s first retry delay; scheduler must retry and succeed.
+            yield* TestClock.adjust("3 seconds");
+            yield* Deferred.await(secondAttemptDone);
+            // Wait for the second attempt's applyRemoteSync to publish the downloaded pet.
+            yield* svcA.changes.pipe(
+              Stream.filter((snap) => snap.packs.some((pack) => pack.id === "remote-cat")),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+            expect(packDownloadAttempts).toBe(2);
+            expect((yield* svcA.snapshot).packs.map((pack) => pack.id)).toEqual([
+              CustomBotPetId.make("remote-cat"),
+            ]);
+          }),
+        ).pipe(Effect.provide(syncLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

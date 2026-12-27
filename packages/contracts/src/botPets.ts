@@ -26,6 +26,28 @@ export const BOT_PET_MAX_PACK_BYTES = 512 * 1024;
 export const BOT_PET_MAX_FRAME_BYTES = 160 * 1024;
 export const BOT_PET_MAX_PACKS = 16;
 export const BOT_PET_PACK_DIMENSION = 128;
+/** Rejects wildly future timestamps (e.g. year 2099) that would permanently poison LWW ordering. */
+const BOT_PET_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+
+const ISO_8601_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export function parseBotPetTimestampMs(value: string): number | null {
+  if (!ISO_8601_TIMESTAMP_PATTERN.test(value)) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function validateBotPetTimestampMs(
+  value: string,
+  nowMs: number,
+  maxFutureSkewMs: number = BOT_PET_MAX_FUTURE_SKEW_MS,
+): number | null {
+  const parsed = parseBotPetTimestampMs(value);
+  if (parsed === null) return null;
+  if (parsed > nowMs + maxFutureSkewMs) return null;
+  return parsed;
+}
 
 const CUSTOM_BOT_PET_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const BOT_PET_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
@@ -178,6 +200,12 @@ export const BotPetUpsertInput = Schema.Struct({
   format: BotPetPackFormat,
   frames: BotPetPackFrames,
   updatedAt: Schema.optionalKey(IsoDateTime),
+  /** Reject with `conflict` when an active custom pet with the same id already exists. */
+  createOnly: Schema.optionalKey(Schema.Boolean),
+  /** Optimistic concurrency guard: reject with `conflict` when the current updatedAt differs. */
+  expectedUpdatedAt: Schema.optionalKey(IsoDateTime),
+  /** Optimistic concurrency guard: reject with `conflict` when the current digest differs. */
+  expectedDigest: Schema.optionalKey(BotPetDigest),
 });
 export type BotPetUpsertInput = typeof BotPetUpsertInput.Type;
 
@@ -200,7 +228,14 @@ export const BotPetClientSyncApplyInput = Schema.Struct({
 export type BotPetClientSyncApplyInput = typeof BotPetClientSyncApplyInput.Type;
 
 export class BotPetError extends Schema.TaggedError<BotPetError>()("BotPetError", {
-  reason: Schema.Literals(["not_found", "invalid", "too_large", "limit_reached", "storage"]),
+  reason: Schema.Literals([
+    "not_found",
+    "invalid",
+    "too_large",
+    "limit_reached",
+    "conflict",
+    "storage",
+  ]),
   message: Schema.String,
 }) {}
 

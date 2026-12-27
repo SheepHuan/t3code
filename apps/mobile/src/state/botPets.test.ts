@@ -102,6 +102,9 @@ vi.mock("@t3tools/client-runtime/state/botPets", async (importOriginal) => {
       environmentBotPetsAtom: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
         catalogAtomFor(environmentId),
       mergedCatalogAtom: mergedAtom,
+      syncWritePermissionsAtom: Atom.make<ReadonlyMap<EnvironmentId, boolean>>(new Map()).pipe(
+        Atom.keepAlive,
+      ),
       readCachedPack: (digest: BotPetDigest) => state.cachedPacks.get(digest),
       fetchPack: { kind: "fetchPack" },
       upsert: { kind: "upsert" },
@@ -128,7 +131,9 @@ import {
   deriveCustomBotPetSyncCounts,
   installBotPetBridgeSync,
   useCustomBotPetPack,
+  useEnvironmentBotPetIds,
 } from "./botPets";
+import { rasterizeStaticSvgToPngDataUri } from "./botPetSvgRasterizer";
 
 function makeManifest(
   overrides: Partial<BotPetPackManifest> & {
@@ -303,6 +308,66 @@ describe("useCustomBotPetPack", () => {
       "data:image/webp;base64,UklGRg==",
     );
   });
+
+  it("rasterizes custom SVG pets into crisp 72x72 PNG data URIs for iOS native navigation and gates legacy environments", async () => {
+    const sampleSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="#f59e0b"/><circle cx="12" cy="12" r="4" fill="#111827"/></svg>';
+    const pngUri = rasterizeStaticSvgToPngDataUri(sampleSvg, 72);
+    expect(pngUri).not.toBeNull();
+    expect(pngUri?.startsWith("data:image/png;base64,")).toBe(true);
+    const pngBytes = Buffer.from(pngUri!.slice("data:image/png;base64,".length), "base64");
+    // Verify PNG signature & 72x72 IHDR dimensions.
+    expect([...pngBytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(pngBytes.readUInt32BE(16)).toBe(72);
+    expect(pngBytes.readUInt32BE(20)).toBe(72);
+
+    // useCustomBotPetPack exposes nativeNavIconUri for SVG custom packs.
+    const svgPetId = CustomBotPetId.make("pixel-fox");
+    const svgDigest = "7".repeat(64) as BotPetDigest;
+    const svgManifest = makeManifest({ id: svgPetId, format: "svg", digest: svgDigest });
+    appAtomRegistry.set(state.mergedCatalogAtom!, {
+      activePacks: [svgManifest],
+      allPacks: [svgManifest],
+      activeById: new Map([[svgPetId, svgManifest]]),
+      sourceEnvIdByPetId: new Map([[svgPetId, ENV_A]]),
+      sourceEnvIdByDigest: new Map([[svgDigest, ENV_A]]),
+    });
+    state.fetchPackSpy.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        manifest: svgManifest,
+        frames: { idle: Buffer.from(sampleSvg, "utf8").toString("base64") },
+      } satisfies BotPetPackData,
+    });
+
+    function SvgConsumer() {
+      const pack = useCustomBotPetPack(svgPetId);
+      const legacyEnv = EnvironmentId.make("env-legacy-no-pets");
+      const legacyIds = useEnvironmentBotPetIds(legacyEnv);
+      return createElement(
+        "div",
+        null,
+        createElement("span", { "data-nav-uri": "" }, pack?.nativeNavIconUri ?? "none"),
+        createElement("span", { "data-legacy-count": "" }, String(legacyIds.size)),
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(
+          RegistryContext.Provider,
+          { value: appAtomRegistry },
+          createElement(SvgConsumer),
+        ),
+      );
+    });
+    expect(
+      container.querySelector("[data-nav-uri]")?.textContent?.startsWith("data:image/png;base64,"),
+    ).toBe(true);
+    expect(container.querySelector("[data-legacy-count]")?.textContent).toBe("0");
+    // Legacy server without capabilities.botPets must never have had a subscription atom instantiated.
+    expect(state.catalogByEnv.has(EnvironmentId.make("env-legacy-no-pets"))).toBe(false);
+  });
 });
 
 describe("installBotPetBridgeSync", () => {
@@ -332,6 +397,7 @@ describe("installBotPetBridgeSync", () => {
       },
       eligibleEnvironmentIds: [ENV_A, ENV_B],
       skippedEnvironmentIds: [],
+      pendingEnvironmentIds: [],
       appliedEnvironmentIds: [],
       transferredPackCount: 0,
       failures: [],
@@ -339,7 +405,7 @@ describe("installBotPetBridgeSync", () => {
     },
   });
 
-  it("retries with backoff after failure or skipped environment, latches on clean success, and clears latch when readyCount drops below 2", async () => {
+  it("retries with backoff after failure or pending environment, does not spin on permanent read-only peers, and clears latch when readyCount drops below 2", async () => {
     const petId = CustomBotPetId.make("bridge-pet");
     const manifest = makeManifest({ id: petId, digest: "3".repeat(64) as BotPetDigest });
 
@@ -351,22 +417,33 @@ describe("installBotPetBridgeSync", () => {
 
     state.reconcileSpy
       .mockResolvedValueOnce({ _tag: "Failure", cause: new Error("transient") })
-      .mockResolvedValueOnce(makeReconcileResult({ skippedEnvironmentIds: [ENV_B] }))
-      .mockResolvedValueOnce(makeReconcileResult())
+      .mockResolvedValueOnce(
+        makeReconcileResult({
+          skippedEnvironmentIds: [ENV_B],
+          pendingEnvironmentIds: [ENV_B],
+        }),
+      )
+      // Permanent read-only env (skippedEnvironmentIds populated, pendingEnvironmentIds empty) -> clean latch, no spin.
+      .mockResolvedValueOnce(
+        makeReconcileResult({
+          skippedEnvironmentIds: [ENV_B],
+          pendingEnvironmentIds: [],
+        }),
+      )
       .mockResolvedValueOnce(makeReconcileResult());
 
     const dispose = installBotPetBridgeSync();
     try {
-      // Initial debounce -> attempt 1 fails -> clears latch & schedules 2s backoff.
+      // Initial debounce -> attempt 1 fails -> clears latch & schedules 1s backoff.
       await vi.advanceTimersByTimeAsync(250);
       expect(state.reconcileSpy).toHaveBeenCalledTimes(1);
 
-      // 2s backoff -> attempt 2 returns skippedEnvironmentIds -> schedules 4s backoff.
-      await vi.advanceTimersByTimeAsync(2_000);
+      // 1s backoff -> attempt 2 returns pendingEnvironmentIds -> schedules 2s backoff.
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(state.reconcileSpy).toHaveBeenCalledTimes(2);
 
-      // 4s backoff -> attempt 3 succeeds cleanly -> latches signature and stops retrying.
-      await vi.advanceTimersByTimeAsync(4_000);
+      // 2s backoff -> attempt 3 succeeds with read-only skip only -> latches signature and stops retrying.
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(state.reconcileSpy).toHaveBeenCalledTimes(3);
 
       await vi.advanceTimersByTimeAsync(60_000);

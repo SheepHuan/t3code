@@ -162,6 +162,7 @@ const make = Effect.gen(function* () {
       }
 
       // Apply peer's catalog locally and fetch any missing digests incrementally.
+      let hadRetryableDownloadFailure = false;
       if (peerSnapshot.packs.length > 0) {
         const localApplied = yield* botPetService.applyRemoteSync(
           { manifests: peerSnapshot.packs },
@@ -177,7 +178,19 @@ const make = Effect.gen(function* () {
               })
               .pipe(
                 Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT),
-                Effect.orElseSucceed(() => null),
+                Effect.catchCause((cause) => {
+                  // A 404 usually means the peer updated or deleted this pack mid-sync; retryable
+                  // transport/timeout/5xx errors must trigger scheduler backoff instead of being swallowed.
+                  if (!isUnsupportedPeerRoute(cause)) {
+                    hadRetryableDownloadFailure = true;
+                  }
+                  return Effect.logDebug("Peer bot-pet pack download failed", {
+                    peerEnvironmentId,
+                    petId: ref.id,
+                    digest: ref.digest,
+                    cause,
+                  }).pipe(Effect.as(null));
+                }),
               );
             if (fetched !== null) downloaded.push(fetched);
           }
@@ -217,7 +230,7 @@ const make = Effect.gen(function* () {
         }
       }
 
-      return "synced" as const;
+      return hadRetryableDownloadFailure ? ("failed" as const) : ("synced" as const);
     }).pipe(
       Effect.catchCause((cause) => {
         if (peerSupportsBotPets !== true && isUnsupportedPeerRoute(cause)) {

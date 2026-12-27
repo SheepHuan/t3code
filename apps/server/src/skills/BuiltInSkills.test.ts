@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { IsoDateTime, NonNegativeInt, SkillDigest, type SkillTarget } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -148,5 +150,92 @@ describe("BuiltInSkills", () => {
         expect(afterDelete?.deleted.value).not.toBeNull();
       }).pipe(Effect.provide(testLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "self-heals when an interrupted first seed wrote the definition without importing the version archive",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-builtin-skills-heal-" });
+        const testLayer = makeBuiltInSkillTestLayer(directory);
+
+        yield* Effect.gen(function* () {
+          const manager = yield* SkillManager.SkillManager;
+          const packages = yield* SkillPackages.SkillPackages;
+          const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-builtin-inspect-" });
+          yield* fs.writeFileString(
+            path.join(tempDir, "SKILL.md"),
+            BUILT_IN_BOT_PET_CREATOR_SKILL_MD,
+          );
+          const inspected = yield* packages.inspect(tempDir);
+          const state = yield* manager.listSyncedState;
+          const nowMs = yield* Clock.currentTimeMillis;
+          const clock = {
+            physicalMs: NonNegativeInt.make(nowMs),
+            logical: NonNegativeInt.make(0),
+            environmentId: state.environmentId,
+          };
+
+          // Simulate a crash right after applyRemoteDefinitions before importVersionArchive ran.
+          yield* manager.applyRemoteDefinitions({
+            definitions: [
+              {
+                id: BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
+                createdAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs))),
+                createdByEnvironmentId: state.environmentId,
+                meta: {
+                  value: {
+                    name: inspected.name,
+                    description: inspected.description,
+                    source: {
+                      kind: "local",
+                      sourceId: "t3-builtin",
+                      locator: `builtin:${BUILT_IN_BOT_PET_CREATOR_SKILL_ID}`,
+                      requestedSkill: BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
+                    },
+                    policy: "pinned",
+                  },
+                  clock,
+                },
+                desiredRelease: {
+                  value: {
+                    digest: inspected.digest,
+                    versionLabel: "builtin-3",
+                    changeKind: "manual",
+                    updatedByEnvironmentId: state.environmentId,
+                  },
+                  clock,
+                },
+                propagation: {
+                  value: { mode: "local-only", originEnvironmentId: state.environmentId },
+                  clock,
+                },
+                scope: {
+                  value: { environments: { mode: "all" }, tags: { mode: "all" } },
+                  clock,
+                },
+                deleted: { value: null, clock },
+              },
+            ],
+          });
+
+          yield* seedBuiltInSkills();
+
+          const synced = yield* manager.listSyncedState;
+          const installation = synced.installations.find(
+            (item) => item.skillId === BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
+          );
+          expect(installation?.status).toBe("installed");
+          expect(installation?.installedDigest).toBe(inspected.digest);
+          const file = yield* manager.readPackageFile({
+            skillId: BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
+            digest: inspected.digest,
+            file: "SKILL.md",
+          });
+          expect(file.text).toBe(BUILT_IN_BOT_PET_CREATOR_SKILL_MD);
+        }).pipe(Effect.provide(testLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

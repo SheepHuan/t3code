@@ -65,12 +65,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const botPetStyle = useActiveBotPetStyle();
   const nativeBotPetStyle = botPetStyle === "pixel_cat" ? "pixel_cat" : "dewey";
   const customBotPetPack = useCustomBotPetPack(parseCustomBotPetId(botPetStyle));
-  const botCustomIconUri =
-    customBotPetPack !== null &&
-    customBotPetPack.format === "webp" &&
-    customBotPetPack.byState.idle !== undefined
-      ? customBotPetPack.byState.idle
-      : null;
+  const botCustomIconUri = customBotPetPack?.nativeNavIconUri ?? null;
   const botPendingCount = useActiveBotPendingCount();
   const botBadgeValue = formatBotTabBadgeCount(botPendingCount);
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
