@@ -600,8 +600,21 @@ describe("visibleMarkdownSource", () => {
 
     const quotedRefDefFootnote = "> ref[^a]\n>\n> [^a]: [x]: url\n> next";
     expect(markdownRenderedFootnoteLines(quotedRefDefFootnote)).toEqual([2]);
-    const listQuotedRefDefFootnote = "- ref[^a]\n\n  > [^a]: [x]: url\n  > next";
+    expect(visibleFootnoteSource(quotedRefDefFootnote, 2)).toBe("\nnext");
+    const listQuotedRefDefFootnote = "- ref[^a]\n\n  > [^a]: [x]: url\n  > next\n> outside";
     expect(markdownRenderedFootnoteLines(listQuotedRefDefFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(listQuotedRefDefFootnote, 2)).toBe("\nnext");
+    expect(visibleMarkdownSource(listQuotedRefDefFootnote)).toBe("- ref[^a]\n\n\n\n> outside");
+    const inlineListQuoteFootnote = "ref[^a]\n\n- > [^a]: [x]: url\n  > next";
+    expect(markdownRenderedFootnoteLines(inlineListQuoteFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(inlineListQuoteFootnote, 2)).toBe("\nnext");
+    expect(visibleMarkdownSource(inlineListQuoteFootnote)).toBe("ref[^a]\n\n\n");
+    const deepNestedContainerFootnote = "ref[^a]\n\n- > - > [^a]: [x]: url\n  >   > next";
+    expect(markdownRenderedFootnoteLines(deepNestedContainerFootnote)).toEqual([2]);
+    expect(visibleFootnoteSource(deepNestedContainerFootnote, 2)).toBe("\nnext");
+    const lazyAcrossQuoteFootnote = "ref[^a]\n\n- > [^a]: note\nnext";
+    expect(visibleFootnoteSource(lazyAcrossQuoteFootnote, 2)).toBe("note\nnext");
+    expect(visibleMarkdownSource(lazyAcrossQuoteFootnote)).toBe("ref[^a]\n\n\n");
     const emptyListFirstLineFootnote = "ref[^a]\n\n[^a]: -\nnext";
     expect(markdownRenderedFootnoteLines(emptyListFirstLineFootnote)).toEqual([2]);
 

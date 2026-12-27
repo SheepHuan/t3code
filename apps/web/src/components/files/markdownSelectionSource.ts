@@ -7,6 +7,7 @@ import {
   markdownSelectionStructure,
   resolveFootnoteBodyLengthWithWords,
   scanFootnoteDefCandidate,
+  type FootnoteContainerStep,
   type FootnoteDefCandidate,
   type SelectionCodeBlockSpan,
   type SelectionOffsetRange,
@@ -125,38 +126,74 @@ function stripLeadingColumns(
   return { rest: line.slice(i), startCol: col };
 }
 
+function stripOneQuotePrefix(
+  rest: string,
+  startCol: number,
+): { readonly rest: string; readonly startCol: number } | null {
+  const cols = leadingColumns(rest, startCol);
+  if (cols >= 4) return null;
+  let i = 0;
+  while (i < rest.length && isSpaceOrTab(rest.charCodeAt(i))) i += 1;
+  if (rest[i] !== ">") return null;
+  const afterGtCol = startCol + cols + 1;
+  const afterGt = rest.slice(i + 1);
+  if (afterGt.startsWith(" ")) return { rest: afterGt.slice(1), startCol: afterGtCol + 1 };
+  if (afterGt.startsWith("\t")) {
+    const tabStep = 4 - (afterGtCol % 4);
+    return { rest: " ".repeat(tabStep - 1) + afterGt.slice(1), startCol: afterGtCol + 1 };
+  }
+  return { rest: afterGt, startCol: afterGtCol };
+}
+
 function stripExactContainerPrefix(
   line: string,
-  quoteDepth: number,
-  listIndent: number,
+  containers: readonly FootnoteContainerStep[],
 ): { readonly rest: string; readonly startCol: number } | null {
   let rest = line;
   let startCol = 0;
-  for (let q = 0; q < quoteDepth; q++) {
-    const cols = leadingColumns(rest, startCol);
-    if (cols >= 4) return null;
-    let i = 0;
-    while (i < rest.length && isSpaceOrTab(rest.charCodeAt(i))) i += 1;
-    if (rest[i] !== ">") return null;
-    const afterGtCol = startCol + cols + 1;
-    rest = rest.slice(i + 1);
-    if (rest.startsWith(" ")) {
-      rest = rest.slice(1);
-      startCol = afterGtCol + 1;
-    } else if (rest.startsWith("\t")) {
-      const tabStep = 4 - (afterGtCol % 4);
-      rest = " ".repeat(tabStep - 1) + rest.slice(1);
-      startCol = afterGtCol + 1;
+  for (let idx = 0; idx < containers.length; idx++) {
+    const step = containers[idx]!;
+    if (step.kind === "quote") {
+      const next = stripOneQuotePrefix(rest, startCol);
+      if (next === null) return null;
+      rest = next.rest;
+      startCol = next.startCol;
     } else {
-      startCol = afterGtCol;
+      if (isBlankLine(rest)) {
+        for (let r = idx + 1; r < containers.length; r++) {
+          if (containers[r]!.kind === "quote") return null;
+        }
+        return { rest: "", startCol };
+      }
+      if (leadingColumns(rest, startCol) < step.width) return null;
+      const next = stripLeadingColumns(rest, step.width, startCol);
+      rest = next.rest;
+      startCol = next.startCol;
     }
   }
-  if (isBlankLine(rest)) return { rest: "", startCol };
-  if (listIndent > 0) {
-    if (leadingColumns(rest, startCol) < listIndent) return null;
-    return stripLeadingColumns(rest, listIndent, startCol);
-  }
   return { rest, startCol };
+}
+
+function stripPartialContainerPrefix(
+  line: string,
+  containers: readonly FootnoteContainerStep[],
+): string {
+  let rest = line;
+  let startCol = 0;
+  for (const step of containers) {
+    if (step.kind === "quote") {
+      const next = stripOneQuotePrefix(rest, startCol);
+      if (next === null) break;
+      rest = next.rest;
+      startCol = next.startCol;
+    } else {
+      if (leadingColumns(rest, startCol) < step.width) break;
+      const next = stripLeadingColumns(rest, step.width, startCol);
+      rest = next.rest;
+      startCol = next.startCol;
+    }
+  }
+  return rest.trimStart();
 }
 
 function countNewlines(text: string, start = 0, end = text.length): number {
@@ -1962,7 +1999,7 @@ function splitFootnoteFirstBodyLine(
 function scanFootnoteDefBody(
   lines: readonly string[],
   startLine: number,
-  cand: { readonly quoteDepth: number; readonly listIndent: number },
+  cand: { readonly containers: readonly FootnoteContainerStep[] },
   firstBodyLine: string,
   options: {
     readonly isOffsetBlocked?: (offset: number) => boolean;
@@ -1970,6 +2007,7 @@ function scanFootnoteDefBody(
     readonly onContinuationLine?: (text: string) => void;
   } = {},
 ): number {
+  const hasContainers = cand.containers.length > 0;
   const probeLines: string[] = [];
   const contLines: string[] = [];
   const breakCandidates: number[] = [];
@@ -1981,28 +2019,54 @@ function scanFootnoteDefBody(
     if (options.isOffsetBlocked !== undefined && options.lineStarts !== undefined) {
       if (options.isOffsetBlocked(options.lineStarts[k]!)) break;
     }
-    const stripped = stripExactContainerPrefix(lines[k]!, cand.quoteDepth, cand.listIndent);
-    if (stripped === null) break;
+    const rawLine = lines[k]!;
+    const stripped = stripExactContainerPrefix(rawLine, cand.containers);
+    if (stripped === null) {
+      if (sawBlank || isBlankLine(rawLine)) break;
+      const partialRest = stripPartialContainerPrefix(rawLine, cand.containers);
+      if (scanFootnoteDefCandidate(partialRest) !== null) break;
+      if (!testedFirstBreak) {
+        testedFirstBreak = true;
+        probeLines.push(rawLine);
+        if (!footnoteAcceptsBodyWithWords(firstBodyLine, probeLines, cand.containers)) {
+          probeLines.pop();
+          break;
+        }
+        contLines.push(partialRest);
+        breakCandidates.push(probeLines.length - 1);
+        continue;
+      }
+      probeLines.push(rawLine);
+      contLines.push(partialRest);
+      const candIdx = breakCandidates.length;
+      breakCandidates.push(probeLines.length - 1);
+      if (hintCandidateIdx < 0 && isFootnoteBlockBreak(partialRest, 0)) {
+        hintCandidateIdx = candIdx;
+      }
+      continue;
+    }
     if (isBlankLine(stripped.rest)) {
       sawBlank = true;
-      probeLines.push("");
+      probeLines.push(hasContainers ? rawLine : "");
       contLines.push("");
       continue;
     }
     if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
       sawBlank = false;
       const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-      probeLines.push(expandTabsFromCol(stripped.rest, stripped.startCol));
+      probeLines.push(
+        hasContainers ? rawLine : expandTabsFromCol(stripped.rest, stripped.startCol),
+      );
       contLines.push(dedented.rest);
       continue;
     }
     if (sawBlank) break;
     if (scanFootnoteDefCandidate(stripped.rest) !== null) break;
-    const probeLine = expandTabsFromCol(stripped.rest, stripped.startCol);
+    const probeLine = hasContainers ? rawLine : expandTabsFromCol(stripped.rest, stripped.startCol);
     if (!testedFirstBreak) {
       testedFirstBreak = true;
       probeLines.push(probeLine);
-      if (!footnoteAcceptsBodyWithWords(firstBodyLine, probeLines)) {
+      if (!footnoteAcceptsBodyWithWords(firstBodyLine, probeLines, cand.containers)) {
         probeLines.pop();
         break;
       }
@@ -2026,9 +2090,10 @@ function scanFootnoteDefBody(
           probeLines,
           breakCandidates,
           hintCandidateIdx,
+          cand.containers,
         )
       : probeLines.length;
-  while (kept > 0 && probeLines[kept - 1] === "") kept -= 1;
+  while (kept > 0 && contLines[kept - 1] === "") kept -= 1;
 
   if (options.onContinuationLine !== undefined) {
     for (let j = 0; j < kept; j++) {

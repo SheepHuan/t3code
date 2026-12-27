@@ -2097,13 +2097,16 @@ export function markdownHtmlComments(
   return ranges;
 }
 
+export type FootnoteContainerStep =
+  | { readonly kind: "quote" }
+  | { readonly kind: "list"; readonly width: number };
+
 export interface FootnoteDefCandidate {
   readonly label: string;
   readonly bracketOffset: number;
   readonly afterColonOffset: number;
   readonly afterColonCol: number;
-  readonly quoteDepth: number;
-  readonly listIndent: number;
+  readonly containers: readonly FootnoteContainerStep[];
   readonly continuationPrefix: string;
 }
 
@@ -2386,17 +2389,48 @@ function collectListIndentsFromItems(
   let itemIdx = 0;
   for (let i = 0; i < lines.length; i++) {
     const lineStart = lineStarts[i]!;
-    const lineEnd = lineStart + lines[i]!.length;
-    const bqDepth = stripBlockquotePrefixForList(lines[i]!).depth;
+    const line = lines[i]!;
+    const lineEnd = lineStart + line.length;
 
-    const stack = activeByDepth.get(bqDepth);
-    if (stack !== undefined) {
-      while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
-      for (let k = stack.length - 1; k >= 0; k--) {
-        if (stack[k]!.startLine < i) {
-          indents[i] = stack[k]!.contentCol;
+    let d = 0;
+    let pPos = 0;
+    let pCol = 0;
+    let pPending = 0;
+    while (true) {
+      const stack = activeByDepth.get(d);
+      if (stack !== undefined) {
+        while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+      }
+      const ws = leadingWhitespaceColumns(line, pPos, pCol, pPending);
+      if (stack !== undefined) {
+        let matched = 0;
+        for (let k = stack.length - 1; k >= 0; k--) {
+          if (
+            stack[k]!.startLine < i &&
+            (ws.next === line.length || ws.columns >= stack[k]!.contentCol)
+          ) {
+            matched = stack[k]!.contentCol;
+            break;
+          }
+        }
+        if (matched > 0) {
+          indents[i] = matched;
           break;
         }
+      }
+      if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== ">") break;
+      d += 1;
+      pPos = ws.next + 1;
+      pCol = ws.endCol + 1;
+      pPending = 0;
+      if (line[pPos] === " ") {
+        pPos += 1;
+        pCol += 1;
+      } else if (line[pPos] === "\t") {
+        const step = 4 - (pCol % 4);
+        pPos += 1;
+        pCol += 1;
+        pPending = step - 1;
       }
     }
 
@@ -2615,8 +2649,7 @@ export function scanFootnoteDefCandidate(
   let pos = 0;
   let col = 0;
   let pendingSpaces = 0;
-  let quoteDepth = 0;
-  let listIndent = 0;
+  const containers: FootnoteContainerStep[] = [];
   let continuationPrefix = "";
   let appliedEnclosingList = false;
 
@@ -2633,7 +2666,7 @@ export function scanFootnoteDefCandidate(
       } else {
         const stripped = advanceLeadingColumns(line, pos, col, pendingSpaces, enclosingListIndent);
         if (stripped !== null) {
-          listIndent += enclosingListIndent;
+          containers.push({ kind: "list", width: enclosingListIndent });
           continuationPrefix += " ".repeat(enclosingListIndent);
           pos = stripped.next;
           col = stripped.col;
@@ -2649,7 +2682,7 @@ export function scanFootnoteDefCandidate(
     const ch = line[p]!;
 
     if (ch === ">") {
-      quoteDepth += 1;
+      containers.push({ kind: "quote" });
       continuationPrefix += `${" ".repeat(ws.columns)}> `;
       pos = p + 1;
       col = ws.endCol + 1;
@@ -2670,7 +2703,7 @@ export function scanFootnoteDefCandidate(
       const afterMarker = leadingWhitespaceColumns(line, p + 1, ws.endCol + 1, 0);
       if (afterMarker.columns >= 1 && afterMarker.columns <= 4 && afterMarker.next < line.length) {
         const width = ws.columns + 1 + afterMarker.columns;
-        listIndent += width;
+        containers.push({ kind: "list", width });
         continuationPrefix += " ".repeat(width);
         pos = afterMarker.next;
         col = afterMarker.endCol;
@@ -2693,7 +2726,7 @@ export function scanFootnoteDefCandidate(
           afterMarker.next < line.length
         ) {
           const width = ws.columns + markerLen + afterMarker.columns;
-          listIndent += width;
+          containers.push({ kind: "list", width });
           continuationPrefix += " ".repeat(width);
           pos = afterMarker.next;
           col = afterMarker.endCol;
@@ -2731,8 +2764,7 @@ export function scanFootnoteDefCandidate(
     bracketOffset: p,
     afterColonOffset: j + 2,
     afterColonCol: ws.endCol + (j + 2 - p),
-    quoteDepth,
-    listIndent,
+    containers,
     continuationPrefix,
   };
 }
@@ -3100,9 +3132,36 @@ const FOOTNOTE_PROBE_OPTIONS: RenderOptions = {
   escapeHtml: true,
 };
 
+function openPrefixForContainers(containers: readonly FootnoteContainerStep[]): string {
+  let out = "";
+  for (const step of containers) {
+    if (step.kind === "quote") {
+      out += "> ";
+    } else if (step.width <= 4) {
+      out += `-${" ".repeat(Math.max(1, step.width - 1))}`;
+    } else {
+      const lead = Math.min(3, Math.max(0, step.width - 14));
+      const rem = step.width - lead;
+      const digits = Math.min(9, rem - 2);
+      const spaces = Math.max(1, rem - digits - 1);
+      out += `${" ".repeat(lead)}${"1".repeat(digits)}.${" ".repeat(spaces)}`;
+    }
+  }
+  return out;
+}
+
+function contPrefixForContainers(containers: readonly FootnoteContainerStep[]): string {
+  let out = "";
+  for (const step of containers) {
+    out += step.kind === "quote" ? "> " : " ".repeat(step.width);
+  }
+  return out;
+}
+
 function createFootnoteBodyProbe(
   firstBodyLine: string,
   probeLines: readonly string[],
+  containers: readonly FootnoteContainerStep[] = [],
 ): (count: number) => boolean {
   const joinedBody =
     probeLines.length > 0 ? `${firstBodyLine}\n${probeLines.join("\n")}` : firstBodyLine;
@@ -3114,8 +3173,10 @@ function createFootnoteBodyProbe(
   }
   const label = `p${mark}`;
   const sentinel = `${mark} ${mark}`;
-  const prefix = `[^${label}]\n\n[^${label}]:${firstBodyLine.length > 0 ? " " : ""}`;
-  const suffix = `\n\n    ${sentinel}`;
+  const openPrefix = openPrefixForContainers(containers);
+  const contPrefix = contPrefixForContainers(containers);
+  const prefix = `[^${label}]\n\n${openPrefix}[^${label}]:${firstBodyLine.length > 0 ? " " : ""}`;
+  const suffix = `\n${contPrefix}\n${contPrefix}    ${sentinel}`;
   return (count: number) => {
     const html = decoder.decode(
       renderToHtml(
@@ -3135,8 +3196,9 @@ function createFootnoteBodyProbe(
 export function footnoteAcceptsBodyWithWords(
   firstBodyLine: string,
   probeLines: readonly string[],
+  containers: readonly FootnoteContainerStep[] = [],
 ): boolean {
-  return createFootnoteBodyProbe(firstBodyLine, probeLines)(probeLines.length);
+  return createFootnoteBodyProbe(firstBodyLine, probeLines, containers)(probeLines.length);
 }
 
 /**
@@ -3150,8 +3212,9 @@ export function resolveFootnoteBodyLengthWithWords(
   probeLines: readonly string[],
   breakCandidates: readonly number[],
   hintCandidateIdx = -1,
+  containers: readonly FootnoteContainerStep[] = [],
 ): number {
-  const probeInside = createFootnoteBodyProbe(firstBodyLine, probeLines);
+  const probeInside = createFootnoteBodyProbe(firstBodyLine, probeLines, containers);
   if (probeInside(probeLines.length)) return probeLines.length;
   if (
     hintCandidateIdx >= 1 &&
