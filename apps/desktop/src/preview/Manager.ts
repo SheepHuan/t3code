@@ -299,7 +299,9 @@ const flattenOntoWhite = (image: Electron.NativeImage) => {
 };
 
 const flattenScreenshotOntoWhite = (pngBase64: string) => {
-  const image = nativeImage.createFromBuffer(Buffer.from(pngBase64, "base64"));
+  const bytes = Buffer.from(pngBase64, "base64");
+  if (bytes[25] === 0 || bytes[25] === 2) return pngBase64;
+  const image = nativeImage.createFromBuffer(bytes);
   const flattened = flattenOntoWhite(image);
   return flattened === image ? pngBase64 : flattened.toPNG().toString("base64");
 };
@@ -312,10 +314,14 @@ const resizeScreenshotWithNativeImage = (
     readonly maxWidth?: number;
     readonly maxHeight?: number;
     readonly fullScreenshot?: boolean;
+    readonly inlineFormat?: "png" | "jpeg";
   },
 ) => {
-  const raw = nativeImage.createFromBuffer(Buffer.from(base64, "base64"));
-  const flattened = options.format === "png" ? flattenOntoWhite(raw) : raw;
+  const bytes = Buffer.from(base64, "base64");
+  const raw = nativeImage.createFromBuffer(bytes);
+  const flattened =
+    options.format === "png" && bytes[25] !== 0 && bytes[25] !== 2 ? flattenOntoWhite(raw) : raw;
+  const inlineFormat = options.inlineFormat ?? options.format;
   const fullSize = flattened.getSize();
   const maxW = options.maxWidth ?? fullSize.width;
   const maxH = options.maxHeight ?? fullSize.height;
@@ -324,10 +330,10 @@ const resizeScreenshotWithNativeImage = (
       ? Math.min(1, maxW / fullSize.width, maxH / fullSize.height)
       : 1;
   const encode = (img: Electron.NativeImage) =>
-    options.format === "jpeg"
+    inlineFormat === "jpeg"
       ? img.toJPEG(Math.max(1, Math.min(100, options.quality ?? 80))).toString("base64")
       : img.toPNG().toString("base64");
-  if (scale >= 1) {
+  if (scale >= 1 && inlineFormat === options.format) {
     const data = flattened === raw ? base64 : encode(flattened);
     return {
       data,
@@ -337,7 +343,10 @@ const resizeScreenshotWithNativeImage = (
   }
   const targetWidth = Math.max(1, Math.round(fullSize.width * scale));
   const targetHeight = Math.max(1, Math.round(fullSize.height * scale));
-  const resized = flattened.resize({ width: targetWidth, height: targetHeight, quality: "better" });
+  const resized =
+    scale >= 1
+      ? flattened
+      : flattened.resize({ width: targetWidth, height: targetHeight, quality: "better" });
   const resizedSize = resized.getSize();
   return {
     data: encode(resized),
@@ -345,7 +354,7 @@ const resizeScreenshotWithNativeImage = (
     height: resizedSize.height,
     ...(options.fullScreenshot === true
       ? {
-          fullData: flattened === raw ? base64 : encode(flattened),
+          fullData: flattened === raw ? base64 : flattened.toPNG().toString("base64"),
           fullWidth: fullSize.width,
           fullHeight: fullSize.height,
         }

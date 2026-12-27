@@ -130,6 +130,8 @@ export class DesktopBrowserChannel extends Context.Service<
         readonly maxWidth?: number;
         readonly maxHeight?: number;
         readonly fullScreenshot?: boolean;
+        readonly fullOnly?: boolean;
+        readonly inlineFormat?: "jpeg" | "png";
       },
       timeoutMs: number,
     ) => Effect.Effect<DesktopScaledScreenshotResult>;

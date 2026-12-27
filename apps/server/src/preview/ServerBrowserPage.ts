@@ -22,6 +22,7 @@ import {
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
+import { PREVIEW_JSON_RESULT } from "@t3tools/shared/preview";
 import * as Schema from "effect/Schema";
 import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
@@ -178,6 +179,7 @@ export const invalidateRefs = (page: Page) => {
   if (state) {
     state.generation = nextRefGeneration();
     state.refs.clear();
+    snapshotStates.get(page)?.resetTree();
   }
 };
 
@@ -186,11 +188,9 @@ const refsFor = (page: Page) => {
   if (!state) {
     state = { generation: nextRefGeneration(), refs: new Map<string, string>() };
     pageRefs.set(page, state);
-    page.on("framenavigated", (frame) => {
+    page.on("framenavigated", () => {
       invalidateRefs(page);
       clearPageIsolatedWorlds(page);
-      // A new main-frame document is a different page, not a diff of the previous one.
-      if (frame === page.mainFrame()) snapshotStates.get(page)?.resetTree();
     });
     page.on("framedetached", () => {
       invalidateRefs(page);
@@ -673,6 +673,7 @@ const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality)
   context.imageSmoothingQuality = "high";
   context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
+  if(quality !== undefined) mimeType = "image/jpeg";
   const prefix = "data:" + mimeType + ";base64,";
   const url = quality === undefined ? canvas.toDataURL(mimeType) : canvas.toDataURL(mimeType, quality);
   return url.slice(prefix.length);
@@ -852,7 +853,7 @@ export const captureFinalRecordingFrame = (cdp: CDPSession, quality: number) =>
       .then(() => captureViewport(cdp, { format: "jpeg", quality })),
   );
 
-const shrinkPng = (cdp: CDPSession, png: string, scale: number) => {
+const shrinkPng = (cdp: CDPSession, png: string, scale: number, quality?: number) => {
   const size = pngSize(png);
   return shrinkImage(
     cdp,
@@ -860,6 +861,7 @@ const shrinkPng = (cdp: CDPSession, png: string, scale: number) => {
     "image/png",
     Math.round(size.width * scale),
     Math.round(size.height * scale),
+    quality,
   );
 };
 
@@ -881,8 +883,15 @@ export interface DesktopSnapshotFastPath {
     readonly dottedValues?: ReadonlyArray<string> | undefined;
     readonly frameCount?: number | undefined;
   }>;
-  readonly captureScaledPng: (
-    options: { readonly maxWidth: number; readonly fullScreenshot?: boolean | undefined },
+  readonly captureScaledScreenshot: (
+    options: {
+      readonly format: "png" | "jpeg";
+      readonly quality?: number;
+      readonly maxWidth: number;
+      readonly fullScreenshot?: boolean;
+      readonly fullOnly?: boolean;
+      readonly inlineFormat?: "png" | "jpeg";
+    },
     timeoutMs: number,
   ) => Promise<{
     readonly ok: boolean;
@@ -902,6 +911,8 @@ type SnapshotInput = {
   readonly renderScale: number | "display";
   readonly desktopFastPath?: DesktopSnapshotFastPath | undefined;
   readonly fullScreenshot?: boolean | undefined;
+  readonly fullOnly?: boolean | undefined;
+  readonly inlineFormat?: "png" | "jpeg" | undefined;
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
@@ -1001,10 +1012,15 @@ const capture = async (
     : await track("metrics", () => renderingOf(input));
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw snapshotTimedOut();
-  const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
+  const maxWidth =
+    input.inlineFormat === "jpeg"
+      ? Math.min(MAX_SCREENSHOT_WIDTH, viewport.width)
+      : MAX_SCREENSHOT_WIDTH;
+  const scale = Math.min(1, maxWidth / (viewport.width * renderScale));
   const state = refsFor(input.page);
-  invalidateRefs(input.page);
-  const generation = state.generation;
+  const generation = nextRefGeneration();
+  state.generation = generation;
+  if (!input.diff) state.refs.clear();
   const fallbackReaders = useBundle
     ? null
     : await track("frames", () => openReaders(input.page, input.cdp));
@@ -1032,27 +1048,49 @@ const capture = async (
     metadataOnly
       ? Promise.resolve(null)
       : track("screenshot", async () => {
+          const jpeg = !input.fullOnly && input.inlineFormat === "jpeg";
+          const format = jpeg && !input.fullScreenshot ? "jpeg" : "png";
           if (input.desktopFastPath) {
             const fast = await input.desktopFastPath
-              .captureScaledPng(
-                { maxWidth: MAX_SCREENSHOT_WIDTH, fullScreenshot: input.fullScreenshot },
+              .captureScaledScreenshot(
+                {
+                  format,
+                  maxWidth,
+                  ...(jpeg ? { inlineFormat: "jpeg", quality: 82 } : {}),
+                  ...(input.fullOnly
+                    ? { fullOnly: true }
+                    : input.fullScreenshot
+                      ? { fullScreenshot: true }
+                      : {}),
+                },
                 Math.min(SCREENSHOT_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
               )
               .catch(() => null);
-            if (fast?.ok && fast.data) {
-              return {
-                data: fast.data,
-                full: input.fullScreenshot ? fast.fullData : undefined,
-              };
+            if (
+              fast?.ok &&
+              fast.data &&
+              (!jpeg || fast.data.startsWith("/9j/")) &&
+              (!jpeg || !input.fullScreenshot || fast.fullData)
+            ) {
+              return { data: fast.data, full: input.fullScreenshot ? fast.fullData : undefined };
             }
           }
-          const full = await captureViewport(input.cdp, { format: "png" });
-          return scale < 1
-            ? {
-                data: await shrinkPng(input.cdp, full, scale),
-                full: input.fullScreenshot ? full : undefined,
-              }
-            : { data: full, full: undefined };
+          if (format === "jpeg") {
+            return {
+              data: await captureViewport(input.cdp, {
+                format,
+                quality: 82,
+                maxWidth,
+              }),
+              full: undefined,
+            };
+          }
+          const full = await captureViewport(input.cdp, { format });
+          if (input.fullOnly || (!jpeg && scale >= 1)) return { data: full, full: undefined };
+          return {
+            data: await shrinkPng(input.cdp, full, scale, jpeg ? 0.82 : undefined),
+            full: input.fullScreenshot ? full : undefined,
+          };
         }),
   ]);
   void pageAndScreenshot.catch(constVoid);
@@ -1135,7 +1173,9 @@ const capture = async (
           },
           scale,
         )
-      : { mimeType: "image/png" as const, data: shot!.data, ...pngSize(shot!.data) },
+      : input.inlineFormat === "jpeg" && !input.fullOnly
+        ? { mimeType: "image/jpeg" as const, data: shot!.data, ...jpegSize(shot!.data) }
+        : { mimeType: "image/png" as const, data: shot!.data, ...pngSize(shot!.data) },
     ...(shot?.full !== undefined
       ? { fullScreenshot: { data: shot.full, ...pngSize(shot.full) } }
       : {}),
@@ -1148,12 +1188,21 @@ type CapturedSnapshot = Awaited<ReturnType<typeof capture>>;
  * Only a ref that survives clipping, compaction and truncation may resolve to an element:
  * registering refs from the raw tree would leave the caller holding refs its tree never showed.
  */
-const registerSnapshotRefs = (page: Page, generation: string, tree: string) => {
+const registerSnapshotRefs = (page: Page, generation: string, tree: string, compact: string) => {
   const state = refsFor(page);
   // A navigation or takeover while the snapshot was shaped revoked this generation's refs.
   if (state.generation !== generation) return;
   const prefix = `g${generation}`;
   const pattern = new RegExp(`\\[ref=(${prefix}(?:f\\d+)?e\\d+)\\]`, "g");
+  if (state.refs.size > 0) {
+    // The diff omits live controls and includes removed lines from older generations.
+    const live = new Set(
+      Array.from(compact.matchAll(pattern), (match) => match[1]!.slice(prefix.length)),
+    );
+    for (const [ref, native] of state.refs) {
+      if (!live.has(native)) state.refs.delete(ref);
+    }
+  }
   for (const match of tree.matchAll(pattern)) {
     const ref = match[1]!;
     state.refs.set(ref, ref.slice(prefix.length));
@@ -1191,7 +1240,7 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
     ...rest
   } = captured;
   const accessibilityTree = tree.slice(0, MAX_FULL_SNAPSHOT_TREE_LENGTH);
-  registerSnapshotRefs(input.page, refGeneration, accessibilityTree);
+  registerSnapshotRefs(input.page, refGeneration, accessibilityTree, compact);
   return {
     ...rest,
     accessibilityTree,
@@ -1570,7 +1619,13 @@ const guardTyping = (target: FocusCandidate | null, timeout: number) => {
   signal.addEventListener("abort", () => lost.resolve(), { once: true });
   return {
     lost: lost.promise,
-    ready: () => !blocked && !signal.aborted && editable() && focused(),
+    ready: (ensureFocus: boolean) => {
+      if (ensureFocus && field && editable() && !blocked && !signal.aborted) {
+        const active = field.getRootNode().activeElement;
+        if (!active || (active !== field && !field.contains(active))) field.focus?.();
+      }
+      return !blocked && !signal.aborted && editable() && focused();
+    },
     stop: () => {
       events.abort();
       return blocked;
@@ -1648,7 +1703,7 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   const requireFocus = async () => {
     checkDeadline();
     const ready = await pageAnswer(
-      guard.evaluate((g) => g.ready()),
+      guard.evaluate((g, ensureFocus) => g.ready(ensureFocus), locator !== null && sent === 0),
       remaining(),
     );
     if (!ready) throw lostFocus();
@@ -1920,12 +1975,28 @@ export const evaluate = async (
   const params = {
     expression: input.expression,
     awaitPromise: input.awaitPromise ?? true,
-    returnByValue: true,
+    returnByValue: false,
   };
   const runEvaluation = async (options: typeof params & { replMode?: true }) => {
-    const response = await cdp.send("Runtime.evaluate", options);
-    // Chromium can return handles for thrown objects even with returnByValue.
-    // Release them on arrival, including replies that arrive after the deadline.
+    let response = await cdp.send("Runtime.evaluate", options);
+    if (
+      !timedOut &&
+      !response.exceptionDetails &&
+      response.result.objectId &&
+      response.result.type === "object"
+    ) {
+      const objectId = response.result.objectId;
+      try {
+        response = await cdp.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: PREVIEW_JSON_RESULT,
+          returnByValue: true,
+        });
+      } finally {
+        void cdp.send("Runtime.releaseObject", { objectId }).catch(constVoid);
+      }
+    }
+    // Release thrown objects even when the reply arrived after the deadline.
     const handles = new Set([
       response.result.objectId,
       response.exceptionDetails?.exception?.objectId,

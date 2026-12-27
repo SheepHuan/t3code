@@ -11,6 +11,7 @@ import {
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
+  type PreviewAutomationActBatchResult,
   type PreviewAutomationHandoffResult,
   type PreviewAutomationLoadError,
   type PreviewEvent,
@@ -3492,6 +3493,90 @@ it.effect("a page's file picker goes to the controller and takes its uploaded fi
       while (closed._tag !== "fileChooserClosed") closed = yield* Queue.take(viewer.output);
       expect(closed.id).toBe(offered.id);
       expect(yield* answer(offered.id)).toBe(false);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("offers incognito only for a local HTTP 431 and clears it on a successful retry", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const status = (url: string, code: number) => {
+        page.commit(url);
+        page.emit("response", {
+          url: () => url,
+          status: () => code,
+          request: () => ({ method: () => "GET" }),
+        });
+        return broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+      };
+      expect((yield* status("https://example.test/", 431)).profileWarning ?? "").not.toContain(
+        "incognito",
+      );
+      expect((yield* status("http://localhost:3000/", 431)).profileWarning).toContain("incognito");
+      expect((yield* status("http://localhost:3000/", 200)).profileWarning ?? "").not.toContain(
+        "incognito",
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("keeps live refs across batch diffs and refreshes the tree on a stale first step", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (instance) => Effect.promise(() => instance.close()),
+      );
+      const context = yield* Effect.promise(() => browser.newContext());
+      realContextOverride = context;
+      const { broker, tabId } = yield* ready;
+      const page = context.pages()[0]!;
+      yield* Effect.promise(() =>
+        page.setContent(
+          '<dialog open><button onclick="this.remove()">Drop</button><button onclick="document.title=123">Keep</button><input role="combobox"><button>Other</button></dialog>',
+        ),
+      );
+      const snapshot = yield* broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { interactiveOnly: true, pixelsRequired: false },
+      });
+      const [drop, keep] = Array.from(
+        String(snapshot.accessibilityTree).matchAll(/button "(?:Drop|Keep)" \[ref=(\w+)\]/g),
+        (match) => "aria-ref=" + match[1],
+      );
+      expect(keep).toBeDefined();
+      const click = (locator: string) =>
+        broker.invoke<PreviewAutomationActBatchResult>({
+          scope,
+          tabId,
+          operation: "actBatch",
+          input: { steps: [{ action: "click", locator }], after: "diff", settleMs: 500 },
+        });
+      expect((yield* click(drop!)).completedSteps).toBe(1);
+      expect((yield* click(keep!)).completedSteps).toBe(1);
+      expect(yield* Effect.promise(() => page.title())).toBe("123");
+      const failed = yield* click(drop!);
+      expect(failed.failedStepIndex).toBe(0);
+      expect(failed.page?.accessibilityTree).toMatch(/button "Keep".*\[ref=g/);
+      const run = yield* broker.invoke<PreviewAutomationRunResult>({
+        scope,
+        tabId,
+        operation: "run",
+        input: {
+          script:
+            'await page.fill("input","Ada"); return await page.eval("document.activeElement.value");',
+        },
+      });
+      expect(run.value).toBe("Ada");
     }),
   ).pipe(Effect.provide(layer)),
 );

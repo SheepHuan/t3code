@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-timers -- each child owns one script and cancels all of its timers on exit.
 import * as NodeVM from "node:vm";
 
 interface PendingEntry {
@@ -5,23 +6,28 @@ interface PendingEntry {
   readonly reject: (reason: Error) => void;
 }
 
-const errorMessage = (error: unknown): string => {
-  const message =
-    typeof error === "object" && error !== null
-      ? (error as { readonly message?: unknown }).message
-      : undefined;
-  return String(message || error);
-};
-
 /**
  * Runs inside a `--permission` child process with string code generation disabled. The script
  * arrives over stdin so argv has no size limit; only NDJSON control messages leave stdout.
  */
 export function runPreviewScriptWorker(): void {
+  startWorker(NodeVM);
+}
+
+// The source-mode child receives this function through node -e, so all runtime dependencies
+// must be local or supplied explicitly. SEA calls the same function directly.
+function startWorker(nodeVm: typeof NodeVM): void {
+  const errorMessage = (error: unknown): string => {
+    const message =
+      typeof error === "object" && error !== null
+        ? (error as { readonly message?: unknown }).message
+        : undefined;
+    return String(message || error);
+  };
+
   const processRef = process;
   const stdin = processRef.stdin;
   const stdout = processRef.stdout;
-  const nodeVm = NodeVM;
   const pending = new Map<number, PendingEntry>();
   let sequence = 0;
   let started = false;
@@ -83,7 +89,47 @@ export function runPreviewScriptWorker(): void {
       if (logs.length >= 100) return;
       logs.push(args.map(format).join(" ").slice(0, 4000));
     };
+    const timers = new Set<number>();
+    const cancel = (id: number) => {
+      if (timers.delete(id)) clearTimeout(id);
+    };
+    const cancelAll = () => {
+      for (const id of timers) cancel(id);
+    };
+    const schedule = (fn: () => unknown, ms = 0) => {
+      if (typeof fn !== "function") throw new TypeError("Expected a timer callback.");
+      const id = Number(
+        setTimeout(
+          () => {
+            timers.delete(id);
+            Promise.resolve()
+              .then(() => fn())
+              .catch(fail);
+          },
+          Math.min(120000, Math.max(0, Number(ms) || 0)),
+        ),
+      );
+      timers.add(id);
+      return id;
+    };
+    const sleep = (ms: number) => new Promise<void>((resolve) => schedule(resolve, ms));
+    const fail = (error: unknown) => {
+      cancelAll();
+      let message = errorMessage(error);
+      if (
+        (error as { name?: unknown } | null)?.name === "ReferenceError" &&
+        /^(document|location|window) is not defined/.test(message)
+      ) {
+        message += ". Use await page.eval(...) to access page DOM, window, or location.";
+      }
+      send({ type: "error", message, logs });
+    };
     const page = Object.freeze({
+      sleep,
+      hover: callHost("hover"),
+      resize: callHost("resize"),
+      setAppearance: callHost("setAppearance"),
+      url: callHost("url"),
       goto: callHost("goto"),
       snapshot: callHost("snapshot"),
       click: callHost("click"),
@@ -98,7 +144,12 @@ export function runPreviewScriptWorker(): void {
     let run: ((pageArg: unknown, logArg: (...args: Array<unknown>) => void) => unknown) | undefined;
     try {
       const context = nodeVm.createContext(
-        { console: Object.freeze({ log, warn: log, error: log, info: log, debug: log }) },
+        {
+          sleep,
+          setTimeout: schedule,
+          clearTimeout: cancel,
+          console: Object.freeze({ log, warn: log, error: log, info: log, debug: log }),
+        },
         { codeGeneration: { strings: false, wasm: false } },
       );
       run = nodeVm.runInContext("(async (page, log) => {\n" + script + "\n})", context, {
@@ -111,21 +162,18 @@ export function runPreviewScriptWorker(): void {
     const compiled = run;
     Promise.resolve()
       .then(() => compiled(page, log))
-      .then(
-        (value) => {
-          let safe: unknown;
-          try {
-            safe = JSON.parse(JSON.stringify(value === undefined ? null : value));
-          } catch {
-            safe = {
-              truncated: true,
-              note: "The script returned a value that is not JSON-serializable.",
-            };
-          }
-          send({ type: "done", value: safe, logs });
-        },
-        (error: unknown) => send({ type: "error", message: errorMessage(error), logs }),
-      );
+      .then((value) => {
+        let safe: unknown;
+        try {
+          safe = JSON.parse(JSON.stringify(value === undefined ? null : value));
+        } catch {
+          safe = {
+            truncated: true,
+            note: "The script returned a value that is not JSON-serializable.",
+          };
+        }
+        send({ type: "done", value: safe, logs });
+      }, fail);
   };
 
   let input = "";
@@ -172,3 +220,5 @@ export function runPreviewScriptWorker(): void {
     }
   });
 }
+
+export const runnerSource = '"use strict"; (' + startWorker.toString() + ')(require("node:vm"));';

@@ -1,7 +1,27 @@
-import type { BrowserSearchEngine, PreviewSessionSnapshot } from "@t3tools/contracts";
+import type {
+  BrowserNavigationTarget,
+  BrowserSearchEngine,
+  PreviewSessionSnapshot,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { isLocalLoopbackHost, isWildcardHost, normalizeHostname } from "./hostClassification.ts";
+
+export function browserTargetUrl(target: BrowserNavigationTarget) {
+  if (target.kind === "url") return target.url;
+  const path = target.path ?? "";
+  return (
+    (target.protocol ?? "http") +
+    "://localhost:" +
+    target.port +
+    (path && !path.startsWith("/") ? "/" : "") +
+    path
+  );
+}
+
+// CDP drops DOMRect prototype getters when it copies an object by value. Serialize the
+// completed result in its own realm so top-level await and statements keep their semantics.
+export const PREVIEW_JSON_RESULT = "function () { return JSON.parse(JSON.stringify(this)); }";
 
 const TAB_ID_PREFIX = "tab_";
 let nextPreviewTabSequence = 0;

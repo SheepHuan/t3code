@@ -41,7 +41,8 @@ import {
   type PreviewHandoffKind,
   type PreviewHandoffState,
   type PreviewAutomationRequest,
-  type PreviewAutomationResizeInput,
+  PreviewAutomationResizeInput,
+  PreviewAutomationColorScheme,
   type PreviewAutomationScrollInput,
   type PreviewAutomationSelectInput,
   type PreviewAutomationSetColorSchemeInput,
@@ -66,7 +67,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
-import { normalizePreviewUrl } from "@t3tools/shared/preview";
+import { browserTargetUrl, normalizePreviewUrl } from "@t3tools/shared/preview";
 import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -150,6 +151,9 @@ export const ServerBrowserContextsProvider = Context.Reference<ServerBrowserCont
 );
 
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
+const decodeResize = Schema.decodeSync(PreviewAutomationResizeInput);
+const decodeColorScheme = Schema.decodeSync(PreviewAutomationColorScheme);
+const isBrowserOperationError = Schema.is(ServerBrowserPage.ServerBrowserOperationError);
 const isScriptTimeout = Schema.is(ScriptRunner.PreviewAutomationTimeoutError);
 const isScriptAborted = Schema.is(ScriptRunner.PreviewScriptAbortedError);
 // Each client's report is capped, but the saved catalog is their union, so it has no cap.
@@ -194,8 +198,7 @@ const DESKTOP_PAINT_CAPTURE = {
 } as const;
 // A revealed tab's client opens the panel and attaches its stream a few round trips later, remote ones included.
 const REVEAL_VIEWER_WAIT_MS = 1000;
-// A desktop panel's shown report waits on the renderer's layout, which a busy machine can push past a second.
-const REVEAL_DESKTOP_SHOWN_WAIT_MS = 3000;
+const REVEAL_DESKTOP_SHOWN_WAIT_MS = 300;
 /** Operations that act on the page an external Chromium tab currently shows. */
 const EXTERNAL_CDP_INTERACTION_OPERATIONS: ReadonlySet<string> = new Set([
   "click",
@@ -213,14 +216,61 @@ const EXTERNAL_CDP_INTERACTION_OPERATIONS: ReadonlySet<string> = new Set([
   "snapshot",
 ]);
 
-const NOT_VISIBLE_REASON =
-  "No client has this tab on screen: the user is not looking at this thread, or its browser panel shows something else. The tab stays in this thread's browser panel. If the user should see it, tell them to open it there; opening it again will not show it.";
+const NOT_VISIBLE_REASON = "This tab is off screen. Open this thread's browser panel to see it.";
+
+const cookieWarning = (url: string, status: number | null) => {
+  if (status !== 431) return undefined;
+  const host = URL.parse(url)?.hostname;
+  return host === "localhost" || host === "127.0.0.1"
+    ? 'HTTP 431. Local cookies may be too large. Retry with preview_open({ profileId: "incognito", ... }).'
+    : undefined;
+};
 
 const DESKTOP_MISSED_WARNING =
   "The desktop app did not take this tab, usually because no T3 Code window is open. It runs in T3's separate headless browser, which does not share the desktop app's sign-ins or cookies, and some sites refuse to sign in there. If the page needs the user's accounts, ask them to open the T3 Code window, then open the page again in a new tab (reuseExistingTab false).";
 
 const sleepUntil = (deadline: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())));
+
+const waitForPageSettle = async (tab: ServerTab, maxWaitMs: number) => {
+  const deadline = Date.now() + maxWaitMs;
+  if (maxWaitMs <= 90 || tab.loading) return sleepUntil(deadline);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, maxWaitMs);
+  });
+  const stable = tab.page
+    .evaluate(`new Promise(resolve => {
+    let quiet, frame, frames = 0;
+    const observer = new MutationObserver(reset);
+    function finish() {
+      observer.disconnect();
+      clearTimeout(quiet);
+      clearTimeout(limit);
+      cancelAnimationFrame(frame);
+      resolve(true);
+    }
+    function reset() {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        if (frames >= 2 && document.readyState === "complete") finish();
+        else reset();
+      }, 90);
+    }
+    function tick() {
+      if (++frames < 2) frame = requestAnimationFrame(tick);
+    }
+    const limit = setTimeout(finish, ${maxWaitMs});
+    observer.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
+    frame = requestAnimationFrame(tick);
+    reset();
+  })`)
+    .then(
+      () => (tab.loading ? bound : undefined),
+      () => bound,
+    );
+  await Promise.race([stable, bound]).finally(() => clearTimeout(timer));
+};
 
 const awaitViewer = async (tab: ServerTab, timeoutMs: number) => {
   const attached = (tab.viewerAttached ??= Promise.withResolvers());
@@ -1861,6 +1911,7 @@ const make = Effect.gen(function* () {
         url: ServerBrowserPage.withoutDataPayload(response.url()),
         method: response.request().method(),
         status: response.status(),
+        ...(response.status() === 431 ? { errorText: cookieWarning(response.url(), 431) } : {}),
         failed: false,
         timestamp: new Date().toISOString(),
       });
@@ -2622,6 +2673,11 @@ const make = Effect.gen(function* () {
     });
   };
 
+  const localCookieWarning = (tab: ServerTab, url: string) => {
+    const entry = tab.networkEntries.findLast((event) => event.url === url);
+    return cookieWarning(url, entry?.status ?? null);
+  };
+
   const loadErrorOf = (tab: ServerTab): PreviewAutomationLoadError | undefined => {
     if (tab.crash) return tab.crash;
     if (!tab.page.url().startsWith("chrome-error://")) return undefined;
@@ -2646,7 +2702,10 @@ const make = Effect.gen(function* () {
         : "the requested page";
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
-        message: `Navigation to ${url} failed: ${failure.description}`,
+        message:
+          localCookieWarning(tab, failure.url) ??
+          (/\b431\b/.test(failure.description) ? cookieWarning(failure.url, 431) : undefined) ??
+          `Navigation to ${url} failed: ${failure.description}`,
         detail: { ...failure, url },
       });
     }
@@ -2682,6 +2741,7 @@ const make = Effect.gen(function* () {
     }
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
+    const warning = statusUrl && localCookieWarning(tab, statusUrl);
     const profiles = await statusProfiles();
     const [viewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
@@ -2712,7 +2772,11 @@ const make = Effect.gen(function* () {
       backendKind: tab.externalCdp === null ? (backend?.kind ?? backendKind) : "external-cdp",
       handoff: tab.handoff,
       ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
-      ...(tab.desktopMissed ? { profileWarning: DESKTOP_MISSED_WARNING } : {}),
+      ...(warning
+        ? { profileWarning: warning }
+        : tab.desktopMissed
+          ? { profileWarning: DESKTOP_MISSED_WARNING }
+          : {}),
       tabId: tab.tabId,
       url: statusUrl,
       title,
@@ -2753,11 +2817,7 @@ const make = Effect.gen(function* () {
 
   const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
     if (input.url !== undefined) return normalizePreviewUrl(input.url);
-    const target = input.target!;
-    if (target.kind === "url") return normalizePreviewUrl(target.url);
-
-    const path = target.path ?? "";
-    return `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`;
+    return normalizePreviewUrl(browserTargetUrl(input.target!));
   };
 
   /** A pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
@@ -3229,20 +3289,8 @@ const make = Effect.gen(function* () {
             timeoutMs,
           ),
         ),
-      captureScaledPng: (options, timeoutMs) =>
-        runPromise(
-          desktopChannel.captureScaledScreenshot!(
-            key,
-            {
-              format: "png",
-              maxWidth: options.maxWidth,
-              ...(options.fullScreenshot === undefined
-                ? {}
-                : { fullScreenshot: options.fullScreenshot }),
-            },
-            timeoutMs,
-          ),
-        ),
+      captureScaledScreenshot: (options, timeoutMs) =>
+        runPromise(desktopChannel.captureScaledScreenshot!(key, options, timeoutMs)),
     };
   };
 
@@ -3255,6 +3303,8 @@ const make = Effect.gen(function* () {
       renderScale: tab.desktop ? "display" : RENDER_SCALE,
       desktopFastPath: desktopFastPathFor(tab),
       fullScreenshot: input?.fullScreenshot,
+      fullOnly: input?.fullOnly,
+      inlineFormat: input?.inlineFormat,
       scope: input?.scope,
       rootLocator: input?.rootLocator,
       interactiveOnly: input?.interactiveOnly,
@@ -3370,6 +3420,161 @@ const make = Effect.gen(function* () {
   });
 
   /** Runs a script against the tab's page; every hop validates what the untrusted script sent. */
+  const resizeTab = async (
+    tab: ServerTab,
+    input: PreviewAutomationResizeInput,
+    deadlineMs: number,
+  ) => {
+    const setting = resolvePreviewViewport(input);
+    const from = fixedViewportSize(tab.setting);
+    const to = fixedViewportSize(setting);
+    const drawn = tab.desktopResize.promise;
+    await runPromise(
+      manager.resize({ threadId: tab.threadId, tabId: tab.tabId, viewport: setting }),
+    );
+    await applySetting(tab, setting);
+    if (!tab.desktop) {
+      return {
+        tabId: tab.tabId,
+        setting,
+        viewport: tab.page.viewportSize() ?? UNATTACHED_FILL_VIEWPORT,
+      };
+    }
+    const changed =
+      tab.desktopResizeUndrawn || from?.width !== to?.width || from?.height !== to?.height;
+    const remainingMs = () => Math.max(0, deadlineMs - performance.now());
+    const within = <A>(promise: Promise<A>, ms: number) =>
+      runPromise(
+        Effect.promise(() => promise).pipe(Effect.timeoutOption(ms), Effect.map(Option.getOrNull)),
+      );
+    // The desktop draws the new size after the session update; its page resize says it has.
+    // Half the time left keeps room for the read, which runs even if nothing was drawn,
+    // because a page can keep another size than the one asked for.
+    let undrawn = false;
+    if (changed) {
+      // Electron resizes no hidden guest it does not paint; a pending capture makes the desktop paint it.
+      let waiting = true;
+      void (async () => {
+        while (waiting && !tab.closing) {
+          await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
+        }
+      })().catch(constVoid);
+      try {
+        undrawn =
+          (await within(
+            drawn.then(() => true),
+            Math.min(DESKTOP_RESIZE_WAIT_MS, remainingMs() / 2),
+          )) === null;
+      } finally {
+        waiting = false;
+      }
+    }
+    const changes = tab.desktopViewportChanges;
+    const measured = await within(measureDesktopViewport(tab), remainingMs());
+    // A window that does not paint, such as a minimized one, never draws the new size.
+    // Fill asks for no size, so only a fixed one can be missed.
+    tab.desktopResizeUndrawn =
+      undrawn && to !== null && (measured?.width !== to.width || measured?.height !== to.height);
+    if (tab.desktopResizeUndrawn) {
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message:
+          "The desktop did not draw the page at the new size. Show or restore the T3 Code window and try again.",
+      });
+    }
+    // Only a read after the draw, with no page resize or load during it, measures this resize.
+    return {
+      tabId: tab.tabId,
+      setting,
+      ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
+    };
+  };
+  const setColorScheme = async (tab: ServerTab, colorScheme: PreviewAutomationColorScheme) => {
+    const snapshot = await runPromise(
+      manager.adjust({ threadId: tab.threadId, tabId: tab.tabId, colorScheme }),
+    );
+    await applyRendering(tab, snapshot);
+    return { tabId: tab.tabId, colorScheme };
+  };
+  const evaluateTab = async (
+    tab: ServerTab,
+    evalInput: PreviewAutomationEvaluateInput,
+    timeoutMs: number,
+  ) => {
+    const key = { threadId: tab.threadId, tabId: tab.tabId };
+    if (tab.desktop && desktopChannel.supportsFastPath?.(key) && desktopChannel.fastPageOp) {
+      const reply = await runPromise(
+        desktopChannel.fastPageOp(
+          key,
+          {
+            op: "evaluate",
+            expression: evalInput.expression,
+            ...(evalInput.awaitPromise === undefined
+              ? {}
+              : { awaitPromise: evalInput.awaitPromise }),
+            timeoutMs,
+          },
+          timeoutMs,
+        ),
+      );
+      if (reply.ok) return reply.value;
+      if (reply.errorTag) {
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: reply.errorTag,
+          message: reply.error ?? "Evaluation failed.",
+          ...(reply.detail === undefined ? {} : { detail: reply.detail }),
+        });
+      }
+    }
+    return ServerBrowserPage.evaluate(tab.cdp, evalInput, timeoutMs);
+  };
+
+  const pressTab = (tab: ServerTab, input: PreviewAutomationPressInput, timeoutMs: number) =>
+    recordAction(tab, "press", async () => {
+      const key = { threadId: tab.threadId, tabId: tab.tabId };
+      if (tab.desktop && desktopChannel.supportsFastPath?.(key) && desktopChannel.fastPageOp) {
+        const reply = await runPromise(
+          desktopChannel.fastPageOp(
+            key,
+            {
+              op: "press",
+              key: input.key,
+              ...(input.modifiers ? { modifiers: input.modifiers } : {}),
+            },
+            timeoutMs,
+          ),
+        );
+        if (reply.ok) return;
+      }
+      await ServerBrowserPage.press(tab.page, input);
+    });
+
+  const scrollTab = (tab: ServerTab, input: PreviewAutomationScrollInput, timeoutMs: number) =>
+    recordAction(tab, "scroll", async () => {
+      const key = { threadId: tab.threadId, tabId: tab.tabId };
+      if (
+        tab.desktop &&
+        input.locator === undefined &&
+        input.selector === undefined &&
+        desktopChannel.supportsFastPath?.(key) &&
+        desktopChannel.fastPageOp
+      ) {
+        const reply = await runPromise(
+          desktopChannel.fastPageOp(
+            key,
+            {
+              op: "scroll",
+              ...(input.deltaX === undefined ? {} : { deltaX: input.deltaX }),
+              ...(input.deltaY === undefined ? {} : { deltaY: input.deltaY }),
+            },
+            timeoutMs,
+          ),
+        );
+        if (reply.ok) return;
+      }
+      await ServerBrowserPage.scroll(tab.page, input);
+    });
+
   const scriptHostFor = (
     tab: ServerTab,
     deadlineMs: number,
@@ -3408,14 +3613,14 @@ const make = Effect.gen(function* () {
         ...(number("y") === undefined ? {} : { y: number("y")! }),
       };
     };
-    const timeoutOf = (value: unknown) => {
+    const timeoutOf = (value: unknown, fallback = 10_000) => {
       const raw =
         typeof value === "object" && value !== null
           ? (value as Record<string, unknown>).timeoutMs
           : undefined;
       return typeof raw === "number" && Number.isFinite(raw)
         ? Math.max(1, Math.min(remaining(), Math.floor(raw)))
-        : remaining();
+        : Math.min(fallback, remaining());
     };
     /**
      * Each page action takes the input queue only for as long as it runs. A script that holds
@@ -3476,7 +3681,12 @@ const make = Effect.gen(function* () {
         withAgent(async () => {
           const target = normalizePreviewUrl(string(url, "url"));
           if (tab.externalCdp !== null) ExternalChromiumBackend.assertExternalCdpUrlAllowed(target);
-          await navigate(tab, target, options?.readiness ?? "load", timeoutOf(options));
+          await navigate(
+            tab,
+            target,
+            options?.readiness ?? "load",
+            timeoutOf(options, remaining()),
+          );
           return handoffStatus(tab);
         }),
       snapshot: (options) =>
@@ -3494,6 +3704,19 @@ const make = Effect.gen(function* () {
               : { includeVisibleText: options.includeVisibleText }),
             pixelsRequired: false,
           }),
+        ),
+      url: () => withAgent(async () => ServerBrowserPage.withoutDataPayload(tab.page.url())),
+      resize: (input) => withAgent(() => resizeTab(tab, decodeResize(input), deadlineMs)),
+      setAppearance: (scheme) => withAgent(() => setColorScheme(tab, decodeColorScheme(scheme))),
+      hover: (target, options) =>
+        withAgent(() =>
+          recordAction(tab, "hover", () =>
+            ServerBrowserPage.hover(
+              tab.page,
+              { ...numbers(target), timeoutMs: timeoutOf(options) },
+              pointerFor(tab),
+            ),
+          ),
         ),
       click: async (target, options) => {
         const { button, clickCount } = clickOptions(options);
@@ -3548,7 +3771,7 @@ const make = Effect.gen(function* () {
         );
         return null;
       },
-      select: async (target, values) => {
+      select: async (target, values, options) => {
         if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) {
           throw new Error("values must be an array of strings.");
         }
@@ -3557,7 +3780,7 @@ const make = Effect.gen(function* () {
             ServerBrowserPage.select(tab.page, {
               ...numbers(target),
               values: values as ReadonlyArray<string>,
-              timeoutMs: remaining(),
+              timeoutMs: timeoutOf(options),
             }),
           ),
         );
@@ -3593,11 +3816,7 @@ const make = Effect.gen(function* () {
         ),
       eval: (expression) =>
         withAgent(() =>
-          ServerBrowserPage.evaluate(
-            tab.cdp,
-            { expression: string(expression, "expression") },
-            remaining(),
-          ),
+          evaluateTab(tab, { expression: string(expression, "expression") }, remaining()),
         ),
       // Deliberately outside the queue: the human must be able to take the tab while this waits.
       handoff: (reason, kind) =>
@@ -3720,7 +3939,11 @@ const make = Effect.gen(function* () {
             message: "The agent session is missing. Reconnect the provider.",
           });
         const open = input as PreviewAutomationOpenInput;
-        const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        const url = open.target
+          ? normalizePreviewUrl(browserTargetUrl(open.target))
+          : open.url === undefined
+            ? undefined
+            : normalizePreviewUrl(open.url);
         const extensionTarget = await runPromise(
           webExtension.resolveOpenTarget({
             ...(open.profileId === undefined ? {} : { profileId: open.profileId }),
@@ -4068,84 +4291,10 @@ const make = Effect.gen(function* () {
         );
         return statusWithTitle(tab, request.agentSessionId);
       }
-      case "resize": {
-        const setting = resolvePreviewViewport(input as PreviewAutomationResizeInput);
-        const from = fixedViewportSize(tab.setting);
-        const to = fixedViewportSize(setting);
-        const drawn = tab.desktopResize.promise;
-        await runPromise(
-          manager.resize({ threadId: tab.threadId, tabId: tab.tabId, viewport: setting }),
-        );
-        await applySetting(tab, setting);
-        if (!tab.desktop) {
-          return {
-            tabId: tab.tabId,
-            setting,
-            viewport: tab.page.viewportSize() ?? UNATTACHED_FILL_VIEWPORT,
-          };
-        }
-        const changed =
-          tab.desktopResizeUndrawn || from?.width !== to?.width || from?.height !== to?.height;
-        const remainingMs = () => Math.max(0, deadlineMs - performance.now());
-        const within = <A>(promise: Promise<A>, ms: number) =>
-          runPromise(
-            Effect.promise(() => promise).pipe(
-              Effect.timeoutOption(ms),
-              Effect.map(Option.getOrNull),
-            ),
-          );
-        // The desktop draws the new size after the session update; its page resize says it has.
-        // Half the time left keeps room for the read, which runs even if nothing was drawn,
-        // because a page can keep another size than the one asked for.
-        let undrawn = false;
-        if (changed) {
-          // Electron resizes no hidden guest it does not paint; a pending capture makes the desktop paint it.
-          let waiting = true;
-          void (async () => {
-            while (waiting && !tab.closing) {
-              await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
-            }
-          })().catch(constVoid);
-          try {
-            undrawn =
-              (await within(
-                drawn.then(() => true),
-                Math.min(DESKTOP_RESIZE_WAIT_MS, remainingMs() / 2),
-              )) === null;
-          } finally {
-            waiting = false;
-          }
-        }
-        const changes = tab.desktopViewportChanges;
-        const measured = await within(measureDesktopViewport(tab), remainingMs());
-        // A window that does not paint, such as a minimized one, never draws the new size.
-        // Fill asks for no size, so only a fixed one can be missed.
-        tab.desktopResizeUndrawn =
-          undrawn &&
-          to !== null &&
-          (measured?.width !== to.width || measured?.height !== to.height);
-        if (tab.desktopResizeUndrawn) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message:
-              "The desktop did not draw the page at the new size. Show or restore the T3 Code window and try again.",
-          });
-        }
-        // Only a read after the draw, with no page resize or load during it, measures this resize.
-        return {
-          tabId: tab.tabId,
-          setting,
-          ...(measured && tab.desktopViewportChanges === changes ? { viewport: measured } : {}),
-        };
-      }
-      case "setColorScheme": {
-        const { colorScheme } = input as PreviewAutomationSetColorSchemeInput;
-        const snapshot = await runPromise(
-          manager.adjust({ threadId: tab.threadId, tabId: tab.tabId, colorScheme }),
-        );
-        await applyRendering(tab, snapshot);
-        return { tabId: tab.tabId, colorScheme };
-      }
+      case "resize":
+        return resizeTab(tab, input as PreviewAutomationResizeInput, deadlineMs);
+      case "setColorScheme":
+        return setColorScheme(tab, (input as PreviewAutomationSetColorSchemeInput).colorScheme);
       case "snapshot":
         return takeSnapshot(tab, input as PreviewAutomationSnapshotInput | undefined);
       case "run": {
@@ -4219,67 +4368,11 @@ const make = Effect.gen(function* () {
         return recordAction(tab, "type", () => ServerBrowserPage.type(tab.page, typeInput));
       }
       case "press":
-        return recordAction(tab, "press", () =>
-          ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
-        );
-      case "scroll": {
-        const scrollInput = input as PreviewAutomationScrollInput;
-        const key = { threadId: tab.threadId, tabId: tab.tabId };
-        if (
-          tab.desktop &&
-          scrollInput.locator === undefined &&
-          scrollInput.selector === undefined &&
-          desktopChannel.supportsFastPath?.(key) &&
-          desktopChannel.fastPageOp
-        ) {
-          return recordAction(tab, "scroll", async () => {
-            const reply = await runPromise(
-              desktopChannel.fastPageOp!(
-                key,
-                {
-                  op: "scroll",
-                  ...(scrollInput.deltaX === undefined ? {} : { deltaX: scrollInput.deltaX }),
-                  ...(scrollInput.deltaY === undefined ? {} : { deltaY: scrollInput.deltaY }),
-                },
-                Math.max(1, Math.floor(deadlineMs - performance.now())),
-              ),
-            );
-            if (!reply.ok) {
-              await ServerBrowserPage.scroll(tab.page, scrollInput);
-            }
-          });
-        }
-        return recordAction(tab, "scroll", () => ServerBrowserPage.scroll(tab.page, scrollInput));
-      }
-      case "evaluate": {
-        const evalInput = input as PreviewAutomationEvaluateInput;
-        const key = { threadId: tab.threadId, tabId: tab.tabId };
-        if (tab.desktop && desktopChannel.supportsFastPath?.(key) && desktopChannel.fastPageOp) {
-          const reply = await runPromise(
-            desktopChannel.fastPageOp(
-              key,
-              {
-                op: "evaluate",
-                expression: evalInput.expression,
-                ...(evalInput.awaitPromise === undefined
-                  ? {}
-                  : { awaitPromise: evalInput.awaitPromise }),
-                timeoutMs: request.timeoutMs,
-              },
-              request.timeoutMs,
-            ),
-          );
-          if (reply.ok) return reply.value;
-          if (reply.errorTag) {
-            throw new ServerBrowserPage.ServerBrowserOperationError({
-              tag: reply.errorTag,
-              message: reply.error ?? "Evaluation failed.",
-              ...(reply.detail === undefined ? {} : { detail: reply.detail }),
-            });
-          }
-        }
-        return ServerBrowserPage.evaluate(tab.cdp, evalInput, request.timeoutMs);
-      }
+        return pressTab(tab, input as PreviewAutomationPressInput, request.timeoutMs);
+      case "scroll":
+        return scrollTab(tab, input as PreviewAutomationScrollInput, request.timeoutMs);
+      case "evaluate":
+        return evaluateTab(tab, input as PreviewAutomationEvaluateInput, request.timeoutMs);
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
       case "actBatch": {
@@ -4289,6 +4382,7 @@ const make = Effect.gen(function* () {
         let selected: ReadonlyArray<string> | undefined;
         let failedStepIndex: number | undefined;
         let stepError: string | undefined;
+        let refreshRefs = false;
         const remainingStepMs = () => Math.max(1, Math.floor(deadlineMs - performance.now()));
         for (let index = 0; index < batch.steps.length; index += 1) {
           if (index > 0 && tab.dialog !== null) {
@@ -4358,14 +4452,10 @@ const make = Effect.gen(function* () {
                 );
                 break;
               case "press":
-                await recordAction(tab, "press", () =>
-                  ServerBrowserPage.press(tab.page, step as PreviewAutomationPressInput),
-                );
+                await pressTab(tab, step as PreviewAutomationPressInput, stepTimeoutMs);
                 break;
               case "scroll":
-                await recordAction(tab, "scroll", () =>
-                  ServerBrowserPage.scroll(tab.page, step as PreviewAutomationScrollInput),
-                );
+                await scrollTab(tab, step as PreviewAutomationScrollInput, stepTimeoutMs);
                 break;
               case "waitFor":
                 await ServerBrowserPage.waitFor(tab.page, {
@@ -4378,13 +4468,18 @@ const make = Effect.gen(function* () {
           } catch (cause) {
             if (singleActionCaller && batch.after === undefined) throw cause;
             failedStepIndex = index;
+            refreshRefs =
+              index === 0 &&
+              isBrowserOperationError(cause) &&
+              cause.tag === "PreviewAutomationInvalidSelectorError" &&
+              asRecord(cause.detail)?.staleRef === true;
             stepError = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
             break;
           }
         }
         if (batch.settleMs && batch.settleMs > 0 && failedStepIndex === undefined && !tab.dialog) {
           const waitMs = Math.min(batch.settleMs, remainingStepMs());
-          if (waitMs > 0) await sleepUntil(Date.now() + waitMs);
+          if (waitMs > 0) await waitForPageSettle(tab, waitMs);
         }
         let page: PreviewAutomationActBatchResult["page"];
         if (batch.after === "status") {
@@ -4401,7 +4496,7 @@ const make = Effect.gen(function* () {
             page = { url, title, loading: tab.loading, dialog: tab.dialog };
           } else {
             const diffSnap = await takeSnapshot(tab, {
-              diff: true,
+              diff: !refreshRefs,
               interactiveOnly: true,
               diagnosticsMode: "delta-errors",
               pixelsRequired: false,

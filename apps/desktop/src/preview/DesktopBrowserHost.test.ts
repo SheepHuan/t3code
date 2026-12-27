@@ -1682,7 +1682,7 @@ describe("DesktopBrowserHost", () => {
         debuggee.tab.debugger.sendCommand = vi.fn(
           async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
             if (method === "Page.captureScreenshot") {
-              return { data: Buffer.from("RAW-PNG").toString("base64") };
+              return { data: Buffer.from("RAW-PNG".padEnd(24, "0")).toString("base64") };
             }
             if (method === "Page.getFrameTree") {
               return { frameTree: { frame: { id: "main-frame" } } };
@@ -1719,7 +1719,7 @@ describe("DesktopBrowserHost", () => {
           },
         );
         const resizeScreenshot = vi.fn(() => ({
-          data: Buffer.from("SCALED-PNG").toString("base64"),
+          data: Buffer.from("SCALED-JPEG").toString("base64"),
           width: 1280,
           height: 800,
           fullData: Buffer.from("FULL-PNG").toString("base64"),
@@ -1744,6 +1744,8 @@ describe("DesktopBrowserHost", () => {
           encodeJson({
             type: "captureScaledScreenshot",
             requestId: "req-shot",
+            inlineFormat: "jpeg",
+            quality: 82,
             ...key,
             format: "png",
             maxWidth: 1280,
@@ -1751,12 +1753,36 @@ describe("DesktopBrowserHost", () => {
           }),
         );
         const shotEvent = yield* Queue.take(events);
+        expect(resizeScreenshot).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            format: "png",
+            inlineFormat: "jpeg",
+            quality: 82,
+            fullScreenshot: true,
+          }),
+        );
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "captureScaledScreenshot",
+            requestId: "req-full",
+            ...key,
+            format: "png",
+            fullOnly: true,
+          }),
+        );
+        expect(yield* Queue.take(events)).toMatchObject({
+          type: "scaledScreenshotResult",
+          requestId: "req-full",
+          ok: true,
+          data: Buffer.from("RAW-PNG".padEnd(24, "0")).toString("base64"),
+        });
         expect(resizeScreenshot).toHaveBeenCalledTimes(1);
         expect(shotEvent).toEqual({
           type: "scaledScreenshotResult",
           requestId: "req-shot",
           ok: true,
-          data: Buffer.from("SCALED-PNG").toString("base64"),
+          data: Buffer.from("SCALED-JPEG").toString("base64"),
           width: 1280,
           height: 800,
           fullData: Buffer.from("FULL-PNG").toString("base64"),

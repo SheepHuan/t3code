@@ -537,8 +537,7 @@ const make = Effect.gen(function* () {
   /**
    * Whether the environment's loopback is this machine's, by tunnelling a nonce to a local probe.
    * A forward there would accept the environment's own dials and loop through the tunnel.
-   * Repeated asks join one probe and reuse its answer for the TTL; failures are never cached, so a
-   * tunnel that comes back is probed again at once.
+   * Cache failures briefly as unknown, never as proof that a forward is safe.
    */
   const sharesLoopbackCache = yield* Cache.makeWith(
     (environmentId: string) =>
@@ -547,10 +546,16 @@ const make = Effect.gen(function* () {
         // Without access the answer is unknown, not "another machine": a forward could loop later.
         if (tunnelUrl === null) return yield* new LoopbackTunnelUnavailableError({ environmentId });
         return yield* probeLoopback(environmentId, tunnelUrl);
-      }),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: "2 seconds",
+          orElse: () => Effect.fail(new LoopbackTunnelUnavailableError({ environmentId })),
+        }),
+      ),
     {
       capacity: SHARES_LOOPBACK_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? SHARES_LOOPBACK_CACHE_TTL : Duration.zero),
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) ? SHARES_LOOPBACK_CACHE_TTL : Duration.seconds(15),
     },
   );
 
