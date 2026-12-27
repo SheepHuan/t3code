@@ -56,6 +56,8 @@ const MAX_OPENAI_COSTS_PAGES = 100;
 const OPENAI_COSTS_DAY_MS = 24 * 60 * 60 * 1000;
 // Recent UTC days stay in the rolling window because OpenAI can still settle late costs there.
 const OPENAI_COSTS_ROLLING_WINDOW_MS = 2 * OPENAI_COSTS_DAY_MS;
+// OpenAI costs aggregate in daily buckets and settle slowly, so background polls cap their rate.
+const OPENAI_COSTS_BACKGROUND_MIN_INTERVAL_MS = 15 * 60_000;
 const MAX_OPENAI_COSTS_CACHE_ENTRIES = 64;
 const USAGE_BROWSER_COOKIES_HEADER = "X-Usage-Browser-Cookies";
 
@@ -686,6 +688,16 @@ export const make = Effect.gen(function* () {
       }
     >
   >(new Map());
+  const openAiCostsLastSuccess = yield* Ref.make<
+    ReadonlyMap<
+      string,
+      {
+        readonly config: UsageLimitSourceConfig;
+        readonly monthKey: string;
+        readonly fetchedAtMs: number;
+      }
+    >
+  >(new Map());
   const pruneLastHttpQuotaReadings = Effect.fn("UsageLimitSources.pruneLastHttpQuotaReadings")(
     function* (configs: Readonly<Record<string, UsageLimitSourceConfig | undefined>>) {
       const keep = (id: string, entryConfig: UsageLimitSourceConfig) => {
@@ -698,6 +710,10 @@ export const make = Effect.gen(function* () {
       });
       // A removed, disabled or reconfigured source starts over with no backoff.
       yield* Ref.update(failureBackoffs, (current) => {
+        const next = new Map([...current].filter(([id, entry]) => keep(id, entry.config)));
+        return next.size === current.size ? current : next;
+      });
+      yield* Ref.update(openAiCostsLastSuccess, (current) => {
         const next = new Map([...current].filter(([id, entry]) => keep(id, entry.config)));
         return next.size === current.size ? current : next;
       });
@@ -726,8 +742,24 @@ export const make = Effect.gen(function* () {
         next.delete(id);
         return next;
       });
+      if (config.kind === "http" && config.format === "openaiCosts") {
+        const checkedAtMs = Date.parse(snapshot.checkedAt);
+        const fetchedAtMs = Number.isFinite(checkedAtMs)
+          ? checkedAtMs
+          : DateTime.toEpochMillis(yield* DateTime.now);
+        const monthKey = DateTime.formatIso(DateTime.makeUnsafe(fetchedAtMs)).slice(0, 7);
+        yield* Ref.update(openAiCostsLastSuccess, (current) =>
+          new Map(current).set(id, { config, monthKey, fetchedAtMs }),
+        );
+      }
       return;
     }
+    yield* Ref.update(openAiCostsLastSuccess, (current) => {
+      if (!current.has(id)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     yield* Ref.update(failureBackoffs, (current) => {
       const previous = current.get(id);
@@ -1041,7 +1073,12 @@ export const make = Effect.gen(function* () {
     const previousSnapshots = yield* Ref.get(stateRef);
     // Only the background timer waits out a backoff; a manual refresh or settings edit probes now.
     const backoffs = options.respectBackoff ? yield* Ref.get(failureBackoffs) : undefined;
-    const nowMs = options.respectBackoff ? DateTime.toEpochMillis(yield* DateTime.now) : 0;
+    const openAiSuccesses = options.respectBackoff
+      ? yield* Ref.get(openAiCostsLastSuccess)
+      : undefined;
+    const now = options.respectBackoff ? yield* DateTime.now : undefined;
+    const nowMs = now ? DateTime.toEpochMillis(now) : 0;
+    const currentMonthKey = now ? DateTime.formatIso(now).slice(0, 7) : "";
     const snapshots = yield* Effect.forEach(
       entries,
       ([id, config]) => {
@@ -1056,6 +1093,21 @@ export const make = Effect.gen(function* () {
           nowMs < backoff.nextRetryAtMs &&
           previous !== undefined &&
           previous.error !== undefined
+        ) {
+          return Effect.succeed(previous);
+        }
+        const lastOpenAiSuccess = openAiSuccesses?.get(id);
+        if (
+          options.respectBackoff &&
+          config.kind === "http" &&
+          config.format === "openaiCosts" &&
+          lastOpenAiSuccess !== undefined &&
+          Equal.equals(lastOpenAiSuccess.config, config) &&
+          lastOpenAiSuccess.monthKey === currentMonthKey &&
+          nowMs >= lastOpenAiSuccess.fetchedAtMs &&
+          nowMs - lastOpenAiSuccess.fetchedAtMs < OPENAI_COSTS_BACKGROUND_MIN_INTERVAL_MS &&
+          previous !== undefined &&
+          previous.error === undefined
         ) {
           return Effect.succeed(previous);
         }
