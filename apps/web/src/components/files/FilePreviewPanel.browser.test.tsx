@@ -1324,69 +1324,109 @@ describe("source file highlight quoting", () => {
     useComposerDraftStore.getState().removeReviewComment(threadRef, comments!.at(-1)!.id);
   });
 
-  it("resolves entities and simple footnotes to their true source lines without matching hidden link URLs or cross-piece text", async () => {
+  const selectMarkdownTextNode = (element: HTMLElement, expectedText: string) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let textNode: Text | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push(node as Text);
+      if (node.nodeValue?.trim() === expectedText) {
+        textNode = node as Text;
+        break;
+      }
+    }
+    const range = document.createRange();
+    if (textNode !== null) {
+      expect(textNode.nodeType).toBe(Node.TEXT_NODE);
+      const matchStart = textNode.data.indexOf(expectedText);
+      range.setStart(textNode, matchStart >= 0 ? matchStart : 0);
+      range.setEnd(
+        textNode,
+        matchStart >= 0 ? matchStart + expectedText.length : textNode.data.length,
+      );
+    } else {
+      const joined = nodes.map((node) => node.data).join("");
+      const matchStart = joined.indexOf(expectedText);
+      expect(matchStart).toBeGreaterThanOrEqual(0);
+      const matchEnd = matchStart + expectedText.length;
+      let offset = 0;
+      let startNode: Text | null = null;
+      let startOffset = 0;
+      let endNode: Text | null = null;
+      let endOffset = 0;
+      for (const node of nodes) {
+        const next = offset + node.data.length;
+        if (startNode === null && matchStart < next) {
+          startNode = node;
+          startOffset = matchStart - offset;
+        }
+        if (matchEnd <= next) {
+          endNode = node;
+          endOffset = matchEnd - offset;
+          break;
+        }
+        offset = next;
+      }
+      expect(startNode).not.toBeNull();
+      expect(endNode).not.toBeNull();
+      range.setStart(startNode!, startOffset);
+      range.setEnd(endNode!, endOffset);
+    }
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  };
+
+  const assertMarkdownCommentCases = async (
+    cases: ReadonlyArray<{
+      readonly contents: string;
+      readonly selector: string;
+      readonly matchIndex: number;
+      readonly text: string;
+      readonly expectedLineLabel: string;
+    }>,
+  ) => {
     using _settings = setup();
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
     using _style = { [Symbol.dispose]: () => style.remove() };
 
-    const selectTextNode = (element: HTMLElement, expectedText: string) => {
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      const nodes: Text[] = [];
-      let textNode: Text | null = null;
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        nodes.push(node as Text);
-        if (node.nodeValue?.trim() === expectedText) {
-          textNode = node as Text;
-          break;
-        }
-      }
-      const range = document.createRange();
-      if (textNode !== null) {
-        expect(textNode.nodeType).toBe(Node.TEXT_NODE);
-        const matchStart = textNode.data.indexOf(expectedText);
-        range.setStart(textNode, matchStart >= 0 ? matchStart : 0);
-        range.setEnd(
-          textNode,
-          matchStart >= 0 ? matchStart + expectedText.length : textNode.data.length,
+    for (const testCase of cases) {
+      await using screen = await render(
+        <div className="flex h-96 flex-col">
+          {markdownPreview(false, { contents: testCase.contents })}
+        </div>,
+      );
+      const target = await vi.waitFor(() => {
+        const matches = Array.from(
+          screen.container.querySelectorAll<HTMLElement>(testCase.selector),
+        ).filter((el) => el.textContent?.includes(testCase.text));
+        expect(matches.length).toBeGreaterThanOrEqual(1);
+        const picked = matches.at(testCase.matchIndex);
+        expect(picked).toBeDefined();
+        return picked!;
+      });
+      selectMarkdownTextNode(target, testCase.text);
+      const commentButton = await vi.waitFor(() => {
+        const button = document.querySelector<HTMLButtonElement>(
+          '[aria-label="Comment on selection"]',
         );
-      } else {
-        const joined = nodes.map((node) => node.data).join("");
-        const matchStart = joined.indexOf(expectedText);
-        expect(matchStart).toBeGreaterThanOrEqual(0);
-        const matchEnd = matchStart + expectedText.length;
-        let offset = 0;
-        let startNode: Text | null = null;
-        let startOffset = 0;
-        let endNode: Text | null = null;
-        let endOffset = 0;
-        for (const node of nodes) {
-          const next = offset + node.data.length;
-          if (startNode === null && matchStart < next) {
-            startNode = node;
-            startOffset = matchStart - offset;
-          }
-          if (matchEnd <= next) {
-            endNode = node;
-            endOffset = matchEnd - offset;
-            break;
-          }
-          offset = next;
-        }
-        expect(startNode).not.toBeNull();
-        expect(endNode).not.toBeNull();
-        range.setStart(startNode!, startOffset);
-        range.setEnd(endNode!, endOffset);
-      }
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
-      element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    };
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      await userEvent.click(commentButton);
+      await expect
+        .element(screen.getByRole("textbox", { name: testCase.expectedLineLabel }))
+        .toBeVisible();
+      window.getSelection()?.removeAllRanges();
+    }
+  };
 
-    const positiveCases = [
+  it("resolves entities and simple footnotes to their true source lines without matching hidden link URLs", async () => {
+    await assertMarkdownCommentCases([
       {
         contents: "[Read](https://example.com/ABC)\n\nA&#66;C",
         selector: "p",
@@ -1515,6 +1555,11 @@ describe("source file highlight quoting", () => {
         text: "hello",
         expectedLineLabel: "Comment on lines L5",
       },
+    ]);
+  });
+
+  it("resolves fenced blocks, multiline code spans, and nested containers to their true source lines", async () => {
+    await assertMarkdownCommentCases([
       {
         contents: ">  \tA &amp; B",
         selector: "blockquote p",
@@ -1676,6 +1721,11 @@ describe("source file highlight quoting", () => {
         text: "target",
         expectedLineLabel: "Comment on lines L3",
       },
+    ]);
+  });
+
+  it("resolves hidden link definitions and interrupted list containers to their true source lines", async () => {
+    await assertMarkdownCommentCases([
       {
         contents: "**target**\n\n> [a]: target",
         selector: "strong",
@@ -1830,6 +1880,11 @@ describe("source file highlight quoting", () => {
         text: "1",
         expectedLineLabel: "Comment on lines L4",
       },
+    ]);
+  });
+
+  it("resolves setext headings and HTML blocks followed by definitions or comments to their true source lines", async () => {
+    await assertMarkdownCommentCases([
       {
         contents: 'Title\n===\n[a]: x "A &amp; B"\nA & B',
         selector: "p",
@@ -2026,6 +2081,11 @@ describe("source file highlight quoting", () => {
         text: "next",
         expectedLineLabel: "Comment on lines L5",
       },
+    ]);
+  });
+
+  it("resolves nested footnotes, tabs, and inline HTML edge cases to their true source lines", async () => {
+    await assertMarkdownCommentCases([
       {
         contents: "> <!--\n> x\nvisible\n\n~~~\n-->\n~~~",
         selector: "p",
@@ -2164,37 +2224,15 @@ describe("source file highlight quoting", () => {
         text: "same",
         expectedLineLabel: "Comment on lines L3",
       },
-    ] as const;
+    ]);
+  });
 
-    for (const testCase of positiveCases) {
-      await using screen = await render(
-        <div className="flex h-96 flex-col">
-          {markdownPreview(false, { contents: testCase.contents })}
-        </div>,
-      );
-      const target = await vi.waitFor(() => {
-        const matches = Array.from(
-          screen.container.querySelectorAll<HTMLElement>(testCase.selector),
-        ).filter((el) => el.textContent?.includes(testCase.text));
-        expect(matches.length).toBeGreaterThanOrEqual(1);
-        const picked = matches.at(testCase.matchIndex);
-        expect(picked).toBeDefined();
-        return picked!;
-      });
-      selectTextNode(target, testCase.text);
-      const commentButton = await vi.waitFor(() => {
-        const button = document.querySelector<HTMLButtonElement>(
-          '[aria-label="Comment on selection"]',
-        );
-        expect(button).not.toBeNull();
-        return button!;
-      });
-      await userEvent.click(commentButton);
-      await expect
-        .element(screen.getByRole("textbox", { name: testCase.expectedLineLabel }))
-        .toBeVisible();
-      window.getSelection()?.removeAllRanges();
-    }
+  it("refuses cross-piece prose matches and ambiguous wide nested footnote selections", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
 
     // Multi-piece unpositioned prose must still refuse instead of matching an earlier piece.
     const filler = Array.from(
@@ -2233,7 +2271,7 @@ describe("source file highlight quoting", () => {
       expect(rowIndex).toBeGreaterThan(0);
       return last;
     });
-    selectTextNode(lastParagraph, "A & B");
+    selectMarkdownTextNode(lastParagraph, "A & B");
     await vi.waitFor(() => {
       expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
     });
@@ -2255,7 +2293,7 @@ describe("source file highlight quoting", () => {
       expect(strong?.textContent).toBe("first");
       return strong!;
     });
-    selectTextNode(strongTarget, "first");
+    selectMarkdownTextNode(strongTarget, "first");
     await vi.waitFor(() => {
       expect(document.querySelector('[aria-label="Comment on selection"]')).not.toBeNull();
     });
@@ -2266,7 +2304,7 @@ describe("source file highlight quoting", () => {
       expect(code?.textContent).toBe("**");
       return code!;
     });
-    selectTextNode(codeTarget, "**");
+    selectMarkdownTextNode(codeTarget, "**");
     await vi.waitFor(() => {
       expect(document.querySelector('[aria-label="Comment on selection"]')).toBeNull();
     });

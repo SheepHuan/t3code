@@ -1972,6 +1972,9 @@ const shellIndexLineage = (row: {
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeThreadRunPairs = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+);
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 174_TimelineHistoryReadIndexes.ts.
 const ORDINAL_FINE_BUCKET_SIZE = 1024;
@@ -4598,14 +4601,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       },
     );
 
-    const oversizedRuns = (threadIds: Statement.Fragment) => sql`
-      SELECT run_key FROM orchestration_v2_projection_turn_item_counts
-      WHERE thread_id IN (${threadIds}) AND run_key <> ''
-        AND item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}`;
-    const readOversizedRunIds = (threadIds: ReadonlyArray<ThreadId>) =>
-      sql<{ readonly run_key: string }>`${oversizedRuns(
-        sql`SELECT value FROM json_each(${encodeIdList(threadIds)})`,
-      )}`.pipe(Effect.map((rows) => new Set(rows.map((row) => row.run_key))));
+    const readOversizedRunIds = (
+      runs: ReadonlyArray<readonly [threadId: ThreadId, runId: string]>,
+    ) => {
+      const unique = new Map<string, readonly [ThreadId, string]>();
+      for (const entry of runs) {
+        if (entry[1] === "") continue;
+        unique.set(`${entry[0]}\0${entry[1]}`, entry);
+      }
+      if (unique.size === 0) return Effect.succeed(new Set<string>());
+      return sql<{ readonly run_key: string }>`
+        SELECT counts.run_key
+        FROM json_each(${encodeThreadRunPairs([...unique.values()])}) AS wanted
+        JOIN orchestration_v2_projection_turn_item_counts AS counts
+          ON counts.thread_id = json_extract(wanted.value, '$[0]')
+          AND counts.run_key = json_extract(wanted.value, '$[1]')
+        WHERE counts.item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}`.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => row.run_key))),
+      );
+    };
 
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
@@ -4615,8 +4629,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const deferWorkMode = normalizeDeferredWorkMode(window.deferWork);
       const deferWorkEnabled = deferWorkMode !== undefined;
       const deferTurnEnabled = deferWorkMode === "turn";
-      const foldableSize = (runId: Statement.Fragment) =>
-        sql`${runId} NOT IN (${oversizedRuns(sql`${threadId}`)})`;
+      const foldableSize = (runId: Statement.Fragment) => sql`NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_item_counts AS counts
+        WHERE counts.thread_id = ${threadId} AND counts.run_key = ${runId}
+          AND counts.run_key <> ''
+          AND counts.item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}
+      )`;
       const runCanFold = (runId: Statement.Fragment) => sql`(
         (EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs
@@ -11453,9 +11471,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : sql`AND item.ordinal >= ${lower} AND item.ordinal <= ${upper}`,
         );
         const wholeRuns = new Set<string>();
-        const unfoldedRunIds = yield* readOversizedRunIds([threadId]);
+        const unfoldedRunIds = new Set<string>();
+        const checkedOversizedRuns = new Set<string>();
         while (true) {
           if (input.workMode === "deferred") {
+            const uncheckedRuns: Array<readonly [ThreadId, string]> = [];
+            for (const item of items) {
+              if (
+                item.runId === null ||
+                wholeRuns.has(item.runId) ||
+                checkedOversizedRuns.has(item.runId)
+              ) {
+                continue;
+              }
+              checkedOversizedRuns.add(item.runId);
+              uncheckedRuns.push([threadId, item.runId]);
+            }
+            if (uncheckedRuns.length > 0) {
+              for (const runId of yield* readOversizedRunIds(uncheckedRuns)) {
+                unfoldedRunIds.add(runId);
+              }
+            }
             // Folding needs every row of a run: its stop and error rows, and its group sizes.
             const folding = new Set<string>();
             const turnCandidates = new Set<string>();
@@ -11692,9 +11728,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               // A jump that cannot leave a gap folds every run, whatever its size.
               const unfoldedRunIds =
                 workMode === "deferred" && inlineLimit === THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT
-                  ? yield* readOversizedRunIds([
-                      ...new Set(indexed.map((row) => row.sourceThreadId)),
-                    ]).pipe(
+                  ? yield* readOversizedRunIds(
+                      indexed.flatMap((row) =>
+                        row.item.runId === null
+                          ? []
+                          : ([[row.sourceThreadId, row.item.runId]] as const),
+                      ),
+                    ).pipe(
                       Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
                     )
                   : undefined;

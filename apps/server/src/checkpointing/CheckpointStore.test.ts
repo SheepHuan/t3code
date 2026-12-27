@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- joins fixture repo paths inline where yielding Path would only add noise
+// oxlint-disable effecttsgo/node-builtin-import -- joins fixture repo paths and isolates Git config inline where yielding Path would only add noise
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -28,7 +29,21 @@ function checkpointRefForThreadTurn(threadId: ThreadId, turnCount: number): Chec
 const layerServerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-checkpoint-store-test-",
 });
-const layerVcsProcessTest = VcsProcess.layer.pipe(
+// Machine-wide clean filters (including Git LFS on CI) deliberately disable the status fast path.
+const layerVcsProcessTest = Layer.effect(
+  VcsProcess.VcsProcess,
+  Effect.gen(function* () {
+    const vcs = yield* VcsProcess.VcsProcess;
+    return {
+      run: (input) =>
+        vcs.run({
+          ...input,
+          env: { ...input.env, GIT_CONFIG_GLOBAL: NodeOS.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+        }),
+    };
+  }),
+).pipe(
+  Layer.provide(VcsProcess.layer),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layerVcsDriverTest = VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcessTest));

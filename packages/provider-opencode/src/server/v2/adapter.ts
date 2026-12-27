@@ -4352,10 +4352,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         yield* syncRosterAncestors(shell.state);
         return;
       }
-      if (event.type === "session.compaction.ended") {
-        threads.get(event.data.sessionID)?.deliveredAppNotes.clear();
-        return;
-      }
       if (event.type === "session.moved") {
         const state = threads.get(event.data.sessionID);
         if (state !== undefined) {
@@ -4363,6 +4359,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           state.directoryInvalidation = undefined;
         }
         return;
+      }
+      if (event.type === "session.compaction.ended") {
+        threads.get(event.data.sessionID)?.deliveredAppNotes.clear();
       }
       const sessionId = sessionOfEvent(event);
       const cleared = sessionId === undefined ? undefined : clearing.get(sessionId);
