@@ -118,6 +118,8 @@ describe("V2 preview upgrade", () => {
           [209, "SkillSyncAndScopes"],
           [210, "ScheduledTaskTagIds"],
           [211, "TagDraftScopeDefault"],
+          [212, "BotMemories"],
+          [213, "BotMemoryEmbeddings"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -207,6 +209,8 @@ describe("V2 preview upgrade", () => {
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
             { name: "TagDraftScopeDefault" },
+            { name: "BotMemories" },
+            { name: "BotMemoryEmbeddings" },
           ],
         );
         assert.deepStrictEqual(
@@ -312,6 +316,8 @@ describe("V2 preview upgrade", () => {
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
                 [211, "TagDraftScopeDefault"],
+                [212, "BotMemories"],
+                [213, "BotMemoryEmbeddings"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -385,6 +391,8 @@ describe("V2 preview upgrade", () => {
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
                 [211, "TagDraftScopeDefault"],
+                [212, "BotMemories"],
+                [213, "BotMemoryEmbeddings"],
               ],
         );
         assert.deepStrictEqual(
@@ -462,6 +470,8 @@ describe("V2 preview upgrade", () => {
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
             { name: "TagDraftScopeDefault" },
+            { name: "BotMemories" },
+            { name: "BotMemoryEmbeddings" },
           ],
         );
         assert.deepStrictEqual(
@@ -640,6 +650,8 @@ describe("V2 preview upgrade", () => {
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
         [211, "TagDraftScopeDefault"],
+        [212, "BotMemories"],
+        [213, "BotMemoryEmbeddings"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -879,6 +891,8 @@ describe("V2 preview upgrade", () => {
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
         [211, "TagDraftScopeDefault"],
+        [212, "BotMemories"],
+        [213, "BotMemoryEmbeddings"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
