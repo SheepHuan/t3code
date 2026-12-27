@@ -547,7 +547,9 @@ export function AndroidWorkspaceNavigation(props: {
                 gap: 4,
               }}
             >
+              {/* Keep Fabric from flattening the unselected pill and dropping borderRadius on re-select. */}
               <View
+                collapsable={false}
                 style={{
                   width: 64,
                   height: 32,
