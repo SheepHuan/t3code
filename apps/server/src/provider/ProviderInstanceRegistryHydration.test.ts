@@ -71,24 +71,31 @@ describe("layerSettingsWatcher", () => {
   const watch = (initial: ServerSettings | undefined) =>
     Effect.gen(function* () {
       const changes = yield* Queue.unbounded<ServerSettings>();
-      const reconciled = yield* Queue.unbounded<void>();
+      const pulled = yield* Queue.unbounded<void>();
+      let reconciles = 0;
       let reloads = 0;
       const mutator = Layer.succeed(ProviderInstanceRegistryMutator, {
-        reconcile: () => Queue.offer(reconciled, undefined),
+        reconcile: () => Effect.sync(() => void reconciles++),
         reloadSecrets: () => Effect.sync(() => void reloads++),
         rebuild: () => Effect.void,
         applySecret: () => Effect.succeed([]),
       });
       yield* Layer.build(
-        layerSettingsWatcher(Stream.fromQueue(changes), initial).pipe(Layer.provide(mutator)),
+        layerSettingsWatcher(
+          Stream.fromEffect(
+            Queue.take(changes).pipe(Effect.tap(() => Queue.offer(pulled, undefined))),
+          ).pipe(Stream.forever),
+          initial,
+        ).pipe(Layer.provide(mutator)),
       );
       return {
+        reconciles: () => reconciles,
         reloads: () => reloads,
-        // Changes run one at a time, so the repeat's reconcile means the first one's reload decision is done.
+        // Stream pulls strictly one item at a time, so pulling the second item means the first finished.
         change: (settings: ServerSettings) =>
           Queue.offerAll(changes, [settings, settings]).pipe(
-            Effect.andThen(Queue.take(reconciled)),
-            Effect.andThen(Queue.take(reconciled)),
+            Effect.andThen(Queue.take(pulled)),
+            Effect.andThen(Queue.take(pulled)),
           ),
       };
     });
@@ -98,14 +105,26 @@ describe("layerSettingsWatcher", () => {
     () =>
       Effect.gen(function* () {
         const settings = yield* ServerSettingsService;
-        const { reloads, change } = yield* watch(yield* settings.getSettings);
+        const { reconciles, reloads, change } = yield* watch(yield* settings.getSettings);
 
         yield* change(yield* settings.updateSettings({ secretProviders: provider("Personal") }));
         expect(reloads()).toBe(1);
+        expect(reconciles()).toBe(0);
 
         // A label is not read by any vault, so renaming a provider retries nothing.
         yield* change(yield* settings.updateSettings({ secretProviders: provider("Renamed") }));
         expect(reloads()).toBe(1);
+        expect(reconciles()).toBe(0);
+
+        // Changing a provider instance configuration triggers reconcile once.
+        yield* change(
+          yield* settings.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          }),
+        );
+        expect(reconciles()).toBe(1);
       }).pipe(Effect.scoped, Effect.provide(ServerSettingsService.layerTest())),
   );
 });
