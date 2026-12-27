@@ -1,9 +1,15 @@
+import { DEFAULT_BOT_NAME } from "@t3tools/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import { APP_DISPLAY_NAME } from "~/branding";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { registerMenuAction } from "../../shortcuts/dispatcher";
+import {
+  makeNodesWithThisDocument,
+  mirrorDocumentStyles,
+  trackWindowButtons,
+} from "../../threadPopoutStore";
 import { PortalContainerContext } from "../ui/portal-container";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { BotAmbientPanelContent } from "./BotAmbientSheet";
@@ -37,51 +43,6 @@ function getSnapshot(): BotCompanionPopoutState | null {
   return activePopout;
 }
 
-function mirrorStylesIntoDocument(target: Document): () => void {
-  const sourceRoot = document.documentElement;
-  const targetRoot = target.documentElement;
-
-  const syncRootAttributes = () => {
-    targetRoot.className = sourceRoot.className;
-    targetRoot.dir = sourceRoot.dir;
-    targetRoot.lang = sourceRoot.lang;
-    const style = sourceRoot.getAttribute("style");
-    if (style !== null) targetRoot.setAttribute("style", style);
-    else targetRoot.removeAttribute("style");
-    for (const attr of Array.from(targetRoot.attributes)) {
-      if (attr.name.startsWith("data-") && !sourceRoot.hasAttribute(attr.name)) {
-        targetRoot.removeAttribute(attr.name);
-      }
-    }
-    for (const attr of Array.from(sourceRoot.attributes)) {
-      if (attr.name.startsWith("data-")) {
-        targetRoot.setAttribute(attr.name, attr.value);
-      }
-    }
-  };
-
-  const syncHeadNodes = () => {
-    target.head.replaceChildren();
-    for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
-      target.head.append(target.importNode(node, true));
-    }
-  };
-
-  syncRootAttributes();
-  syncHeadNodes();
-  target.title = `${APP_DISPLAY_NAME} · Bot`;
-
-  const rootObserver = new MutationObserver(syncRootAttributes);
-  rootObserver.observe(sourceRoot, { attributes: true });
-  const headObserver = new MutationObserver(syncHeadNodes);
-  headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
-
-  return () => {
-    rootObserver.disconnect();
-    headObserver.disconnect();
-  };
-}
-
 function closeBotCompanionPopout(): void {
   const current = activePopout;
   if (current === null) return;
@@ -91,6 +52,21 @@ function closeBotCompanionPopout(): void {
     current.window.close();
   }
   emitChange();
+}
+
+function handleToggleBotPanelAction(): void {
+  const current = activePopout;
+  if (current !== null && !current.window.closed) {
+    closeBotAmbientSheet();
+    if (current.window.document.hasFocus()) {
+      closeBotCompanionPopout();
+    } else {
+      void window.desktopBridge?.revealThreadPopout(BOT_COMPANION_POPOUT_NAME);
+      current.window.focus();
+    }
+    return;
+  }
+  toggleBotAmbientSheet();
 }
 
 export async function openBotCompanionPopout(): Promise<boolean> {
@@ -110,14 +86,16 @@ export async function openBotCompanionPopout(): Promise<boolean> {
       "popup,width=420,height=680",
     );
     if (child === null) return false;
-    const stopMirroring = mirrorStylesIntoDocument(child.document);
+    makeNodesWithThisDocument(child.document);
+    const stopMirroringDocument = mirrorDocumentStyles(child.document);
+    const stopTrackingWindowButtons = trackWindowButtons(child.document, BOT_COMPANION_POPOUT_NAME);
 
     child.document.body.className =
       "m-0 h-screen w-screen overflow-hidden bg-popover text-popover-foreground antialiased";
-    const root = child.document.createElement("div");
+    const root = document.createElement("div");
     root.id = "t3-bot-companion-root";
     root.className = "flex h-full w-full flex-col overflow-hidden";
-    const popups = child.document.createElement("div");
+    const popups = document.createElement("div");
     popups.id = "t3-bot-companion-popups";
     child.document.body.replaceChildren(root, popups);
 
@@ -137,7 +115,8 @@ export async function openBotCompanionPopout(): Promise<boolean> {
       root,
       popups,
       cleanup: () => {
-        stopMirroring();
+        stopMirroringDocument();
+        stopTrackingWindowButtons();
         child.removeEventListener("pagehide", onPageHide);
         window.removeEventListener("beforeunload", onBeforeUnloadMain);
       },
@@ -158,18 +137,23 @@ export function BotCompanionPopoutHost() {
   const popout = useSyncExternalStore(subscribe, getSnapshot, () => null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Electron's Window menu & OS global shortcut action
-  useEffect(() => registerMenuAction("toggle-bot-panel", toggleBotAmbientSheet), []);
+  useEffect(() => registerMenuAction("toggle-bot-panel", handleToggleBotPanelAction), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the companion pop-out window when the app shell unmounts
+  useEffect(() => closeBotCompanionPopout, []);
 
   if (popout === null || popout.window.closed) return null;
 
   return createPortal(
-    <OwnerWindowContext value={popout.window}>
-      <PortalContainerContext value={popout.popups}>
-        <SharedTooltipProvider>
-          <BotAmbientPanelContent mode="companion" onClose={closeBotCompanionPopout} />
-        </SharedTooltipProvider>
-      </PortalContainerContext>
-    </OwnerWindowContext>,
+    <>
+      <title>{`${APP_DISPLAY_NAME} · ${DEFAULT_BOT_NAME}`}</title>
+      <OwnerWindowContext value={popout.window}>
+        <PortalContainerContext value={popout.popups}>
+          <SharedTooltipProvider>
+            <BotAmbientPanelContent mode="companion" onClose={closeBotCompanionPopout} />
+          </SharedTooltipProvider>
+        </PortalContainerContext>
+      </OwnerWindowContext>
+    </>,
     popout.root,
   );
 }

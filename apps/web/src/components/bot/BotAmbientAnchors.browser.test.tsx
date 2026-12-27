@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { render } from "../../../test/render";
 import { closeBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
 import type { BotPetVisualState } from "./botPetState";
@@ -22,11 +23,16 @@ const ENV_REMOTE = EnvironmentId.make("env:remote");
 
 const mockState = vi.hoisted(() => ({
   botData: null as AllEnvironmentsBotData | null,
+  allDataCalls: 0,
 }));
 
 vi.mock(import("./useAllEnvironmentsBotData"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAllEnvironmentsBotData: () => mockState.botData!,
+  useActiveBotEntryPlacement: () => mockState.botData?.placement ?? null,
+  useAllEnvironmentsBotData: () => {
+    mockState.allDataCalls += 1;
+    return mockState.botData!;
+  },
 }));
 
 import { BotCornerPet, BotTopbarCapsule } from "./BotAmbientAnchors";
@@ -120,10 +126,12 @@ function AmbientOpenProbe() {
 function withCleanState(): Disposable {
   closeBotAmbientSheet();
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  mockState.allDataCalls = 0;
   return {
     [Symbol.dispose]() {
       closeBotAmbientSheet();
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      mockState.allDataCalls = 0;
     },
   };
 }
@@ -188,6 +196,7 @@ describe("Bot ambient entry anchors", () => {
     );
 
     await expect.element(screen.getByTestId("bot-composer-badge")).toBeVisible();
+    expect(mockState.allDataCalls).toBe(1);
     expect(screen.container.querySelector('[data-testid="bot-topbar-capsule"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="bot-corner-pet"]')).toBeNull();
     expect(
@@ -276,5 +285,19 @@ describe("Bot ambient entry anchors", () => {
       { router: "/bot" },
     );
     expect(botRouteScreen.container.querySelector("[data-bot-anchor]")).toBeNull();
+
+    // Popped-out windows never mount chat Bot anchors or subscribe to aggregated Bot data.
+    mockState.allDataCalls = 0;
+    const popoutWindow = {} as Window;
+    await using popoutScreen = await render(
+      <OwnerWindowContext value={popoutWindow}>
+        <BotTopbarCapsule environmentId={ENV_LOCAL} />
+        <BotComposerBadge hasLeadingShoulder={false} environmentId={ENV_LOCAL} />
+        <BotCornerPet environmentId={ENV_LOCAL} />
+      </OwnerWindowContext>,
+      { router: "/threads/1" },
+    );
+    expect(popoutScreen.container.querySelector("[data-bot-anchor]")).toBeNull();
+    expect(mockState.allDataCalls).toBe(0);
   });
 });

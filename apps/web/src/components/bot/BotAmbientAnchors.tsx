@@ -13,6 +13,7 @@ import {
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { Button } from "../ui/button";
@@ -22,6 +23,7 @@ import { toggleBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
 import { BotPetIcon } from "./BotPetIcon";
 import type { BotPetVisualState } from "./botPetState";
 import {
+  useActiveBotEntryPlacement,
   useAllEnvironmentsBotData,
   type AllEnvironmentsBotData,
 } from "./useAllEnvironmentsBotData";
@@ -260,13 +262,37 @@ export function BotTopbarCapsule({
 }: {
   readonly environmentId?: EnvironmentId | null | undefined;
 }) {
-  const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const pathname = useLocation({ select: (location) => location.pathname });
+  if (ownerWindow !== window || pathname === "/bot") {
+    return null;
+  }
+  return <BotTopbarCapsulePlacementGate environmentId={environmentId} />;
+}
+
+function BotTopbarCapsulePlacementGate({
+  environmentId,
+}: {
+  readonly environmentId?: EnvironmentId | null | undefined;
+}) {
+  const placement = useActiveBotEntryPlacement(environmentId);
+  if (placement !== "topbar_capsule") {
+    return null;
+  }
+  return <BotTopbarCapsuleActive environmentId={environmentId} />;
+}
+
+function BotTopbarCapsuleActive({
+  environmentId,
+}: {
+  readonly environmentId?: EnvironmentId | null | undefined;
+}) {
+  const gt = useGT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: environmentId });
 
-  if (pathname === "/bot" || data.activeTarget === null || data.placement !== "topbar_capsule") {
+  if (data.activeTarget === null || data.placement !== "topbar_capsule") {
     return null;
   }
 
@@ -324,14 +350,49 @@ export function BotCornerPet({
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly narrowBottomOffset?: number | undefined;
 }) {
-  const gt = useGT();
+  const ownerWindow = useOwnerWindow();
   const pathname = useLocation({ select: (location) => location.pathname });
+  if (ownerWindow !== window || pathname === "/bot") {
+    return null;
+  }
+  return (
+    <BotCornerPetPlacementGate
+      environmentId={environmentId}
+      narrowBottomOffset={narrowBottomOffset}
+    />
+  );
+}
+
+function BotCornerPetPlacementGate({
+  environmentId,
+  narrowBottomOffset,
+}: {
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly narrowBottomOffset?: number | undefined;
+}) {
+  const placement = useActiveBotEntryPlacement(environmentId);
+  if (placement !== "corner_pet") {
+    return null;
+  }
+  return (
+    <BotCornerPetActive environmentId={environmentId} narrowBottomOffset={narrowBottomOffset} />
+  );
+}
+
+function BotCornerPetActive({
+  environmentId,
+  narrowBottomOffset,
+}: {
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly narrowBottomOffset?: number | undefined;
+}) {
+  const gt = useGT();
   const chatWidth = useClientSettings((settings) => settings.chatWidth);
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: environmentId });
   const { hopping, triggerHop } = useBotPetHop();
 
-  if (pathname === "/bot" || data.activeTarget === null || data.placement !== "corner_pet") {
+  if (data.activeTarget === null || data.placement !== "corner_pet") {
     return null;
   }
 

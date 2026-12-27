@@ -4765,7 +4765,6 @@ export default function ChatView(props: ChatViewProps) {
                 <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                     <BotPetIcon
-                      icon={settings.botIcon}
                       environmentId={environmentId}
                       visualState={botPetVisualState}
                       status={
@@ -4852,7 +4851,7 @@ export default function ChatView(props: ChatViewProps) {
                       : {})}
                     {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
                   />
-                  <BotTopbarCapsule environmentId={environmentId} />
+                  {!poppedOut ? <BotTopbarCapsule environmentId={environmentId} /> : null}
                   {chatHeaderPanelControls}
                 </>
               )}
@@ -4890,7 +4889,7 @@ export default function ChatView(props: ChatViewProps) {
                 inlineDetailsPanelOpen={inlineDetailsPanelOpen}
               />
             ) : null}
-            {!embedded && !botPage ? (
+            {!embedded && !botPage && !poppedOut ? (
               <BotCornerPet
                 environmentId={environmentId}
                 narrowBottomOffset={composerReservedHeight + 12}
@@ -5079,7 +5078,6 @@ export default function ChatView(props: ChatViewProps) {
                       <BotEmptyWelcome
                         environmentId={environmentId}
                         botName={botDisplayName}
-                        botIcon={settings.botIcon}
                         globalSupervision={settings.botGlobalSupervision}
                         visualState={botPetVisualState}
                         activeTaskCount={botActiveTaskCount}
@@ -5234,6 +5232,7 @@ export default function ChatView(props: ChatViewProps) {
                                 hideBotBadge={
                                   embedded ||
                                   botPage ||
+                                  poppedOut ||
                                   isActiveBot ||
                                   (activeThread !== undefined &&
                                     botLaneTargetThreadId(activeThread.id) !== null)

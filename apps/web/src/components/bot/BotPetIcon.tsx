@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  isBotPetStyle,
   parseCustomBotPetId,
   resolveEffectiveBotPetStyle,
-  type BotIconId,
   type BotPetPackState,
   type BotPetStyle,
   type EnvironmentId,
@@ -16,11 +16,7 @@ import { cn } from "../../lib/utils";
 import { useCustomBotPetPackUrls } from "../../state/botPets";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
-import {
-  indicatorToPetVisualState,
-  type BotPetAppearance,
-  type BotPetVisualState,
-} from "./botPetState";
+import { indicatorToPetVisualState, type BotPetVisualState } from "./botPetState";
 
 const EMPTY_SERVER_SETTINGS_ATOM = Atom.make<ServerSettings | null>(null).pipe(
   Atom.withLabel("web-bot:pet-empty-settings"),
@@ -293,27 +289,18 @@ function PixelCatGlyph({
 }
 
 export function BotPetIcon({
-  icon: _icon,
   petStyle,
   environmentId,
   status = "idle",
   visualState,
-  appearance: _appearance,
-  usePreferredAppearance: _usePreferredAppearance,
   hideCornerCue = false,
   className,
   iconClassName,
 }: {
-  /** Kept for caller compatibility; Bot always renders using the Codex pet system. */
-  readonly icon?: BotIconId | null | undefined;
   readonly petStyle?: BotPetStyle | undefined;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly status?: BotIndicatorState;
   readonly visualState?: BotPetVisualState | undefined;
-  /** Kept for caller compatibility; linear icons have been removed. */
-  readonly appearance?: BotPetAppearance | undefined;
-  /** Kept for caller compatibility; pet rendering always honors client/environment style. */
-  readonly usePreferredAppearance?: boolean | undefined;
   /** Suppresses the top-right status cue when an external badge already occupies that corner. */
   readonly hideCornerCue?: boolean | undefined;
   readonly className?: string;
@@ -336,12 +323,13 @@ export function BotPetIcon({
       : activeEnvBotPetStyleAtom,
   );
   const resolvedState = visualState ?? indicatorToPetVisualState(status);
+  const rawEnvDefault = envSettings?.botPetStyle ?? fallbackEnvPetStyle;
   const resolvedStyle: BotPetStyle = resolveEffectiveBotPetStyle({
     explicitStyle: petStyle,
     environmentId: effectiveEnvId,
     envOverrides: clientPetStyleOverridesByEnv,
     globalOverride: clientPetStyleOverride,
-    envDefault: envSettings?.botPetStyle ?? fallbackEnvPetStyle,
+    envDefault: isBotPetStyle(rawEnvDefault) ? rawEnvDefault : null,
   });
   const customPetId = parseCustomBotPetId(resolvedStyle);
   const customPackUrls = useCustomBotPetPackUrls(customPetId);

@@ -15,6 +15,10 @@ import { vi } from "vite-plus/test";
 
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  globalShortcut: {
+    register: vi.fn(() => true),
+    unregister: vi.fn(),
+  },
   systemPreferences: {
     subscribeNotification: vi.fn(),
     unsubscribeNotification: vi.fn(),
@@ -32,7 +36,10 @@ vi.mock("electron", async (importOriginal) => ({
         bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       },
     ]),
-    getDisplayMatching: vi.fn(() => ({ workAreaSize: { width: 1024, height: 1040 } })),
+    getDisplayMatching: vi.fn(() => ({
+      workArea: { x: 0, y: 0, width: 1024, height: 1040 },
+      workAreaSize: { width: 1024, height: 1040 },
+    })),
   },
 }));
 
@@ -122,10 +129,12 @@ function makeFakeBrowserWindow() {
   const window = {
     close: vi.fn(),
     focus: vi.fn(),
+    hide: vi.fn(),
     getBackgroundColor: vi.fn(() => "#000000"),
     getBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
     getNormalBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
     isDestroyed: vi.fn(() => false),
+    isFocused: vi.fn(() => false),
     isFullScreen: vi.fn(() => false),
     isMaximized: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
@@ -139,12 +148,14 @@ function makeFakeBrowserWindow() {
       windowListeners.set(eventName, listener);
     }),
     restore: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
     setBackgroundColor: vi.fn(),
     setAutoHideCursor: vi.fn(),
     setFullScreen: vi.fn(),
     setOpacity: vi.fn(),
     setTitle: vi.fn(),
     setTitleBarOverlay: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
     setWindowButtonPosition: vi.fn(),
     show: vi.fn(),
     webContents,
@@ -154,7 +165,9 @@ function makeFakeBrowserWindow() {
     window: window as unknown as Electron.BrowserWindow,
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
+    hide: window.hide,
     isDestroyed: window.isDestroyed,
+    isFocused: window.isFocused,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
     isMinimized: window.isMinimized,
@@ -167,7 +180,9 @@ function makeFakeBrowserWindow() {
     navigationHistory: webContents.navigationHistory,
     setIgnoreMenuShortcuts: webContents.setIgnoreMenuShortcuts,
     send: webContents.send,
+    setAlwaysOnTop: window.setAlwaysOnTop,
     setZoomLevel: webContents.setZoomLevel,
+    setVisibleOnAllWorkspaces: window.setVisibleOnAllWorkspaces,
     setWindowButtonPosition: window.setWindowButtonPosition,
     setBackgroundThrottling: webContents.setBackgroundThrottling,
     setAutoHideCursor: window.setAutoHideCursor,
@@ -1546,6 +1561,133 @@ describe("DesktopWindow", () => {
           assert.equal(yield* Deferred.await(sent), SAFE_STORAGE_AVAILABLE_CHANNEL);
           assert.equal(reveals.length, revealsBefore);
         }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "admits the Bot companion pop-out with floating window options and configures always-on-top",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const companion = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const openHandler = vi.mocked(fakeWindow.window.webContents.setWindowOpenHandler).mock
+            .lastCall?.[0];
+          const didCreateWindow = fakeWindow.webContentsListeners.get("did-create-window");
+          if (!openHandler || !didCreateWindow) {
+            return yield* Effect.die("pop-out window handlers were not registered");
+          }
+
+          const details = {
+            url: "about:blank",
+            frameName: "t3-bot-companion",
+          } as Electron.HandlerDetails;
+          assert.deepEqual(openHandler(details), { action: "deny" });
+
+          yield* desktopWindow.allowThreadPopout("t3-bot-companion");
+          const admitted = openHandler(details);
+          assert.strictEqual(admitted.action, "allow");
+          const options =
+            admitted.action === "allow" ? admitted.overrideBrowserWindowOptions : undefined;
+          assert.deepEqual(
+            {
+              width: options?.width,
+              height: options?.height,
+              minWidth: options?.minWidth,
+              minHeight: options?.minHeight,
+              x: options?.x,
+              y: options?.y,
+              alwaysOnTop: options?.alwaysOnTop,
+              titleBarStyle: options?.titleBarStyle,
+            },
+            {
+              width: 420,
+              height: 680,
+              minWidth: 340,
+              minHeight: 480,
+              x: 1024 - 420 - 16,
+              y: Math.round((1040 - 680) / 2),
+              alwaysOnTop: true,
+              titleBarStyle: "hiddenInset",
+            },
+          );
+          assert.deepEqual(openHandler(details), { action: "deny" });
+
+          didCreateWindow(companion.window, { frameName: "t3-bot-companion" });
+          assert.deepEqual(companion.setAlwaysOnTop.mock.calls, [[true, "floating"]]);
+          assert.deepEqual(companion.setVisibleOnAllWorkspaces.mock.calls, [
+            [true, { visibleOnFullScreen: true }],
+          ]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect.each([
+    { platform: "darwin" as const, expectedAccelerator: "Command+Shift+Alt+." },
+    { platform: "linux" as const, expectedAccelerator: "Control+Shift+Alt+B" },
+  ])(
+    "registers the Bot global shortcut via handleBackendReady on $platform and unregisters on scope close",
+    ({ platform, expectedAccelerator }) =>
+      Effect.gen(function* () {
+        const registerSpy = vi.mocked(Electron.globalShortcut.register);
+        const unregisterSpy = vi.mocked(Electron.globalShortcut.unregister);
+        registerSpy.mockClear();
+        unregisterSpy.mockClear();
+
+        const fakeWindow = makeFakeBrowserWindow();
+        const companion = makeFakeBrowserWindow();
+        const revealed: Electron.BrowserWindow[] = [];
+        const sent = yield* Deferred.make<readonly [string, unknown]>();
+        fakeWindow.send.mockImplementation((channel: string, payload: unknown) => {
+          Deferred.doneUnsafe(sent, Exit.succeed([channel, payload] as const));
+        });
+
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+          onReveal: (win) => revealed.push(win),
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          assert.equal(registerSpy.mock.calls.length, 1);
+          assert.equal(registerSpy.mock.calls[0]?.[0], expectedAccelerator);
+
+          const callback = registerSpy.mock.calls[0]?.[1];
+          assert.isDefined(callback);
+          callback?.();
+          assert.deepEqual(yield* Deferred.await(sent), [
+            "desktop:menu-action",
+            "toggle-bot-panel",
+          ]);
+
+          const didCreateWindow = fakeWindow.webContentsListeners.get("did-create-window");
+          didCreateWindow?.(companion.window, { frameName: "t3-bot-companion" });
+          companion.isFocused.mockReturnValue(false);
+          callback?.();
+          yield* Effect.promise(() => Promise.resolve());
+          assert.include(revealed, companion.window);
+
+          companion.isFocused.mockReturnValue(true);
+          callback?.();
+          yield* Effect.promise(() => Promise.resolve());
+          assert.equal(companion.hide.mock.calls.length, 1);
+        }).pipe(Effect.provide(layer));
+
+        assert.deepEqual(unregisterSpy.mock.calls, [[expectedAccelerator]]);
       }),
   );
 });

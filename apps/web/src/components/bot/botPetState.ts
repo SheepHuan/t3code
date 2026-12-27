@@ -1,4 +1,4 @@
-import { type BotPetStyle, type BotRouterInboxItem } from "@t3tools/contracts";
+import { type BotRouterInboxItem } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 
 import type { BotIndicatorState } from "../../lib/bot";
@@ -10,9 +10,6 @@ export type BotPetVisualState =
   | "working"
   | "idle"
   | "celebrate";
-
-/** Legacy alias kept while peer routes migrate off the removed linear-icon toggle. */
-export type BotPetAppearance = BotPetStyle | "icon";
 
 const APPROVAL_PREVIEW_TRUNCATION_THRESHOLD = 1580;
 

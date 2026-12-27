@@ -13,7 +13,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   botLaneTargetThreadId,
-  type BotIconId,
   type BotRouterInboxItem,
   type EnvironmentId,
   type ProjectId,
@@ -56,7 +55,6 @@ export interface BotReviewViewProps {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly botName: string;
-  readonly botIcon: BotIconId;
   readonly environmentSelector: ReactNode;
   readonly inbox: BotInboxActions;
   readonly selectedItemId: string | null;
@@ -117,7 +115,6 @@ export function BotReviewView({
   environmentId,
   environmentLabel,
   botName,
-  botIcon,
   environmentSelector,
   inbox,
   selectedItemId,
@@ -1056,9 +1053,7 @@ export function BotReviewView({
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
           <BotPetIcon
             environmentId={environmentId}
-            icon={botIcon}
             visualState={celebrating ? "celebrate" : "idle"}
-            usePreferredAppearance
             iconClassName="size-12"
           />
           <div className="flex max-w-sm flex-col gap-1">

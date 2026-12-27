@@ -2219,14 +2219,7 @@ function OpenCommandPaletteDialog(props: {
         "哈基米",
       ],
       title: gt`Toggle ${{ name: botName }} floating panel`,
-      icon: (
-        <BotPetIcon
-          environmentId={botTarget.environmentId}
-          icon={botTarget.settings.botIcon}
-          usePreferredAppearance
-          iconClassName={ITEM_ICON_CLASS}
-        />
-      ),
+      icon: <BotPetIcon environmentId={botTarget.environmentId} iconClassName={ITEM_ICON_CLASS} />,
       run: async () => {
         toggleBotAmbientSheet();
       },
@@ -2252,14 +2245,7 @@ function OpenCommandPaletteDialog(props: {
         "哈基米",
       ],
       title: gt`Open ${{ name: botName }}`,
-      icon: (
-        <BotPetIcon
-          environmentId={botTarget.environmentId}
-          icon={botTarget.settings.botIcon}
-          usePreferredAppearance
-          iconClassName={ITEM_ICON_CLASS}
-        />
-      ),
+      icon: <BotPetIcon environmentId={botTarget.environmentId} iconClassName={ITEM_ICON_CLASS} />,
       run: async () => {
         closeBotAmbientSheet();
         await navigate({ to: "/bot", search: { env: botTarget.environmentId } });
@@ -2285,9 +2271,7 @@ function OpenCommandPaletteDialog(props: {
       icon: (
         <BotPetIcon
           environmentId={botTarget.environmentId}
-          icon={botTarget.settings.botIcon}
           visualState="attention"
-          usePreferredAppearance
           iconClassName={ITEM_ICON_CLASS}
         />
       ),
