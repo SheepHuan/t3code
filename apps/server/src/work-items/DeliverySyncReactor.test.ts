@@ -1239,7 +1239,7 @@ it.effect(
 );
 
 it.effect(
-  "throttles awaiting_merge background polling to 5 minutes and wakes immediately once PRs merge",
+  "backs off awaiting_merge background polling from 5m to 10m and 15m and wakes immediately once PRs merge",
   () => {
     const test = setup("meituan", 0);
     return Effect.gen(function* () {
@@ -1275,7 +1275,7 @@ it.effect(
       expect(test.mcmReads()).toBe(baselineMcmReads);
       expect(test.closed()).toBe(0);
 
-      // After 5 minutes without PR changes, the throttle expires and probes external state once.
+      // First unchanged awaiting_merge poll runs at 5 minutes, then backs off to 10 minutes.
       yield* TestClock.adjust("1 minute");
       expect(yield* Queue.take(gets)).toBe(item.id);
       yield* Queue.take(issueReads);
@@ -1284,12 +1284,37 @@ it.effect(
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
       expect(test.closed()).toBe(0);
 
-      // The next minute re-enters the 5-minute throttle window until PR status changes.
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      for (let minute = 1; minute <= 9; minute++) {
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Queue.take(gets)).toBe(item.id);
+      }
       expect(test.reads()).toBe(baselineReads + 1);
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
 
+      // Second unchanged poll runs at +10 minutes, then caps at 15 minutes.
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(gets)).toBe(item.id);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
+
+      for (let minute = 1; minute <= 14; minute++) {
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Queue.take(gets)).toBe(item.id);
+      }
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
+
+      // Third unchanged poll runs at +15 minutes, staying capped at 15 minutes.
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(gets)).toBe(item.id);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 3);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 3);
+
+      // PR merge progress wakes immediately even during the 15-minute backoff window.
       const readsBeforeMerge = test.reads();
       const mcmReadsBeforeMerge = test.mcmReads();
       test.setMergedCount(2);
