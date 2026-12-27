@@ -34,6 +34,7 @@ import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { createPeerLinkEnvironmentAtoms, linkThroughRoutes, peerLinkHealth } from "./peerLinks.ts";
+import { awaitSubscriptionAtomValue } from "./skills.ts";
 import { createSshEnvironmentsAtoms } from "./sshEnvironments.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
@@ -270,15 +271,24 @@ it.effect("refreshes other hosts' peer link lists when an SSH bridge changes rea
       [WS_METHODS.sshEnvironmentsList]: () => Effect.succeed({ environments: [summary()] }),
       [WS_METHODS.sshEnvironmentsListShared]: () => Effect.succeed({ environments: [] }),
     } as unknown as RpcSession["client"];
+    let skipProbeListCalls = 0;
     const clientC = {
-      [WS_METHODS.peerLinksList]: () =>
-        Effect.succeed({
-          links: [
-            link("cloud-ide", {
-              bridged: true,
-              status: bridgeEnabled ? "reachable" : "unreachable",
-            }),
-          ],
+      [WS_METHODS.peerLinksList]: (input: { readonly skipProbe?: boolean }) =>
+        Effect.sync(() => {
+          if (input.skipProbe === true) {
+            skipProbeListCalls += 1;
+            return {
+              links: [link("cloud-ide", { bridged: true, status: "unreachable" })],
+            };
+          }
+          return {
+            links: [
+              link("cloud-ide", {
+                bridged: true,
+                status: bridgeEnabled ? "reachable" : "unreachable",
+              }),
+            ],
+          };
         }),
     } as unknown as RpcSession["client"];
     const connectedState: SupervisorConnectionState = {
@@ -365,7 +375,22 @@ it.effect("refreshes other hosts' peer link lists when an SSH bridge changes rea
     );
     yield* Effect.addFinalizer(() => Effect.sync(unmount));
 
+    const skipProbeStatuses = yield* Queue.unbounded<PeerLinkSummary["status"]>();
+    const unmountSkipProbe = registry.subscribe(
+      peerLinks.list({ environmentId: hostC, input: { skipProbe: true } }),
+      (result) => {
+        if (AsyncResult.isSuccess(result) && !result.waiting) {
+          const status = result.value.links[0]?.status;
+          if (status !== undefined) Queue.offerUnsafe(skipProbeStatuses, status);
+        }
+      },
+      { immediate: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(unmountSkipProbe));
+
     expect(yield* Queue.take(listStatuses)).toBe("unreachable");
+    expect(yield* Queue.take(skipProbeStatuses)).toBe("unreachable");
+    expect(skipProbeListCalls).toBe(1);
 
     const enabled = yield* sshEnvironments.setBridgeEnabled.run(registry, {
       environmentId: hostA,
@@ -380,6 +405,7 @@ it.effect("refreshes other hosts' peer link lists when an SSH bridge changes rea
     });
     expect(disabled.bridgeEnabled).toBe(false);
     expect(yield* Queue.take(listStatuses)).toBe("unreachable");
+    expect(skipProbeListCalls).toBe(1);
   }).pipe(Effect.scoped),
 );
 
@@ -513,5 +539,145 @@ it.effect(
       const callsAfterUnmount = listCalls;
       vi.advanceTimersByTime(15_000);
       expect(listCalls).toBe(callsAfterUnmount);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "waits for settled skipProbe peer link queries after unlink, refreshLinks, and staleTimeMs expiry",
+  () =>
+    Effect.gen(function* () {
+      let now = Date.parse("2026-04-01T00:00:00.000Z");
+      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+
+      const hostA = id("host-a");
+      let currentLinks: ReadonlyArray<PeerLinkSummary> = [
+        link("peer-a", { status: "unreachable" }),
+      ];
+      let skipProbeCalls = 0;
+      const clientA = {
+        [WS_METHODS.peerLinksList]: (input: { readonly skipProbe?: boolean }) =>
+          Effect.gen(function* () {
+            if (input.skipProbe === true) {
+              skipProbeCalls += 1;
+            }
+            yield* Effect.yieldNow;
+            return { links: currentLinks };
+          }),
+        [WS_METHODS.peerLinksUnlink]: () =>
+          Effect.sync(() => {
+            currentLinks = [];
+            return { removed: true };
+          }),
+      } as unknown as RpcSession["client"];
+      const connectedState: SupervisorConnectionState = {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        network: "online",
+        phase: "connected",
+      };
+      const sessionState: AuthSessionState = {
+        authenticated: true,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+        scopes: [...AuthStandardClientScopes, AuthAccessWriteScope],
+      };
+      const target = new PrimaryConnectionTarget({
+        environmentId: hostA,
+        label: hostA,
+        httpBaseUrl: "https://host-a.example",
+        wsBaseUrl: "wss://host-a.example",
+      });
+      const supervisor = EnvironmentSupervisor.of({
+        target,
+        state: yield* SubscriptionRef.make(connectedState),
+        session: yield* SubscriptionRef.make(
+          Option.some({
+            client: clientA,
+            closed: Effect.never,
+            transport: "noise" as const,
+            authSessionState: sessionState,
+          }),
+        ),
+        prepared: yield* SubscriptionRef.make(
+          Option.some({
+            environmentId: hostA,
+            label: hostA,
+            httpBaseUrl: target.httpBaseUrl,
+            socketUrl: `${target.wsBaseUrl}/ws`,
+            httpAuthorization: { _tag: "Bearer", token: "test-token" },
+            target,
+            transport: "noise" as const,
+          }),
+        ),
+      } as unknown as EnvironmentSupervisor["Service"]);
+      const environment = EnvironmentRegistry.of({
+        run: (_environmentId, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        followStream: (_environmentId, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+        stateChanges: () => SubscriptionRef.changes(supervisor.state),
+      } as Pick<
+        EnvironmentRegistry["Service"],
+        "run" | "followStream" | "stateChanges"
+      > as EnvironmentRegistry["Service"]);
+      const atomRuntime = Atom.runtime(Layer.succeed(EnvironmentRegistry, environment));
+      const peerLinks = createPeerLinkEnvironmentAtoms(atomRuntime);
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          AtomRegistry.make({
+            scheduleTask: (task) => {
+              let cancelled = false;
+              queueMicrotask(() => {
+                if (!cancelled) task();
+              });
+              return () => {
+                cancelled = true;
+              };
+            },
+          }),
+        ),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+
+      const readStored = () =>
+        awaitSubscriptionAtomValue(
+          registry,
+          peerLinks.list({ environmentId: hostA, input: { skipProbe: true } }),
+          5_000,
+          { waitForSettled: true },
+        );
+
+      const first = yield* readStored();
+      expect(first?.links.map((entry) => entry.environmentId)).toEqual([id("peer-a")]);
+      expect(skipProbeCalls).toBe(1);
+
+      // Unlinking while the skipProbe atom is unmounted marks it stale; next read must wait for fresh data.
+      yield* peerLinks.unlink.run(registry, {
+        environmentId: hostA,
+        input: { environmentId: id("peer-a") },
+      });
+      const afterUnlink = yield* readStored();
+      expect(afterUnlink?.links).toEqual([]);
+      expect(skipProbeCalls).toBe(2);
+
+      // Batch link invalidation through exposed refreshLinks must also invalidate skipProbe cache.
+      currentLinks = [link("peer-b", { status: "unreachable" })];
+      peerLinks.refreshLinks(registry, hostA);
+      const afterBatchRefresh = yield* readStored();
+      expect(afterBatchRefresh?.links.map((entry) => entry.environmentId)).toEqual([id("peer-b")]);
+      expect(skipProbeCalls).toBe(3);
+
+      // Let AtomRegistry's scheduled unmount cleanup evict the revalidateOnMount node while the 5m cache stays warm.
+      yield* Effect.promise(() => Promise.resolve().then(() => Promise.resolve()));
+      // External update past staleTimeMs (10s) must revalidate on mount instead of returning stale cache.
+      currentLinks = [link("peer-c", { status: "unreachable" })];
+      now += 15_000;
+      const afterStaleExpiry = yield* readStored();
+      expect(afterStaleExpiry?.links.map((entry) => entry.environmentId)).toEqual([id("peer-c")]);
+      expect(skipProbeCalls).toBe(4);
     }).pipe(Effect.scoped),
 );

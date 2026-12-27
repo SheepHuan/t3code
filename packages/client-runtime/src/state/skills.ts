@@ -450,12 +450,19 @@ export const awaitSubscriptionAtomValue = <A, E>(
   atomRegistry: AtomRegistry.AtomRegistry,
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
   timeoutMs: number,
+  options?: { readonly waitForSettled?: boolean },
 ): Effect.Effect<A | undefined> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const waitForSettled = options?.waitForSettled === true;
+      const isReadySuccess = (
+        result: AsyncResult.AsyncResult<A, E>,
+      ): result is AsyncResult.Success<A> =>
+        AsyncResult.isSuccess(result) && (!waitForSettled || !result.waiting);
+
       yield* AtomRegistry.mount(atomRegistry, atom);
       const initial = atomRegistry.get(atom);
-      if (AsyncResult.isSuccess(initial)) {
+      if (isReadySuccess(initial)) {
         return initial.value;
       }
       if (AsyncResult.isFailure(initial) && !initial.waiting) {
@@ -463,7 +470,7 @@ export const awaitSubscriptionAtomValue = <A, E>(
       }
       const settled = yield* Effect.callback<A | undefined>((resume) => {
         const current = atomRegistry.get(atom);
-        if (AsyncResult.isSuccess(current)) {
+        if (isReadySuccess(current)) {
           resume(Effect.succeed(current.value));
           return;
         }
@@ -472,7 +479,7 @@ export const awaitSubscriptionAtomValue = <A, E>(
           return;
         }
         const unsubscribe = atomRegistry.subscribe(atom, (next) => {
-          if (AsyncResult.isSuccess(next)) {
+          if (isReadySuccess(next)) {
             unsubscribe();
             resume(Effect.succeed(next.value));
           } else if (AsyncResult.isFailure(next) && !next.waiting) {

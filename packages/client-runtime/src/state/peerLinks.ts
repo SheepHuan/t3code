@@ -48,9 +48,8 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.peerLinksList,
     // Listing probes every linked environment, so a list stays fresh briefly.
     staleTimeMs: 10_000,
-    ...(bridgeReachabilityVersion === undefined
-      ? {}
-      : { refreshTrigger: () => bridgeReachabilityVersion }),
+    refreshTrigger: ({ input }) =>
+      input.skipProbe === true ? undefined : bridgeReachabilityVersion,
   });
   // Names only, for opening linked threads with thread read access; it probes nothing.
   const names = createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -58,11 +57,13 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.peerLinksNames,
     staleTimeMs: 10_000,
   });
+  const refreshLinksNow = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) => {
+    registry.refresh(list({ environmentId, input: {} }));
+    registry.refresh(list({ environmentId, input: { skipProbe: true } }));
+    registry.refresh(names({ environmentId, input: {} }));
+  };
   const refreshLinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
-    Effect.sync(() => {
-      registry.refresh(list({ environmentId, input: {} }));
-      registry.refresh(names({ environmentId, input: {} }));
-    });
+    Effect.sync(() => refreshLinksNow(registry, environmentId));
   /**
    * What a view of the thread last showed. It outlives the subscription for a while, so coming
    * back to the view shows the thread at once while the stream starts again.
@@ -117,6 +118,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    refreshLinks: refreshLinksNow,
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they
      * are. Links made elsewhere (the CLI, another client, a batch) are not pushed, so a reader
