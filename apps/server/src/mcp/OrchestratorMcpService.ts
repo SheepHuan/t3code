@@ -1,4 +1,5 @@
 import {
+  type BotMemoryId,
   createDefaultProviderDelegationProfile,
   delegationProfileSlug,
   type DelegationProfile,
@@ -4276,6 +4277,10 @@ const make = Effect.gen(function* () {
         : yield* resolveParentInheritedTagIds(parent.thread);
       // Optional automatic memory handoff when Router Bot delegates a child task in auto mode.
       let delegatedTaskText = taskPrompt(input);
+      let packedAutoHandoff: {
+        readonly memoryIds: ReadonlyArray<BotMemoryId>;
+        readonly handoffId?: string | undefined;
+      } | null = null;
       if (
         delegatedTaskText.trim().length > 0 &&
         isBotCaller(scope) &&
@@ -4285,6 +4290,7 @@ const make = Effect.gen(function* () {
         const packed = yield* botMemory.value
           .packForHandoff({
             query: delegatedTaskText,
+            ...(title === undefined ? {} : { title }),
             projectId: targetProjectId,
             tagIds: inheritedTagIds.length === 0 ? undefined : inheritedTagIds,
             mode: "auto",
@@ -4292,6 +4298,8 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => null));
         if (packed !== null && packed.block.length > 0) {
           delegatedTaskText = `${packed.block}\n\n${delegatedTaskText}`;
+          const handoffId = /\bid="([A-Za-z0-9_-]{1,80})"/.exec(packed.block)?.[1];
+          packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
         }
       }
       // The command commits the child's preparing run, which only this call
@@ -4347,6 +4355,22 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (
+            !isRetryOfAcceptedDelegation &&
+            childThreadId !== null &&
+            packedAutoHandoff !== null &&
+            packedAutoHandoff.memoryIds.length > 0 &&
+            Option.isSome(botMemory)
+          ) {
+            yield* botMemory.value
+              .recordHandoffRecall({
+                threadId: childThreadId,
+                memoryIds: packedAutoHandoff.memoryIds,
+                mode: "auto",
+                handoffId: packedAutoHandoff.handoffId,
+              })
+              .pipe(Effect.ignore);
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,

@@ -508,17 +508,61 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "backfills 2-char engineering ASCII tokens into bot_memories_cjk_fts in migration 215",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 214 });
+        yield* sql`
+          INSERT INTO bot_memories (
+            id, scope_kind, scope_key, kind, summary, detail, cjk_bigrams,
+            pinned, status, superseded_by, trust, confidence,
+            recall_count, helpful_count, contradicted_count, last_recalled_at,
+            source_thread_id, source_run_id, source_environment_id,
+            propagation_policy, propagation_explicit, hlc_physical_ms, hlc_logical, hlc_environment_id,
+            created_at, updated_at, deleted_at
+          ) VALUES (
+            'mem-legacy-r8', 'repo', 'github.com/acme/mobile-sdk', 'lesson',
+            'Android release must keep R8 ProGuard rules for PR review', '',
+            NULL, 0, 'active', NULL, 'lane_outcome', 0.9,
+            0, 0, 0, NULL, NULL, NULL, 'env:test',
+            'local-only', 0, 1000, 0, 'env:test',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
+          )
+        `;
+
+        yield* runMigrations({ toMigrationInclusive: 215 });
+        const [updatedRow] = yield* sql<{ readonly cjk_bigrams: string | null }>`
+          SELECT cjk_bigrams FROM bot_memories WHERE id = 'mem-legacy-r8'
+        `;
+        assert.include(updatedRow?.cjk_bigrams ?? "", "r8");
+        assert.include(updatedRow?.cjk_bigrams ?? "", "pr");
+
+        const ftsMatches = yield* sql<{ readonly id: string }>`
+          SELECT m.id
+          FROM bot_memories_cjk_fts
+          JOIN bot_memories AS m ON m.rowid = bot_memories_cjk_fts.rowid
+          WHERE bot_memories_cjk_fts MATCH '"r8"'
+        `;
+        assert.deepStrictEqual(
+          ftsMatches.map((row) => row.id),
+          ["mem-legacy-r8"],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 215 });
+      yield* runMigrations({ toMigrationInclusive: 216 });
       yield* sql`
           INSERT INTO orchestration_v2_projection_messages
             (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
           VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
         `;
 
-      yield* runMigrations({ toMigrationInclusive: 218 });
+      yield* runMigrations({ toMigrationInclusive: 219 });
 
       const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
       assert.includeMembers(
@@ -534,7 +578,7 @@ describe("runMigrations", () => {
   it.effect("refreshes the search text of settled messages with multiline or quoted code", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 219 });
+      yield* runMigrations({ toMigrationInclusive: 220 });
       const code = "Find `before\nold\\_東京\nafter`.";
       const stale = "Find `before\nold_東京\nafter`.";
       const quote = serializeAssistantCitation({
@@ -565,7 +609,7 @@ describe("runMigrations", () => {
       yield* insert("quote", 0, `See \`${quote}\`.`, null);
       yield* insert("streaming", 1, code, stale);
 
-      yield* runMigrations({ toMigrationInclusive: 220 });
+      yield* runMigrations({ toMigrationInclusive: 221 });
 
       const rows = yield* sql`
         SELECT message_id, search_text, cjk_bigrams

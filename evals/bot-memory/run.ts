@@ -398,7 +398,7 @@ export async function runBotMemoryHybridComparison(): Promise<HybridComparisonOu
     "",
     "| Slice | v2 Sparse | Route B Hybrid |",
     "| :--- | :---: | :---: |",
-    `| Standard Corpus (26 cases) | ${sparseStandard.summary.passedCases}/${sparseStandard.summary.totalCases} (${pct(sparseStandard.summary.recallAt5)} R@5) | — |`,
+    `| Standard Corpus (${sparseStandard.summary.totalCases} cases) | ${sparseStandard.summary.passedCases}/${sparseStandard.summary.totalCases} (${pct(sparseStandard.summary.recallAt5)} R@5) | — |`,
     `| OOD Zero-Overlap Recall@5 (8 cases) | ${sparseOod.summary.passedCases}/${sparseOod.summary.totalCases} (${pct(sparseOod.summary.recallAt5)}) | **${hybridOod.summary.passedCases}/${hybridOod.summary.totalCases} (${pct(hybridOod.summary.recallAt5)})** |`,
     `| Scope Leakage Rate (↓) | ${pct(sparseStandard.summary.scopeLeakageRate)} | **${pct(hybridScope.summary.scopeLeakageRate)}** |`,
     `| Abstention Accuracy (auto gate) | ${pct(sparseAbstention.summary.abstentionAccuracy)} | **${pct(hybridAbstention.summary.abstentionAccuracy)}** |`,

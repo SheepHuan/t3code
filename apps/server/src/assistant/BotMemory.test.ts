@@ -12,10 +12,14 @@ import {
   EnvironmentId,
   IsoDateTime,
   MessageId,
+  MilestoneId,
   ProjectId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  type MilestoneEvent,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
   type ServerSettings as ServerSettingsType,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -31,10 +35,14 @@ import {
 } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -46,12 +54,24 @@ import * as BotMemoryEmbeddingService from "./BotMemoryEmbeddingService.ts";
 import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
 import * as BotMemoryService from "./BotMemoryService.ts";
 import * as BotMemoryStore from "./BotMemoryStore.ts";
+import * as BotService from "./BotService.ts";
+import * as BotWatchReactor from "./BotWatchReactor.ts";
 import {
+  applyMmr,
+  buildFts5OrQuery,
+  detectCaptureSignal,
+  detectCorrectionSignal,
+  extractHandoffSearchQuery,
+  extractReferencedLocalThreadIds,
   formatPinnedL0Text,
+  hasNearDuplicateConflict,
+  isCorrectionRelevantToMemory,
   parseLegacyMemoryMarkdown,
   redactSensitiveMemoryText,
+  scoreMemoryItem,
+  tokenizeMemoryQuery,
 } from "./botMemoryScoring.ts";
-import { cosineInt8, quantizeEmbeddingInt8 } from "./botMemoryVector.ts";
+import { cosineInt8, fuseHybridMemories, quantizeEmbeddingInt8 } from "./botMemoryVector.ts";
 
 const ENV_ID = EnvironmentId.make("env:bot-memory-test");
 
@@ -66,10 +86,13 @@ function makeTestLayers(options?: {
     {
       readonly id: ProjectId;
       readonly workspaceRoot: string;
-      readonly repositoryIdentity?: {
-        readonly canonicalKey: string;
-        readonly origin: string | null;
-      };
+      readonly repositoryIdentity?:
+        | {
+            readonly canonicalKey: string;
+            readonly origin: string | null;
+          }
+        | null
+        | undefined;
     }
   >;
   readonly messagesByThread?: ReadonlyMap<
@@ -80,6 +103,7 @@ function makeTestLayers(options?: {
       readonly text: string;
     }>
   >;
+  readonly projectByThread?: ReadonlyMap<ThreadId, ProjectId>;
 }) {
   const effectiveSettings: ServerSettingsType = {
     ...DEFAULT_SERVER_SETTINGS,
@@ -144,12 +168,16 @@ function makeTestLayers(options?: {
         } as unknown as TextGenerators.TextGenerators["Service"]);
 
   const projectionLayer =
-    options?.messagesByThread === undefined
+    options?.messagesByThread === undefined && options?.projectByThread === undefined
       ? Layer.empty
       : Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+          getThreadShell: (threadId: ThreadId) => {
+            const projectId = options?.projectByThread?.get(threadId);
+            return Effect.succeed(projectId === undefined ? null : { id: threadId, projectId });
+          },
           getThreadRecords: (threadId: ThreadId) =>
             Effect.gen(function* () {
-              const msgs = options.messagesByThread?.get(threadId) ?? [];
+              const msgs = options?.messagesByThread?.get(threadId) ?? [];
               const now = yield* DateTime.now;
               return {
                 messages: msgs.map((m, i) => ({
@@ -1621,5 +1649,1440 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
         "Updated check:changed rule",
       );
     }).pipe(Effect.provide(makeTestLayers())),
+  );
+
+  it.effect(
+    "guards write-time create and Dream Phase A/B against entity/polarity overwrites while preserving detail, trust, and pinned",
+    () =>
+      Effect.gen(function* () {
+        let nextDreamReply: unknown = {
+          merges: [],
+          promotions: [],
+          archiveIds: [],
+          suggestedSkills: [],
+        };
+        const layer = makeTestLayers({ runnerReply: () => nextDreamReply });
+
+        yield* Effect.gen(function* () {
+          const memory = yield* BotMemoryService.BotMemoryService;
+          const evolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
+
+          // 1a: Create-time near-duplicate guard must NOT overwrite port 8081 with port 8082 or flip polarity.
+          const port8081 = yield* memory.mutate({
+            action: "create",
+            scopeKind: "env",
+            kind: "fact",
+            summary: "本地开发环境核心后端微服务调试端口配置为 8081 启动前务必检查占用情况",
+            detail: "payment-service",
+          });
+          const port8082 = yield* memory.mutate({
+            action: "create",
+            scopeKind: "env",
+            kind: "fact",
+            summary: "本地开发环境核心后端微服务调试端口配置为 8082 启动前务必检查占用情况",
+            detail: "billing-service",
+          });
+          assert.notStrictEqual(port8081.item!.id, port8082.item!.id);
+          assert.isTrue(
+            hasNearDuplicateConflict(
+              "生产网关发布务必开启健康检查探针",
+              "生产网关发布禁止开启健康检查探针",
+            ),
+          );
+          assert.isTrue(
+            hasNearDuplicateConflict(
+              "支付服务超时阈值按标准规范配置",
+              "账单服务超时阈值按标准规范配置",
+            ),
+          );
+          assert.isTrue(
+            hasNearDuplicateConflict(
+              "payments-api uses MySQL for integration tests",
+              "payments-api uses PostgreSQL for integration tests",
+            ),
+          );
+          // Ordinary English phrasing/plural tweaks must still allow near-duplicate merging.
+          assert.isFalse(
+            hasNearDuplicateConflict(
+              "Always run vp run check:changed before pushing commits to origin",
+              "Always run vp run check:changed before pushing changes to origin",
+            ),
+          );
+          assert.isFalse(
+            hasNearDuplicateConflict(
+              "ProGuard rule for JNI callback",
+              "ProGuard rules for JNI callbacks",
+            ),
+          );
+
+          // Genuine near-duplicate without conflict merges detail and keeps higher trust.
+          const dupBase = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "提交代码与 PR 正文一律使用简体中文并保留规范前缀",
+            detail: "conventional-commit",
+            trust: "user_explicit",
+          });
+          const dupRefined = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "提交代码与 PR 正文一律使用简体中文并保留规范前缀",
+            detail: "pr-body-zh-cn",
+            trust: "bot_observed",
+          });
+          assert.strictEqual(dupRefined.item!.id, dupBase.item!.id);
+          assert.strictEqual(dupRefined.item!.trust, "user_explicit");
+          assert.include(dupRefined.item!.detail, "conventional-commit");
+          assert.include(dupRefined.item!.detail, "pr-body-zh-cn");
+
+          // 1b: Dream Phase A adversarial pairs must have 0% false merges.
+          const dbPrimary = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "fact",
+            summary: "核心业务数据库主库连接监听端口 5432 仅供生产写入流量使用",
+          });
+          const dbReplica = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "fact",
+            summary: "核心业务数据库备库连接监听端口 5433 仅供生产写入流量使用",
+          });
+          const polMust = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "线上发布前务必开启网关幂等校验开关防止重复扣款",
+          });
+          const polForbid = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "线上发布前禁止开启网关幂等校验开关防止重复扣款",
+          });
+
+          // 1c: Dream Phase A genuine duplicate (0.82 <= Jaccard < 0.85) preserves dup.detail and higher trust
+          // even when the newer keeper has empty detail and lower trust.
+          const phaseADupRich = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "扣款链路灰度发布蓝绿切换观察窗口标准操作流程与回滚核查规范",
+            detail: "port=9090; path=/etc/pay/canary.yaml",
+            trust: "user_explicit",
+            pinned: false,
+          });
+          yield* TestClock.adjust("5 seconds");
+          const phaseAKeeperEmpty = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "扣款链路灰度发布蓝绿切换观察窗口标准操作流程与回滚核查规范执行说明要点",
+            detail: "",
+            trust: "bot_observed",
+            pinned: false,
+          });
+          assert.notStrictEqual(phaseADupRich.item!.id, phaseAKeeperEmpty.item!.id);
+
+          // Phase A metadata-only merge (unchanged detail, only trust elevated) preserves keeper's embedding.
+          const phaseAMetaDup = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "支付清算对账任务定时重试队列幂等锁与报警分级标准配置说明",
+            detail: "",
+            trust: "user_explicit",
+            pinned: false,
+          });
+          yield* TestClock.adjust("5 seconds");
+          const phaseAMetaKeeper = yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: "github.com/acme/pay",
+            kind: "lesson",
+            summary: "支付清算对账任务定时重试队列幂等锁与报警分级标准配置说明执行细则项",
+            detail: "",
+            trust: "bot_observed",
+            pinned: false,
+          });
+          assert.notStrictEqual(phaseAMetaDup.item!.id, phaseAMetaKeeper.item!.id);
+          const store = yield* BotMemoryStore.BotMemoryStore;
+          const keeperVec = quantizeEmbeddingInt8(makeBlockUnitVector([[0, 1]]));
+          yield* store.updateEmbedding({
+            id: phaseAMetaKeeper.item!.id,
+            model: "local_onnx:test",
+            dim: keeperVec.dim,
+            bytes: keeperVec.bytes,
+            scale: keeperVec.scale,
+            nowIso: IsoDateTime.make(DateTime.formatIso(yield* DateTime.now)),
+          });
+
+          // 1d: Dream Phase B merge inherits highest trust & pinned status.
+          const phaseBPinnedSource = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "铁律一：所有变更推送前必须执行 vp run check:changed",
+            detail: "check-changed-gate",
+            trust: "user_explicit",
+            pinned: true,
+          });
+          const phaseBObservedSource = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "补充观察：推送分支前先核对单测结果再发起合并请求",
+            detail: "verify-tests-before-pr",
+            trust: "bot_observed",
+            pinned: false,
+          });
+
+          nextDreamReply = {
+            merges: [
+              {
+                sourceIds: [
+                  String(phaseBPinnedSource.item!.id),
+                  String(phaseBObservedSource.item!.id),
+                ],
+                scopeKind: "global",
+                scopeKey: "global",
+                kind: "preference",
+                summary: "推送变更和创建 PR 前必须执行 vp run check:changed 并核对单测全绿",
+                detail: "",
+              },
+            ],
+            promotions: [],
+            archiveIds: [],
+            suggestedSkills: [],
+          };
+
+          const dream = yield* evolution.runDream({ force: true });
+          assert.isTrue(dream.ran);
+
+          // Adversarial pairs remain active (0% false merge).
+          assert.strictEqual((yield* memory.get(port8081.item!.id))?.status, "active");
+          assert.strictEqual((yield* memory.get(port8082.item!.id))?.status, "active");
+          assert.strictEqual((yield* memory.get(dbPrimary.item!.id))?.status, "active");
+          assert.strictEqual((yield* memory.get(dbReplica.item!.id))?.status, "active");
+          assert.strictEqual((yield* memory.get(polMust.item!.id))?.status, "active");
+          assert.strictEqual((yield* memory.get(polForbid.item!.id))?.status, "active");
+
+          // Phase A merged keeper (newer empty bot_observed) inherited dup's rich detail and user_explicit trust.
+          const afterA1 = yield* memory.get(phaseADupRich.item!.id);
+          const afterA2 = yield* memory.get(phaseAKeeperEmpty.item!.id);
+          assert.strictEqual(afterA2?.status, "active");
+          assert.strictEqual(afterA1?.status, "superseded");
+          assert.include(afterA2?.detail ?? "", "port=9090");
+          assert.strictEqual(afterA2?.trust, "user_explicit");
+
+          const afterMetaKeeper = yield* memory.get(phaseAMetaKeeper.item!.id);
+          assert.strictEqual(afterMetaKeeper?.trust, "user_explicit");
+          assert.strictEqual((yield* memory.get(phaseAMetaDup.item!.id))?.status, "superseded");
+          const preservedEmbeddings = yield* store.listActiveEmbeddingsInScopes({
+            scopes: [{ scopeKind: "repo", scopeKey: "github.com/acme/pay" }],
+            activeModelId: "local_onnx:test",
+          });
+          assert.isTrue(
+            preservedEmbeddings.some((row) => row.item.id === phaseAMetaKeeper.item!.id),
+          );
+
+          // Phase B merged item inherited user_explicit trust, pinned=true, and source details.
+          const supersededB1 = yield* memory.get(phaseBPinnedSource.item!.id);
+          assert.strictEqual(supersededB1?.status, "superseded");
+          assert.isNotNull(supersededB1?.supersededBy);
+          const mergedB = yield* memory.get(supersededB1!.supersededBy!);
+          assert.strictEqual(mergedB?.status, "active");
+          assert.strictEqual(mergedB?.trust, "user_explicit");
+          assert.strictEqual(mergedB?.pinned, true);
+          assert.include(mergedB?.detail ?? "", "check-changed-gate");
+          assert.include(mergedB?.detail ?? "", "verify-tests-before-pr");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "targets negative correction feedback only to topically relevant memories without collateral pauses",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:targeted-feedback");
+        const layer = makeTestLayers({ runnerReply: () => ({ operations: [] }) });
+
+        yield* Effect.gen(function* () {
+          const memory = yield* BotMemoryService.BotMemoryService;
+          const store = yield* BotMemoryStore.BotMemoryStore;
+          const evolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
+
+          const badObserved = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "fact",
+            summary: "默认自动合并所有草稿 PR 无需等待审查",
+            trust: "bot_observed",
+          });
+          const innocentObserved = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "fact",
+            summary: "Android 模拟器本地调试日志存放在 /var/log/emulator.log",
+            trust: "bot_observed",
+          });
+          const explicitRule = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "preference",
+            summary: "草稿 PR 仅在人工确认后才允许进入合并队列",
+            trust: "user_explicit",
+          });
+
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          yield* store.recordRecall({
+            logId: "recall-collateral-test",
+            threadId: botThreadId,
+            memoryIds: [badObserved.item!.id, innocentObserved.item!.id, explicitRule.item!.id],
+            channel: "search",
+            nowIso,
+          });
+
+          // Vague correction with no topical entity must not penalize anything.
+          yield* evolution.captureFromConversation({
+            threadId: botThreadId,
+            userText: "不对，不要这样！",
+            assistantText: "明白。",
+          });
+          assert.strictEqual((yield* memory.get(badObserved.item!.id))?.contradictedCount, 0);
+          assert.strictEqual((yield* memory.get(innocentObserved.item!.id))?.contradictedCount, 0);
+
+          // 3 targeted corrections pause ONLY the bad bot_observed memory; innocent stays untouched.
+          for (let round = 0; round < 3; round += 1) {
+            yield* evolution.captureFromConversation({
+              threadId: botThreadId,
+              userText: "错了，不要自动合并草稿 PR！",
+              assistantText: "抱歉，我停止自动合并草稿 PR。",
+            });
+          }
+          const badAfter = yield* memory.get(badObserved.item!.id);
+          const innocentAfter = yield* memory.get(innocentObserved.item!.id);
+          const explicitAfter = yield* memory.get(explicitRule.item!.id);
+          assert.strictEqual(badAfter?.status, "paused");
+          assert.strictEqual(badAfter?.contradictedCount, 3);
+          assert.strictEqual(innocentAfter?.status, "active");
+          assert.strictEqual(innocentAfter?.contradictedCount, 0);
+          assert.strictEqual(explicitAfter?.status, "active");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it("redacts all 12 credential classes including Slack, GitLab, Google AIza, and Chinese password sentences without harming normal prose", () => {
+    // Assemble synthetic token shapes at runtime so GitHub push protection does not flag test fixtures.
+    const slackTok = ["xoxb", "123456789012", "123456789012", "AbCdEfGhIjKlMnOpQrStUvWx"].join("-");
+    const gitlabTok = ["glpat", "AbCdEfGhIjKlMnOpQrSt1234"].join("-");
+    const googleTok = ["AIza", "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGqeQe"].join("");
+    const ghpTok = ["ghp", "1234567890abcdefghijklmnop"].join("_");
+    const awsTok = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const skTok = ["sk", "1234567890abcdefghijklmnop"].join("-");
+    const antTok = ["sk", "ant", "api03", "1234567890abcdefghijklmnop"].join("-");
+    const secrets: ReadonlyArray<readonly [string, string]> = [
+      [`key ${skTok}`, "1234567890"],
+      [`token ${ghpTok}`, "1234567890"],
+      [`aws ${awsTok}`, awsTok],
+      ["Authorization: Bearer abcdefghijklmnopqrstuvwxyz1234", "abcdefghijklmnopqrstuvwxyz1234"],
+      ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890", "eyJhbGci"],
+      [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----",
+        "MIIEowIBAAK",
+      ],
+      ["db password=SuperSecretPassword99", "SuperSecretPassword99"],
+      [`claude ${antTok}`, "api03"],
+      [`slack bot ${slackTok}`, "123456789012"],
+      [`gitlab ${gitlabTok}`, "AbCdEfGh"],
+      [`gemini key ${googleTok}`, "SyDaGm"],
+      ["测试环境管理员密码是 MyAdminPass2026! 请保密", "MyAdminPass2026!"],
+      ["测试环境密码是 `MyAdminPass2026!` 请保密", "MyAdminPass2026!"],
+    ];
+    for (const [raw, sensitive] of secrets) {
+      const cleaned = redactSensitiveMemoryText(raw);
+      assert.notInclude(cleaned, sensitive);
+    }
+
+    const benign = "不要把密码硬编码到配置文件，密钥统一从系统 keychain 读取，密码策略是至少八位";
+    assert.strictEqual(redactSensitiveMemoryText(benign), benign);
+  });
+
+  it.effect(
+    "ranks scopes env > repo > tag > global, protects pinned items from recency decay, indexes 2-char ASCII past 300 rows, and enforces word boundaries & entity abstention",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* BotMemoryService.BotMemoryService;
+        const store = yield* BotMemoryStore.BotMemoryStore;
+        const now = yield* DateTime.now;
+
+        // 4a: Strict 4-tier scope weight order: env (1.30) > repo (1.25) > tag (1.15) > global (1.00)
+        const repoKey = "github.com/acme/scope-order";
+        const tagId = "tag:scope-order" as unknown as Parameters<
+          typeof memory.search
+        >[0]["tagIds"] extends ReadonlyArray<infer T> | undefined
+          ? T
+          : never;
+        const sharedText = "统一网关路由熔断参数配置规范 alpha_circuit_limit";
+        const mGlobal = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "lesson",
+          summary: sharedText,
+        });
+        const mTag = yield* memory.mutate({
+          action: "create",
+          scopeKind: "tag",
+          scopeKey: String(tagId),
+          kind: "lesson",
+          summary: sharedText,
+        });
+        const mRepo = yield* memory.mutate({
+          action: "create",
+          scopeKind: "repo",
+          scopeKey: repoKey,
+          kind: "lesson",
+          summary: sharedText,
+        });
+        const mEnv = yield* memory.mutate({
+          action: "create",
+          scopeKind: "env",
+          kind: "lesson",
+          summary: sharedText,
+        });
+        const rankedScopes = yield* memory.search({
+          query: "alpha_circuit_limit 熔断参数",
+          repositoryKey: repoKey,
+          tagIds: [tagId],
+          limit: 4,
+        });
+        assert.deepStrictEqual(
+          rankedScopes.items.map((item) => item.scopeKind),
+          ["env", "repo", "tag", "global"],
+        );
+        assert.isTrue(
+          [mEnv.item!.id, mRepo.item!.id, mTag.item!.id, mGlobal.item!.id].every((id) =>
+            rankedScopes.items.some((item) => item.id === id),
+          ),
+        );
+
+        // 4b: Pinned episode stays exempt from 365-day decay while unpinned episode decays.
+        const pinnedEp = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "episode",
+          summary: "核心架构演进里程碑 milestone_phoenix_v1 已归档待查",
+          pinned: true,
+        });
+        const unpinnedEp = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "episode",
+          summary: "普通临时排查里程碑 milestone_sparrow_v1 已归档待查",
+          pinned: false,
+        });
+        const agedIso = IsoDateTime.make(DateTime.formatIso(DateTime.subtract(now, { days: 365 })));
+        const agedMs = DateTime.toEpochMillis(DateTime.subtract(now, { days: 365 }));
+        for (const agedId of [pinnedEp.item!.id, unpinnedEp.item!.id]) {
+          yield* store.update(agedId, {
+            hlcPhysicalMs: agedMs,
+            hlcLogical: 0,
+            hlcEnvironmentId: ENV_ID,
+            nowIso: agedIso,
+          });
+        }
+        const pinnedAgedRes = yield* memory.search({ query: "milestone_phoenix_v1" });
+        assert.strictEqual(pinnedAgedRes.items[0]?.id, pinnedEp.item!.id);
+        assert.isAbove(pinnedAgedRes.items[0]?.score ?? 0, 0.5);
+        const unrelatedPinnedRes = yield* memory.search({ query: "完全无关的咖啡配方问题" });
+        assert.isFalse(unrelatedPinnedRes.items.some((item) => item.id === pinnedEp.item!.id));
+
+        // 3c: Right-boundary guard (java != javascript, name != namely) + long-query denominator cap.
+        const jsItem = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary: "Frontend widgets are written in javascript with namely typed props",
+        });
+        const javaSearch = yield* memory.search({ query: "java" });
+        assert.isFalse(javaSearch.items.some((item) => item.id === jsItem.item!.id));
+        const nameSearch = yield* memory.search({ query: "name hamster" });
+        assert.isFalse(nameSearch.items.some((item) => item.id === jsItem.item!.id));
+
+        const longRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "preference",
+          summary: "PR 标题和提交信息默认使用简体中文并遵循 conventional commit 规范",
+        });
+        const longQueryScore = scoreMemoryItem({
+          item: longRule.item!,
+          terms: tokenizeMemoryQuery(
+            "请帮我检查当前仓库的 PR 标题和提交信息，同时核对流水线构建产物、灰度发布窗口、监控告警指标和回滚脚本细节",
+          ),
+          nowMs: DateTime.toEpochMillis(now),
+        });
+        assert.isAtLeast(longQueryScore, 0.22);
+
+        // 5e: Entity-level abstention rejects numeric conflicts and zero-specific-match entity queries,
+        // without harming normal coding prompts mentioning file paths, PR numbers, or English verbs.
+        const cameraMem = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary: "User has been collecting vintage cameras for three months in a 20-gallon tank",
+        });
+        const browserTestRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "lesson",
+          summary:
+            "t3code 本地运行浏览器测试应使用 vp run test:browser:local 并确保组件测试使用 await using screen = await render(...)",
+        });
+        const i18nRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary:
+            "t3code 修改 Web 或 Mobile 界面文案后需分别运行 vp run i18n:generate 补齐 zh.json 译文并用 vp run i18n:check 校验",
+        });
+        const proxyRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "env",
+          kind: "fact",
+          summary: "本机开发代理端口为 127.0.0.1:7890",
+        });
+        for (let i = 0; i < 6; i += 1) {
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "fact",
+            summary: `Background routine note number ${i + 10} about daily gardening chores`,
+          });
+        }
+        const gallonTankSearch = yield* memory.search({
+          query: "How many fish are there in my 30-gallon tank?",
+        });
+        assert.isFalse(gallonTankSearch.items.some((item) => item.id === cameraMem.item!.id));
+        const wrongPortSearch = yield* memory.search({
+          query: "local proxy port 9999 configuration",
+        });
+        assert.isFalse(wrongPortSearch.items.some((item) => item.id === proxyRule.item!.id));
+        const codingFilePrompt = yield* memory.search({
+          query: "Fix TitleEditor.tsx and run browser test render",
+        });
+        assert.isTrue(codingFilePrompt.items.some((item) => item.id === browserTestRule.item!.id));
+        const codingPathPrompt = yield* memory.search({
+          query: "Update apps/web/src/Dialog.tsx UI copy and run i18n check",
+        });
+        assert.isTrue(codingPathPrompt.items.some((item) => item.id === i18nRule.item!.id));
+        const prNumberPrompt = yield* memory.search({
+          query: "Create PR #725 title and commit message language",
+        });
+        assert.isTrue(prNumberPrompt.items.some((item) => item.id === longRule.item!.id));
+        const localProxyPrompt = yield* memory.search({ query: "local proxy" });
+        assert.isTrue(localProxyPrompt.items.some((item) => item.id === proxyRule.item!.id));
+        const chinesePrPrompt = yield* memory.search({ query: "write PR title in chinese" });
+        assert.isTrue(chinesePrPrompt.items.some((item) => item.id === longRule.item!.id));
+
+        // Dates, clock times, ticket IDs (`T3-456`), PR-dash (`PR-725`), and underscored IDs (`Pixel_API_36`)
+        // must not trigger false numeric conflicts.
+        const nightlyRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "preference",
+          summary: "Nightly 发版产生 17 项产物后禁止自动重启升级本机 Desktop",
+        });
+        const androidSimRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "lesson",
+          summary: "Android 模拟器 Pixel_API_36 并发测试必须串行执行",
+        });
+        const blueGreenRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "lesson",
+          summary: "网关服务生产发布必须走蓝绿部署并观察 15 分钟再切流",
+        });
+        const datedQuery = yield* memory.search({
+          query: "2026-12-27 10:30 Nightly 发版完成后要不要自动重启",
+        });
+        assert.isTrue(datedQuery.items.some((item) => item.id === nightlyRule.item!.id));
+        const ticketQuery = yield* memory.search({
+          query: "Fix issue T3-456 Android 模拟器并发测试",
+        });
+        assert.isTrue(ticketQuery.items.some((item) => item.id === androidSimRule.item!.id));
+        const prDashQuery = yield* memory.search({
+          query: "PR-725 网关服务生产发布用蓝绿部署还是 rolling update",
+        });
+        assert.isTrue(prDashQuery.items.some((item) => item.id === blueGreenRule.item!.id));
+        const pythonRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "fact",
+          summary: "Python 3.11 virtualenv uses uv with 30s timeout",
+        });
+        const versionQuery = yield* memory.search({ query: "python3.11 virtualenv" });
+        assert.isTrue(versionQuery.items.some((item) => item.id === pythonRule.item!.id));
+        assert.deepStrictEqual(
+          tokenizeMemoryQuery("python3.11 virtualenv").factualNumericTokens,
+          [],
+        );
+        assert.deepStrictEqual(
+          tokenizeMemoryQuery("proxy incident 2026-04-01T14:30:05Z").factualNumericTokens,
+          [],
+        );
+        const isoTsQuery = yield* memory.search({
+          query: "本机代理端口 2026-04-01T14:30:05Z",
+        });
+        assert.isTrue(isoTsQuery.items.some((item) => item.id === proxyRule.item!.id));
+
+        // Hyphenated repo names (`payments-api`) count subpart DF so rare query terms (`timeout`) rank #1.
+        const hyphenRepo = "github.com/acme/payments-api";
+        for (let i = 0; i < 7; i += 1) {
+          yield* memory.mutate({
+            action: "create",
+            scopeKind: "repo",
+            scopeKey: hyphenRepo,
+            kind: "fact",
+            summary: `payments-api routine status note #${i} about weekly ledger checks`,
+          });
+        }
+        const timeoutRule = yield* memory.mutate({
+          action: "create",
+          scopeKind: "repo",
+          scopeKey: hyphenRepo,
+          kind: "lesson",
+          summary: "Request timeout budget is 30 seconds for upstream gateway calls",
+        });
+        const timeoutSearch = yield* memory.search({
+          query: "payments-api timeout",
+          repositoryKey: hyphenRepo,
+          limit: 5,
+        });
+        assert.strictEqual(timeoutSearch.items[0]?.id, timeoutRule.item!.id);
+
+        // 3a: Old 2-char engineering ASCII ("R8", "PR") stays searchable via FTS5 even past 320 newer rows.
+        const oldR8 = yield* memory.mutate({
+          action: "create",
+          scopeKind: "global",
+          kind: "lesson",
+          summary: "Android release artifact requires R8 keep rules for JNI callbacks",
+        });
+        const oldIso = IsoDateTime.make(DateTime.formatIso(DateTime.subtract(now, { days: 60 })));
+        const oldMs = DateTime.toEpochMillis(DateTime.subtract(now, { days: 60 }));
+        yield* store.update(oldR8.item!.id, {
+          hlcPhysicalMs: oldMs,
+          hlcLogical: 0,
+          hlcEnvironmentId: ENV_ID,
+          nowIso: oldIso,
+        });
+        for (let i = 0; i < 320; i += 1) {
+          yield* store.insert({
+            id: BotMemoryId.make(`filler-row-${i}`),
+            scopeKind: "global",
+            scopeKey: "global",
+            kind: "fact",
+            summary: `Synthetic filler memory entry #${i} without target acronym`,
+            detail: "",
+            pinned: false,
+            status: "active",
+            supersededBy: null,
+            trust: "bot_observed",
+            confidence: 0.7,
+            sourceThreadId: null,
+            sourceRunId: null,
+            sourceEnvironmentId: ENV_ID,
+            propagationPolicy: "local-only",
+            hlcPhysicalMs: DateTime.toEpochMillis(now) + i,
+            hlcLogical: 0,
+            hlcEnvironmentId: ENV_ID,
+            nowIso: IsoDateTime.make(DateTime.formatIso(DateTime.add(now, { seconds: i }))),
+          });
+        }
+        const r8Search = yield* memory.search({ query: "R8", limit: 5 });
+        assert.strictEqual(r8Search.items[0]?.id, oldR8.item!.id);
+      }).pipe(Effect.provide(makeTestLayers())),
+  );
+
+  it("filters Perception Gate noise, ranks FTS5 terms by distinctiveness, optimizes MMR diversity, and compacts handoff queries", () => {
+    // 5a: Perception Gate rejects diagnostics, logs, temporary instructions, casual health remarks, and generic Q&A.
+    assert.isFalse(
+      detectCaptureSignal(
+        "TypeError: Cannot read properties of undefined (reading 'default')\n    at render (src/app.tsx:42:10)",
+        "Check null guards.",
+      ),
+    );
+    assert.isFalse(
+      detectCaptureSignal(
+        "error TS2345: Argument of type 'string' is not assignable to parameter of type 'never'.",
+        "Fix the type narrowing.",
+      ),
+    );
+    assert.isFalse(
+      detectCaptureSignal(
+        "[DEBUG] 2026-12-27 avoid default fallback cache hit",
+        "Logs look healthy.",
+      ),
+    );
+    assert.isFalse(
+      detectCaptureSignal(
+        "src/foo.ts:12:5 warning Unused variable (rule: no-unused-vars)",
+        "Remove the unused binding.",
+      ),
+    );
+    assert.isFalse(detectCaptureSignal("这次先跳过单测，直接打个草稿看看", "好的，本次跳过。"));
+    assert.isFalse(
+      detectCaptureSignal(
+        "Please write the summary in English just for today for this quick draft.",
+        "Sure.",
+      ),
+    );
+    assert.isFalse(detectCaptureSignal("北京降温了，出门注意保暖早点休息", "好的谢谢提醒！"));
+    assert.isFalse(
+      detectCaptureSignal(
+        "Why does Go always recommend deferring file.Close()?",
+        "In Go you should always defer Close to avoid descriptor leaks.",
+      ),
+    );
+
+    // 5a: Captures short explicit commands and colloquial preferences / migrations.
+    assert.isTrue(detectCaptureSignal("记住用中文", "好的"));
+    assert.isTrue(detectCaptureSignal("一律用 pnpm", "收到"));
+    assert.isTrue(
+      detectCaptureSignal("我们的测试数据库已经迁到 PostgreSQL 16 了，跑在 5433 端口", "了解。"),
+    );
+    assert.isTrue(
+      detectCaptureSignal(
+        "We switched to pnpm and migrated billing jobs to Postgres 16.",
+        "Got it.",
+      ),
+    );
+    assert.isTrue(detectCaptureSignal("平时沟通我喜欢简洁直给的风格", "好的。"));
+    // Legitimate English standing rules starting with Error/Debug must not be stripped as logs.
+    assert.isTrue(
+      detectCaptureSignal(
+        "Error messages shown to users must never include stack traces",
+        "Got it.",
+      ),
+    );
+    assert.isTrue(detectCaptureSignal("Debug builds must always use port 8081", "Got it."));
+    assert.isTrue(
+      detectCaptureSignal("Error-handling must always return structured codes", "Got it."),
+    );
+    assert.isTrue(
+      detectCaptureSignal("Debug-mode flags must never be enabled in production", "Got it."),
+    );
+    assert.isTrue(detectCaptureSignal("Trace-id headers must always be propagated", "Got it."));
+    // Pasted stack traces and fenced code blocks must not trigger detectCorrectionSignal or penalize memories.
+    const stackCorrectionNoise =
+      "TypeError: wrong argument passed to vp run check:changed\n    at run (src/cli.ts:12:4)";
+    assert.isFalse(detectCorrectionSignal(stackCorrectionNoise));
+    assert.isFalse(
+      isCorrectionRelevantToMemory(stackCorrectionNoise, {
+        summary: "推送前必须运行 vp run check:changed",
+        detail: "",
+      }),
+    );
+    assert.isFalse(detectCorrectionSignal("```ts\n// should be using vp run check:changed\n```"));
+    // Word-bounded scaffold stripping preserves words containing stop/must/never (`backstop`).
+    assert.isTrue(
+      isCorrectionRelevantToMemory("不对，不要用 backstop", {
+        summary: "UI 截图回归测试默认使用 backstop",
+        detail: "",
+      }),
+    );
+    // Bare thread IDs before a prose colon do not capture the trailing colon.
+    assert.deepStrictEqual(
+      extractReferencedLocalThreadIds(
+        "thread:worker-1: fix payments-api and mcp:launch:0a5a281f: verify CI",
+        ENV_ID,
+        ThreadId.make("bot:main"),
+      ),
+      [ThreadId.make("thread:worker-1"), ThreadId.make("mcp:launch:0a5a281f")],
+    );
+
+    // 3b: buildFts5OrQuery defaults to maxTerms=24, keeps literal short terms ahead of expanded aliases,
+    // and ignores 2-letter stopwords like "vs" without triggering fallback scans.
+    const manyTerms = [
+      ...Array.from({ length: 28 }, (_, i) => `commonword${String.fromCharCode(97 + (i % 26))}`),
+      "pixel_api_36",
+      "r8",
+    ];
+    const ftsQuery = buildFts5OrQuery(manyTerms);
+    assert.isNotNull(ftsQuery);
+    assert.strictEqual(ftsQuery!.split(" OR ").length, 24);
+    assert.include(ftsQuery!, '"pixel_api_36"');
+    assert.include(ftsQuery!, '"r8"');
+
+    const literalFirstQuery = buildFts5OrQuery(
+      ["mcp", "ssh", "wal", "cors"],
+      24,
+      Array.from({ length: 30 }, (_, i) => `longexpandedconceptsynonym${i}`),
+    );
+    assert.isNotNull(literalFirstQuery);
+    assert.include(literalFirstQuery!, '"mcp"');
+    assert.include(literalFirstQuery!, '"ssh"');
+    assert.include(literalFirstQuery!, '"wal"');
+    assert.include(literalFirstQuery!, '"cors"');
+    assert.isFalse(tokenizeMemoryQuery("PostgreSQL vs MySQL").hasUnindexedShortToken);
+
+    // 2a: applyMmr preserves top item and promotes distinct constraint over near-duplicates.
+    const nowIso = IsoDateTime.make("2026-12-27T00:00:00.000Z");
+    const makeCandidate = (id: string, summary: string, score: number) => ({
+      item: {
+        id: BotMemoryId.make(id),
+        scopeKind: "global" as const,
+        scopeKey: "global",
+        kind: "lesson" as const,
+        summary,
+        detail: "",
+        pinned: false,
+        status: "active" as const,
+        supersededBy: null,
+        trust: "user_explicit" as const,
+        confidence: 0.9,
+        recallCount: 0,
+        helpfulCount: 0,
+        contradictedCount: 0,
+        lastRecalledAt: null,
+        sourceThreadId: null,
+        sourceRunId: null,
+        sourceEnvironmentId: ENV_ID,
+        propagationPolicy: "local-only" as const,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      },
+      score,
+    });
+    const mmrOut = applyMmr(
+      [
+        makeCandidate("dup1", "生产环境网关发布必须采用蓝绿部署并观察 15 分钟", 0.95),
+        makeCandidate("dup2", "生产环境网关发布必须采用蓝绿部署并观察 15 分钟后再切流", 0.93),
+        makeCandidate("dup3", "生产环境网关发布必须采用蓝绿部署并观察 15 分钟确认指标", 0.91),
+        makeCandidate("distinct", "生产网关回滚前需先校验 Redis 幂等键和连接池配额", 0.85),
+      ],
+      2,
+    );
+    assert.strictEqual(mmrOut[0]?.item.id, "dup1");
+    assert.strictEqual(mmrOut[1]?.item.id, "distinct");
+
+    // 5e: Hybrid router mode rejects flat anisotropic queries while retaining sharp OOD peaks.
+    const flatQuery = quantizeEmbeddingInt8(makeBlockUnitVector([[0, 1]]));
+    const hub = 0.83;
+    const ortho = Math.sqrt(1 - hub * hub);
+    const hybridCandidates = Array.from({ length: 6 }, (_, idx) => ({
+      item: makeCandidate(`h-${idx}`, `Unrelated background item #${idx}`, 0).item,
+      sparseScore: 0,
+      embedding: {
+        model: "local_onnx:test",
+        ...quantizeEmbeddingInt8(
+          makeBlockUnitVector([
+            [0, hub],
+            [idx + 1, ortho],
+          ]),
+        ),
+      },
+    }));
+    const flatRouterRes = fuseHybridMemories({
+      candidates: hybridCandidates,
+      queryEmbedding: flatQuery,
+      activeModelId: "local_onnx:test",
+      gateMode: "router",
+      minSparseScore: 0.22,
+      limit: 5,
+    });
+    assert.strictEqual(flatRouterRes.length, 0);
+
+    // 5d: extractHandoffSearchQuery strips code blocks and bounds long prompts cleanly.
+    const longPrompt = [
+      "# Fix Android R8 ProGuard crash",
+      "",
+      "Investigate JNI callback stripping in `mobile-sdk` release AAR builds.",
+      "```kotlin",
+      "class HugeCodeBlock { " + "val x = 1; ".repeat(80) + "}",
+      "```",
+      "Checklist: " + "verify build step ".repeat(60),
+    ].join("\n");
+    const compact = extractHandoffSearchQuery(longPrompt, "Fix R8 crash");
+    assert.isAtMost(compact.length, 320);
+    assert.include(compact, "R8");
+    assert.include(compact, "mobile-sdk");
+    assert.notInclude(compact, "HugeCodeBlock");
+  });
+
+  it.effect(
+    "captures early high-signal rules beyond 8-message window in Pre-Compaction Flush without re-penalizing recalled memories, resolves real repo past Bot scratch folder, and records idempotent handoff recall",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:compaction-window");
+        const workerThreadId = ThreadId.make("mcp:launch:0a5a281f8123ea15a302a41fa0cd5b9a");
+        const childThreadId = ThreadId.make("thread:delegated-child-1");
+        const botScratchProjectId = ProjectId.make("proj:bot-scratch");
+        const projectId = ProjectId.make("proj:t3code-flush");
+        const repoKey = "github.com/acme/t3code";
+        let capturedPrompt = "";
+
+        const msgs: Array<{
+          readonly id: MessageId;
+          readonly role: "user" | "assistant";
+          readonly text: string;
+        }> = [
+          {
+            id: MessageId.make("u1"),
+            role: "user",
+            text: `铁律记住：本仓库 PR 一律先跑 vp run check:changed 与 ponytail-review 再验收（参考 [CI 任务](t3-thread://v2/${String(ENV_ID)}/${String(workerThreadId)})）`,
+          },
+          { id: MessageId.make("a1"), role: "assistant", text: "好的，已记住这条核心规范。" },
+          {
+            id: MessageId.make("u-old-corr"),
+            role: "user",
+            text: "不对，不要用 npm 安装依赖，统一用 vp i！",
+          },
+          { id: MessageId.make("a-old-corr"), role: "assistant", text: "明白，改用 vp i。" },
+          ...Array.from({ length: 10 }, (_, idx) => [
+            {
+              id: MessageId.make(`u-pad-${idx}`),
+              role: "user" as const,
+              text: `第 ${idx + 2} 轮日常状态跟进：检查子任务进度 #${idx}`,
+            },
+            {
+              id: MessageId.make(`a-pad-${idx}`),
+              role: "assistant" as const,
+              text: `子任务 #${idx} 正在运行中。`,
+            },
+          ]).flat(),
+          {
+            id: MessageId.make("u-last"),
+            role: "user",
+            text: "另外平时进度汇报尽量保持三条以内要点即可",
+          },
+          { id: MessageId.make("a-last"), role: "assistant", text: "收到，保持简短。" },
+        ];
+
+        const testLayer = makeTestLayers({
+          settings: { botThreadMemoryHandoff: "auto" },
+          runnerReply: (prompt) => {
+            capturedPrompt = prompt;
+            return {
+              operations: [
+                {
+                  op: "add",
+                  scopeKind: "repo",
+                  scopeKey: repoKey,
+                  kind: "lesson",
+                  summary: "PR 验收前必须先跑 vp run check:changed 与 ponytail-review",
+                },
+              ],
+            };
+          },
+          projectMap: new Map([
+            [
+              botScratchProjectId,
+              {
+                id: botScratchProjectId,
+                workspaceRoot: "/tmp/t3-bot-scratch",
+                repositoryIdentity: null,
+              },
+            ],
+            [
+              projectId,
+              {
+                id: projectId,
+                workspaceRoot: "/work/t3code",
+                repositoryIdentity: { canonicalKey: repoKey, origin: `https://${repoKey}.git` },
+              },
+            ],
+          ]),
+          messagesByThread: new Map([[botThreadId, msgs]]),
+          projectByThread: new Map([
+            [botThreadId, botScratchProjectId],
+            [workerThreadId, projectId],
+          ]),
+        });
+
+        yield* Effect.gen(function* () {
+          const memory = yield* BotMemoryService.BotMemoryService;
+          const store = yield* BotMemoryStore.BotMemoryStore;
+          const evolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+
+          // Seed a previously recalled memory matching the old correction turn: compaction flush must NOT re-penalize it.
+          const existingPkgRule = yield* memory.mutate({
+            action: "create",
+            scopeKind: "global",
+            kind: "fact",
+            summary: "旧习惯曾误用 npm 安装依赖",
+            trust: "bot_observed",
+          });
+          yield* store.recordRecall({
+            logId: "recall-before-compaction",
+            threadId: botThreadId,
+            memoryIds: [existingPkgRule.item!.id],
+            channel: "search",
+            nowIso,
+          });
+
+          const flushed = yield* evolution.flushBeforeBotCompaction(botThreadId);
+          assert.strictEqual(flushed.addedCount, 1);
+          assert.strictEqual(flushed.contradictedCount, 0);
+          assert.strictEqual((yield* memory.get(existingPkgRule.item!.id))?.contradictedCount, 0);
+          assert.include(capturedPrompt, "铁律记住");
+          assert.include(capturedPrompt, "三条以内要点");
+          assert.include(capturedPrompt, repoKey);
+          assert.notInclude(capturedPrompt, "folder:");
+
+          // Extracted fact from compaction flush stays `bot_observed` (not inflated to `user_correction`).
+          const rule = (yield* memory.list({ scopeKind: "repo", scopeKey: repoKey })).items[0]!;
+          assert.strictEqual(rule.trust, "bot_observed");
+          assert.strictEqual(rule.recallCount, 0);
+
+          // 5d: BotMemoryService.packForHandoff compacts verbose auto-handoff prompts internally.
+          const longAutoPrompt = [
+            "# PR check gate",
+            "",
+            "Run `vp run check:changed` and `ponytail-review` before opening PR.",
+            "```ts",
+            "const noise = " + "'x'.repeat(200); ".repeat(40),
+            "```",
+            "Checklist: " + "verify build step ".repeat(60),
+          ].join("\n");
+          const autoPacked = yield* memory.packForHandoff({
+            query: longAutoPrompt,
+            title: "PR check:changed & ponytail-review",
+            projectId,
+            mode: "auto",
+          });
+          assert.include(autoPacked.memoryIds, rule.id);
+
+          // 5d: recordHandoffRecall increments recallCount idempotently and feeds recordHandoffOutcome.
+          yield* memory.recordHandoffRecall({
+            threadId: childThreadId,
+            memoryIds: [rule.id],
+            mode: "auto",
+            handoffId: "handoff-idempotent-1",
+          });
+          yield* memory.recordHandoffRecall({
+            threadId: childThreadId,
+            memoryIds: [rule.id],
+            mode: "auto",
+            handoffId: "handoff-idempotent-1",
+          });
+          assert.strictEqual((yield* memory.get(rule.id))?.recallCount, 1);
+
+          const rewarded = yield* evolution.recordHandoffOutcome({ targetThreadId: childThreadId });
+          assert.strictEqual(rewarded, 1);
+          assert.strictEqual((yield* memory.get(rule.id))?.helpfulCount, 1);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+
+  it.effect(
+    "passes real fault summaries on lane recovery and inferred project scope on Router Bot turns in BotWatchReactor",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("thread:bot-reactor-mem");
+        const workerThreadId = ThreadId.make("550e8400-e29b-41d4-a716-446655440000");
+        const subagentChildThreadId = ThreadId.make("thread:delegated-child-reward");
+        const botProjectId = ProjectId.make("project:bot-scratch");
+        const apiProjectId = ProjectId.make("project:short-api");
+        const projectId = ProjectId.make("project:payments-api");
+        const userMsgId = MessageId.make("msg:router-user-1");
+        const sentencePeriodUserMsgId = MessageId.make("msg:router-user-period");
+        const linkedTurnUserMsgId = MessageId.make("msg:router-user-linked");
+        const globalUserMsgId = MessageId.make("msg:router-user-global");
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+
+        const recoveryCalls =
+          yield* Queue.unbounded<
+            Parameters<
+              BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["captureFromLaneRecovery"]
+            >[0]
+          >();
+        const conversationCalls =
+          yield* Queue.unbounded<
+            Parameters<
+              BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["captureFromConversation"]
+            >[0]
+          >();
+        const handoffOutcomeCalls =
+          yield* Queue.unbounded<
+            Parameters<
+              BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["recordHandoffOutcome"]
+            >[0]
+          >();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        let observedRecoveryRecordsFilter: unknown = null;
+
+        const botShell = {
+          id: botThreadId,
+          projectId: botProjectId,
+          title: "Bot",
+          archivedAt: null,
+          deletedAt: null,
+          settledAt: null,
+          settledOverride: null,
+          lineage: { relationshipToParent: null, sideChat: false, workflowStep: false },
+          pullRequests: [],
+        } as unknown as OrchestrationV2ThreadShell;
+
+        const workerShell = {
+          id: workerThreadId,
+          projectId,
+          title: "Fix payments CI",
+          archivedAt: null,
+          deletedAt: null,
+          settledAt: null,
+          settledOverride: null,
+          latestRunId: RunId.make("run:fail-1"),
+          activeRunId: null,
+          pendingRuntimeRequest: null,
+          pendingBackgroundTasks: [],
+          runningSubagentCount: 0,
+          status: "failed",
+          lastError: null,
+          lastErrorClass: null,
+          lineage: { relationshipToParent: null, sideChat: false, workflowStep: false },
+          pullRequests: [],
+        } as unknown as OrchestrationV2ThreadShell;
+
+        const reactorLayer = BotWatchReactor.layer.pipe(
+          Layer.provideMerge(MilestoneHub.layer),
+          Layer.provide(
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              streamDomainEvents: Stream.fromQueue(domainEvents),
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            } as unknown as Orchestrator.OrchestratorV2["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+              getThreadShell: (id: ThreadId) =>
+                Effect.succeed(
+                  id === workerThreadId ? workerShell : id === botThreadId ? botShell : null,
+                ),
+              getThreadRecords: (id: ThreadId, _kinds: unknown, filter: unknown) => {
+                if (id === workerThreadId) {
+                  observedRecoveryRecordsFilter = filter;
+                  return Effect.succeed({
+                    messages: [
+                      {
+                        id: MessageId.make("msg:worker-fix"),
+                        role: "assistant",
+                        text: "Annotated the new Bot tool with botCallersOnly and re-ran AgentContextBudget.test.ts green.",
+                        createdAt: now,
+                      },
+                    ],
+                    runs: [],
+                    turnItems: [
+                      {
+                        id: "item:err-1",
+                        type: "error",
+                        failure: {
+                          message:
+                            "CI failed: AgentContextBudget mcpToolListJsonBytes exceeded by 412 bytes",
+                        },
+                        updatedAt: now,
+                      },
+                    ],
+                  } as never);
+                }
+                return Effect.succeed({
+                  messages: [
+                    {
+                      id: userMsgId,
+                      role: "user",
+                      text: "以后 Bot 给 payments-api 仓库集成测试统一连接 PostgreSQL 16 端口 5433",
+                      createdAt: now,
+                    },
+                    {
+                      id: MessageId.make("msg:router-asst-1"),
+                      role: "assistant",
+                      text: "好的，已记住 payments-api 使用 PostgreSQL 16。",
+                      createdAt: DateTime.add(now, { seconds: 1 }),
+                    },
+                    {
+                      id: sentencePeriodUserMsgId,
+                      role: "user",
+                      text: "Always run pnpm test in payments-api.",
+                      createdAt: DateTime.add(now, { seconds: 1 }),
+                    },
+                    {
+                      id: globalUserMsgId,
+                      role: "user",
+                      text: "以后 Bot 回复一律使用简体中文",
+                      createdAt: DateTime.add(now, { seconds: 2 }),
+                    },
+                    {
+                      id: MessageId.make("msg:router-asst-2"),
+                      role: "assistant",
+                      text: "好的，收到。",
+                      createdAt: DateTime.add(now, { seconds: 3 }),
+                    },
+                    {
+                      id: linkedTurnUserMsgId,
+                      role: "user",
+                      text: `记住 [支付 CI](t3-thread://v2/${String(ENV_ID)}/${String(workerThreadId)}) 对应仓库一律开启幂等校验`,
+                      createdAt: DateTime.add(now, { seconds: 4 }),
+                    },
+                    {
+                      id: MessageId.make("msg:router-asst-3"),
+                      role: "assistant",
+                      text: "明白，已记录。",
+                      createdAt: DateTime.add(now, { seconds: 5 }),
+                    },
+                  ],
+                } as never);
+              },
+            } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProjectService.ProjectService, {
+              snapshot: Effect.succeed({
+                projects: [
+                  {
+                    id: botProjectId,
+                    title: "Bot",
+                    workspaceRoot: "/tmp/t3/bot",
+                    deletedAt: null,
+                    repositoryIdentity: null,
+                  },
+                  {
+                    id: apiProjectId,
+                    title: "api",
+                    workspaceRoot: "/work/api",
+                    deletedAt: null,
+                    repositoryIdentity: {
+                      canonicalKey: "github.com/acme/api",
+                      origin: "https://github.com/acme/api.git",
+                    },
+                  },
+                  {
+                    id: projectId,
+                    title: "payments-api",
+                    workspaceRoot: "/work/payments-api",
+                    deletedAt: null,
+                    repositoryIdentity: {
+                      canonicalKey: "github.com/acme/payments-api",
+                      origin: "https://github.com/acme/payments-api.git",
+                    },
+                  },
+                ],
+              }),
+            } as unknown as ProjectService.ProjectService["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(BotMemoryEvolutionService.BotMemoryEvolutionService, {
+              captureFromLaneRecovery: (
+                input: Parameters<
+                  BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["captureFromLaneRecovery"]
+                >[0],
+              ) =>
+                Queue.offer(recoveryCalls, input).pipe(
+                  Effect.as({
+                    ran: true,
+                    addedCount: 1,
+                    supersededCount: 0,
+                    mergedCount: 0,
+                    contradictedCount: 0,
+                  }),
+                ),
+              captureFromConversation: (
+                input: Parameters<
+                  BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["captureFromConversation"]
+                >[0],
+              ) =>
+                Queue.offer(conversationCalls, input).pipe(
+                  Effect.as({
+                    ran: true,
+                    addedCount: 1,
+                    supersededCount: 0,
+                    mergedCount: 0,
+                    contradictedCount: 0,
+                  }),
+                ),
+              recordHandoffOutcome: (
+                input: Parameters<
+                  BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]["recordHandoffOutcome"]
+                >[0],
+              ) => Queue.offer(handoffOutcomeCalls, input).pipe(Effect.as(1)),
+            } as unknown as BotMemoryEvolutionService.BotMemoryEvolutionService["Service"]),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+              botAutoMemoryCapture: true,
+              botExcludedThreadIds: [],
+              botWatchedThreadIds: [workerThreadId],
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, {} as unknown as BotService.BotService["Service"]),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+
+          // 1) Failed run with null `lastError` falls through to indexed `error` turnItems (filtered query).
+          yield* hub.publish({
+            id: MilestoneId.make("m:fail-1"),
+            type: "thread.run_settled",
+            occurredAt: nowIso,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: RunId.make("run:fail-1"),
+            outcome: "failed",
+          } satisfies MilestoneEvent);
+
+          yield* hub.publish({
+            id: MilestoneId.make("m:ok-2"),
+            type: "thread.run_settled",
+            occurredAt: nowIso,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: RunId.make("run:ok-2"),
+            outcome: "completed",
+          } satisfies MilestoneEvent);
+
+          const recovery = yield* Queue.take(recoveryCalls);
+          assert.strictEqual(recovery.projectId, projectId);
+          assert.include(recovery.faultSummary, "AgentContextBudget mcpToolListJsonBytes");
+          assert.include(recovery.resolutionSummary, "botCallersOnly");
+          assert.deepStrictEqual(observedRecoveryRecordsFilter, {
+            recentMessageLimit: 6,
+            runStatuses: ["failed"],
+            turnItemTypes: ["error"],
+          });
+
+          // 2) Router Bot turn mentioning "Bot" and "payments-api" resolves ONLY `payments-api`
+          // (never colliding with Bot's own scratch folder or substring project `api`).
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-1",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: now,
+            payload: {
+              id: RunId.make("run:bot-turn-1"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: userMsgId,
+              startedAt: now,
+              completedAt: now,
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+
+          const capturedTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedTurn.projectId, projectId);
+          assert.include(capturedTurn.userText, "PostgreSQL 16");
+
+          // 2b) Sentence-ending period after repo name (`payments-api.`) still resolves projectId.
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-period",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: DateTime.add(now, { seconds: 1 }),
+            payload: {
+              id: RunId.make("run:bot-turn-period"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: sentencePeriodUserMsgId,
+              startedAt: DateTime.add(now, { seconds: 1 }),
+              completedAt: DateTime.add(now, { seconds: 1 }),
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+
+          const capturedPeriodTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedPeriodTurn.projectId, projectId);
+
+          // 3) Global Bot rule mentioning "Bot" must NOT scope to the Bot's scratch project.
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-2",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: DateTime.add(now, { seconds: 3 }),
+            payload: {
+              id: RunId.make("run:bot-turn-2"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: globalUserMsgId,
+              startedAt: DateTime.add(now, { seconds: 2 }),
+              completedAt: DateTime.add(now, { seconds: 3 }),
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+
+          const capturedGlobalTurn = yield* Queue.take(conversationCalls);
+          assert.isUndefined(capturedGlobalTurn.projectId);
+
+          // 4) Real `t3-thread://v2/...` UUID thread link resolves projectId without repeating repo name.
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-3",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: DateTime.add(now, { seconds: 5 }),
+            payload: {
+              id: RunId.make("run:bot-turn-3"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: linkedTurnUserMsgId,
+              startedAt: DateTime.add(now, { seconds: 4 }),
+              completedAt: DateTime.add(now, { seconds: 5 }),
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+
+          const capturedLinkedTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedLinkedTurn.projectId, projectId);
+
+          // 5) Delegated subagent child (`isSubagentChild: true`) spawned by Bot rewards handoff memories on completion.
+          yield* hub.publish({
+            id: MilestoneId.make("m:subagent-ok-1"),
+            type: "thread.run_settled",
+            occurredAt: nowIso,
+            projectId,
+            threadId: subagentChildThreadId,
+            parentThreadId: botThreadId,
+            actor: { type: "agent" },
+            isSubagentChild: true,
+            runId: RunId.make("run:subagent-ok-1"),
+            outcome: "completed",
+          } satisfies MilestoneEvent);
+
+          // Drain the earlier worker completion reward first, then verify the subagent child reward arrives.
+          const firstReward = yield* Queue.take(handoffOutcomeCalls);
+          const secondReward = yield* Queue.take(handoffOutcomeCalls);
+          assert.deepStrictEqual(
+            [firstReward.targetThreadId, secondReward.targetThreadId].toSorted(),
+            [subagentChildThreadId, workerThreadId].toSorted(),
+          );
+        }).pipe(Effect.provide(reactorLayer));
+      }),
   );
 });

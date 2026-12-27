@@ -147,6 +147,7 @@ export const layerSettingsWatcher = (
     Effect.gen(function* () {
       const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
       const serverSettings = yield* Settings.ServerSettingsService;
+      let providerConfigs = initialSettings && deriveProviderInstanceConfigMap(initialSettings);
       let secretProviders = initialSettings && vaultConfigs(initialSettings);
       yield* settingsChanges.pipe(
         Stream.runForEach(() =>
@@ -155,7 +156,11 @@ export const layerSettingsWatcher = (
           serverSettings.getSettings.pipe(
             Effect.flatMap((current) =>
               Effect.gen(function* () {
-                yield* mutator.reconcile(deriveProviderInstanceConfigMap(current));
+                const nextConfigs = deriveProviderInstanceConfigMap(current);
+                if (!NodeUtil.isDeepStrictEqual(providerConfigs, nextConfigs)) {
+                  providerConfigs = nextConfigs;
+                  yield* mutator.reconcile(nextConfigs);
+                }
                 // Reconcile leaves instances parked on an unreadable secret alone,
                 // and a corrected secret provider is what can make them readable.
                 const next = vaultConfigs(current);

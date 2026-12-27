@@ -12,6 +12,10 @@ const RRF_K = 40;
 const RRF_SPARSE_WEIGHT = 1.15;
 const RRF_VECTOR_WEIGHT = 1.0;
 const RRF_MAX = (RRF_SPARSE_WEIGHT + RRF_VECTOR_WEIGHT) / (RRF_K + 1);
+const ROUTER_MIN_COSINE = 0.28;
+const ROUTER_MIN_ZSCORE = 1.25;
+const ROUTER_MIN_MARGIN = 0.04;
+const ROUTER_MARGIN_MIN_COSINE = 0.35;
 
 export interface QuantizedEmbeddingInt8 {
   readonly bytes: Uint8Array;
@@ -191,6 +195,7 @@ export function fuseHybridMemories(input: {
   }
 
   const routerVectorCutoff = Math.max(input.limit * 2, 10);
+  const topCosine = vectorRanked[0]?.cosine ?? 0;
   const byItem = new Map<BotMemoryItem, HybridFusedResult>();
   const kept: Array<ScoredMemoryCandidate> = [];
 
@@ -202,6 +207,16 @@ export function fuseHybridMemories(input: {
     const rankB = rankBByIndex.get(i) ?? -1;
 
     const passesSparse = candidate.sparseScore >= input.minSparseScore;
+    const passesRouterVector =
+      rankB >= 0 &&
+      rankB < routerVectorCutoff &&
+      cosine !== null &&
+      cosine >= ROUTER_MIN_COSINE &&
+      (vectorSamples >= BOT_MEMORY_AUTO_HANDOFF_MIN_ZSCORE_SAMPLES
+        ? std > 1e-4 &&
+          ((zScore !== null && zScore >= ROUTER_MIN_ZSCORE) ||
+            (cosine - mean >= ROUTER_MIN_MARGIN && cosine >= ROUTER_MARGIN_MIN_COSINE))
+        : vectorSamples === 1 || (cosine >= topCosine - 0.15 && (cosine > mean || cosine >= 0.65)));
     const passesVector =
       input.gateMode === "auto"
         ? vectorSamples >= BOT_MEMORY_AUTO_HANDOFF_MIN_ZSCORE_SAMPLES &&
@@ -209,7 +224,7 @@ export function fuseHybridMemories(input: {
           cosine !== null &&
           zScore >= BOT_MEMORY_AUTO_HANDOFF_MIN_ZSCORE &&
           cosine >= BOT_MEMORY_AUTO_HANDOFF_MIN_COSINE
-        : rankB >= 0 && rankB < routerVectorCutoff && cosine !== null && cosine > 0;
+        : passesRouterVector;
     if (!passesSparse && !passesVector) continue;
 
     const rrf =

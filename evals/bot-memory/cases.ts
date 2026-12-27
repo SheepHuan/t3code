@@ -224,6 +224,18 @@ export const SEED_MEMORIES: ReadonlyArray<SeedMemory> = [
       "本机开发代理端口为 127.0.0.1:7890，Android 模拟器需通过 adb reverse 转发 8081 Metro 端口",
     trust: "user_explicit",
   },
+  // Aged pinned episode (tests pinned anti-decay survival at 180+ days)
+  {
+    key: "pinned_old_episode",
+    scopeKind: "repo",
+    scopeKey: REPO_T3CODE,
+    kind: "episode",
+    summary:
+      "Q3 性能基线专项已锁定首屏冷启动预算 <= 600ms，回归排查记录保留在 perf-baseline-q3 归档",
+    trust: "user_explicit",
+    pinned: true,
+    ageDays: 200,
+  },
 ];
 
 /**
@@ -378,6 +390,27 @@ export const EVAL_CASES: ReadonlyArray<EvalQueryCase> = [
     expectedKeys: ["repo_sdk_proguard"],
     forbiddenKeys: ["repo_pay_idempotency"],
   },
+  {
+    id: "code-short-ascii-r8-only",
+    category: "cjk_and_code_tokens",
+    description:
+      "Pure 2-char engineering ASCII token 'R8' recalls mobile-sdk ProGuard rule via FTS5",
+    query: "R8",
+    repositoryKey: REPO_MOBILE_SDK,
+    tagIds: [TAG_MOBILE],
+    expectedKeys: ["repo_sdk_proguard"],
+    forbiddenKeys: ["repo_pay_idempotency"],
+  },
+  {
+    id: "code-short-ascii-vp-only",
+    category: "cjk_and_code_tokens",
+    description:
+      "Pure 2-char engineering ASCII token 'vp' recalls t3code check/install rules via FTS5",
+    query: "vp",
+    repositoryKey: REPO_T3CODE,
+    expectedKeys: ["repo_t3_vp_check"],
+    forbiddenKeys: ["repo_pay_idempotency", "repo_sdk_proguard"],
+  },
 
   // 3. Strict scope isolation (Project & Tag boundaries)
   {
@@ -482,6 +515,35 @@ export const EVAL_CASES: ReadonlyArray<EvalQueryCase> = [
     repositoryKey: REPO_T3CODE,
     expectedKeys: [],
     expectEmpty: true,
+  },
+  {
+    id: "abstain-entity-mismatch-port",
+    category: "abstention_negative",
+    description:
+      "Entity-level abstention: querying nonexistent port 9999 must not falsely match proxy port 7890",
+    query: "local proxy port 9999 configuration",
+    repositoryKey: REPO_T3CODE,
+    expectedKeys: [],
+    expectEmpty: true,
+  },
+  {
+    id: "abstain-entity-mismatch-object",
+    category: "abstention_negative",
+    description:
+      "Entity-level abstention: querying unmentioned entity 'hamster' must abstain cleanly",
+    query: "What is the name of my hamster?",
+    repositoryKey: REPO_T3CODE,
+    expectedKeys: [],
+    expectEmpty: true,
+  },
+  {
+    id: "recall-pinned-aged-episode",
+    category: "single_hop_recall",
+    description:
+      "Pinned 200-day-old episode stays exempt from recency decay and remains searchable",
+    query: "perf-baseline-q3 首屏冷启动预算",
+    repositoryKey: REPO_T3CODE,
+    expectedKeys: ["pinned_old_episode"],
   },
 
   // 6. Lesson & Handoff recall

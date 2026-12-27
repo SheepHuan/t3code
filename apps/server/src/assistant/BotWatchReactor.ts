@@ -14,9 +14,10 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  type ProjectId,
   type RunId,
   type ServerSettings as ServerSettingsType,
-  type ThreadId,
+  ThreadId,
   type ThreadPullRequestKey,
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
@@ -39,7 +40,10 @@ import {
   backgroundWorkHoldsCompletion,
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestRootProviderFailure,
+  latestUnheldRun,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -64,6 +68,7 @@ import { IDLE_COMPACTION_MESSAGE_ID_PREFIX } from "../orchestration-v2/IdleCompa
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -80,6 +85,7 @@ import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { resolveBotWorkspaceDir } from "./botCharter.ts";
+import { extractReferencedLocalThreadIds, truncateChars } from "./botMemoryScoring.ts";
 import { deriveDeliveryAttention, type BotDeliveryAttention } from "./botDeliveryDerivation.ts";
 import {
   MAX_PERSISTED_FAILED_RUN_WAKE_KEYS,
@@ -731,6 +737,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   const path = yield* Effect.serviceOption(Path.Path);
   const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
+  const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
   const serviceScope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
   const readServerSettingsSafe = () =>
@@ -738,6 +745,113 @@ const make = Effect.gen(function* () {
 
   const failureWakeCounts = new Map<ThreadId, number>();
   const failureCircuitEscalated = new Set<ThreadId>();
+  const lastFaultSummaryByThread = new Map<ThreadId, string>();
+  const recordThreadFaultSummary = (threadId: ThreadId, summary?: string) => {
+    const trimmed = summary?.trim() ?? "";
+    lastFaultSummaryByThread.delete(threadId);
+    lastFaultSummaryByThread.set(threadId, trimmed.length > 0 ? truncateChars(trimmed, 400) : "");
+    if (lastFaultSummaryByThread.size > 200) {
+      const oldest = lastFaultSummaryByThread.keys().next().value;
+      if (oldest !== undefined) lastFaultSummaryByThread.delete(oldest);
+    }
+  };
+  const inferConversationProjectId = Effect.fnUntraced(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly mentionTargetThreadId?: ThreadId | undefined;
+    readonly userText: string;
+    readonly assistantText: string;
+  }): Effect.fn.Return<ProjectId | undefined> {
+    const [botShell, snapshot] = yield* Effect.all([
+      projections.getThreadShell(input.botThreadId).pipe(Effect.orElseSucceed(() => null)),
+      Option.isSome(projectService)
+        ? projectService.value.snapshot.pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null),
+    ]);
+    const botProjectId = botShell?.projectId;
+    const projectById =
+      snapshot === null
+        ? null
+        : new Map(snapshot.projects.map((project) => [project.id, project] as const));
+    const isEligibleRealProject = (projectId: ProjectId): boolean => {
+      if (botProjectId !== undefined && projectId === botProjectId) return false;
+      if (projectById !== null) {
+        const project = projectById.get(projectId);
+        if (project === undefined || project.deletedAt !== null) return false;
+        if (project.repositoryIdentity === null) return false;
+      }
+      return true;
+    };
+
+    if (
+      input.mentionTargetThreadId !== undefined &&
+      input.mentionTargetThreadId !== input.botThreadId
+    ) {
+      const targetShell = yield* projections
+        .getThreadShell(input.mentionTargetThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (targetShell !== null && isEligibleRealProject(targetShell.projectId)) {
+        return targetShell.projectId;
+      }
+    }
+
+    const combined = `${input.userText}\n${input.assistantText}`;
+    const selfEnvId = yield* environment.getEnvironmentId.pipe(Effect.orElseSucceed(() => null));
+    const uniqueRefIds = extractReferencedLocalThreadIds(combined, selfEnvId, input.botThreadId, 5);
+    const refProjectIds = new Set<ProjectId>();
+    for (const refId of uniqueRefIds) {
+      const refShell = yield* projections
+        .getThreadShell(refId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (refShell !== null && isEligibleRealProject(refShell.projectId)) {
+        refProjectIds.add(refShell.projectId);
+      }
+    }
+    if (refProjectIds.size === 1) {
+      return [...refProjectIds][0];
+    }
+    if (refProjectIds.size > 1) {
+      return undefined;
+    }
+
+    if (snapshot === null || snapshot.projects.length === 0) return undefined;
+
+    const lowerCombined = combined.normalize("NFC").toLowerCase();
+    const matchedProjectIds: Array<ProjectId> = [];
+    for (const project of snapshot.projects) {
+      if (!isEligibleRealProject(project.id)) continue;
+      const candidates = new Set<string>();
+      const title = project.title.trim().toLowerCase();
+      if (title.length >= 3) candidates.add(title);
+      const repoKey = project.repositoryIdentity?.canonicalKey?.trim().toLowerCase();
+      if (repoKey !== undefined && repoKey.length >= 3) {
+        candidates.add(repoKey);
+        const tail = repoKey.split("/").slice(-2).join("/");
+        if (tail.length >= 3) candidates.add(tail);
+        const leaf = repoKey.split("/").at(-1) ?? "";
+        if (leaf.length >= 3) candidates.add(leaf);
+      }
+      const rootLeaf = project.workspaceRoot.replace(/\/+$/, "").split("/").at(-1)?.toLowerCase();
+      if (rootLeaf !== undefined && rootLeaf.length >= 3) candidates.add(rootLeaf);
+
+      let matched = false;
+      for (const alias of candidates) {
+        if (/^[a-z0-9_./-]+$/.test(alias)) {
+          const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (
+            new RegExp(`(?<![a-z0-9_.-])${escaped}(?![a-z0-9_-]|\\.[a-z0-9])`).test(lowerCombined)
+          ) {
+            matched = true;
+            break;
+          }
+        } else if (lowerCombined.includes(alias)) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) matchedProjectIds.push(project.id);
+    }
+    return matchedProjectIds.length === 1 ? matchedProjectIds[0] : undefined;
+  });
   const laneCompletionWakeCounts = new Map<ThreadId, number>();
   const laneCycleLimitEscalated = new Set<ThreadId>();
   const activeLaneCompletionTokens = new Map<ThreadId, Set<object>>();
@@ -4537,9 +4651,45 @@ const make = Effect.gen(function* () {
     if (
       event.type.startsWith("workflow.") ||
       event.workflowRunId !== undefined ||
-      event.threadId === null ||
-      event.isSubagentChild
+      event.threadId === null
     ) {
+      return;
+    }
+    if (event.isSubagentChild) {
+      // Reward delegated auto-handoff memories when a Bot-spawned subagent finishes green.
+      if (
+        event.type === "thread.run_settled" &&
+        event.outcome === "completed" &&
+        event.parentThreadId !== null &&
+        Option.isSome(memoryEvolution)
+      ) {
+        const targetThreadId = event.threadId;
+        const parentThreadId = event.parentThreadId;
+        const completedRunId = event.runId;
+        yield* Effect.gen(function* () {
+          const current = yield* readServerSettingsSafe();
+          if (current === null || !current.botEnabled || !current.botAutoMemoryCapture) return;
+          const fromBot =
+            (current.botThreadId !== null && parentThreadId === current.botThreadId) ||
+            isBotLaneThreadId(parentThreadId);
+          if (!fromBot) return;
+          yield* memoryEvolution.value.recordHandoffOutcome({
+            targetThreadId,
+            runId: completedRunId,
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot memory subagent handoff reward failed", {
+                  threadId: targetThreadId,
+                  cause,
+                }),
+          ),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
+      }
       return;
     }
     if (event.type === "thread.run_settled") {
@@ -4565,6 +4715,8 @@ const make = Effect.gen(function* () {
     if (event.type === "thread.run_settled" && event.outcome === "completed") {
       const hadFailureWakes = failureWakeCounts.delete(event.threadId);
       const hadFailureCircuit = failureCircuitEscalated.delete(event.threadId);
+      const recordedFaultSummary = lastFaultSummaryByThread.get(event.threadId);
+      lastFaultSummaryByThread.delete(event.threadId);
       if (
         (hadFailureWakes || hadFailureCircuit) &&
         !isBotLaneThreadId(event.threadId) &&
@@ -4580,7 +4732,7 @@ const make = Effect.gen(function* () {
       }
       // Distill a durable repo/tag lesson when a supervised thread recovers from failure to green completion.
       if (
-        (hadFailureWakes || hadFailureCircuit) &&
+        (hadFailureWakes || hadFailureCircuit || recordedFaultSummary !== undefined) &&
         !isBotLaneThreadId(event.threadId) &&
         Option.isSome(memoryEvolution)
       ) {
@@ -4593,8 +4745,23 @@ const make = Effect.gen(function* () {
           ]);
           if (shell === null || !isCompletedRunTargetEligible(shell, current)) return;
           const records = yield* projections
-            .getThreadRecords(targetThreadId, ["messages"], { recentMessageLimit: 4 })
-            .pipe(Effect.orElseSucceed(() => null));
+            .getThreadRecords(targetThreadId, ["messages", "runs", "turnItems"], {
+              recentMessageLimit: 6,
+              runStatuses: ["failed"],
+              turnItemTypes: ["error"],
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : projections
+                      .getThreadRecords(targetThreadId, ["messages"], { recentMessageLimit: 4 })
+                      .pipe(
+                        Effect.map((r) => ({ ...r, runs: [], turnItems: [] })),
+                        Effect.orElseSucceed(() => null),
+                      ),
+              ),
+            );
           const latestAssistant = records?.messages
             .filter((m) => m.role === "assistant")
             .toSorted(
@@ -4602,14 +4769,66 @@ const make = Effect.gen(function* () {
             )[0];
           const resolution = latestAssistant?.text.trim() ?? "";
           if (resolution.length < 12) return;
+
+          const faultParts: Array<string> = [];
+          if (recordedFaultSummary !== undefined && recordedFaultSummary.length > 0) {
+            faultParts.push(recordedFaultSummary);
+          }
+          const runs = records?.runs ?? [];
+          const turnItems = records?.turnItems ?? [];
+          const priorFailedRun = [...runs]
+            .filter((run) => run.status === "failed" && run.id !== recoveryRunId)
+            .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+          if (priorFailedRun !== undefined) {
+            const rootFailure = latestRootProviderFailure(priorFailedRun, turnItems);
+            const failureMsg = rootFailure?.message?.trim() ?? "";
+            if (failureMsg.length > 0 && !faultParts.some((part) => part.includes(failureMsg))) {
+              faultParts.push(failureMsg);
+            }
+          }
+          if (faultParts.length === 0) {
+            const latestErrorItem = [...turnItems]
+              .filter(
+                (item): item is Extract<typeof item, { readonly type: "error" }> =>
+                  item.type === "error" && item.failure.message.trim().length > 0,
+              )
+              .toSorted(
+                (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
+              )[0];
+            if (latestErrorItem !== undefined) {
+              faultParts.push(latestErrorItem.failure.message.trim());
+            }
+          }
+          if (faultParts.length === 0) {
+            const recentFaultUserPrompt = [...(records?.messages ?? [])]
+              .filter(
+                (m) =>
+                  m.role === "user" &&
+                  m.text.trim().length >= 10 &&
+                  /(?:fail|error|ci|review|fix|broken|crash|报错|失败|审查|修复|故障)/i.test(
+                    m.text,
+                  ),
+              )
+              .toSorted(
+                (a, b) => DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
+              )[0];
+            if (recentFaultUserPrompt !== undefined) {
+              faultParts.push(truncateChars(recentFaultUserPrompt.text.trim(), 240));
+            }
+          }
+          const resolvedFaultSummary =
+            faultParts.length > 0
+              ? truncateChars(faultParts.join(" | "), 400)
+              : hadFailureCircuit
+                ? "Thread hit watchdog/failure circuit and required recovery."
+                : "Thread encountered a prior run failure or actionable review/CI fault.";
+
           yield* memoryEvolution.value.captureFromLaneRecovery({
             targetThreadId,
             runId: recoveryRunId,
             projectId: shell.projectId,
             threadTitle: shell.title,
-            faultSummary: hadFailureCircuit
-              ? "Thread hit watchdog/failure circuit and required recovery."
-              : "Thread encountered a prior run failure or actionable review/CI fault.",
+            faultSummary: resolvedFaultSummary,
             resolutionSummary: resolution,
           });
         }).pipe(
@@ -4843,6 +5062,17 @@ const make = Effect.gen(function* () {
             (link) => extractOpenPullRequestFaults(link).length > 0,
           );
           if (event.outcome === "failed" || faultyLinks.length > 0) {
+            const faultSummaryText =
+              event.summary.trim() ||
+              faultyLinks
+                .map((link) => {
+                  const faults = extractOpenPullRequestFaults(link);
+                  return `${link.repository}#${link.number}: ${describePullRequestFaults(faults)}`;
+                })
+                .join("; ");
+            if (faultSummaryText.length > 0) {
+              recordThreadFaultSummary(thread.id, `PR fault: ${faultSummaryText}`);
+            }
             const timerSignatures = new Map<
               string,
               { readonly faultSignature: string; readonly headSha: string | null }
@@ -4895,6 +5125,12 @@ const make = Effect.gen(function* () {
             .pipe(Effect.ignore);
           return;
         }
+        if (event.outcome === "failed") {
+          recordThreadFaultSummary(
+            thread.id,
+            `PR ${prs || "watch"}: ${event.summary.trim() || "CI or review checks failed"}`,
+          );
+        }
         if (!settings.botAutoRemediate) {
           yield* lane
             .recordEscalation({
@@ -4913,6 +5149,13 @@ const make = Effect.gen(function* () {
       }
 
       if (event.type === "thread.run_settled" && event.outcome === "failed") {
+        const failedDetail = [
+          thread.lastError?.trim(),
+          thread.lastErrorClass ? `[${thread.lastErrorClass}]` : undefined,
+        ]
+          .filter((part): part is string => part !== undefined && part.length > 0)
+          .join(" ");
+        recordThreadFaultSummary(thread.id, failedDetail);
         if (Option.isSome(watchdog)) {
           if (yield* watchdog.value.isCircuitOpen(thread.id)) return;
           if (yield* watchdog.value.isMuted(thread.id)) return;
@@ -4969,14 +5212,29 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    if (event.type === "pr.watch_wake" && !event.watchEnded) return;
-    if (event.type === "pr.watch_wake" && event.outcome === "completed") return;
+    if (event.type === "pr.watch_wake") {
+      if (event.outcome === "failed") {
+        const prs = event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ");
+        recordThreadFaultSummary(
+          thread.id,
+          `PR ${prs || "watch"}: ${event.summary.trim() || "CI or review checks failed"}`,
+        );
+      }
+      if (!event.watchEnded || event.outcome === "completed") return;
+    }
     let escalation = false;
     let failedRunFields: Pick<
       PendingWakeItem,
       "onDelivered" | "onDropped" | "validateFinalTargetShell" | "failedRunId"
     > = {};
     if (event.type === "thread.run_settled" && event.outcome === "failed") {
+      const failedDetail = [
+        thread.lastError?.trim(),
+        thread.lastErrorClass ? `[${thread.lastErrorClass}]` : undefined,
+      ]
+        .filter((part): part is string => part !== undefined && part.length > 0)
+        .join(" ");
+      recordThreadFaultSummary(thread.id, failedDetail);
       if (Option.isSome(watchdog)) {
         if (yield* watchdog.value.isCircuitOpen(thread.id)) return;
         if (yield* watchdog.value.isMuted(thread.id)) return;
@@ -5190,6 +5448,7 @@ const make = Effect.gen(function* () {
             const botThreadId = event.threadId;
             const completedRunId = event.payload.id;
             const userMessageId = event.payload.userMessageId;
+            const mentionTargetThreadId = trackedMention?.targetThreadId;
             yield* Effect.gen(function* () {
               const records = yield* projections
                 .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
@@ -5205,11 +5464,18 @@ const make = Effect.gen(function* () {
               const userText = userMessage?.text.trim() ?? "";
               const assistantText = assistantMessages[0]?.text.trim() ?? "";
               if (userText.length === 0 && assistantText.length === 0) return;
+              const inferredProjectId = yield* inferConversationProjectId({
+                botThreadId,
+                mentionTargetThreadId,
+                userText,
+                assistantText,
+              });
               yield* memoryEvolution.value.captureFromConversation({
                 threadId: botThreadId,
                 runId: completedRunId,
                 userText,
                 assistantText,
+                ...(inferredProjectId !== undefined ? { projectId: inferredProjectId } : {}),
                 reason: "turn_end",
               });
             }).pipe(
@@ -5635,6 +5901,7 @@ const make = Effect.gen(function* () {
         releasePrFaultPendingDispatchesForThread(event.threadId);
         failureWakeCounts.delete(event.threadId);
         failureCircuitEscalated.delete(event.threadId);
+        lastFaultSummaryByThread.delete(event.threadId);
         resetLaneCompletionWakeCount(event.threadId);
         heldCompletedRunMilestones.delete(event.threadId);
         yield* cancelCompletedRunRetry(event.threadId);
@@ -6641,7 +6908,7 @@ const make = Effect.gen(function* () {
       let lastSupervisionReady = Boolean(
         initialSettings?.botEnabled && initialSettings.botThreadId !== null,
       );
-      const milestones = yield* hub.subscribe();
+      const milestones = yield* hub.subscribe({ includeSubagentChildren: true });
       yield* forkParked(
         Stream.runForEach(settingsStream, (nextSettings) =>
           Effect.gen(function* () {
