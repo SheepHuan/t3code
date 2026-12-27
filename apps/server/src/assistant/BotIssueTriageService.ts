@@ -82,6 +82,8 @@ const MAX_SCAN_ENTRIES = 400;
 const MAX_SCAN_DEPTH = 2;
 const ISSUE_BODY_PROMPT_MAX_CHARS = 4_000;
 const TRIAGE_TIMEOUT = "15 seconds";
+const QUIET_SWEEP_BASE_INTERVAL_MS = 5 * 60_000;
+const QUIET_SWEEP_MAX_BACKOFF_MS = 30 * 60_000;
 
 const SKIPPED_DIRECTORIES = new Set([
   ".git",
@@ -155,13 +157,17 @@ const TriageReply = Schema.Struct({
   matchedThreadReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+interface BotIssueTriageSweepOptions {
+  readonly automatic?: boolean;
+}
+
 export class BotIssueTriageService extends Context.Service<
   BotIssueTriageService,
   {
     /** Reset or start the watermark whenever the relevant settings change. */
     readonly syncSettings: (settings: ServerSettings) => Effect.Effect<void>;
     /** Analyze at most a few new issues and add three-line proposals to the Router inbox. Returns count added. */
-    readonly sweepNewIssues: () => Effect.Effect<number>;
+    readonly sweepNewIssues: (options?: BotIssueTriageSweepOptions) => Effect.Effect<number>;
     /** Pending proposals, minus any issue an active work item already tracks. */
     readonly listPendingInboxItems: (
       trackedDeliveryUrls: ReadonlySet<string>,
@@ -312,7 +318,22 @@ const make = Effect.gen(function* () {
   /** Items whose one-click action is running, so a double click cannot launch twice. */
   const inFlightItems = new Set<string>();
 
+  interface QuietSweepBackoff {
+    readonly quietSweeps: number;
+    readonly recordedAtMs: number;
+    readonly nextSweepAtMs: number;
+    readonly contextSignature: string;
+    readonly resultSignature: string;
+  }
+
   let state: TriageState | null = null;
+  let quietSweepBackoff: QuietSweepBackoff | null = null;
+  let backoffEpoch = 0;
+
+  const resetQuietSweepBackoff = () => {
+    backoffEpoch += 1;
+    quietSweepBackoff = null;
+  };
 
   const nowIso = Effect.fnUntraced(function* () {
     return IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
@@ -366,15 +387,62 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const botWorkspaceProjectIds = Effect.fnUntraced(function* () {
+  const projectScopePartOf = (shell: OrchestrationProjectShell): string =>
+    JSON.stringify([
+      shell.id,
+      shell.workspaceRoot,
+      shell.repositoryIdentity?.canonicalKey?.toLowerCase() ?? "",
+      (shell.trackedFolders ?? []).map((folder) => folder.path).toSorted(),
+      (shell.workspaceConfig?.roots ?? []).map((entry) => entry.sourcePath).toSorted(),
+    ]);
+
+  const sweepContextSignatureOf = (
+    watermarkIso: string,
+    baselineComplete: boolean,
+    botThreadId: ThreadId | null,
+    activeProjectParts: ReadonlyArray<string>,
+  ): string => JSON.stringify([watermarkIso, baselineComplete, botThreadId, activeProjectParts]);
+
+  const readSweepProjectScope = Effect.fnUntraced(function* () {
     const root = path.resolve(yield* botWorkspaceDir());
-    const shells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
-    return new Set(
+    const shellsResult = yield* projects.listShells().pipe(Effect.option);
+    const shells = Option.getOrElse(shellsResult, () => []);
+    const excludeProjectIds = new Set(
       shells.filter((shell) => path.resolve(shell.workspaceRoot) === root).map((shell) => shell.id),
     );
+    const activeProjectParts = Option.isSome(shellsResult)
+      ? shells
+          .filter((shell) => shell.archivedAt == null && !excludeProjectIds.has(shell.id))
+          .map(projectScopePartOf)
+          .toSorted()
+      : null;
+    return { excludeProjectIds, activeProjectParts };
+  });
+
+  const botWorkspaceProjectIds = Effect.fnUntraced(function* () {
+    return (yield* readSweepProjectScope()).excludeProjectIds;
   });
 
   const seenKey = (entry: IssueListEntry) => canonicalizeIssueUrl(entry.url);
+
+  const resultSignatureOf = (result: {
+    readonly entries: ReadonlyArray<IssueListEntry>;
+    readonly trackers: ReadonlyArray<{
+      readonly tracker: string;
+      readonly host: string;
+      readonly projectCount: number;
+      readonly configured: boolean;
+    }>;
+  }): string =>
+    JSON.stringify([
+      result.entries.map((entry) => `${seenKey(entry)}\0${entry.updatedAt}`).toSorted(),
+      result.trackers
+        .map(
+          (tracker) =>
+            `${tracker.tracker}\0${tracker.host}\0${tracker.projectCount}\0${tracker.configured ? "1" : "0"}`,
+        )
+        .toSorted(),
+    ]);
 
   /** Records a snapshot of the open assigned backlog without proposing anything. */
   const initializeWatermark = Effect.fnUntraced(function* () {
@@ -447,6 +515,7 @@ const make = Effect.gen(function* () {
 
   const syncSettings: BotIssueTriageService["Service"]["syncSettings"] = Effect.fnUntraced(
     function* (settings) {
+      resetQuietSweepBackoff();
       if (!settings.botAutoTriageNewIssues || !settings.botEnabled) {
         yield* stateMutex.withPermit(
           Effect.gen(function* () {
@@ -871,12 +940,19 @@ const make = Effect.gen(function* () {
   });
 
   const sweepNewIssues: BotIssueTriageService["Service"]["sweepNewIssues"] = Effect.fnUntraced(
-    function* () {
+    function* (options) {
+      const automatic = options?.automatic === true;
       if (Option.isNone(trackerIssues)) return 0;
       const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
       if (settings === null) return 0;
-      if (!settings.botEnabled || !settings.botAutoTriageNewIssues || settings.botThreadId === null)
+      if (
+        !settings.botEnabled ||
+        !settings.botAutoTriageNewIssues ||
+        settings.botThreadId === null
+      ) {
+        resetQuietSweepBackoff();
         return 0;
+      }
       const shouldRun = yield* backgroundPolicy.shouldRunHostWork.pipe(
         Effect.orElseSucceed(() => false),
       );
@@ -886,14 +962,43 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const current = yield* stateMutex.withPermit(loadState());
           if (current.watermarkIso === null) {
+            resetQuietSweepBackoff();
             yield* initializeWatermark();
             return 0;
           }
-          if (current.pendingProposals.length >= MAX_PENDING_PROPOSALS) return 0;
+          if (current.pendingProposals.length >= MAX_PENDING_PROPOSALS) {
+            resetQuietSweepBackoff();
+            return 0;
+          }
           const watermarkMs = Date.parse(current.watermarkIso);
-          if (Number.isNaN(watermarkMs)) return 0;
+          if (Number.isNaN(watermarkMs)) {
+            resetQuietSweepBackoff();
+            return 0;
+          }
 
-          const excludeProjectIds = yield* botWorkspaceProjectIds();
+          const sweepStartedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const { excludeProjectIds, activeProjectParts } = yield* readSweepProjectScope();
+          const contextSignature =
+            activeProjectParts === null
+              ? null
+              : sweepContextSignatureOf(
+                  current.watermarkIso,
+                  current.baselineComplete,
+                  settings.botThreadId,
+                  activeProjectParts,
+                );
+          if (
+            automatic &&
+            contextSignature !== null &&
+            quietSweepBackoff !== null &&
+            quietSweepBackoff.contextSignature === contextSignature &&
+            sweepStartedAtMs >= quietSweepBackoff.recordedAtMs &&
+            sweepStartedAtMs < quietSweepBackoff.nextSweepAtMs
+          ) {
+            return 0;
+          }
+
+          const sweepEpoch = backoffEpoch;
           const result = yield* trackerIssues.value
             .list({
               state: "open",
@@ -906,7 +1011,10 @@ const make = Effect.gen(function* () {
               Effect.provideService(VcsProcess.Background, true),
               Effect.orElseSucceed(() => null),
             );
-          if (result === null) return 0;
+          if (result === null) {
+            if (backoffEpoch === sweepEpoch) quietSweepBackoff = null;
+            return 0;
+          }
 
           const tracked = yield* trackedDeliveryUrls();
           const excludedProposalKeys = new Set(
@@ -940,7 +1048,43 @@ const make = Effect.gen(function* () {
             )
             .slice(0, MAX_TRIAGE_PER_SWEEP);
 
-          if (candidates.length === 0) return 0;
+          if (candidates.length === 0) {
+            if (backoffEpoch === sweepEpoch) {
+              const previous = quietSweepBackoff;
+              const clockRewound = previous !== null && sweepStartedAtMs < previous.recordedAtMs;
+              if (
+                !automatic ||
+                result.errors.length > 0 ||
+                contextSignature === null ||
+                clockRewound
+              ) {
+                quietSweepBackoff = null;
+              } else {
+                const resultSignature = resultSignatureOf(result);
+                const sameContext =
+                  previous !== null && previous.contextSignature === contextSignature;
+                const quietSweeps =
+                  sameContext && previous.resultSignature !== resultSignature
+                    ? 0
+                    : sameContext
+                      ? previous.quietSweeps + 1
+                      : 1;
+                const delayMs = Math.min(
+                  QUIET_SWEEP_BASE_INTERVAL_MS * 2 ** Math.min(quietSweeps, 4),
+                  QUIET_SWEEP_MAX_BACKOFF_MS,
+                );
+                quietSweepBackoff = {
+                  quietSweeps,
+                  recordedAtMs: sweepStartedAtMs,
+                  nextSweepAtMs: sweepStartedAtMs + delayMs,
+                  contextSignature,
+                  resultSignature,
+                };
+              }
+            }
+            return 0;
+          }
+          if (backoffEpoch === sweepEpoch) quietSweepBackoff = null;
 
           const shells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
           const shellById = new Map(shells.map((shell) => [String(shell.id), shell]));
@@ -1194,6 +1338,7 @@ const make = Effect.gen(function* () {
           };
           state = next;
           yield* persist(next);
+          resetQuietSweepBackoff();
           return { ok: true };
         }),
       );
@@ -1211,6 +1356,7 @@ const make = Effect.gen(function* () {
           const next: TriageState = { ...current, pendingProposals };
           state = next;
           yield* persist(next);
+          resetQuietSweepBackoff();
         }),
       ),
     );

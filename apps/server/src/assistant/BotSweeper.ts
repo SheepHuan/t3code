@@ -1330,7 +1330,7 @@ const make = Effect.gen(function* () {
         Option.isSome(issueTriage)
           ? () =>
               Effect.gen(function* () {
-                const added = yield* issueTriage.value.sweepNewIssues();
+                const added = yield* issueTriage.value.sweepNewIssues({ automatic: true });
                 if (added > 0 && Option.isSome(laneService)) {
                   yield* laneService.value.notifyOverviewChanged();
                 }
