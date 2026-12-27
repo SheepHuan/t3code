@@ -204,6 +204,43 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource('> [a <span\n> title="]"> **target**</span>](url)')).toBe(
       "> [a \n **target**]",
     );
+    const orderedQuoteCodeProj = visibleMarkdownProjection(
+      '1. a\n2. > `b\n   > c` **target**\n\n> [r]: u "b c target"',
+    );
+    expect(orderedQuoteCodeProj.searchable).toBe("1. a\n2. > `b c` **target**\n\n");
+    expect(
+      lineAtSearchableOffset(orderedQuoteCodeProj, orderedQuoteCodeProj.searchable.indexOf("b c")),
+    ).toBe(1);
+    expect(
+      lineAtSearchableOffset(
+        orderedQuoteCodeProj,
+        orderedQuoteCodeProj.searchable.indexOf("b c") + 2,
+      ),
+    ).toBe(2);
+    expect(
+      lineAtSearchableOffset(
+        orderedQuoteCodeProj,
+        orderedQuoteCodeProj.searchable.indexOf("target"),
+      ),
+    ).toBe(2);
+    const deepNestedCodeProj = visibleMarkdownProjection("- > - - > `b\n  >     > c`");
+    expect(deepNestedCodeProj.searchable).toBe("- > - - > `b c`");
+    expect(
+      lineAtSearchableOffset(deepNestedCodeProj, deepNestedCodeProj.searchable.indexOf("b c")),
+    ).toBe(0);
+    expect(
+      lineAtSearchableOffset(deepNestedCodeProj, deepNestedCodeProj.searchable.indexOf("b c") + 2),
+    ).toBe(1);
+    expect(
+      visibleMarkdownSource('1. a\n2. > [a <span\n   > title="]"> **target**</span>](url)'),
+    ).toBe("1. a\n2. > [a \n **target**]");
+    expect(visibleMarkdownSource("**target**\n\n> [a]: target")).toBe("**target**\n\n");
+    expect(visibleMarkdownSource('**target**\n\n[a]: url "foo\ntarget"')).toBe("**target**\n\n\n");
+    expect(visibleMarkdownSource("**target**\n\n[^a b]: target")).toBe("**target**\n\n");
+    expect(visibleMarkdownSource('**target**\n\n> [a]: url "foo\n> target"')).toBe(
+      "**target**\n\n\n",
+    );
+    expect(visibleMarkdownSource("**target**\n\n[a\nb]: target")).toBe("**target**\n\n\n");
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);

@@ -2184,6 +2184,7 @@ export interface MarkdownSelectionStructure {
   readonly codeBlocks: readonly SelectionCodeBlockSpan[];
   readonly links: readonly SelectionOffsetRange[];
   readonly images: readonly SelectionOffsetRange[];
+  readonly listItems: readonly SelectionOffsetRange[];
   readonly listIndents: readonly number[];
 }
 
@@ -2458,6 +2459,7 @@ function extractSelectionStructureFromEscapedHtml(
     codeBlocks: scanned.codeBlocks,
     links: scanned.links,
     images: scanned.images,
+    listItems: scanned.listItems,
     listIndents,
   };
 }

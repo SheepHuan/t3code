@@ -223,6 +223,8 @@ function formatCodeBlockSpan(source: string, block: SelectionCodeBlockSpan): str
 interface LineContainers {
   /** UTF-16 length of the container prefix (`>` / list indent / list markers) on each line. */
   readonly prefixEnds: readonly number[];
+  /** Number of blockquote `>` markers in each line's container prefix. */
+  readonly quoteDepths: readonly number[];
   /** Whether each line breaks a preceding paragraph (blank, blocked, block starter, or deeper `>`). */
   readonly paragraphBreaks: readonly boolean[];
   /** Whether each line is blank after its container prefix. */
@@ -535,104 +537,201 @@ function scanRefDefDestinationOnLine(line: string, start: number): number {
   return i > start && depth === 0 ? i : -1;
 }
 
-function scanTitleToLineEnd(line: string, start: number): boolean {
-  if (start >= line.length) return false;
-  const opener = line[start]!;
-  if (opener !== '"' && opener !== "'" && opener !== "(") return false;
+function scanMultilineTitle(
+  lines: readonly string[],
+  startLine: number,
+  startPos: number,
+  baseQuoteDepth: number,
+  lineContainers: LineContainers,
+  unclosedTitleLimits: Map<string, number>,
+): number {
+  const firstContent = lines[startLine]!.slice(lineContainers.prefixEnds[startLine] ?? 0);
+  if (startPos >= firstContent.length) return -1;
+  const opener = firstContent[startPos]!;
+  if (opener !== '"' && opener !== "'" && opener !== "(") return -1;
   const closer = opener === "(" ? ")" : opener;
-  let i = start + 1;
-  while (i < line.length) {
-    const ch = line[i]!;
-    if (ch === "\\" && i + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[i + 1]!)) {
-      i += 2;
-      continue;
+  if ((unclosedTitleLimits.get(opener) ?? -1) >= startLine) return -1;
+
+  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
+    if (lineIdx > startLine) {
+      if (
+        lineContainers.blanks[lineIdx] ||
+        lineContainers.paragraphBreaks[lineIdx] ||
+        lineContainers.quoteDepths[lineIdx] !== baseQuoteDepth
+      ) {
+        unclosedTitleLimits.set(opener, lineIdx - 1);
+        return -1;
+      }
     }
-    if (opener === "(" && ch === "(") return false;
-    if (ch === closer) {
-      return skipLineWhitespace(line, i + 1) === line.length;
+    const content = lines[lineIdx]!.slice(lineContainers.prefixEnds[lineIdx] ?? 0);
+    let i = lineIdx === startLine ? startPos + 1 : 0;
+    while (i < content.length) {
+      const ch = content[i]!;
+      if (ch === "\\" && i + 1 < content.length && ESCAPABLE_PUNCTUATION.test(content[i + 1]!)) {
+        i += 2;
+        continue;
+      }
+      if (opener === "(" && ch === "(") return -1;
+      if (ch === closer) {
+        return skipLineWhitespace(content, i + 1) === content.length ? lineIdx : -1;
+      }
+      i += 1;
     }
-    i += 1;
   }
-  return false;
+  unclosedTitleLimits.set(opener, lines.length - 1);
+  return -1;
 }
 
 function parseLinkRefHeader(
-  line: string,
-): { readonly label: string; readonly afterColon: number } | null {
+  lines: readonly string[],
+  index: number,
+  lineContainers: LineContainers,
+): { readonly label: string; readonly endLine: number; readonly afterColon: number } | null {
+  const firstContent = lines[index]!.slice(lineContainers.prefixEnds[index] ?? 0);
   let spaces = 0;
-  while (spaces < line.length && spaces < 4 && line.charCodeAt(spaces) === 32) spaces += 1;
-  if (spaces >= 4 || line[spaces] !== "[" || line[spaces + 1] === "^") return null;
-  let j = spaces + 1;
-  while (j < line.length && j - (spaces + 1) <= MAX_REF_LABEL_LENGTH) {
-    const ch = line[j]!;
-    if (ch === "\\" && j + 1 < line.length && ESCAPABLE_PUNCTUATION.test(line[j + 1]!)) {
-      j += 2;
-      continue;
-    }
-    if (ch === "[" || ch === "]") break;
-    j += 1;
+  while (spaces < firstContent.length && spaces < 4 && firstContent.charCodeAt(spaces) === 32) {
+    spaces += 1;
   }
-  if (line[j] !== "]" || line[j + 1] !== ":") return null;
-  const normalized = normalizeRefLabel(line.slice(spaces + 1, j));
-  if (normalized.length === 0 || normalized.length > MAX_REF_LABEL_LENGTH) return null;
-  return { label: normalized, afterColon: j + 2 };
+  if (spaces >= 4 || firstContent[spaces] !== "[") return null;
+  const baseQuoteDepth = lineContainers.quoteDepths[index] ?? 0;
+  let rawLabel = "";
+  let chars = 0;
+
+  for (let lineIdx = index; lineIdx < lines.length; lineIdx++) {
+    if (lineIdx > index) {
+      if (
+        lineContainers.blanks[lineIdx] ||
+        lineContainers.paragraphBreaks[lineIdx] ||
+        lineContainers.quoteDepths[lineIdx] !== baseQuoteDepth
+      ) {
+        return null;
+      }
+      rawLabel += " ";
+      chars += 1;
+      if (chars > MAX_REF_LABEL_LENGTH) return null;
+    }
+    const content = lines[lineIdx]!.slice(lineContainers.prefixEnds[lineIdx] ?? 0);
+    let j = lineIdx === index ? spaces + 1 : 0;
+    while (j < content.length && chars <= MAX_REF_LABEL_LENGTH) {
+      const ch = content[j]!;
+      if (ch === "\\" && j + 1 < content.length && ESCAPABLE_PUNCTUATION.test(content[j + 1]!)) {
+        rawLabel += ch + content[j + 1]!;
+        j += 2;
+        chars += 2;
+        continue;
+      }
+      if (ch === "[") return null;
+      if (ch === "]") {
+        if (content[j + 1] !== ":") return null;
+        const normalized = normalizeRefLabel(rawLabel);
+        if (normalized.length === 0 || normalized.length > MAX_REF_LABEL_LENGTH) return null;
+        return { label: normalized, endLine: lineIdx, afterColon: j + 2 };
+      }
+      rawLabel += ch;
+      j += 1;
+      chars += 1;
+    }
+    if (chars > MAX_REF_LABEL_LENGTH) return null;
+  }
+  return null;
 }
 
 function consumeLinkRefDef(
   lines: readonly string[],
   index: number,
   definedRefLabels: ReadonlySet<string>,
+  lineContainers: LineContainers,
+  unclosedTitleLimits: Map<string, number>,
 ): number {
-  const header = parseLinkRefHeader(lines[index]!);
+  const header = parseLinkRefHeader(lines, index, lineContainers);
   if (header === null || !definedRefLabels.has(header.label)) return 0;
 
-  let destLineIndex = index;
-  let pos = skipLineWhitespace(lines[index]!, header.afterColon);
-  if (pos === lines[index]!.length) {
-    if (index + 1 >= lines.length || isBlankLine(lines[index + 1]!)) return 0;
-    destLineIndex = index + 1;
-    pos = skipLineWhitespace(lines[destLineIndex]!, 0);
+  const baseQuoteDepth = lineContainers.quoteDepths[index] ?? 0;
+  let destLineIndex = header.endLine;
+  const headerContent = lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0);
+  let pos = skipLineWhitespace(headerContent, header.afterColon);
+  if (pos === headerContent.length) {
+    const nextIdx = destLineIndex + 1;
+    if (
+      nextIdx >= lines.length ||
+      lineContainers.blanks[nextIdx] ||
+      lineContainers.paragraphBreaks[nextIdx] ||
+      lineContainers.quoteDepths[nextIdx] !== baseQuoteDepth
+    ) {
+      return 0;
+    }
+    destLineIndex = nextIdx;
+    pos = skipLineWhitespace(
+      lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0),
+      0,
+    );
   }
 
-  const destLine = lines[destLineIndex]!;
+  const destLine = lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0);
   const afterDest = scanRefDefDestinationOnLine(destLine, pos);
   if (afterDest < 0) return 0;
 
   const afterSpace = skipLineWhitespace(destLine, afterDest);
   if (afterSpace === destLine.length) {
-    const nextLine = lines[destLineIndex + 1];
+    const nextIdx = destLineIndex + 1;
     if (
-      nextLine !== undefined &&
-      leadingColumns(nextLine) < 4 &&
-      scanTitleToLineEnd(nextLine, skipLineWhitespace(nextLine, 0))
+      nextIdx < lines.length &&
+      !lineContainers.blanks[nextIdx] &&
+      !lineContainers.paragraphBreaks[nextIdx] &&
+      lineContainers.quoteDepths[nextIdx] === baseQuoteDepth
     ) {
-      return destLineIndex - index + 2;
+      const nextContent = lines[nextIdx]!.slice(lineContainers.prefixEnds[nextIdx] ?? 0);
+      if (leadingColumns(nextContent) < 4) {
+        const titleEndLine = scanMultilineTitle(
+          lines,
+          nextIdx,
+          skipLineWhitespace(nextContent, 0),
+          baseQuoteDepth,
+          lineContainers,
+          unclosedTitleLimits,
+        );
+        if (titleEndLine >= 0) return titleEndLine - index + 1;
+      }
     }
     return destLineIndex - index + 1;
   }
-  if (afterSpace > afterDest && scanTitleToLineEnd(destLine, afterSpace)) {
-    return destLineIndex - index + 1;
+  if (afterSpace > afterDest) {
+    const titleEndLine = scanMultilineTitle(
+      lines,
+      destLineIndex,
+      afterSpace,
+      baseQuoteDepth,
+      lineContainers,
+      unclosedTitleLimits,
+    );
+    if (titleEndLine >= 0) return titleEndLine - index + 1;
   }
   return 0;
 }
 
 /**
- * O(N) pre-pass computing each line's container prefix (`>` / list indent / list markers),
- * paragraph-break flag, and blank flag so nested list+blockquote and lazy-continuation paragraphs
- * stay consistent across span splits without backward scanning.
+ * O(N) pre-pass computing each line's container prefix, blockquote depth, paragraph-break flag,
+ * and blank flag directly from Words' parsed `<li>` ranges (`listItems`), handling arbitrary
+ * interleaved list/blockquote nesting, ordered lists (`2.`, `10.`), and lazy continuations.
  */
 function computeLineContainers(
   lines: readonly string[],
   lineStarts: readonly number[],
-  listIndents: readonly number[],
+  listItems: readonly SelectionOffsetRange[],
   blocked: readonly { readonly start: number; readonly end: number }[],
 ): LineContainers {
   const n = lines.length;
   const prefixEnds: number[] = new Array(n);
+  const quoteDepths: number[] = new Array(n);
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
 
+  const activeListsByQuote = new Map<
+    number,
+    Array<{ readonly end: number; readonly contentCol: number; readonly startLine: number }>
+  >();
   let blockIdx = 0;
+  let liIdx = 0;
   let effectiveQuotes = 0;
   let prevWasBreak = true;
 
@@ -640,11 +739,14 @@ function computeLineContainers(
     const line = lines[idx]!;
     const lineStart = lineStarts[idx]!;
     while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
+    while (liIdx < listItems.length && listItems[liIdx]!.start < lineStart) liIdx += 1;
+
     const curBlock = blocked[blockIdx];
     const isBlocked =
       curBlock !== undefined && curBlock.start <= lineStart && curBlock.end > lineStart;
     if (isBlocked) {
       prefixEnds[idx] = 0;
+      quoteDepths[idx] = 0;
       paragraphBreaks[idx] = true;
       blanks[idx] = false;
       effectiveQuotes = 0;
@@ -652,15 +754,14 @@ function computeLineContainers(
       continue;
     }
 
+    const lineEnd = lineStart + line.length;
     let pos = 0;
     let col = 0;
     let pendingSpaces = 0;
     let quoteDepth = 0;
+    let levelOriginCol = 0;
+    let appliedIndentAtDepth = -1;
     let startsList = false;
-    let appliedListIndent = false;
-    let firstNonDashWs = -1;
-    let firstNonStarWs = -1;
-    const listIndent = listIndents[idx] ?? 0;
 
     const advanceWs = () => {
       let wsPos = pos;
@@ -720,22 +821,94 @@ function computeLineContainers(
     };
 
     while (pos < line.length) {
-      if (!appliedListIndent && listIndent > 0) {
-        const peek = advanceWs();
-        if (peek.cols < 4 && peek.wsPos < line.length && line.charCodeAt(peek.wsPos) === 62) {
-          // Consume leading blockquotes before stripping enclosing list continuation indent.
-        } else {
-          appliedListIndent = true;
-          if (consumeColumns(listIndent)) continue;
+      if (appliedIndentAtDepth < quoteDepth) {
+        appliedIndentAtDepth = quoteDepth;
+        const stack = activeListsByQuote.get(quoteDepth);
+        if (stack !== undefined) {
+          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+          const top = stack.at(-1);
+          if (top !== undefined && top.startLine < idx) {
+            const need = top.contentCol - (col + pendingSpaces - levelOriginCol);
+            if (need > 0 && consumeColumns(need)) continue;
+          }
         }
       }
 
       const ws = advanceWs();
-      if (ws.cols >= 4 || ws.wsPos >= line.length) break;
+      if (ws.wsPos >= line.length) break;
       const p = ws.wsPos;
-      const ch = line[p]!;
 
-      if (ch === ">") {
+      // Consume Words-confirmed `<li>` starting at this exact offset (handles `-`, `*`, `+`, `1.`, `2.`, `10.`, etc.).
+      const nextLi =
+        liIdx < listItems.length && listItems[liIdx]!.start <= lineEnd
+          ? listItems[liIdx]!
+          : undefined;
+      if (nextLi !== undefined && nextLi.start === lineStart + p) {
+        let markerEnd = p;
+        const ch = line[p]!;
+        if (ch === "-" || ch === "*" || ch === "+") {
+          markerEnd = p + 1;
+        } else if (ch >= "0" && ch <= "9") {
+          let d = p;
+          while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+          if (line[d] === "." || line[d] === ")") markerEnd = d + 1;
+        }
+        if (markerEnd > p) {
+          const markerEndCol = ws.wsCol + (markerEnd - p);
+          let afterPos = markerEnd;
+          let afterCol = markerEndCol;
+          while (afterPos < line.length) {
+            const c = line.charCodeAt(afterPos);
+            if (c === 32) {
+              afterCol += 1;
+              afterPos += 1;
+            } else if (c === 9) {
+              afterCol += 4 - (afterCol % 4);
+              afterPos += 1;
+            } else {
+              break;
+            }
+          }
+          const afterCols = afterCol - markerEndCol;
+          let contentAbsCol: number;
+          if (afterPos >= line.length || afterCols >= 5) {
+            contentAbsCol = markerEndCol + 1;
+            pos = markerEnd;
+            col = markerEndCol;
+            pendingSpaces = 0;
+            if (pos < line.length && line.charCodeAt(pos) === 32) {
+              pos += 1;
+              col += 1;
+            } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+              const step = 4 - (col % 4);
+              pos += 1;
+              col += 1;
+              pendingSpaces = step - 1;
+            }
+          } else {
+            contentAbsCol = afterCol;
+            pos = afterPos;
+            col = afterCol;
+            pendingSpaces = 0;
+          }
+          let stack = activeListsByQuote.get(quoteDepth);
+          if (stack === undefined) {
+            stack = [];
+            activeListsByQuote.set(quoteDepth, stack);
+          }
+          while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+          stack.push({
+            end: nextLi.end,
+            contentCol: contentAbsCol - levelOriginCol,
+            startLine: idx,
+          });
+          liIdx += 1;
+          startsList = true;
+          continue;
+        }
+      }
+
+      if (ws.cols < 4 && line.charCodeAt(p) === 62) {
         quoteDepth += 1;
         pos = p + 1;
         col = ws.wsCol + 1;
@@ -749,85 +922,15 @@ function computeLineContainers(
           col += 1;
           pendingSpaces = step - 1;
         }
+        levelOriginCol = col;
         continue;
-      }
-
-      if (ch === "-" || ch === "*" || ch === "+") {
-        const next = p + 1;
-        if (next === line.length || isSpaceOrTab(line.charCodeAt(next))) {
-          // Only treat as list marker if not a thematic break (`- - -` or `* * *`); cache per line for O(N).
-          if (ch === "-" || ch === "*") {
-            let blocker = ch === "-" ? firstNonDashWs : firstNonStarWs;
-            if (blocker < p) {
-              let k = p;
-              while (k < line.length && (line[k] === ch || isSpaceOrTab(line.charCodeAt(k)))) {
-                k += 1;
-              }
-              blocker = k;
-              if (ch === "-") firstNonDashWs = blocker;
-              else firstNonStarWs = blocker;
-            }
-            if (blocker === line.length) {
-              let count = 0;
-              for (let k = p; k < line.length && count < 3; k++) {
-                if (line[k] === ch) count += 1;
-              }
-              if (count >= 3) break;
-            }
-          }
-          startsList = true;
-          pos = next;
-          col = ws.wsCol + 1;
-          pendingSpaces = 0;
-          if (pos < line.length && line.charCodeAt(pos) === 32) {
-            pos += 1;
-            col += 1;
-          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
-            const step = 4 - (col % 4);
-            pos += 1;
-            col += 1;
-            pendingSpaces = step - 1;
-          }
-          continue;
-        }
-      }
-
-      if (ch >= "0" && ch <= "9") {
-        let d = p;
-        while (d < line.length && d - p < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
-        const delim = line[d];
-        const afterDelim = d + 1;
-        const canStartOrdered =
-          prevWasBreak ||
-          startsList ||
-          quoteDepth > effectiveQuotes ||
-          (d - p === 1 && line[p] === "1");
-        if (
-          canStartOrdered &&
-          (delim === "." || delim === ")") &&
-          (afterDelim === line.length || isSpaceOrTab(line.charCodeAt(afterDelim)))
-        ) {
-          startsList = true;
-          pos = afterDelim;
-          col = ws.wsCol + (afterDelim - p);
-          pendingSpaces = 0;
-          if (pos < line.length && line.charCodeAt(pos) === 32) {
-            pos += 1;
-            col += 1;
-          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
-            const step = 4 - (col % 4);
-            pos += 1;
-            col += 1;
-            pendingSpaces = step - 1;
-          }
-          continue;
-        }
       }
 
       break;
     }
 
     prefixEnds[idx] = pos;
+    quoteDepths[idx] = quoteDepth;
     const contentWs = advanceWs();
     const isBlank = contentWs.wsPos >= line.length;
     blanks[idx] = isBlank;
@@ -877,7 +980,7 @@ function computeLineContainers(
     }
   }
 
-  return { prefixEnds, paragraphBreaks, blanks };
+  return { prefixEnds, quoteDepths, paragraphBreaks, blanks };
 }
 
 function stripLeadingSpacesAndTabs(text: string): string {
@@ -1303,7 +1406,7 @@ function projectWithWords(
   const comments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
 
   const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
-  const lineContainers = computeLineContainers(lines, lineStarts, structure.listIndents, blocked);
+  const lineContainers = computeLineContainers(lines, lineStarts, structure.listItems, blocked);
 
   const spans: VerbatimSpan[] = [];
   for (const block of structure.codeBlocks) {
@@ -1363,13 +1466,25 @@ function projectWithWords(
         definedRefLabels.add(normalizeRefLabel(def.slice(1, sep)));
       }
     }
+    const unclosedTitleLimits = new Map<string, number>();
     let blockIdx = 0;
+    let prevEndedRefDef = false;
     for (let i = 0; i < lines.length; i++) {
       const lineStart = lineStarts[i]!;
       while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
       const cur = blocked[blockIdx];
-      if (cur !== undefined && cur.start <= lineStart && cur.end > lineStart) continue;
-      const consumed = consumeLinkRefDef(lines, i, definedRefLabels);
+      if (cur !== undefined && cur.start <= lineStart && cur.end > lineStart) {
+        prevEndedRefDef = false;
+        continue;
+      }
+      if (!lineContainers.paragraphBreaks[i] && !prevEndedRefDef) continue;
+      const consumed = consumeLinkRefDef(
+        lines,
+        i,
+        definedRefLabels,
+        lineContainers,
+        unclosedTitleLimits,
+      );
       if (consumed > 0) {
         const endLine = i + consumed - 1;
         spans.push({
@@ -1377,7 +1492,10 @@ function projectWithWords(
           end: lineStarts[endLine]! + lines[endLine]!.length,
           replacement: consumed === 1 ? "" : "\n".repeat(consumed - 1),
         });
+        prevEndedRefDef = true;
         i = endLine;
+      } else {
+        prevEndedRefDef = false;
       }
     }
   }
