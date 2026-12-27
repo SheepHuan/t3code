@@ -31,6 +31,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
@@ -4287,6 +4288,72 @@ it.effect("publishes edits made before the restored settings watch is registered
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "suppresses duplicate watcher emissions after own writes while emitting external edits",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const watchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      let targetDir = "";
+
+      const settingsLayer = layerServerSettings().pipe(
+        Layer.provide(
+          Layer.succeed(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              watch: (directory, options) => {
+                if (directory !== targetDir) return fs.watch(directory, options);
+                options?.onReady?.();
+                return Stream.fromQueue(watchEvents);
+              },
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          targetDir = path.dirname(config.settingsPath);
+          const fileName = path.basename(config.settingsPath);
+          yield* service.start;
+          const changes = yield* service.subscribeChanges;
+          const emitted = yield* Queue.unbounded<ServerSettings>();
+          yield* changes.pipe(
+            Stream.runForEach((value) => Queue.offer(emitted, value)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+
+          yield* service.updateSettings({ responseStreamingMode: "turn" });
+          assert.equal((yield* Queue.take(emitted)).responseStreamingMode, "turn");
+
+          // Echoing our own write or a no-op external rewrite through fs.watch must not re-emit.
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: fileName });
+          yield* TestClock.adjust("1 second");
+          yield* service.withSettingsSnapshot(() => Effect.void);
+
+          const raw = yield* fs.readFileString(config.settingsPath);
+          yield* fs.writeFileString(config.settingsPath, `${raw}\n`);
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: fileName });
+          yield* TestClock.adjust("1 second");
+          yield* service.withSettingsSnapshot(() => Effect.void);
+
+          // An external edit that changes settings must still publish as the very next event.
+          yield* fs.writeFileString(
+            config.settingsPath,
+            `{ "responseStreamingMode": "paragraph" }\n`,
+          );
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: fileName });
+          yield* TestClock.adjust("1 second");
+          assert.equal((yield* Queue.take(emitted)).responseStreamingMode, "paragraph");
+        }).pipe(Effect.provide(settingsLayer)),
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("persists zenCookieAutoSync atomically when either field matches its default", () =>

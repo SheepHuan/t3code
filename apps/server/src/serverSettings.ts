@@ -1681,13 +1681,15 @@ const make = Effect.gen(function* () {
               ),
             );
 
-      return yield* writeFileStringAtomically({
+      const contents = `${sparseSettingsJson}\n`;
+      yield* writeFileStringAtomically({
         filePath: settingsPath,
-        contents: `${sparseSettingsJson}\n`,
+        contents,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, pathService),
       );
+      return contents;
     },
     Effect.mapError(
       (cause) =>
@@ -1998,6 +2000,9 @@ const make = Effect.gen(function* () {
   // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
+  // Raw JSON written by our last save; lets the file watcher skip re-reading secrets and
+  // re-emitting an identical snapshot for our own write.
+  let lastWrittenRaw: string | null = null;
   // Odd while a save changes secrets. A read overlapping one may pair the old settings with the
   // new secrets, so it returns the last whole snapshot instead, or waits when there is none.
   let secretWriteGeneration = 0;
@@ -2328,6 +2333,7 @@ const make = Effect.gen(function* () {
           skippedProviderInstances,
         });
         materialized = { source: next, value: toEffective(materializedExit.value) };
+        lastWrittenRaw = writeExit.value;
         return materialized.value;
       }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
     );
@@ -2432,6 +2438,12 @@ const make = Effect.gen(function* () {
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
+      if (lastWrittenRaw !== null && materialized !== null) {
+        const currentRaw = yield* readRawConfig.pipe(Effect.option);
+        if (Option.isSome(currentRaw) && currentRaw.value === lastWrittenRaw) return;
+      }
+      const previous = materialized?.value;
+      lastWrittenRaw = null;
       const { settings } = yield* reloadSettings;
       const value = yield* getMaterializedSettings.pipe(
         Effect.catch((error) =>
@@ -2443,6 +2455,7 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.as(toEffective(settings))),
         ),
       );
+      if (previous !== undefined && Equal.equals(previous, value)) return;
       yield* emitChange(value);
     }),
   );
