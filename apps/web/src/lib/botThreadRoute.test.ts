@@ -8,6 +8,7 @@ import {
 
 import {
   isBotRouteLocationForThread,
+  resolveActiveBotRouteThreadRef,
   resolveBotRouteLaneTarget,
   resolveBotThreadRoute,
 } from "./botThreadRoute";
@@ -159,6 +160,90 @@ describe("isBotRouteLocationForThread", () => {
         laneRoute,
       ),
     ).toBe(false);
+  });
+});
+
+describe("resolveActiveBotRouteThreadRef", () => {
+  it("matches BotPage connected-environment fallback for /bot brief/router and ignores non-router views", () => {
+    const configs = new Map([
+      [ENV_A, config({ botEnabled: false })],
+      [ENV_B, config()],
+    ]);
+    const readServerConfig = (envId: EnvironmentId) => configs.get(envId) ?? null;
+
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: { env: ENV_B } },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_A,
+        readServerConfig,
+      }),
+    ).toEqual({ environmentId: ENV_B, threadId: BOT_THREAD });
+
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: { env: ENV_B, view: "router" } },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_A,
+        readServerConfig,
+      }),
+    ).toEqual({ environmentId: ENV_B, threadId: BOT_THREAD });
+
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: {} },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_A,
+        readServerConfig,
+      }),
+    ).toEqual({ environmentId: ENV_B, threadId: BOT_THREAD });
+
+    // Stale ?env= pointing at a Bot-disabled or disconnected env falls back like BotPage.
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: { env: ENV_A } },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_B,
+        readServerConfig,
+      }),
+    ).toEqual({ environmentId: ENV_B, threadId: BOT_THREAD });
+
+    // Disconnected primary with cached botEnabled: true must not shadow connected ENV_B.
+    const cachedDisconnected = new Map([
+      [ENV_A, config({ botThreadId: OLD_BOT_THREAD })],
+      [ENV_B, config()],
+    ]);
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: {} },
+        connectedEnvironmentIds: [ENV_B],
+        primaryEnvironmentId: ENV_A,
+        readServerConfig: (envId) => cachedDisconnected.get(envId) ?? null,
+      }),
+    ).toEqual({ environmentId: ENV_B, threadId: BOT_THREAD });
+
+    // Initializing Bot (botEnabled: true, botThreadId: null) stays selected instead of shadowing ENV_B.
+    const initializingPrimary = new Map([
+      [ENV_A, config({ botThreadId: null })],
+      [ENV_B, config()],
+    ]);
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: { env: ENV_A } },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_A,
+        readServerConfig: (envId) => initializingPrimary.get(envId) ?? null,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveActiveBotRouteThreadRef({
+        location: { pathname: "/bot", search: { env: ENV_B, view: "ledger" } },
+        connectedEnvironmentIds: [ENV_A, ENV_B],
+        primaryEnvironmentId: ENV_B,
+        readServerConfig,
+      }),
+    ).toBeNull();
   });
 });
 

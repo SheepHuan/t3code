@@ -1816,6 +1816,8 @@ export const OrchestrationV2Notification = Schema.Struct({
   detail: Schema.optional(Schema.String),
   /** The threads it is about, when `source` does not name one child thread here. */
   threads: Schema.optional(Schema.Array(OrchestrationV2ThreadReference)),
+  /** Escalation wake to the main Bot router whose completed turn still alerts the user. */
+  escalation: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
@@ -2893,6 +2895,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
+  /** Suppresses completion alerts without affecting unread dots or auto-settlement. */
+  latestRunCompletionSilent: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
@@ -3005,6 +3009,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunStopRequested: OrchestrationV2ThreadShell.fields.latestRunStopRequested,
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
+  latestRunCompletionSilent: OrchestrationV2ThreadShell.fields.latestRunCompletionSilent,
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,

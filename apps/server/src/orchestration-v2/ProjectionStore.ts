@@ -1,6 +1,7 @@
 import { ExecutionResourceId, CheckpointRef } from "@t3tools/contracts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
+  isBotMainThreadId,
   isIntermediateCheckpointBaseline,
   isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
@@ -1882,6 +1883,7 @@ type ShellThreadRow = {
   readonly latest_run_stop_requested: number;
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
+  readonly latest_run_completion_silent: number;
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
   readonly activity_run_status: string | null;
@@ -2715,6 +2717,9 @@ export function threadShellFromProjection(
     latestRunBackgroundWake:
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
+    latestRunCompletionSilent:
+      latestRun != null &&
+      isCompletionSilentRunForShell(projection.thread.id, latestRun, projection),
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
     activityRunStatus: activityRun?.status ?? runlessWorkStatus,
@@ -2845,6 +2850,59 @@ function isBackgroundWakeRunForShell(
 }
 
 /**
+ * Main Bot (`bot:*`, excluding `bot:lane:*`) completed runs stay silent unless the run or an
+ * ancestor along attached user messages (including steered delegated completions and steering
+ * restarts) or continuation links started from an escalation wake.
+ */
+function isCompletionSilentRunForShell(
+  threadId: ThreadId,
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+): boolean {
+  if (!isBotMainThreadId(threadId) || run.status !== "completed") return false;
+  const runsById = new Map(projection.runs.map((candidate) => [candidate.id, candidate] as const));
+  const messagesById = new Map<MessageId, OrchestrationV2ConversationMessage>();
+  const userMessagesByRunId = new Map<RunId, Array<OrchestrationV2ConversationMessage>>();
+  for (const message of projection.messages) {
+    messagesById.set(message.id, message);
+    if (message.role === "user" && message.runId !== null) {
+      const list = userMessagesByRunId.get(message.runId);
+      if (list === undefined) userMessagesByRunId.set(message.runId, [message]);
+      else list.push(message);
+    }
+  }
+  const visited = new Set<RunId>([run.id]);
+  const queue: Array<OrchestrationV2ThreadProjection["runs"][number]> = [run];
+  const enqueue = (parentRunId: RunId | undefined) => {
+    if (parentRunId === undefined || visited.has(parentRunId)) return;
+    const parent = runsById.get(parentRunId);
+    if (parent === undefined) return;
+    visited.add(parentRunId);
+    queue.push(parent);
+  };
+  for (let index = 0; index < queue.length; index += 1) {
+    const cursor = queue[index]!;
+    const primaryMessage = messagesById.get(cursor.userMessageId);
+    if (primaryMessage !== undefined) {
+      if (primaryMessage.notification?.escalation === true) return false;
+      enqueue(primaryMessage.delegatedCompletion?.parentRunId);
+    }
+    const runMessages = userMessagesByRunId.get(cursor.id);
+    if (runMessages !== undefined) {
+      for (const message of runMessages) {
+        if (message.id === cursor.userMessageId) continue;
+        if (message.notification?.escalation === true) return false;
+        enqueue(message.delegatedCompletion?.parentRunId);
+      }
+    }
+    enqueue(cursor.restartContinuationOfRunId);
+    enqueue(cursor.manualContinuationOfRunId);
+    enqueue(cursor.usageLimitContinuationOfRunId);
+  }
+  return true;
+}
+
+/**
  * A scheduled task run that completed and said nothing: no text, attachment, steer, output,
  * sent message or rendered page.
  */
@@ -2920,6 +2978,7 @@ type ShellThreadState = {
   readonly latestRunStopRequested: boolean;
   readonly latestRunBackgroundWake: boolean;
   readonly latestRunQuiet: boolean;
+  readonly latestRunCompletionSilent: boolean;
   readonly activeRunId: RunId | null;
   readonly blockedOnThreadWait: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
@@ -3022,6 +3081,7 @@ function shellFromState(input: {
     latestRunStopRequested: input.state.latestRunStopRequested,
     latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     latestRunQuiet: input.state.latestRunQuiet,
+    latestRunCompletionSilent: input.state.latestRunCompletionSilent,
     activeRunId: input.state.activeRunId,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
     activityRunStatus: input.state.activityRunStatus,
@@ -12880,6 +12940,55 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )`;
     };
 
+    // Mirrors isCompletionSilentRunForShell. Short-circuits immediately for non-Bot threads.
+    // The unary + on m.thread_id keeps SQLite on message_id PK + run_idx multi-index OR instead
+    // of scanning every message in a long-lived Bot thread.
+    const isCompletionSilentShellRun = (alias: string) => {
+      const run = sql.literal(alias);
+      return sql`CASE
+        WHEN substr(t.thread_id, 1, 4) = 'bot:'
+          AND substr(t.thread_id, 1, 9) <> 'bot:lane:'
+          AND ${run}.status IS 'completed'
+        THEN NOT EXISTS (
+          WITH RECURSIVE chain(run_id, thread_id) AS (
+            SELECT ${run}.run_id, t.thread_id
+            UNION
+            SELECT parent.value, chain.thread_id
+            FROM chain
+            JOIN orchestration_v2_projection_runs r
+              ON r.run_id = chain.run_id AND +r.thread_id = chain.thread_id
+            LEFT JOIN orchestration_v2_projection_messages m
+              ON +m.thread_id = chain.thread_id
+              AND (
+                m.message_id = json_extract(r.payload_json, '$.userMessageId')
+                OR (m.run_id = r.run_id AND m.role = 'user')
+              )
+            JOIN json_each(
+              json_array(
+                json_extract(m.payload_json, '$.delegatedCompletion.parentRunId'),
+                json_extract(r.payload_json, '$.restartContinuationOfRunId'),
+                json_extract(r.payload_json, '$.manualContinuationOfRunId'),
+                json_extract(r.payload_json, '$.usageLimitContinuationOfRunId')
+              )
+            ) parent
+            WHERE parent.value IS NOT NULL
+          )
+          SELECT 1
+          FROM chain
+          JOIN orchestration_v2_projection_runs r
+            ON r.run_id = chain.run_id AND +r.thread_id = chain.thread_id
+          JOIN orchestration_v2_projection_messages m
+            ON +m.thread_id = chain.thread_id
+            AND (
+              m.message_id = json_extract(r.payload_json, '$.userMessageId')
+              OR (m.run_id = r.run_id AND m.role = 'user')
+            )
+          WHERE json_extract(m.payload_json, '$.notification.escalation') = 1
+        )
+        ELSE 0
+      END`;
+    };
+
     // Mirrors isQuietRunForShell up to the tool check, which quietRunFromToolsJson finishes.
     const quietShellRunTools = (alias: string) => {
       const run = sql.literal(alias);
@@ -13017,6 +13126,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) ELSE 0 END AS latest_run_stop_requested,
               CASE WHEN presented.run_id IS NOT NULL THEN ${isBackgroundWakeShellRun("presented")} ELSE 0 END AS latest_run_background_wake,
               CASE WHEN presented.run_id IS NOT NULL THEN ${quietShellRunTools("presented")} ELSE NULL END AS latest_run_quiet_tools_json,
+              CASE WHEN presented.run_id IS NOT NULL THEN ${isCompletionSilentShellRun("presented")} ELSE 0 END AS latest_run_completion_silent,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
               activity.status AS activity_run_status,
@@ -13995,6 +14105,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
+        let latestRunCompletionSilent = row.latest_run_completion_silent === 1;
         if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
           const blockingFailure = yield* decodeTurnItemPayload(
             row.blocking_failure_payload_json,
@@ -14010,6 +14121,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestRunStopRequested = row.blocking_run_stop_requested === 1;
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
             latestRunQuiet = false;
+            latestRunCompletionSilent = false;
             latestRunStatus = "failed";
             latestRunRequestedAt =
               row.blocking_run_requested_at === null
@@ -14061,6 +14173,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunStopRequested,
           latestRunBackgroundWake,
           latestRunQuiet,
+          latestRunCompletionSilent,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
           blockedOnThreadWait: deriveBlockedOnThreadWait({
             activeRun:
@@ -14540,6 +14653,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestRunStopRequested: state.latestRunStopRequested,
             latestRunBackgroundWake: state.latestRunBackgroundWake,
             latestRunQuiet: state.latestRunQuiet,
+            latestRunCompletionSilent: state.latestRunCompletionSilent,
             pendingRuntimeRequest: state.pendingRuntimeRequest,
             pendingBackgroundTasks: state.pendingBackgroundTasks,
           })),

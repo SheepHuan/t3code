@@ -6,6 +6,7 @@ import {
   type BackgroundThreadMemory,
   type BackgroundThreadSnapshot,
   nextBackgroundThreadAnnouncement,
+  resolveBackgroundThreadRunStatus,
 } from "./backgroundThreadAnnouncement";
 
 const firstRun = RunId.make("run-1");
@@ -115,5 +116,47 @@ describe("nextBackgroundThreadAnnouncement", () => {
         },
       ]),
     ).toEqual([]);
+  });
+
+  it("suppresses completed status when latestRunCompletionSilent is set without hiding failures", () => {
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "completed" },
+        pendingBackgroundTasks: [],
+        source: {
+          latestRunBackgroundWake: false,
+          latestRunCompletionSilent: true,
+          latestRunQuiet: false,
+          latestRunStopRequested: false,
+          pendingBackgroundTasks: [],
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "completed" },
+        pendingBackgroundTasks: [],
+        source: {
+          latestRunBackgroundWake: false,
+          latestRunCompletionSilent: false,
+          latestRunQuiet: false,
+          latestRunStopRequested: false,
+          pendingBackgroundTasks: [],
+        },
+      }),
+    ).toBe("completed");
+    expect(
+      resolveBackgroundThreadRunStatus({
+        latestRun: { status: "failed" },
+        pendingBackgroundTasks: [],
+        source: {
+          latestRunBackgroundWake: false,
+          latestRunCompletionSilent: true,
+          latestRunQuiet: false,
+          latestRunStopRequested: false,
+          pendingBackgroundTasks: [],
+        },
+      }),
+    ).toBe("failed");
   });
 });

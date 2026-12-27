@@ -19411,3 +19411,332 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 });
+
+it.effect(
+  "derives latestRunCompletionSilent symmetrically in memory and SQL for main Bot, escalations, and ordinary threads",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("project:bot-completion-silence");
+      const botThreadId = ThreadId.make("bot:router-completion-silence");
+      const ordinaryThreadId = ThreadId.make("thread:ordinary-completion-silence");
+      const laneThreadId = ThreadId.make(`bot:lane:${ordinaryThreadId}`);
+      const baseTime = DateTime.makeUnsafe("2026-12-28T00:00:00.000Z");
+      let seq = 0;
+      const nextEventId = (tag: string) => EventId.make(`event:bot-silence:${tag}:${++seq}`);
+      const at = (seconds: number) => DateTime.add(baseTime, { seconds });
+
+      for (const threadId of [botThreadId, ordinaryThreadId, laneThreadId]) {
+        yield* store.apply(
+          threadCreatedEvent(nextEventId("create"), makeThread(threadId, baseTime, { projectId })),
+        );
+      }
+
+      const assertParity = (
+        threadId: ThreadId,
+        expected: { readonly silent: boolean; readonly quiet?: boolean },
+      ) =>
+        Effect.gen(function* () {
+          const [sqlShell, projection] = yield* Effect.all([
+            store.getThreadShell(threadId),
+            store.getThreadProjection(threadId),
+          ]);
+          assert.isNotNull(sqlShell);
+          const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+          assert.strictEqual(sqlShell!.latestRunCompletionSilent, expected.silent);
+          assert.strictEqual(memoryShell.latestRunCompletionSilent, expected.silent);
+          if (expected.quiet !== undefined) {
+            assert.strictEqual(sqlShell!.latestRunQuiet, expected.quiet);
+            assert.strictEqual(memoryShell.latestRunQuiet, expected.quiet);
+          }
+        });
+
+      const dispatchAndFinish = (input: {
+        readonly threadId: ThreadId;
+        readonly ordinal: number;
+        readonly status: "running" | "completed" | "failed";
+        readonly messageOverrides?: Partial<
+          Extract<OrchestrationV2DomainEvent, { readonly type: "message.updated" }>["payload"]
+        >;
+        readonly runOverrides?: Parameters<typeof makeRun>[3];
+      }) =>
+        Effect.gen(function* () {
+          const runId = RunId.make(`run:bot-silence:${input.threadId}:${input.ordinal}`);
+          const messageId = MessageId.make(`msg:bot-silence:${input.threadId}:${input.ordinal}`);
+          const when = at(input.ordinal * 10);
+          yield* store.apply({
+            id: nextEventId("msg"),
+            type: "message.updated",
+            threadId: input.threadId,
+            runId,
+            occurredAt: when,
+            payload: {
+              id: messageId,
+              threadId: input.threadId,
+              runId,
+              nodeId: null,
+              role: "user",
+              text: `turn ${input.ordinal}`,
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: when,
+              updatedAt: when,
+              ...input.messageOverrides,
+            },
+          });
+          yield* store.apply(
+            runEvent(
+              nextEventId("run"),
+              "run.created",
+              makeRun(input.threadId, runId, when, {
+                ordinal: input.ordinal,
+                userMessageId: messageId,
+                status: input.status,
+                completedAt: input.status === "running" ? null : at(input.ordinal * 10 + 1),
+                ...input.runOverrides,
+              }),
+            ),
+          );
+          return runId;
+        });
+
+      // Ordinary thread and supervision lane never set latestRunCompletionSilent.
+      yield* dispatchAndFinish({ threadId: ordinaryThreadId, ordinal: 1, status: "completed" });
+      yield* assertParity(ordinaryThreadId, { silent: false, quiet: false });
+      yield* dispatchAndFinish({ threadId: laneThreadId, ordinal: 1, status: "completed" });
+      yield* assertParity(laneThreadId, { silent: false, quiet: false });
+
+      // Main Bot ordinary user turn -> silent completion, without touching latestRunQuiet.
+      const routineUserRun = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 1,
+        status: "completed",
+      });
+      yield* assertParity(botThreadId, { silent: true, quiet: false });
+      yield* assertShellIndexCoversShells();
+
+      // Main Bot routine monitor wake (sweeper / PR watch / non-escalation watch reactor) -> silent.
+      yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 2,
+        status: "completed",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "completed",
+            summary: "Routine supervision update",
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: true, quiet: false });
+
+      // Main Bot routine delegatedCompletion (parentRunId -> routine run) -> silent.
+      yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 3,
+        status: "completed",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: routineUserRun,
+            generation: 1,
+            taskIds: [NodeId.make("node:routine-subagent")],
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: true, quiet: false });
+
+      // Main Bot escalation wake -> NOT silent while running or once completed.
+      const escalationRun = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 4,
+        status: "running",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "failed",
+            summary: "Watchdog circuit opened",
+            escalation: true,
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: false });
+      yield* store.apply(
+        runEvent(
+          nextEventId("run-complete"),
+          "run.updated",
+          makeRun(botThreadId, escalationRun, at(40), {
+            ordinal: 4,
+            userMessageId: MessageId.make(`msg:bot-silence:${botThreadId}:4`),
+            status: "completed",
+            completedAt: at(41),
+          }),
+        ),
+      );
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+      yield* assertShellIndexCoversShells();
+
+      // Multi-hop delegatedCompletion & continuation tracing back to escalationRun -> NOT silent.
+      const delegatedHop1 = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 5,
+        status: "completed",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: escalationRun,
+            generation: 1,
+            taskIds: [NodeId.make("node:esc-subagent-1")],
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      const continuedHop = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 6,
+        status: "completed",
+        messageOverrides: { createdBy: "agent", creationSource: "server" },
+        runOverrides: { restartContinuationOfRunId: delegatedHop1 },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      const manualHop = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 7,
+        status: "completed",
+        messageOverrides: { createdBy: "agent", creationSource: "server" },
+        runOverrides: { manualContinuationOfRunId: continuedHop },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      const usageLimitHop = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 8,
+        status: "completed",
+        messageOverrides: { createdBy: "agent", creationSource: "server" },
+        runOverrides: { usageLimitContinuationOfRunId: manualHop },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 9,
+        status: "completed",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: usageLimitHop,
+            generation: 1,
+            taskIds: [NodeId.make("node:esc-subagent-2")],
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      // Steered delegatedCompletion from an escalation into an active routine Bot turn -> NOT silent.
+      const routineTurnWithSteeredEsc = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 10,
+        status: "completed",
+        messageOverrides: { text: "Routine prompt while escalation subagent finishes" },
+      });
+      yield* store.apply({
+        id: nextEventId("steered-delegated-esc"),
+        type: "message.updated",
+        threadId: botThreadId,
+        runId: routineTurnWithSteeredEsc,
+        occurredAt: at(105),
+        payload: {
+          id: MessageId.make(`msg:bot-silence:${botThreadId}:steered-esc`),
+          threadId: botThreadId,
+          runId: routineTurnWithSteeredEsc,
+          nodeId: null,
+          role: "user",
+          text: "Subagent finished",
+          attachments: [],
+          streaming: false,
+          createdBy: "agent",
+          creationSource: "server",
+          createdAt: at(105),
+          updatedAt: at(105),
+          delegatedCompletion: {
+            parentRunId: escalationRun,
+            generation: 1,
+            taskIds: [NodeId.make("node:esc-steered-subagent")],
+          },
+        },
+      });
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      // Steering restart replaces run.userMessageId while the original escalation message stays on runId -> NOT silent.
+      const steeringRestartedRun = yield* dispatchAndFinish({
+        threadId: botThreadId,
+        ordinal: 11,
+        status: "completed",
+        messageOverrides: {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "failed",
+            summary: "Lane blocker",
+            escalation: true,
+          },
+        },
+      });
+      const steerMsgId = MessageId.make(`msg:bot-silence:${botThreadId}:steer-restart`);
+      yield* store.apply({
+        id: nextEventId("steer-restart-msg"),
+        type: "message.updated",
+        threadId: botThreadId,
+        runId: steeringRestartedRun,
+        occurredAt: at(115),
+        payload: {
+          id: steerMsgId,
+          threadId: botThreadId,
+          runId: steeringRestartedRun,
+          nodeId: null,
+          role: "user",
+          text: "User steered the escalation turn",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: at(115),
+          updatedAt: at(115),
+        },
+      });
+      yield* store.apply(
+        runEvent(
+          nextEventId("steer-restart-run"),
+          "run.updated",
+          makeRun(botThreadId, steeringRestartedRun, at(110), {
+            ordinal: 11,
+            userMessageId: steerMsgId,
+            status: "completed",
+            completedAt: at(116),
+          }),
+        ),
+      );
+      yield* assertParity(botThreadId, { silent: false, quiet: false });
+
+      // Failed Bot run -> never silent.
+      yield* dispatchAndFinish({ threadId: botThreadId, ordinal: 12, status: "failed" });
+      yield* assertParity(botThreadId, { silent: false });
+
+      // Subsequent ordinary user turn does not inherit earlier escalation.
+      yield* dispatchAndFinish({ threadId: botThreadId, ordinal: 13, status: "completed" });
+      yield* assertParity(botThreadId, { silent: true, quiet: false });
+      yield* assertShellIndexCoversShells();
+    }).pipe(Effect.provide(layerTest)),
+);

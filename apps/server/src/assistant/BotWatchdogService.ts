@@ -1005,6 +1005,7 @@ const make = Effect.gen(function* () {
             source: { kind: "monitor" },
             outcome: "failed",
             summary: TrimmedNonEmptyString.make(input.summary),
+            escalation: true,
           },
           attachments: [],
           dispatchMode: { type: "queue_after_active" },

@@ -2262,6 +2262,7 @@ const make = Effect.gen(function* () {
             source: { kind: "monitor" },
             outcome: "failed",
             summary: TrimmedNonEmptyString.make(summaryText),
+            escalation: true,
           },
           attachments: [],
           dispatchMode: { type: "queue_after_active" },

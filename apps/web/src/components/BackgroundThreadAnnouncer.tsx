@@ -8,6 +8,10 @@ import type { AtomRegistry } from "effect/reactivity";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
+import { resolveActiveBotRouteThreadRef } from "../lib/botThreadRoute";
+import { environmentSummaries } from "../state/presentation";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { serverEnvironment } from "../state/server";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
@@ -22,13 +26,21 @@ import {
 const backgroundThreadLiveRegion = createLiveRegion();
 const attachBackgroundThreadRegion = backgroundThreadLiveRegion.attach;
 
-function readOpenThreadKey(router: AnyRouter): string | null {
+function readOpenThreadKey(registry: AtomRegistry.AtomRegistry, router: AnyRouter): string | null {
   const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
   const draft =
     target?.kind === "draft"
       ? useComposerDraftStore.getState().getDraftSession(target.draftId)
       : null;
-  const ref = resolveActiveThreadRouteRef(target, draft);
+  const ref =
+    resolveActiveThreadRouteRef(target, draft) ??
+    resolveActiveBotRouteThreadRef({
+      location: router.state.location,
+      connectedEnvironmentIds: registry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+      primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
+      readServerConfig: (environmentId) =>
+        registry.get(serverEnvironment.configValueAtom(environmentId)),
+    });
   return ref === null ? null : scopedThreadKey(ref);
 }
 
@@ -38,9 +50,10 @@ export function startBackgroundThreadAnnouncements(
   router: AnyRouter,
 ): () => void {
   let memory: BackgroundThreadMemory = new Map();
-  let openThreadKey = readOpenThreadKey(router);
+  let openThreadKey = readOpenThreadKey(registry, router);
 
   const update = () => {
+    openThreadKey = readOpenThreadKey(registry, router);
     const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
     const now = new Date().toISOString();
@@ -76,7 +89,7 @@ export function startBackgroundThreadAnnouncements(
 
   // The draft store changes on every keystroke; only a new open thread matters here.
   const updateOpenThread = () => {
-    const next = readOpenThreadKey(router);
+    const next = readOpenThreadKey(registry, router);
     if (next === openThreadKey) return;
     openThreadKey = next;
     update();
