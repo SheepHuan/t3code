@@ -75,6 +75,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import { isDeliveryCompleteAndSynced } from "../work-items/deliveryDecision.ts";
+import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
@@ -715,6 +716,9 @@ const make = Effect.gen(function* () {
   const watchdog = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
   const laneService = yield* Effect.serviceOption(
     BotSupervisionLaneService.BotSupervisionLaneService,
+  );
+  const memoryEvolution = yield* Effect.serviceOption(
+    BotMemoryEvolutionService.BotMemoryEvolutionService,
   );
   const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
   const ids = yield* Effect.serviceOption(IdAllocator.IdAllocatorV2);
@@ -4574,6 +4578,52 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.ignore);
       }
+      // Distill a durable repo/tag lesson when a supervised thread recovers from failure to green completion.
+      if (
+        (hadFailureWakes || hadFailureCircuit) &&
+        !isBotLaneThreadId(event.threadId) &&
+        Option.isSome(memoryEvolution)
+      ) {
+        const targetThreadId = event.threadId;
+        const recoveryRunId = event.runId;
+        yield* Effect.gen(function* () {
+          const shell = yield* projections
+            .getThreadShell(targetThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell === null) return;
+          const records = yield* projections
+            .getThreadRecords(targetThreadId, ["messages"], { recentMessageLimit: 4 })
+            .pipe(Effect.orElseSucceed(() => null));
+          const latestAssistant = records?.messages
+            .filter((m) => m.role === "assistant")
+            .toSorted(
+              (a, b) => DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
+            )[0];
+          const resolution = latestAssistant?.text.trim() ?? "";
+          if (resolution.length < 12) return;
+          yield* memoryEvolution.value.captureFromLaneRecovery({
+            targetThreadId,
+            runId: recoveryRunId,
+            projectId: shell.projectId,
+            threadTitle: shell.title,
+            faultSummary: hadFailureCircuit
+              ? "Thread hit watchdog/failure circuit and required recovery."
+              : "Thread encountered a prior run failure or actionable review/CI fault.",
+            resolutionSummary: resolution,
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot memory recovery lesson capture failed", {
+                  threadId: targetThreadId,
+                  cause,
+                }),
+          ),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
+      }
     }
 
     // The watchdog observes every terminal run, including the Bot's own, so it can recover
@@ -5112,6 +5162,51 @@ const make = Effect.gen(function* () {
         ) {
           if (activeBotRun?.runId === event.payload.id) {
             activeBotRun = null;
+          }
+          // Non-blocking background Perception Gate capture on completed Router Bot turns.
+          if (
+            event.payload.status === "completed" &&
+            !isSilentIdleCompactionRun(event.payload) &&
+            Option.isSome(memoryEvolution)
+          ) {
+            const botThreadId = event.threadId;
+            const completedRunId = event.payload.id;
+            const userMessageId = event.payload.userMessageId;
+            yield* Effect.gen(function* () {
+              const records = yield* projections
+                .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (records === null) return;
+              const userMessage = records.messages.find((m) => m.id === userMessageId);
+              const assistantMessages = records.messages
+                .filter((m) => m.role === "assistant")
+                .toSorted(
+                  (a, b) =>
+                    DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
+                );
+              const userText = userMessage?.text.trim() ?? "";
+              const assistantText = assistantMessages[0]?.text.trim() ?? "";
+              if (userText.length === 0 && assistantText.length === 0) return;
+              yield* memoryEvolution.value.captureFromConversation({
+                threadId: botThreadId,
+                runId: completedRunId,
+                userText,
+                assistantText,
+                reason: "turn_end",
+              });
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Bot memory turn capture failed", {
+                      threadId: botThreadId,
+                      runId: completedRunId,
+                      cause,
+                    }),
+              ),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            );
           }
           if (trackedMention?.botThreadId === event.threadId) {
             if (event.payload.status === "completed") {

@@ -161,6 +161,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Confirming a proposal creates an external issue, as `workItems.createIssue` does.
   [WS_METHODS.botRouterConfirmIssueCreate]: AuthSourceControlWriteScope,
   [WS_METHODS.botMemoryUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botMemoryMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsCreateIssue]: AuthSourceControlWriteScope,

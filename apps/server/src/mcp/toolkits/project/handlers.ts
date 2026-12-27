@@ -51,6 +51,7 @@ import * as TagService from "../../../tags/TagService.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as BranchIssueService from "../../../sourceControl/BranchIssueService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
@@ -961,6 +962,29 @@ const launchesThread = McpToolAccess.startsThreads(
           supportedRuntimeModes: selectedProvider?.supportedRuntimeModes,
         });
       }
+      // Optional automatic memory handoff when Router Bot launches a thread and auto mode is enabled.
+      let launchMessageText = input.message ?? "";
+      if (
+        launchMessageText.trim().length > 0 &&
+        McpInvocationContext.isBotCaller(scope) &&
+        !launchMessageText.includes("<bot_memory_handoff")
+      ) {
+        const botMemoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+        if (Option.isSome(botMemoryOpt)) {
+          const packed = yield* botMemoryOpt.value
+            .packForHandoff({
+              query: launchMessageText,
+              projectId,
+              tagIds: input.tagId === undefined ? undefined : [input.tagId],
+              mode: "auto",
+              targetThreadId: threadId,
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (packed !== null && packed.block.length > 0) {
+            launchMessageText = `${packed.block}\n\n${launchMessageText}`;
+          }
+        }
+      }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -975,7 +999,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
         // A blank message is no message: clients that fill every optional field send "".
-        ...(!input.message?.trim() && attachments.length === 0
+        ...(!launchMessageText.trim() && attachments.length === 0
           ? {}
           : {
               initialMessage: {
@@ -985,7 +1009,7 @@ const launchesThread = McpToolAccess.startsThreads(
                 ...(caller === undefined && scope.client?.senderThread !== undefined
                   ? { linkedSender: scope.client.senderThread }
                   : {}),
-                text: input.message ?? "",
+                text: launchMessageText,
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

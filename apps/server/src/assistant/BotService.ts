@@ -43,6 +43,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as BotMemoryService from "./BotMemoryService.ts";
 import { BOT_FOLDER, buildBotAgentsMd, buildBotStarterMemoryMd } from "./botCharter.ts";
 
 export class BotService extends Context.Service<
@@ -197,6 +198,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
+  const botMemory = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
   const mutex = yield* Semaphore.make(1);
 
   const computeMemoryRevision = (exists: boolean, content: string) =>
@@ -245,6 +247,7 @@ const make = Effect.gen(function* () {
       globalSupervision: settings.botGlobalSupervision,
       autoRemediate: settings.botAutoRemediate,
       customInstructions: settings.botCustomInstructions,
+      threadMemoryHandoff: settings.botThreadMemoryHandoff,
     });
     const existingAgents = yield* fileSystem
       .readFileString(agentsPath)
@@ -576,6 +579,17 @@ const make = Effect.gen(function* () {
       if (!settings.botEnabled) {
         return yield* new BotMemoryError({ reason: "disabled" });
       }
+      if (Option.isSome(botMemory)) {
+        const exported = yield* botMemory.value.exportMarkdown();
+        const revision = yield* computeMemoryRevision(true, exported);
+        const now = yield* DateTime.now;
+        return {
+          exists: true,
+          content: exported,
+          updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+          revision,
+        } satisfies BotMemorySnapshot;
+      }
       const botWorkspaceDir = yield* resolveMemoryWorkspaceDir(settings);
       const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
       const current = yield* readMemoryState(memoryPath);
@@ -610,6 +624,28 @@ const make = Effect.gen(function* () {
           );
           if (!settings.botEnabled) {
             return yield* new BotMemoryError({ reason: "disabled" });
+          }
+          if (Option.isSome(botMemory) && input.mode === "append") {
+            const trimmed = input.entry.replaceAll("\r\n", "\n").trim();
+            if (trimmed.length > 0) {
+              yield* botMemory.value.mutate({
+                action: "create",
+                scopeKind: "global",
+                scopeKey: "global",
+                kind: "fact",
+                summary: trimmed.slice(0, 200),
+                detail: trimmed.length > 200 ? trimmed.slice(0, 800) : "",
+                trust: "user_explicit",
+              });
+            }
+            const exported = yield* botMemory.value.exportMarkdown();
+            const now = yield* DateTime.now;
+            return {
+              exists: true,
+              content: exported,
+              updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+              revision: yield* computeMemoryRevision(true, exported),
+            } satisfies BotMemorySnapshot;
           }
           const botWorkspaceDir = yield* resolveMemoryWorkspaceDir(settings);
           const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");

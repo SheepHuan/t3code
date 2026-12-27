@@ -1,4 +1,20 @@
 import {
+  BOT_MEMORY_DETAIL_MAX_CHARS,
+  BOT_MEMORY_HANDOFF_MAX_CHARS,
+  BOT_MEMORY_HANDOFF_MAX_ITEMS,
+  BOT_MEMORY_SEARCH_MAX_LIMIT,
+  BOT_MEMORY_SUMMARY_MAX_CHARS,
+  BotMemoryCompactItem,
+  BotMemoryDreamResult,
+  BotMemoryId,
+  BotMemoryItem,
+  BotMemoryKind,
+  BotMemoryMutateResult,
+  BotMemoryPackResult,
+  BotMemoryScopeKind,
+  BotMemorySearchResult,
+  BotMemoryStatus,
+  BotMemorySummarySnapshot,
   BotRouterInboxIssueCreatePayload,
   BotRouterOverviewSnapshot,
   BotWatchdogSnapshot,
@@ -26,6 +42,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  TagId,
   WorkItem,
   WorkItemId,
   WorkItemPriority,
@@ -336,6 +353,7 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
       exists: Schema.Boolean,
       content: Schema.NullOr(Schema.String),
     }),
+    memorySummary: Schema.optional(Schema.NullOr(BotMemorySummarySnapshot)),
     watchdog: Schema.NullOr(BotWatchdogSnapshot),
     /** Absent on older servers that predate supervision lanes. */
     routerOverview: Schema.optional(Schema.NullOr(BotRouterOverviewSnapshot)),
@@ -495,6 +513,66 @@ const BotLaneEscalateTool = Tool.make("t3_bot_lane_escalate", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.botLaneCallersOnly);
 
+const BotMemoryTool = Tool.make("t3_bot_memory", {
+  ...commandTool,
+  description:
+    "Scoped Bot memory (`global`, `repo`, `tag`, `env`). search: `{ query, projectId?, tagIds?, limit? }` (concise summaries). read: `{ id }` (full detail + sourceThreadId). write: `{ summary, detail?, scopeKind?, scopeKey?, projectId?, tagId?, kind?, pinned? }`. update: `{ id, summary?, detail?, pinned?, status? }`. forget: `{ id }`. pack: `{ ids? | query?, projectId?, tagIds?, maxItems?, maxChars? }` returns a bounded `<bot_memory_handoff>` block for a launched thread only when relevant. dream: `{ force? }` consolidates episodes. reindex: `{ force? }` refreshes semantic embeddings.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    action: Schema.Literals([
+      "search",
+      "read",
+      "write",
+      "update",
+      "forget",
+      "pack",
+      "dream",
+      "reindex",
+    ]),
+    id: Schema.optional(BotMemoryId),
+    ids: Schema.optional(
+      Schema.Array(BotMemoryId).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(BOT_MEMORY_HANDOFF_MAX_ITEMS),
+      ),
+    ),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_000))),
+    projectId: Schema.optional(ProjectId),
+    repositoryKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+    tagId: Schema.optional(TagId),
+    tagIds: Schema.optional(Schema.Array(TagId).check(Schema.isMaxLength(16))),
+    scopeKind: Schema.optional(BotMemoryScopeKind),
+    scopeKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+    kind: Schema.optional(BotMemoryKind),
+    summary: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(BOT_MEMORY_SUMMARY_MAX_CHARS)),
+    ),
+    detail: Schema.optional(Schema.String.check(Schema.isMaxLength(BOT_MEMORY_DETAIL_MAX_CHARS))),
+    pinned: Schema.optional(Schema.Boolean),
+    status: Schema.optional(BotMemoryStatus),
+    limit: Schema.optional(clampedPositiveInt(BOT_MEMORY_SEARCH_MAX_LIMIT)),
+    maxItems: Schema.optional(clampedPositiveInt(BOT_MEMORY_HANDOFF_MAX_ITEMS)),
+    maxChars: Schema.optional(
+      PositiveInt.check(Schema.isBetween({ minimum: 120, maximum: BOT_MEMORY_HANDOFF_MAX_CHARS })),
+    ),
+    includeDetail: Schema.optional(Schema.Boolean),
+    force: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Union([
+    BotMemorySearchResult,
+    BotMemoryPackResult,
+    BotMemoryDreamResult,
+    BotMemoryMutateResult,
+    Schema.Struct({ item: Schema.NullOr(BotMemoryItem) }),
+    Schema.Struct({ deleted: Schema.Boolean, id: BotMemoryId }),
+    Schema.Struct({ items: Schema.Array(BotMemoryCompactItem) }),
+  ]),
+  dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
+})
+  .annotate(Tool.Title, "Manage scoped Bot memory")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -503,6 +581,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   ThreadWatchTool,
   ThreadBotStatusTool,
+  BotMemoryTool,
   BotTodoTool,
   BotProposeIssueTool,
   BotLaneEscalateTool,

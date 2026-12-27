@@ -255,6 +255,8 @@ vi.mock("../../state/server", () => {
       updateSettings: token("updateSettings"),
       botMemory: () => token("botMemory"),
       botMemoryUpdate: token("botMemoryUpdate"),
+      botMemoryList: () => token("botMemoryList"),
+      botMemoryMutate: token("botMemoryMutate"),
       botRouterOverview: () => token("overview"),
     },
   };

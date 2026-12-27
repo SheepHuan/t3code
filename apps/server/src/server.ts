@@ -284,6 +284,10 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotIssueTriageService from "./assistant/BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotSemanticInspector from "./assistant/BotSemanticInspector.ts";
+import * as BotMemoryEmbeddingService from "./assistant/BotMemoryEmbeddingService.ts";
+import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "./assistant/BotMemoryService.ts";
+import * as BotMemoryStore from "./assistant/BotMemoryStore.ts";
 import * as BotService from "./assistant/BotService.ts";
 import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotSweeper from "./assistant/BotSweeper.ts";
@@ -789,12 +793,21 @@ const layerBotIssueTriage = BotIssueTriageService.layer.pipe(
   Layer.provide(layerThreadIssueService),
 );
 
+const layerBotMemory = BotMemoryEvolutionService.layer.pipe(
+  Layer.provideMerge(BotMemoryService.layer),
+  Layer.provideMerge(BotMemoryEmbeddingService.layer),
+  Layer.provideMerge(BotMemoryStore.layer),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerServerEnvironment),
+);
+
 const layerBotLaneServices = Layer.mergeAll(
   BotSemanticInspector.layer,
   BotSupervisionLaneService.layer,
 ).pipe(
   Layer.provideMerge(BotLaneStateStore.layer),
   Layer.provideMerge(BotService.layer),
+  Layer.provideMerge(layerBotMemory),
   Layer.provideMerge(layerBotIssueTriage),
   Layer.provide(layerDeliveryAutomation),
   Layer.provide(layerIssueServiceWithSourceControl),
@@ -814,7 +827,11 @@ const layerBotWatchdog = Layer.effectDiscard(
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(BotLaneStateStore.layer), Layer.provide(ProjectionStoreV2.layer));
+).pipe(
+  Layer.provide(BotLaneStateStore.layer),
+  Layer.provide(layerBotMemory),
+  Layer.provide(ProjectionStoreV2.layer),
+);
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -1004,7 +1021,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),
-  BotService.layer,
+  BotService.layer.pipe(Layer.provide(layerBotMemory)),
+  layerBotMemory,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

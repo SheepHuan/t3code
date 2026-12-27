@@ -2482,6 +2482,19 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
       onSuccess: ({ environmentId }, registry) => bumpBotMemoryRefresh(registry, environmentId),
     }),
+    /** Scoped structured Bot memories from SQLite. */
+    botMemoryList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bot:memory-list",
+      tag: WS_METHODS.botMemoryList,
+      refreshTrigger: ({ environmentId }) => botMemoryRefreshVersion(environmentId),
+      refreshIntervalMs: 30_000,
+    }),
+    /** Create, update, delete, record feedback, or trigger Dream consolidation on Bot memories. */
+    botMemoryMutate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:memory-mutate",
+      tag: WS_METHODS.botMemoryMutate,
+      onSuccess: ({ environmentId }, registry) => bumpBotMemoryRefresh(registry, environmentId),
+    }),
     /** Confirm one proposed external issue from the Router inbox. */
     botRouterConfirmIssueCreate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:bot:router-confirm-issue-create",

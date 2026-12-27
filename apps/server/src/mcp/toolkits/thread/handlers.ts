@@ -36,6 +36,8 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
+import * as BotMemoryEvolutionService from "../../../assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
 import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
 import * as BotWatchReactor from "../../../assistant/BotWatchReactor.ts";
 import * as TrackerIssues from "../../../issue/IssueService.ts";
@@ -729,6 +731,132 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       return yield* readBotStatus(scope).pipe(Effect.mapError(unavailable));
     }),
+  ),
+  t3_bot_memory: McpToolAccess.either(
+    (input) => input.action === "search" || input.action === "read" || input.action === "pack",
+    McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const memoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+        if (Option.isNone(memoryOpt)) return yield* unavailable();
+        const memory = memoryOpt.value;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (input.action === "read") {
+          const id = yield* required(input.id, "id");
+          const item = yield* memory.get(id).pipe(Effect.mapError(unavailable));
+          return { item };
+        }
+        if (input.action === "pack") {
+          return yield* memory
+            .packForHandoff({
+              ids: input.ids,
+              query: input.query,
+              projectId: input.projectId,
+              repositoryKey: input.repositoryKey,
+              tagIds: input.tagIds ?? (input.tagId === undefined ? undefined : [input.tagId]),
+              maxItems: input.maxItems,
+              maxChars: input.maxChars,
+              mode: "router_selected",
+            })
+            .pipe(Effect.mapError(unavailable));
+        }
+        const query = yield* required(input.query, "query");
+        return yield* memory
+          .search({
+            query,
+            projectId: input.projectId,
+            repositoryKey: input.repositoryKey,
+            tagIds: input.tagIds ?? (input.tagId === undefined ? undefined : [input.tagId]),
+            limit: input.limit,
+            includeDetail: input.includeDetail,
+            callerThreadId: scope.thread?.threadId,
+          })
+          .pipe(Effect.mapError(unavailable));
+      }),
+    ),
+    McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const memoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+        if (Option.isNone(memoryOpt)) return yield* unavailable();
+        const memory = memoryOpt.value;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+
+        if (input.action === "dream") {
+          const evolutionOpt = yield* Effect.serviceOption(
+            BotMemoryEvolutionService.BotMemoryEvolutionService,
+          );
+          if (Option.isNone(evolutionOpt)) return yield* unavailable();
+          return yield* evolutionOpt.value
+            .runDream({ force: input.force ?? true })
+            .pipe(Effect.mapError(unavailable));
+        }
+        if (input.action === "reindex") {
+          return yield* memory
+            .mutate({ action: "reindex", force: input.force })
+            .pipe(Effect.mapError(unavailable));
+        }
+        if (input.action === "forget") {
+          const id = yield* required(input.id, "id");
+          const res = yield* memory
+            .mutate({ action: "delete", id })
+            .pipe(Effect.mapError(unavailable));
+          return { deleted: res.affectedCount > 0, id };
+        }
+        if (input.action === "update") {
+          const id = yield* required(input.id, "id");
+          const res = yield* memory
+            .mutate({
+              action: "update",
+              id,
+              scopeKind: input.scopeKind,
+              scopeKey: input.scopeKey,
+              kind: input.kind,
+              summary: input.summary,
+              detail: input.detail,
+              pinned: input.pinned,
+              status: input.status,
+            })
+            .pipe(Effect.mapError(unavailable));
+          return { item: res.item };
+        }
+        const summary = yield* required(input.summary, "summary");
+        let scopeKind = input.scopeKind;
+        let scopeKey = input.scopeKey;
+        if (scopeKind === undefined && scopeKey === undefined) {
+          if (input.projectId !== undefined) {
+            const resolved = yield* memory.resolveProjectScope(input.projectId);
+            if (resolved.repositoryKey !== null) {
+              scopeKind = "repo";
+              scopeKey = resolved.repositoryKey;
+            }
+          } else if (input.repositoryKey !== undefined) {
+            scopeKind = "repo";
+            scopeKey = input.repositoryKey;
+          } else if (input.tagId !== undefined) {
+            scopeKind = "tag";
+            scopeKey = String(input.tagId);
+          } else if (input.tagIds !== undefined && input.tagIds.length > 0) {
+            scopeKind = "tag";
+            scopeKey = String(input.tagIds[0]!);
+          }
+        }
+        const res = yield* memory
+          .mutate({
+            action: "create",
+            scopeKind,
+            scopeKey,
+            kind: input.kind,
+            summary,
+            detail: input.detail,
+            pinned: input.pinned,
+            trust: "user_explicit",
+            sourceThreadId: scope.thread?.threadId ?? null,
+          })
+          .pipe(Effect.mapError(unavailable));
+        return { item: res.item };
+      }),
+    ),
   ),
   t3_bot_todo: McpToolAccess.either(
     (input) => input.action === "list",

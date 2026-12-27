@@ -156,6 +156,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.botRouterActOnTriage]: "server",
   [WS_METHODS.botMemoryRead]: "server",
   [WS_METHODS.botMemoryUpdate]: "server",
+  [WS_METHODS.botMemoryList]: "server",
+  [WS_METHODS.botMemoryMutate]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
   [WS_METHODS.serverRefreshUsageRates]: "server",
   [WS_METHODS.serverSignalProcess]: "server",

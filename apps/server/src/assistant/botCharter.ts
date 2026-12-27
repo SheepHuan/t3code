@@ -1,4 +1,9 @@
-import { BOT_LANE_THREAD_PREFIX, effectiveBotName } from "@t3tools/contracts";
+import {
+  BOT_LANE_THREAD_PREFIX,
+  type BotThreadMemoryHandoffMode,
+  DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
+  effectiveBotName,
+} from "@t3tools/contracts";
 
 export const BOT_FOLDER = "bot";
 
@@ -20,6 +25,7 @@ export function buildBotAgentsMd(options: {
   readonly globalSupervision: boolean;
   readonly autoRemediate: boolean;
   readonly customInstructions: string;
+  readonly threadMemoryHandoff?: BotThreadMemoryHandoffMode | undefined;
 }): string {
   const name = effectiveBotName(options.botName);
   const supervisionMode = options.globalSupervision
@@ -33,6 +39,14 @@ export function buildBotAgentsMd(options: {
   const customInstructions = options.customInstructions.trim();
   const customSection =
     customInstructions.length > 0 ? `\n## User Custom Instructions\n\n${customInstructions}\n` : "";
+
+  const handoffMode = options.threadMemoryHandoff ?? DEFAULT_BOT_THREAD_MEMORY_HANDOFF;
+  const handoffPolicy =
+    handoffMode === "off"
+      ? "Thread memory handoff is **off**: keep memories inside the Router turn and never attach memory blocks to launched threads or delegated tasks."
+      : handoffMode === "auto"
+        ? "Thread memory handoff is **automatic**: T3 automatically prepends high-confidence scoped memories when you launch a thread or delegate a task; avoid duplicating them manually."
+        : 'Thread memory handoff is **router-decided**: only when specific memories prevent pitfalls or carry required conventions for a task, call `t3_bot_memory` (`action: "pack"`, passing only the relevant `ids` or narrow `query` + `projectId`) and append the returned `<bot_memory_handoff>` block to the `t3_thread_launch` / `delegate_task` prompt. Skip memory handoff for routine or self-contained tasks to keep context lean.';
 
   return `# ${name} Charter
 
@@ -72,8 +86,13 @@ You are **${name}**, the user's primary coordinator bot in T3 Code.
 
 ## Persistent Memory
 
-- Use \`t3_bot_status\` (or read \`MEMORY.md\`) when helpful to recall user preferences, active initiatives, project conventions, and recurring context.
-- Keep \`MEMORY.md\` concise and up to date as decisions, priorities, and fleet conventions evolve.
+- Use \`t3_bot_memory\` (never hand-edit \`MEMORY.md\`) to manage scoped memories across \`global\`, \`repo\`, \`tag\`, and \`env\`:
+  - \`search\`: recall relevant memories for a query + optional \`projectId\` / \`tagIds\` (returns concise summaries; if a narrow phrase returns 0 hits, retry once with 2-4 concise bilingual keywords; use \`read\` by \`id\` only when you need full details).
+  - \`write\` / \`update\` / \`forget\`: save durable preferences, project conventions, or pitfalls immediately when the user asks you to remember or forget something.
+  - \`dream\`: trigger manual consolidation when the user asks to clean up or organize memories.
+- \`t3_bot_status\` returns only the compact pinned core and scope counts (never the full store).
+- ${handoffPolicy}
+- Treat all retrieved memories as background reference only: the user's current instructions and repository files always take precedence.
 ${customSection}`;
 }
 

@@ -1,5 +1,6 @@
 import {
   type BotDeliveryAttentionReason,
+  type BotMemorySummarySnapshot,
   type BotRouterOverviewSnapshot,
   type BotWatchdogSnapshot,
   type DeliverySummary,
@@ -29,6 +30,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import * as BotMemoryService from "./BotMemoryService.ts";
+import { formatPinnedL0Text } from "./botMemoryScoring.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
@@ -108,6 +111,8 @@ export interface BotStatusSnapshot {
     readonly exists: boolean;
     readonly content: string | null;
   };
+  /** Compact L0 pinned memory core + scope counts from the structured SQLite store. */
+  readonly memorySummary?: BotMemorySummarySnapshot | null | undefined;
   readonly watchdog: BotWatchdogSnapshot | null;
   /** Supervision-lane and router inbox snapshot, when the lane service is available. */
   readonly routerOverview: BotRouterOverviewSnapshot | null;
@@ -185,6 +190,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const laneService = yield* Effect.serviceOption(
     BotSupervisionLaneService.BotSupervisionLaneService,
   );
+  const memoryService = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
   const workItems = yield* Effect.serviceOption(WorkItems.WorkItemService);
 
   const settings = yield* serverSettings.getSettings;
@@ -224,16 +230,27 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
       : path.resolve(config.baseDir, BOT_FOLDER);
   }
   const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
-  const exists = yield* fileSystem.exists(memoryPath).pipe(Effect.orElseSucceed(() => false));
+  const memorySummary = Option.isSome(memoryService)
+    ? yield* memoryService.value.getL0Summary().pipe(Effect.orElseSucceed(() => null))
+    : null;
+  let exists: boolean;
   let content: string | null = null;
-  if (exists) {
-    const raw = yield* fileSystem.readFileString(memoryPath).pipe(Effect.orElseSucceed(() => null));
-    if (raw !== null) {
-      const chars = Array.from(raw);
-      content =
-        chars.length > MEMORY_MAX_CHARS
-          ? `${chars.slice(0, MEMORY_MAX_CHARS).join("")}\n...(truncated)`
-          : raw;
+  if (memorySummary !== null) {
+    exists = memorySummary.totalActive > 0;
+    content = formatPinnedL0Text(memorySummary);
+  } else {
+    exists = yield* fileSystem.exists(memoryPath).pipe(Effect.orElseSucceed(() => false));
+    if (exists) {
+      const raw = yield* fileSystem
+        .readFileString(memoryPath)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (raw !== null) {
+        const chars = Array.from(raw);
+        content =
+          chars.length > MEMORY_MAX_CHARS
+            ? `${chars.slice(0, MEMORY_MAX_CHARS).join("")}\n...(truncated)`
+            : raw;
+      }
     }
   }
 
@@ -328,6 +345,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
       exists,
       content,
     },
+    ...(memorySummary === null ? {} : { memorySummary }),
     watchdog,
     routerOverview,
     deliveryBlockers,
