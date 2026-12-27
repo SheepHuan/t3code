@@ -10,24 +10,49 @@ export const VOID = new Set(
 export const ELEMENT_TAG =
   /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>/y;
 
+interface CachedNeedle {
+  noCloseFrom: number;
+  lastFrom: number;
+  lastFound: number;
+}
+
 export interface HtmlTagScanState {
-  nextCommentClose: number;
-  nextPiClose: number;
-  nextGt: number;
+  readonly commentClose: CachedNeedle;
+  readonly piClose: CachedNeedle;
+  readonly gt: CachedNeedle;
+}
+
+function createCachedNeedle(): CachedNeedle {
+  return { noCloseFrom: Number.POSITIVE_INFINITY, lastFrom: -1, lastFound: -1 };
 }
 
 export function createHtmlTagScanState(): HtmlTagScanState {
   return {
-    nextCommentClose: -1,
-    nextPiClose: -1,
-    nextGt: -1,
+    commentClose: createCachedNeedle(),
+    piClose: createCachedNeedle(),
+    gt: createCachedNeedle(),
   };
+}
+
+function findCachedNeedle(html: string, needle: string, from: number, cache: CachedNeedle): number {
+  if (from >= cache.noCloseFrom) return -1;
+  if (cache.lastFrom >= 0 && from >= cache.lastFrom && from <= cache.lastFound) {
+    return cache.lastFound;
+  }
+  const found = html.indexOf(needle, from);
+  if (found < 0) {
+    if (from < cache.noCloseFrom) cache.noCloseFrom = from;
+    return -1;
+  }
+  cache.lastFrom = from;
+  cache.lastFound = found;
+  return found;
 }
 
 /**
  * Matches a non-element HTML token (`<!--...-->`, `<!...>`, `<?...?>`) at `at` in strictly O(N)
- * amortized time. Unclosed `<!--` stops before the next `<` (preserving following tags like
- * `</blockquote>` or `<b>`) or after the next `>`.
+ * amortized time (safe even when `readBlock` re-scans from an earlier block start). Unclosed `<!--`
+ * stops before the next `<` (preserving following tags like `</blockquote>` or `<b>`) or after `>`.
  */
 export function matchSpecialHtmlTokenEnd(
   html: string,
@@ -39,33 +64,19 @@ export function matchSpecialHtmlTokenEnd(
     if (html.startsWith("<!--", at)) {
       if (html.charCodeAt(at + 4) === 62) return at + 5;
       if (html.charCodeAt(at + 4) === 45 && html.charCodeAt(at + 5) === 62) return at + 6;
-      if (state.nextCommentClose < at + 4) {
-        const close = html.indexOf("-->", at + 4);
-        state.nextCommentClose = close >= 0 ? close : Number.POSITIVE_INFINITY;
-      }
-      if (state.nextCommentClose < Number.POSITIVE_INFINITY) return state.nextCommentClose + 3;
+      const close = findCachedNeedle(html, "-->", at + 4, state.commentClose);
+      if (close >= 0) return close + 3;
       const nextLt = html.indexOf("<", at + 4);
-      if (state.nextGt < at + 4) {
-        const gt = html.indexOf(">", at + 4);
-        state.nextGt = gt >= 0 ? gt : Number.POSITIVE_INFINITY;
-      }
-      if (state.nextGt < Number.POSITIVE_INFINITY && (nextLt < 0 || state.nextGt < nextLt)) {
-        return state.nextGt + 1;
-      }
+      const gt = findCachedNeedle(html, ">", at + 4, state.gt);
+      if (gt >= 0 && (nextLt < 0 || gt < nextLt)) return gt + 1;
       return nextLt >= 0 ? nextLt : html.length;
     }
-    if (state.nextGt < at + 2) {
-      const gt = html.indexOf(">", at + 2);
-      state.nextGt = gt >= 0 ? gt : Number.POSITIVE_INFINITY;
-    }
-    return state.nextGt < Number.POSITIVE_INFINITY ? state.nextGt + 1 : -1;
+    const gt = findCachedNeedle(html, ">", at + 2, state.gt);
+    return gt >= 0 ? gt + 1 : -1;
   }
   if (next === 63) {
-    if (state.nextPiClose < at + 2) {
-      const close = html.indexOf("?>", at + 2);
-      state.nextPiClose = close >= 0 ? close : Number.POSITIVE_INFINITY;
-    }
-    return state.nextPiClose < Number.POSITIVE_INFINITY ? state.nextPiClose + 2 : -1;
+    const close = findCachedNeedle(html, "?>", at + 2, state.piClose);
+    return close >= 0 ? close + 2 : -1;
   }
   return -1;
 }
@@ -89,7 +100,7 @@ const TABLE_PARENTS = new Map<string, readonly string[]>([
 ]);
 const RUBY_PARTS = new Set(["rb", "rp", "rt", "rtc"]);
 // What keeps `</p>` from closing a `<p>` around it.
-const PARAGRAPH_SCOPE = [
+const PARAGRAPH_SCOPE = new Set([
   "applet",
   "caption",
   "table",
@@ -99,7 +110,7 @@ const PARAGRAPH_SCOPE = [
   "object",
   "template",
   "button",
-];
+]);
 
 /** Roughly how much an element adds to a block's size, in characters of text. */
 const ELEMENT_SIZE = 8;
@@ -126,12 +137,15 @@ export interface HtmlBlock {
 }
 
 /** Whether an HTML parser may close or drop an element for this start tag, given what is open. */
-function mayImplyEndTag(tagName: string, open: readonly string[]): boolean {
-  const parent = open.at(-1);
-  if (tagName === "a") return open.includes("a");
-  if (CLOSES_PARAGRAPH.has(tagName) && open.includes("p")) return true;
-  if (LIST_ITEMS.has(tagName))
-    return !LISTS.has(parent ?? "") && open.some((tag) => LIST_ITEMS.has(tag));
+function mayImplyEndTag(
+  tagName: string,
+  parent: string | undefined,
+  openCounts: ReadonlyMap<string, number>,
+  listItemCount: number,
+): boolean {
+  if (tagName === "a") return (openCounts.get("a") ?? 0) > 0;
+  if (CLOSES_PARAGRAPH.has(tagName) && (openCounts.get("p") ?? 0) > 0) return true;
+  if (LIST_ITEMS.has(tagName)) return !LISTS.has(parent ?? "") && listItemCount > 0;
   if (HEADING.test(tagName)) return HEADING.test(parent ?? "");
   const parents = TABLE_PARENTS.get(tagName);
   if (parents) return !parents.includes(parent ?? "");
@@ -146,12 +160,40 @@ function mayImplyEndTag(tagName: string, open: readonly string[]): boolean {
 export function htmlBlocks(
   html: string,
   readBlock: (start: number) => { readonly end: number; readonly size: number },
+  scanState: HtmlTagScanState = createHtmlTagScanState(),
 ): HtmlBlock[] {
   const blocks: HtmlBlock[] = [];
   const tag = new RegExp(ELEMENT_TAG.source, "y");
-  const scanState = createHtmlTagScanState();
   const open: string[] = [];
+  const openCounts = new Map<string, number>();
+  let listItemCount = 0;
+  let headingCount = 0;
   let svgDepth = 0;
+  const pushOpen = (name: string) => {
+    open.push(name);
+    openCounts.set(name, (openCounts.get(name) ?? 0) + 1);
+    if (LIST_ITEMS.has(name)) listItemCount += 1;
+    if (HEADING.test(name)) headingCount += 1;
+    if (name === "svg") svgDepth += 1;
+  };
+  const popOpen = () => {
+    const popped = open.pop();
+    if (popped === undefined) return undefined;
+    const next = (openCounts.get(popped) ?? 1) - 1;
+    if (next <= 0) openCounts.delete(popped);
+    else openCounts.set(popped, next);
+    if (LIST_ITEMS.has(popped)) listItemCount -= 1;
+    if (HEADING.test(popped)) headingCount -= 1;
+    if (popped === "svg") svgDepth -= 1;
+    return popped;
+  };
+  const clearOpen = () => {
+    open.length = 0;
+    openCounts.clear();
+    listItemCount = 0;
+    headingCount = 0;
+    svgDepth = 0;
+  };
   let start = 0;
   let blockTag = "";
   let size = 0;
@@ -167,8 +209,7 @@ export function htmlBlocks(
       html.charCodeAt(at + 2 + parent.length) === 62
     ) {
       last = at + 3 + parent.length;
-      open.pop();
-      if (parent === "svg") svgDepth--;
+      popOpen();
     } else {
       const nextCode = html.charCodeAt(at + 1);
       if (nextCode === 33 || nextCode === 63) {
@@ -193,14 +234,21 @@ export function htmlBlocks(
       let implied = false;
       if (match[1]) {
         const heading = HEADING.test(tagName);
-        implied = heading && open.some((name) => HEADING.test(name));
-        const opened = open.lastIndexOf(tagName);
-        if (opened < 0 && !implied) continue;
-        const closed = open.slice(Math.max(opened, 0));
-        implied ||= tagName === "p" && closed.some((name) => PARAGRAPH_SCOPE.includes(name));
+        implied = heading && headingCount > 0;
+        const hasOpenTag = (openCounts.get(tagName) ?? 0) > 0;
+        if (!hasOpenTag && !implied) continue;
         if (!implied) {
-          svgDepth -= closed.filter((name) => name === "svg").length;
-          open.length = opened;
+          let opened = open.length - 1;
+          let hitsParagraphScope = false;
+          while (opened >= 0 && open[opened] !== tagName) {
+            if (tagName === "p" && PARAGRAPH_SCOPE.has(open[opened]!)) hitsParagraphScope = true;
+            opened -= 1;
+          }
+          if (hitsParagraphScope) {
+            implied = true;
+          } else {
+            while (open.length > opened) popOpen();
+          }
         }
       } else {
         const inSvg = svgDepth > 0 || tagName === "svg";
@@ -214,17 +262,17 @@ export function htmlBlocks(
         // An `<a>` without attributes is text unless it closes, and SVG tags keep their case.
         implied =
           (tagName === "a" && !match[3]?.trim()) ||
-          (inSvg ? tagName !== match[2] : mayImplyEndTag(tagName, open));
+          (inSvg
+            ? tagName !== match[2]
+            : mayImplyEndTag(tagName, parent, openCounts, listItemCount));
         size += ELEMENT_SIZE;
         if (!implied && !VOID.has(tagName) && (!match[4] || !inSvg)) {
-          open.push(tagName);
-          if (tagName === "svg") svgDepth++;
+          pushOpen(tagName);
         }
       }
       if (implied) {
         ({ end: last, size } = readBlock(start));
-        open.length = 0;
-        svgDepth = 0;
+        clearOpen();
       }
     }
     if (open.length === 0) blocks.push({ tagName: blockTag, start, end: last, size });

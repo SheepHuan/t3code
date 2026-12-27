@@ -36,6 +36,7 @@ import {
   hastSize,
   type HtmlBlock,
   htmlBlocks,
+  type HtmlTagScanState,
   matchSpecialHtmlTokenEnd,
   VOID,
 } from "./htmlBlocks";
@@ -206,6 +207,7 @@ function tokenize(
   offsetOf: (byte: number) => number,
   rawBreakTag?: string,
   blockAt?: number,
+  scanState: HtmlTagScanState = createHtmlTagScanState(),
 ): Tokenized {
   const root: Root = { type: "root", children: [] };
   const positioned: Element[] = [];
@@ -241,7 +243,6 @@ function tokenize(
     else parent.children.push({ type: "text", value } as Text);
   };
   const tag = new RegExp(ELEMENT_TAG.source, "y");
-  const scanState = createHtmlTagScanState();
   let isWholeBlock = false;
   let searchFrom = last;
   for (let at = html.indexOf("<", searchFrom); at >= 0; at = html.indexOf("<", searchFrom)) {
@@ -1722,10 +1723,15 @@ export function wordsBlocks(markdown: string, math: boolean): WordsBlocks {
   const html = decoder.decode(
     renderToHtml(parsedSource, { ...renderOptions, sourcePositions: true }, markdown),
   );
-  const blocks = htmlBlocks(html, (start) => {
-    const { root, end } = tokenize(html, () => 0, undefined, start);
-    return { end, size: hastSize(root) };
-  });
+  const sharedScanState = createHtmlTagScanState();
+  const blocks = htmlBlocks(
+    html,
+    (start) => {
+      const { root, end } = tokenize(html, () => 0, undefined, start, sharedScanState);
+      return { end, size: hastSize(root) };
+    },
+    sharedScanState,
+  );
   const isWhole = copiesPositions || blocks.length === 0;
   const part = (first: number, last: number) =>
     html.slice(first === 0 ? 0 : blocks[first]?.start, blocks[last]?.start);
@@ -1985,36 +1991,106 @@ function uniquePrivateMarker(text: string): string {
 
 /** The HTML comments Words reads as raw HTML in `markdown`, not as code or text, as source offsets. */
 export function markdownHtmlComments(markdown: string): Array<{ start: number; end: number }> {
-  const openers = [...markdown.matchAll(/<!--(?!-?>)/g)].map((match) => match.index);
+  const openers: number[] = [];
+  const closers: number[] = [];
+  const shortClosers: number[] = [];
+  const events: Array<{
+    readonly kind: "o" | "c" | "s";
+    readonly pos: number;
+    readonly id: number;
+  }> = [];
+  let nextOpen = markdown.indexOf("<!--");
+  let nextClose = markdown.indexOf("-->");
+  let i = 0;
+  while (i < markdown.length) {
+    if (nextOpen >= 0 && nextOpen < i) nextOpen = markdown.indexOf("<!--", i);
+    if (nextClose >= 0 && nextClose < i) nextClose = markdown.indexOf("-->", i);
+    if (nextOpen < 0 && nextClose < 0) break;
+    if (nextOpen >= 0 && (nextClose < 0 || nextOpen <= nextClose)) {
+      if (markdown.startsWith("<!-->", nextOpen)) {
+        events.push({ kind: "s", pos: nextOpen + 5, id: shortClosers.length });
+        shortClosers.push(nextOpen + 5);
+        i = nextOpen + 5;
+      } else if (markdown.startsWith("<!--->", nextOpen)) {
+        events.push({ kind: "s", pos: nextOpen + 6, id: shortClosers.length });
+        shortClosers.push(nextOpen + 6);
+        i = nextOpen + 6;
+      } else {
+        events.push({ kind: "o", pos: nextOpen + 4, id: openers.length });
+        openers.push(nextOpen);
+        i = nextOpen + 4;
+      }
+    } else {
+      events.push({ kind: "c", pos: nextClose, id: closers.length });
+      closers.push(nextClose);
+      i = nextClose + 3;
+    }
+  }
   if (openers.length === 0) return [];
   const mark = uniquePrivateMarker(markdown);
-  // A mark after each opener keeps a comment a comment; Words writes only real ones unescaped.
+  // Marking openers, normal `-->` closers, and short `<!-->`/`<!--->` closers maps every real
+  // unescaped closer in Words' HTML back to its exact source offset while ignoring escaped `--&gt;`.
   let marked = "";
   let from = 0;
-  for (const [index, at] of openers.entries()) {
-    marked += `${markdown.slice(from, at + 4)}${mark}${index}${mark}`;
-    from = at + 4;
+  for (const ev of events) {
+    marked += `${markdown.slice(from, ev.pos)}${mark}${ev.kind}${ev.id}${mark}`;
+    from = ev.pos;
   }
   const html = decoder.decode(renderToHtml(marked + markdown.slice(from), { windowsPaths: true }));
-  const prefix = `<!--${mark}`;
+  const openPrefix = `<!--${mark}o`;
+  const closeMarkerPrefix = `${mark}c`;
+  const shortMarkerPrefix = `${mark}s`;
   const ranges: Array<{ start: number; end: number }> = [];
   let lastEnd = 0;
   let searchFrom = 0;
   while (searchFrom < html.length) {
-    const hit = html.indexOf(prefix, searchFrom);
+    const hit = html.indexOf(openPrefix, searchFrom);
     if (hit < 0) break;
-    const numStart = hit + prefix.length;
+    const numStart = hit + openPrefix.length;
     const numEnd = html.indexOf(mark, numStart);
     if (numEnd < 0) break;
     searchFrom = numEnd + mark.length;
     const openerIndex = Number(html.slice(numStart, numEnd));
     const start = openers[openerIndex];
     if (start === undefined || start < lastEnd) continue;
-    const close = markdown.indexOf("-->", start + 4);
-    const end = close < 0 ? markdown.length : close + 3;
+    const htmlClose = html.indexOf("-->", searchFrom);
+    if (htmlClose < 0) {
+      ranges.push({ start, end: markdown.length });
+      break;
+    }
+    let end = -1;
+    let nextSearch = htmlClose + 3;
+    const markEndPos = htmlClose - mark.length;
+    if (markEndPos >= searchFrom && html.startsWith(mark, markEndPos)) {
+      const scanFloor = Math.max(searchFrom, markEndPos - closeMarkerPrefix.length - 12);
+      const cStart = html.indexOf(closeMarkerPrefix, scanFloor);
+      if (cStart >= scanFloor && cStart < markEndPos) {
+        const closerIdx = Number(html.slice(cStart + closeMarkerPrefix.length, markEndPos));
+        const closerOffset = closers[closerIdx];
+        if (closerOffset !== undefined && closerOffset >= start + 4) {
+          end = closerOffset + 3;
+        }
+      }
+    }
+    if (end < 0 && html.startsWith(shortMarkerPrefix, nextSearch)) {
+      const sNumStart = nextSearch + shortMarkerPrefix.length;
+      const sNumEnd = html.indexOf(mark, sNumStart);
+      if (sNumEnd > sNumStart) {
+        const shortIdx = Number(html.slice(sNumStart, sNumEnd));
+        const shortEnd = shortClosers[shortIdx];
+        if (shortEnd !== undefined && shortEnd >= start + 4) {
+          end = shortEnd;
+          nextSearch = sNumEnd + mark.length;
+        }
+      }
+    }
+    if (end < 0) {
+      ranges.push({ start, end: markdown.length });
+      break;
+    }
     ranges.push({ start, end });
     lastEnd = end;
-    if (close < 0) break;
+    searchFrom = nextSearch;
   }
   return ranges;
 }
@@ -3056,4 +3132,85 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
   };
   visit(parse(probe, { windowsPaths: true }));
   return definitions;
+}
+
+const FOOTNOTE_PROBE_OPTIONS: RenderOptions = {
+  ...selectionRenderOptions(false),
+  escapeHtml: true,
+};
+
+function createFootnoteBodyProbe(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+): (count: number) => boolean {
+  const joinedBody =
+    probeLines.length > 0 ? `${firstBodyLine}\n${probeLines.join("\n")}` : firstBodyLine;
+  const mark = uniquePrivateMarker(joinedBody);
+  const lineEnds: number[] = new Array(probeLines.length + 1);
+  lineEnds[0] = firstBodyLine.length;
+  for (let i = 0; i < probeLines.length; i++) {
+    lineEnds[i + 1] = lineEnds[i]! + 1 + probeLines[i]!.length;
+  }
+  const label = `p${mark}`;
+  const sentinel = `${mark} ${mark}`;
+  const prefix = `[^${label}]\n\n[^${label}]:${firstBodyLine.length > 0 ? " " : ""}`;
+  const suffix = `\n\n    ${sentinel}`;
+  return (count: number) => {
+    const html = decoder.decode(
+      renderToHtml(
+        `${prefix}${joinedBody.slice(0, lineEnds[count]!)}${suffix}`,
+        FOOTNOTE_PROBE_OPTIONS,
+      ),
+    );
+    const fnIdx = html.lastIndexOf('<section class="footnotes" data-footnotes>');
+    return fnIdx >= 0 && html.indexOf(sentinel, fnIdx) >= 0;
+  };
+}
+
+/**
+ * Returns whether Words keeps all of `probeLines` inside a footnote definition whose first line is
+ * `firstBodyLine` (using `escapeHtml: true` so raw HTML cannot spoof `<section data-footnotes>`).
+ */
+export function footnoteAcceptsBodyWithWords(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+): boolean {
+  return createFootnoteBodyProbe(firstBodyLine, probeLines)(probeLines.length);
+}
+
+/**
+ * Finds the exact prefix length in `[0, probeLines.length]` that Words keeps inside a footnote
+ * definition, given the sorted 0-based indices `breakCandidates` of non-blank `< 4`-column lines
+ * (the only lines that can terminate an open footnote early) where `breakCandidates[0]` already
+ * passed `footnoteAcceptsBodyWithWords`.
+ */
+export function resolveFootnoteBodyLengthWithWords(
+  firstBodyLine: string,
+  probeLines: readonly string[],
+  breakCandidates: readonly number[],
+  hintCandidateIdx = -1,
+): number {
+  const probeInside = createFootnoteBodyProbe(firstBodyLine, probeLines);
+  if (probeInside(probeLines.length)) return probeLines.length;
+  if (
+    hintCandidateIdx >= 1 &&
+    hintCandidateIdx < breakCandidates.length &&
+    probeInside(breakCandidates[hintCandidateIdx - 1]! + 1) &&
+    !probeInside(breakCandidates[hintCandidateIdx]! + 1)
+  ) {
+    return breakCandidates[hintCandidateIdx]!;
+  }
+  let lo = 1;
+  let hi = breakCandidates.length - 1;
+  let firstFail = probeLines.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (probeInside(breakCandidates[mid]! + 1)) {
+      lo = mid + 1;
+    } else {
+      firstFail = breakCandidates[mid]!;
+      hi = mid - 1;
+    }
+  }
+  return firstFail;
 }

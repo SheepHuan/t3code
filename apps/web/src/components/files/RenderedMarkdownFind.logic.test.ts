@@ -438,6 +438,59 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("words <script>const a = /\\./;</script> end")).toBe(
       "words <script>const a = /./;</script> end",
     );
+    // Footnote deep-indented paragraph continuations, unclosed fences, nested container leaf blocks,
+    // and unclosed comments before fenced/prose `-->` all match Words' rendered structure.
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n        extra\nnext")).toBe(
+      "ref[^a]\n\n\n\n",
+    );
+    expect(visibleFootnoteSource("ref[^a]\n\n[^a]: note\n        extra\nnext", 2)).toBe(
+      "note\n    extra\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    ~~~\n    log\nnext")).toBe(
+      "ref[^a]\n\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    > # h\nnext")).toBe(
+      "ref[^a]\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    - # h\nnext")).toBe(
+      "ref[^a]\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    > <pre>ok</pre>\nnext")).toBe(
+      "ref[^a]\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    > text\nnext")).toBe(
+      "ref[^a]\n\n\n\n",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    > title\n    > ===\nnext")).toBe(
+      "ref[^a]\n\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    2. # h\nnext")).toBe(
+      "ref[^a]\n\n\n\n",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: note\n    +\nnext")).toBe("ref[^a]\n\n\n\n");
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: > note\n    >     extra\nnext")).toBe(
+      "ref[^a]\n\n\n\n",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: a | b\n    --- | ---\nnext")).toBe(
+      "ref[^a]\n\n\n\nnext",
+    );
+    expect(visibleMarkdownSource("ref[^a]\n\n[^a]: [x]: url\nnext")).toBe("ref[^a]\n\n\n");
+    expect(visibleMarkdownSource("> <!--\n> x\nvisible\n\n~~~\n-->\n~~~")).toBe(
+      "> \n\nvisible\n\n\n-->\n",
+    );
+    expect(visibleMarkdownSource("> <!--\n> x\nvisible\n\nfoo --> bar")).toBe(
+      "> \n\nvisible\n\nfoo --> bar",
+    );
+    expect(
+      visibleMarkdownSource("> <!--\n> x\nvisible\n\n~~~\n-->\n~~~\n\n<!-->\n\nvisible2"),
+    ).toBe("> \n\n\n\n\n\n\n\n\n\nvisible2");
+    // Alternating lazy/indented footnote continuations stay O(N).
+    const alternatingFootnote =
+      "ref[^a]\n\n[^a]: note\n" + "lazy\n    indented\n".repeat(4_000) + "\nafter";
+    expect(visibleMarkdownSource(alternatingFootnote).endsWith("\n\nafter")).toBe(true);
+    // Large comment batches keep `htmlBlockCursor` O(N) across chunks.
+    const manyComments = "<!-- x -->\n\n".repeat(16_000) + "target";
+    expect(visibleMarkdownSource(manyComments).endsWith("\n\ntarget")).toBe(true);
     // Large definition/footnote batches must not overflow the JS argument stack when merging spans.
     const manyRefs = "[a]: u\n".repeat(150_000) + "A & B";
     expect(visibleMarkdownSource(manyRefs).endsWith("\nA & B")).toBe(true);

@@ -1,10 +1,13 @@
 import { decodeHTML } from "entities";
 
 import {
+  footnoteAcceptsBodyWithWords,
   markdownHtmlComments,
   markdownReferenceDefinitions,
   markdownSelectionStructure,
+  resolveFootnoteBodyLengthWithWords,
   scanFootnoteDefCandidate,
+  type FootnoteDefCandidate,
   type SelectionCodeBlockSpan,
   type SelectionOffsetRange,
 } from "~/markdown/wordsHast";
@@ -183,20 +186,6 @@ function matchFenceDelimiter(
   if (length < 3) return null;
   if (ch === "`" && line.indexOf("`", end) >= 0) return null;
   return { char: ch, length };
-}
-
-function isFenceCloseDelimiter(line: string, char: "`" | "~", minLength: number): boolean {
-  let i = 0;
-  while (i < line.length && i < 4 && line.charCodeAt(i) === 32) i += 1;
-  if (i >= 4 || i >= line.length || line[i] !== char) return false;
-  const start = i;
-  while (i < line.length && line[i] === char) i += 1;
-  if (i - start < minLength) return false;
-  while (i < line.length) {
-    if (!isSpaceOrTab(line.charCodeAt(i))) return false;
-    i += 1;
-  }
-  return true;
 }
 
 /**
@@ -502,39 +491,6 @@ function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
   if (matchFenceDelimiter(line.slice(i)) !== null) return true;
   if (matchHtmlBlockStart(line, i, false) > 0) return true;
   if (scanFootnoteDefCandidate(line) !== null) return true;
-  return false;
-}
-
-function isFootnoteLeafBreak(line: string, startCol: number, inOpenParagraph: boolean): boolean {
-  if (leadingColumns(line, startCol) >= 4) return true;
-  const i = skipLineWhitespace(line, 0);
-  const ch = line[i];
-  if (ch === undefined) return false;
-  if (ch === "#") {
-    let h = i;
-    while (h < line.length && h - i < 6 && line[h] === "#") h += 1;
-    return h === line.length || isSpaceOrTab(line.charCodeAt(h));
-  }
-  if (ch === "=" || ch === "-") {
-    let runEnd = i;
-    while (runEnd < line.length && line[runEnd] === ch) runEnd += 1;
-    if (skipLineWhitespace(line, runEnd) === line.length) {
-      if (inOpenParagraph) return true;
-      if (ch === "-" && runEnd - i >= 3) return true;
-    }
-  }
-  if (ch === "-" || ch === "*" || ch === "_") {
-    let count = 0;
-    let ok = true;
-    for (let k = i; k < line.length; k++) {
-      if (line[k] === ch) count += 1;
-      else if (!isSpaceOrTab(line.charCodeAt(k))) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok && count >= 3) return true;
-  }
   return false;
 }
 
@@ -1856,18 +1812,20 @@ function appendInlineProse(
   chunkStartOffset: number,
   startLine: number,
   lineContainers: LineContainers,
+  htmlBlockCursor: { idx: number },
 ): void {
   const backtickClosers = computeNextBacktickClosers(chunk, startLine, lineContainers);
   const htmlState = createHtmlScanState(startLine);
   const htmlBlocks = lineContainers.htmlBlockSpans;
-  let hbIdx = 0;
   let curLine = startLine;
   let i = 0;
 
   while (i < chunk.length) {
     const abs = chunkStartOffset + i;
-    while (hbIdx < htmlBlocks.length && htmlBlocks[hbIdx]!.end <= abs) hbIdx += 1;
-    const curHb = htmlBlocks[hbIdx];
+    while (htmlBlockCursor.idx < htmlBlocks.length && htmlBlocks[htmlBlockCursor.idx]!.end <= abs) {
+      htmlBlockCursor.idx += 1;
+    }
+    const curHb = htmlBlocks[htmlBlockCursor.idx];
     const inHtmlBlock = curHb !== undefined && curHb.start <= abs && curHb.end > abs;
     const ch = chunk[i]!;
 
@@ -1956,42 +1914,60 @@ function appendInlineProse(
   }
 }
 
+function expandTabsFromCol(line: string, startCol: number): string {
+  if (!line.includes("\t")) return line;
+  let col = startCol;
+  let out = "";
+  let sliceStart = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line.charCodeAt(i) === 9) {
+      out += line.slice(sliceStart, i);
+      const step = 4 - (col % 4);
+      out += " ".repeat(step);
+      col += step;
+      sliceStart = i + 1;
+    } else {
+      col += 1;
+    }
+  }
+  return out + line.slice(sliceStart);
+}
+
+function normalizeFootnoteFirstBodyLine(line: string, cand: FootnoteDefCandidate): string {
+  const afterColon = line.slice(cand.afterColonOffset);
+  let raw: string;
+  let startCol: number;
+  if (afterColon.startsWith(" ")) {
+    raw = afterColon.slice(1);
+    startCol = cand.afterColonCol + 1;
+  } else if (afterColon.startsWith("\t")) {
+    const step = 4 - (cand.afterColonCol % 4);
+    raw = " ".repeat(step - 1) + afterColon.slice(1);
+    startCol = cand.afterColonCol + 1;
+  } else {
+    raw = afterColon;
+    startCol = cand.afterColonCol;
+  }
+  return expandTabsFromCol(raw, startCol);
+}
+
 function scanFootnoteDefBody(
   lines: readonly string[],
   startLine: number,
-  cand: NonNullable<ReturnType<typeof scanFootnoteDefCandidate>>,
+  cand: { readonly quoteDepth: number; readonly listIndent: number },
   firstBodyLine: string,
-  firstStartCol: number,
   options: {
     readonly isOffsetBlocked?: (offset: number) => boolean;
     readonly lineStarts?: readonly number[];
     readonly onContinuationLine?: (text: string) => void;
-  },
+  } = {},
 ): number {
-  let endLine = startLine;
+  const probeLines: string[] = [];
+  const contLines: string[] = [];
+  const breakCandidates: number[] = [];
   let sawBlank = false;
-  let openFence: ReturnType<typeof matchFenceDelimiter> = null;
-  let openHtmlType = 0;
-  let inOpenParagraph = false;
-
-  if (!isBlankLine(firstBodyLine)) {
-    const firstCols = leadingColumns(firstBodyLine, firstStartCol);
-    if (firstCols < 4) {
-      const firstNonWs = skipLineWhitespace(firstBodyLine, 0);
-      openFence = matchFenceDelimiter(firstBodyLine.slice(firstNonWs));
-      if (openFence === null) {
-        const htmlType = matchHtmlBlockStart(firstBodyLine, firstNonWs, true);
-        if (htmlType > 0) {
-          openHtmlType =
-            htmlType <= 5 && htmlBlockLineCloses(htmlType, firstBodyLine.slice(firstNonWs))
-              ? 0
-              : htmlType;
-        } else if (!isFootnoteLeafBreak(firstBodyLine, firstStartCol, false)) {
-          inOpenParagraph = true;
-        }
-      }
-    }
-  }
+  let testedFirstBreak = false;
+  let hintCandidateIdx = -1;
 
   for (let k = startLine + 1; k < lines.length; k++) {
     if (options.isOffsetBlocked !== undefined && options.lineStarts !== undefined) {
@@ -1999,88 +1975,59 @@ function scanFootnoteDefBody(
     }
     const stripped = stripExactContainerPrefix(lines[k]!, cand.quoteDepth, cand.listIndent);
     if (stripped === null) break;
-    if (openFence !== null) {
-      const dedented =
-        leadingColumns(stripped.rest, stripped.startCol) >= 4
-          ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
-          : stripped;
-      options.onContinuationLine?.(dedented.rest);
-      endLine = k;
-      if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) {
-        openFence = null;
-      }
-      inOpenParagraph = false;
-      continue;
-    }
-    if (openHtmlType > 0) {
-      if (isBlankLine(stripped.rest)) {
-        if (openHtmlType >= 6) {
-          openHtmlType = 0;
-          sawBlank = true;
-        } else {
-          endLine = k;
-        }
-        options.onContinuationLine?.("");
-        inOpenParagraph = false;
-        continue;
-      }
-      if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
-        const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-        options.onContinuationLine?.(dedented.rest);
-        endLine = k;
-        if (openHtmlType <= 5 && htmlBlockLineCloses(openHtmlType, dedented.rest)) {
-          openHtmlType = 0;
-        }
-        inOpenParagraph = false;
-        continue;
-      }
-      break;
-    }
     if (isBlankLine(stripped.rest)) {
       sawBlank = true;
-      inOpenParagraph = false;
-      options.onContinuationLine?.("");
+      probeLines.push("");
+      contLines.push("");
       continue;
     }
     if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
       sawBlank = false;
       const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-      options.onContinuationLine?.(dedented.rest);
-      endLine = k;
-      const dedCols = leadingColumns(dedented.rest, dedented.startCol);
-      if (dedCols >= 4) {
-        inOpenParagraph = false;
-      } else {
-        const firstNonWs = skipLineWhitespace(dedented.rest, 0);
-        openFence = matchFenceDelimiter(dedented.rest.slice(firstNonWs));
-        if (openFence !== null) {
-          inOpenParagraph = false;
-        } else {
-          const htmlType = matchHtmlBlockStart(dedented.rest, firstNonWs, !inOpenParagraph);
-          if (htmlType > 0) {
-            openHtmlType =
-              htmlType <= 5 && htmlBlockLineCloses(htmlType, dedented.rest.slice(firstNonWs))
-                ? 0
-                : htmlType;
-            inOpenParagraph = false;
-          } else if (isFootnoteLeafBreak(dedented.rest, dedented.startCol, inOpenParagraph)) {
-            inOpenParagraph = false;
-          } else {
-            inOpenParagraph = true;
-          }
-        }
+      probeLines.push(expandTabsFromCol(stripped.rest, stripped.startCol));
+      contLines.push(dedented.rest);
+      continue;
+    }
+    if (sawBlank) break;
+    if (scanFootnoteDefCandidate(stripped.rest) !== null) break;
+    const probeLine = expandTabsFromCol(stripped.rest, stripped.startCol);
+    if (!testedFirstBreak) {
+      testedFirstBreak = true;
+      probeLines.push(probeLine);
+      if (!footnoteAcceptsBodyWithWords(firstBodyLine, probeLines)) {
+        probeLines.pop();
+        break;
       }
+      contLines.push(stripped.rest);
+      breakCandidates.push(probeLines.length - 1);
       continue;
     }
-    if (!sawBlank && inOpenParagraph && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
-      options.onContinuationLine?.(stripped.rest);
-      endLine = k;
-      continue;
+    probeLines.push(probeLine);
+    contLines.push(stripped.rest);
+    const candIdx = breakCandidates.length;
+    breakCandidates.push(probeLines.length - 1);
+    if (hintCandidateIdx < 0 && isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
+      hintCandidateIdx = candIdx;
     }
-    break;
   }
 
-  return endLine;
+  let kept =
+    breakCandidates.length >= 2
+      ? resolveFootnoteBodyLengthWithWords(
+          firstBodyLine,
+          probeLines,
+          breakCandidates,
+          hintCandidateIdx,
+        )
+      : probeLines.length;
+  while (kept > 0 && probeLines[kept - 1] === "") kept -= 1;
+
+  if (options.onContinuationLine !== undefined) {
+    for (let j = 0; j < kept; j++) {
+      options.onContinuationLine(contLines[j]!);
+    }
+  }
+  return startLine + kept;
 }
 
 function collectFootnoteDefSpans(
@@ -2104,21 +2051,8 @@ function collectFootnoteDefSpans(
     const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
     if (cand === null || isOffsetBlocked(lineStart + cand.bracketOffset)) continue;
 
-    const afterColon = line.slice(cand.afterColonOffset);
-    let firstBodyLine: string;
-    let firstStartCol: number;
-    if (afterColon.startsWith(" ")) {
-      firstBodyLine = afterColon.slice(1);
-      firstStartCol = cand.afterColonCol + 1;
-    } else if (afterColon.startsWith("\t")) {
-      const step = 4 - (cand.afterColonCol % 4);
-      firstBodyLine = " ".repeat(step - 1) + afterColon.slice(1);
-      firstStartCol = cand.afterColonCol + 1;
-    } else {
-      firstBodyLine = afterColon;
-      firstStartCol = cand.afterColonCol;
-    }
-    const endLine = scanFootnoteDefBody(lines, i, cand, firstBodyLine, firstStartCol, {
+    const firstBodyLine = normalizeFootnoteFirstBodyLine(line, cand);
+    const endLine = scanFootnoteDefBody(lines, i, cand, firstBodyLine, {
       isOffsetBlocked,
       lineStarts,
     });
@@ -2387,6 +2321,7 @@ function projectWithWords(
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
 
   const builder: ProjectionBuilder = { source: "", searchable: "", lineStarts: [0] };
+  const htmlBlockCursor = { idx: 0 };
   let cursor = 0;
   let spanLineIdx = 0;
   for (const span of spans) {
@@ -2401,6 +2336,7 @@ function projectWithWords(
         cursor,
         spanLineIdx,
         lineContainers,
+        htmlBlockCursor,
       );
     }
     if (span.collapseSearchableNewlines) {
@@ -2414,7 +2350,14 @@ function projectWithWords(
     while (spanLineIdx + 1 < lineStarts.length && lineStarts[spanLineIdx + 1]! <= cursor) {
       spanLineIdx += 1;
     }
-    appendInlineProse(builder, normalized.slice(cursor), cursor, spanLineIdx, lineContainers);
+    appendInlineProse(
+      builder,
+      normalized.slice(cursor),
+      cursor,
+      spanLineIdx,
+      lineContainers,
+      htmlBlockCursor,
+    );
   }
   return builder;
 }
@@ -2466,30 +2409,10 @@ export function visibleFootnoteProjection(
   const cand = scanFootnoteDefCandidate(startLine, structure.listIndents[defStartLine] ?? 0);
   if (cand === null) return null;
 
-  const afterColon = startLine.slice(cand.afterColonOffset);
-  let firstBodyLine: string;
-  let firstStartCol: number;
-  if (afterColon.startsWith(" ")) {
-    firstBodyLine = afterColon.slice(1);
-    firstStartCol = cand.afterColonCol + 1;
-  } else if (afterColon.startsWith("\t")) {
-    const step = 4 - (cand.afterColonCol % 4);
-    firstBodyLine = " ".repeat(step - 1) + afterColon.slice(1);
-    firstStartCol = cand.afterColonCol + 1;
-  } else {
-    firstBodyLine = afterColon;
-    firstStartCol = cand.afterColonCol;
-  }
-  // Normalize line 0's leading whitespace to column 0 using its exact tab stop from `firstStartCol`.
-  const firstCols = leadingColumns(firstBodyLine, firstStartCol);
-  if (firstCols >= 4) {
-    firstBodyLine = "    " + firstBodyLine.trimStart();
-  } else {
-    firstBodyLine = firstBodyLine.trimStart();
-  }
-
-  const extracted: string[] = [firstBodyLine];
-  scanFootnoteDefBody(lines, defStartLine, cand, firstBodyLine, 0, {
+  const firstBodyLine = normalizeFootnoteFirstBodyLine(startLine, cand);
+  const firstCols = leadingColumns(firstBodyLine, 0);
+  const extracted: string[] = [firstCols < 4 ? firstBodyLine.trimStart() : firstBodyLine];
+  scanFootnoteDefBody(lines, defStartLine, cand, firstBodyLine, {
     onContinuationLine: (text) => extracted.push(text),
   });
   while (extracted.length > 1 && extracted.at(-1) === "") extracted.pop();

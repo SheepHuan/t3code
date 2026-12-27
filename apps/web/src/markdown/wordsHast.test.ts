@@ -617,5 +617,17 @@ describe("Codex question blocks", () => {
     const deeplyNestedDivs = `${"<div>".repeat(1_000)}ok`;
     const divBlocks = wordsBlocks(deeplyNestedDivs, false);
     expect(toHtml(divBlocks.hast(0, divBlocks.blocks.length, false))).toContain("ok");
+
+    // Implied-end-tag fallback (`readBlock`) shares terminator scan caches across blocks.
+    const repeatedAnchorComments = "<div><a></a><!--\n</div>\n\n".repeat(4_000);
+    const anchorBlocks = wordsBlocks(repeatedAnchorComments, false);
+    expect(anchorBlocks.blocks.length).toBeGreaterThan(100);
+    expect(toHtml(anchorBlocks.hast(0, 2, false))).toContain("<div>");
+
+    // Deeply nested unclosed `<div>` tags stay O(N) in `htmlBlocks` open-tag accounting.
+    const manyDivs = `${"<div>".repeat(16_000)}ok`;
+    const manyDivBlocks = wordsBlocks(manyDivs, false);
+    expect(manyDivBlocks.blocks.length).toBe(1);
+    expect(toHtml(manyDivBlocks.hast(0, 1, false))).toContain("ok");
   });
 });
