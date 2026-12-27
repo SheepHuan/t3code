@@ -12,6 +12,7 @@ export interface LauncherSpawnRequest {
 
 export type LauncherRequest =
   | LauncherSpawnRequest
+  | { readonly type: "ref"; readonly id: number; readonly referenced: boolean }
   | { readonly type: "shutdown"; readonly retain: ReadonlyArray<number> };
 
 export interface LauncherError {
@@ -62,16 +63,23 @@ export function runProcessLauncher(): void {
   }
   const send = (event: LauncherEvent, socket?: NodeNet.Socket) =>
     channel(event, socket, undefined, () => {});
-  const children = new Map<number, NodeChildProcess.ChildProcess>();
+  const children = new Map<
+    number,
+    {
+      readonly child: NodeChildProcess.ChildProcess;
+      readonly detached: boolean;
+      referenced: boolean;
+    }
+  >();
 
-  const shutdown = (retain: ReadonlyArray<number>) => {
-    const retained = new Set(retain);
-    for (const [id, child] of children) {
-      if (retained.has(id)) continue;
+  const shutdown = (retain?: ReadonlyArray<number>) => {
+    const retained = retain === undefined ? undefined : new Set(retain);
+    for (const [id, entry] of children) {
+      if (retained === undefined ? !entry.referenced : retained.has(id)) continue;
       try {
-        process.kill(-child.pid!, "SIGKILL");
+        process.kill(entry.detached ? -entry.child.pid! : entry.child.pid!, "SIGKILL");
       } catch {
-        child.kill("SIGKILL");
+        entry.child.kill("SIGKILL");
       }
     }
     process.exit(0);
@@ -79,11 +87,16 @@ export function runProcessLauncher(): void {
 
   // Group signals target the server; this process exits when the server's channel closes.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
-  process.on("disconnect", () => shutdown([]));
+  process.on("disconnect", () => shutdown());
 
   process.on("message", (request: LauncherRequest) => {
     if (request.type === "shutdown") {
       shutdown(request.retain);
+      return;
+    }
+    if (request.type === "ref") {
+      const entry = children.get(request.id);
+      if (entry !== undefined) entry.referenced = request.referenced;
       return;
     }
     const { id } = request;
@@ -95,7 +108,9 @@ export function runProcessLauncher(): void {
       return;
     }
     // A queued shutdown can reach the worker before Node emits the spawn event.
-    if (child.pid !== undefined) children.set(id, child);
+    if (child.pid !== undefined) {
+      children.set(id, { child, detached: request.options.detached === true, referenced: true });
+    }
     const stdio = child.stdio.map((socket) => socket as NodeNet.Socket | null);
     // The server reads and writes these pipes itself, so no byte may be consumed here.
     for (const socket of stdio) if (socket) stopReading(socket);
