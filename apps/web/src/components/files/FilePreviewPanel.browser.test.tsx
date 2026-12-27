@@ -1345,8 +1345,12 @@ describe("source file highlight quoting", () => {
       const range = document.createRange();
       if (textNode !== null) {
         expect(textNode.nodeType).toBe(Node.TEXT_NODE);
-        range.setStart(textNode, 0);
-        range.setEnd(textNode, textNode.data.length);
+        const matchStart = textNode.data.indexOf(expectedText);
+        range.setStart(textNode, matchStart >= 0 ? matchStart : 0);
+        range.setEnd(
+          textNode,
+          matchStart >= 0 ? matchStart + expectedText.length : textNode.data.length,
+        );
       } else {
         const joined = nodes.map((node) => node.data).join("");
         const matchStart = joined.indexOf(expectedText);
@@ -1853,6 +1857,41 @@ describe("source file highlight quoting", () => {
         matchIndex: 0,
         text: "A & B",
         expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n> [b]: v "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n- [b]: v "A &amp; B"\n  A & B',
+        selector: "li",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: '[a]: u\n===\n===\n[b]: v "A &amp; B"\nA & B',
+        selector: "p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '> [a]: u\n> ===\n> ===\n> [b]: v "A &amp; B"\n> A & B',
+        selector: "blockquote p",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: '- [a]: u\n  ===\n  ===\n  [b]: v "A &amp; B"\n  A & B',
+        selector: "li",
+        matchIndex: 0,
+        text: "A & B",
+        expectedLineLabel: "Comment on lines L5",
       },
       {
         contents: "- `b\n    c` **target**\n\nb c target",

@@ -227,8 +227,8 @@ interface LineContainers {
   readonly paragraphBreaks: readonly boolean[];
   /** Whether each line is blank after its container prefix. */
   readonly blanks: readonly boolean[];
-  /** Whether each line matched a Setext heading underline (`===`, `=`, `-`, `--`, `---`). */
-  readonly setextUnderlines: readonly boolean[];
+  /** Hidden link reference definitions stripped from finalized paragraphs during container scanning. */
+  readonly refDefSpans: readonly VerbatimSpan[];
 }
 
 interface HtmlScanState {
@@ -540,25 +540,20 @@ function scanRefDefDestinationOnLine(line: string, start: number): number {
 function scanMultilineTitle(
   lines: readonly string[],
   startLine: number,
+  endLine: number,
   startPos: number,
-  lineContainers: LineContainers,
+  prefixEnds: readonly number[],
   unclosedTitleLimits: Map<string, number>,
 ): number {
-  const firstContent = lines[startLine]!.slice(lineContainers.prefixEnds[startLine] ?? 0);
+  const firstContent = lines[startLine]!.slice(prefixEnds[startLine] ?? 0);
   if (startPos >= firstContent.length) return -1;
   const opener = firstContent[startPos]!;
   if (opener !== '"' && opener !== "'" && opener !== "(") return -1;
   const closer = opener === "(" ? ")" : opener;
   if ((unclosedTitleLimits.get(opener) ?? -1) >= startLine) return -1;
 
-  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
-    if (lineIdx > startLine) {
-      if (lineContainers.blanks[lineIdx] || lineContainers.paragraphBreaks[lineIdx]) {
-        unclosedTitleLimits.set(opener, lineIdx - 1);
-        return -1;
-      }
-    }
-    const content = lines[lineIdx]!.slice(lineContainers.prefixEnds[lineIdx] ?? 0);
+  for (let lineIdx = startLine; lineIdx <= endLine; lineIdx++) {
+    const content = lines[lineIdx]!.slice(prefixEnds[lineIdx] ?? 0);
     let i = lineIdx === startLine ? startPos + 1 : 0;
     while (i < content.length) {
       const ch = content[i]!;
@@ -573,34 +568,38 @@ function scanMultilineTitle(
       i += 1;
     }
   }
-  unclosedTitleLimits.set(opener, lines.length - 1);
+  unclosedTitleLimits.set(opener, endLine);
   return -1;
 }
 
 function parseLinkRefHeader(
   lines: readonly string[],
   index: number,
-  lineContainers: LineContainers,
+  endLine: number,
+  prefixEnds: readonly number[],
+  allowAnyIndent: boolean,
 ): { readonly label: string; readonly endLine: number; readonly afterColon: number } | null {
-  const firstContent = lines[index]!.slice(lineContainers.prefixEnds[index] ?? 0);
+  const firstContent = lines[index]!.slice(prefixEnds[index] ?? 0);
   let spaces = 0;
-  while (spaces < firstContent.length && spaces < 4 && firstContent.charCodeAt(spaces) === 32) {
-    spaces += 1;
+  if (allowAnyIndent) {
+    spaces = skipLineWhitespace(firstContent, 0);
+  } else {
+    while (spaces < firstContent.length && spaces < 4 && firstContent.charCodeAt(spaces) === 32) {
+      spaces += 1;
+    }
+    if (spaces >= 4) return null;
   }
-  if (spaces >= 4 || firstContent[spaces] !== "[") return null;
+  if (firstContent[spaces] !== "[") return null;
   let rawLabel = "";
   let chars = 0;
 
-  for (let lineIdx = index; lineIdx < lines.length; lineIdx++) {
+  for (let lineIdx = index; lineIdx <= endLine; lineIdx++) {
     if (lineIdx > index) {
-      if (lineContainers.blanks[lineIdx] || lineContainers.paragraphBreaks[lineIdx]) {
-        return null;
-      }
       rawLabel += " ";
       chars += 1;
       if (chars > MAX_REF_LABEL_LENGTH) return null;
     }
-    const content = lines[lineIdx]!.slice(lineContainers.prefixEnds[lineIdx] ?? 0);
+    const content = lines[lineIdx]!.slice(prefixEnds[lineIdx] ?? 0);
     let j = lineIdx === index ? spaces + 1 : 0;
     while (j < content.length && chars <= MAX_REF_LABEL_LENGTH) {
       const ch = content[j]!;
@@ -629,50 +628,40 @@ function parseLinkRefHeader(
 function consumeLinkRefDef(
   lines: readonly string[],
   index: number,
+  endLine: number,
   definedRefLabels: ReadonlySet<string>,
-  lineContainers: LineContainers,
+  prefixEnds: readonly number[],
   unclosedTitleLimits: Map<string, number>,
+  allowAnyIndent: boolean,
 ): number {
-  const header = parseLinkRefHeader(lines, index, lineContainers);
+  const header = parseLinkRefHeader(lines, index, endLine, prefixEnds, allowAnyIndent);
   if (header === null || !definedRefLabels.has(header.label)) return 0;
 
   let destLineIndex = header.endLine;
-  const headerContent = lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0);
+  const headerContent = lines[destLineIndex]!.slice(prefixEnds[destLineIndex] ?? 0);
   let pos = skipLineWhitespace(headerContent, header.afterColon);
   if (pos === headerContent.length) {
     const nextIdx = destLineIndex + 1;
-    if (
-      nextIdx >= lines.length ||
-      lineContainers.blanks[nextIdx] ||
-      lineContainers.paragraphBreaks[nextIdx]
-    ) {
-      return 0;
-    }
+    if (nextIdx > endLine) return 0;
     destLineIndex = nextIdx;
-    pos = skipLineWhitespace(
-      lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0),
-      0,
-    );
+    pos = skipLineWhitespace(lines[destLineIndex]!.slice(prefixEnds[destLineIndex] ?? 0), 0);
   }
 
-  const destLine = lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0);
+  const destLine = lines[destLineIndex]!.slice(prefixEnds[destLineIndex] ?? 0);
   const afterDest = scanRefDefDestinationOnLine(destLine, pos);
   if (afterDest < 0) return 0;
 
   const afterSpace = skipLineWhitespace(destLine, afterDest);
   if (afterSpace === destLine.length) {
     const nextIdx = destLineIndex + 1;
-    if (
-      nextIdx < lines.length &&
-      !lineContainers.blanks[nextIdx] &&
-      !lineContainers.paragraphBreaks[nextIdx]
-    ) {
-      const nextContent = lines[nextIdx]!.slice(lineContainers.prefixEnds[nextIdx] ?? 0);
+    if (nextIdx <= endLine) {
+      const nextContent = lines[nextIdx]!.slice(prefixEnds[nextIdx] ?? 0);
       const titleEndLine = scanMultilineTitle(
         lines,
         nextIdx,
+        endLine,
         skipLineWhitespace(nextContent, 0),
-        lineContainers,
+        prefixEnds,
         unclosedTitleLimits,
       );
       if (titleEndLine >= 0) return titleEndLine - index + 1;
@@ -683,8 +672,9 @@ function consumeLinkRefDef(
     const titleEndLine = scanMultilineTitle(
       lines,
       destLineIndex,
+      endLine,
       afterSpace,
-      lineContainers,
+      prefixEnds,
       unclosedTitleLimits,
     );
     if (titleEndLine >= 0) return titleEndLine - index + 1;
@@ -703,22 +693,23 @@ interface OpenListItem {
 }
 
 /**
- * O(N) pre-pass computing each line's container prefix, paragraph-break flag, and blank flag
- * from Words' parsed `<li>` starts (`listItems`) and CommonMark container-stack rules, preserving
- * open list indents across blank lines and empty list markers even when Words ends an empty `<li>`
- * early before a hidden link reference definition.
+ * O(N) pre-pass computing each line's container prefix, paragraph-break flag, blank flag, and
+ * hidden link reference definitions using Words' parsed `<li>` starts and CommonMark paragraph
+ * finalization rules (stripping leading link definitions before resolving Setext underlines).
  */
 function computeLineContainers(
   lines: readonly string[],
   lineStarts: readonly number[],
   listItems: readonly SelectionOffsetRange[],
   blocked: readonly { readonly start: number; readonly end: number }[],
+  definedRefLabels: ReadonlySet<string>,
 ): LineContainers {
   const n = lines.length;
   const prefixEnds: number[] = new Array(n);
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
-  const setextUnderlines: boolean[] = new Array(n).fill(false);
+  const refDefSpans: VerbatimSpan[] = [];
+  const unclosedTitleLimits = new Map<string, number>();
 
   const activeListsByQuote: OpenListItem[][] = [];
   let pendingEmptyDepths: number[] = [];
@@ -726,9 +717,38 @@ function computeLineContainers(
   let liIdx = 0;
   let prevPath: ContainerSegment[] = [];
   let prevWasBreak = true;
+  let paraStart = -1;
 
   const pruneListsDeeperThan = (depth: number) => {
     while (activeListsByQuote.length > depth + 1) activeListsByQuote.pop();
+  };
+
+  const flushParagraph = (endLine: number): number => {
+    if (paraStart < 0) return endLine + 1;
+    const startLine = paraStart;
+    paraStart = -1;
+    if (definedRefLabels.size === 0 || startLine > endLine) return startLine;
+    let cur = startLine;
+    while (cur <= endLine) {
+      const consumed = consumeLinkRefDef(
+        lines,
+        cur,
+        endLine,
+        definedRefLabels,
+        prefixEnds,
+        unclosedTitleLimits,
+        cur > startLine,
+      );
+      if (consumed <= 0) break;
+      const defEnd = cur + consumed - 1;
+      refDefSpans.push({
+        start: lineStarts[cur]!,
+        end: lineStarts[defEnd]! + lines[defEnd]!.length,
+        replacement: consumed === 1 ? "" : "\n".repeat(consumed - 1),
+      });
+      cur = defEnd + 1;
+    }
+    return cur;
   };
 
   for (let idx = 0; idx < n; idx++) {
@@ -810,6 +830,7 @@ function computeLineContainers(
     };
 
     if (isBlocked) {
+      flushParagraph(idx - 1);
       let bBlank = false;
       const bMatchedLists: number[] = [];
       while (true) {
@@ -1067,7 +1088,8 @@ function computeLineContainers(
     blanks[idx] = isBlank;
 
     let isLeafBreak = false;
-    let isSetextUnderline = false;
+    let isSetextCandidate = false;
+    let setextCanBeHr = false;
     if (!isBlank && contentWs.cols < 4) {
       const cp = contentWs.wsPos;
       const ch = line[cp]!;
@@ -1081,9 +1103,9 @@ function computeLineContainers(
         let tail = runEnd;
         while (tail < line.length && isSpaceOrTab(line.charCodeAt(tail))) tail += 1;
         if (tail === line.length) {
-          if (!prevWasBreak && !diverged && curPath.length === prevPath.length) {
-            isSetextUnderline = ch === "=" || runEnd - cp < 3;
-            isLeafBreak = true;
+          if (paraStart >= 0 && !diverged && curPath.length === prevPath.length) {
+            isSetextCandidate = true;
+            setextCanBeHr = ch === "-" && runEnd - cp >= 3;
           } else if (ch === "-" && runEnd - cp >= 3) {
             isLeafBreak = true;
           }
@@ -1125,9 +1147,21 @@ function computeLineContainers(
         }
       }
     }
-    setextUnderlines[idx] = isSetextUnderline;
 
-    const breaks = idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak;
+    let pseudoSetextPara = false;
+    if (isSetextCandidate) {
+      // CommonMark §4.3/§4.7: strip leading link reference definitions before testing Setext;
+      // if nothing remains, `---` becomes a thematic break while `=`/`===`/`-`/`--` starts a paragraph.
+      const remainingStart = flushParagraph(idx - 1);
+      if (remainingStart <= idx - 1 || setextCanBeHr) {
+        isLeafBreak = true;
+      } else {
+        pseudoSetextPara = true;
+      }
+    }
+
+    const breaks =
+      idx === 0 || prevWasBreak || isBlank || diverged || isLeafBreak || pseudoSetextPara;
     paragraphBreaks[idx] = breaks;
     // Trim open list stacks along `curPath`: non-blank breaks trim up through `quoteDepth`, while
     // blank lines trim only outer depths `< quoteDepth` (closing lists interrupted by a bare `>`).
@@ -1151,6 +1185,7 @@ function computeLineContainers(
       }
     }
     if (isBlank) {
+      flushParagraph(idx - 1);
       for (const depth of pendingEmptyDepths) {
         const stack = activeListsByQuote[depth];
         if (stack !== undefined) {
@@ -1165,15 +1200,18 @@ function computeLineContainers(
       prevPath = [];
       prevWasBreak = true;
     } else if (breaks) {
+      flushParagraph(idx - 1);
       prevPath = curPath;
       prevWasBreak = isLeafBreak;
+      if (!isLeafBreak) paraStart = idx;
     } else {
       prevWasBreak = false;
     }
     pendingEmptyDepths = newEmptyDepths;
   }
+  flushParagraph(n - 1);
 
-  return { prefixEnds, paragraphBreaks, blanks, setextUnderlines };
+  return { prefixEnds, paragraphBreaks, blanks, refDefSpans };
 }
 
 function stripLeadingSpacesAndTabs(text: string): string {
@@ -1599,7 +1637,22 @@ function projectWithWords(
   const comments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
 
   const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
-  const lineContainers = computeLineContainers(lines, lineStarts, structure.listItems, blocked);
+  const definedRefLabels = new Set<string>();
+  if (options.referenceDefinitions.length > 0 && normalized.includes("]:")) {
+    for (const def of options.referenceDefinitions) {
+      const sep = def.indexOf("]: <");
+      if (def.startsWith("[") && sep > 1) {
+        definedRefLabels.add(normalizeRefLabel(def.slice(1, sep)));
+      }
+    }
+  }
+  const lineContainers = computeLineContainers(
+    lines,
+    lineStarts,
+    structure.listItems,
+    blocked,
+    definedRefLabels,
+  );
 
   const spans: VerbatimSpan[] = [];
   for (const block of structure.codeBlocks) {
@@ -1651,61 +1704,7 @@ function projectWithWords(
     });
   }
 
-  if (options.referenceDefinitions.length > 0 && normalized.includes("]:")) {
-    const definedRefLabels = new Set<string>();
-    for (const def of options.referenceDefinitions) {
-      const sep = def.indexOf("]: <");
-      if (def.startsWith("[") && sep > 1) {
-        definedRefLabels.add(normalizeRefLabel(def.slice(1, sep)));
-      }
-    }
-    const unclosedTitleLimits = new Map<string, number>();
-    let blockIdx = 0;
-    let prevEndedRefDef = false;
-    let suppressNextRefDef = false;
-    for (let i = 0; i < lines.length; i++) {
-      const lineStart = lineStarts[i]!;
-      while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
-      const cur = blocked[blockIdx];
-      if (cur !== undefined && cur.start <= lineStart && cur.end > lineStart) {
-        prevEndedRefDef = false;
-        suppressNextRefDef = false;
-        continue;
-      }
-      // A line matching Setext syntax right after a consumed link ref def is a plain paragraph,
-      // not a Setext heading, so the line after it cannot start a new link ref def.
-      if (prevEndedRefDef && lineContainers.setextUnderlines[i]) {
-        prevEndedRefDef = false;
-        suppressNextRefDef = true;
-        continue;
-      }
-      const blockedByFakeSetext = suppressNextRefDef;
-      suppressNextRefDef = false;
-      if (blockedByFakeSetext || (!lineContainers.paragraphBreaks[i] && !prevEndedRefDef)) {
-        prevEndedRefDef = false;
-        continue;
-      }
-      const consumed = consumeLinkRefDef(
-        lines,
-        i,
-        definedRefLabels,
-        lineContainers,
-        unclosedTitleLimits,
-      );
-      if (consumed > 0) {
-        const endLine = i + consumed - 1;
-        spans.push({
-          start: lineStart,
-          end: lineStarts[endLine]! + lines[endLine]!.length,
-          replacement: consumed === 1 ? "" : "\n".repeat(consumed - 1),
-        });
-        prevEndedRefDef = true;
-        i = endLine;
-      } else {
-        prevEndedRefDef = false;
-      }
-    }
-  }
+  spans.push(...lineContainers.refDefSpans);
 
   if (options.stripFootnoteDefs && normalized.includes("[^")) {
     spans.push(...collectFootnoteDefSpans(lines, lineStarts, structure.listIndents, blocked));

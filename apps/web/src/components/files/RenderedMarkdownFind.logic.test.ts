@@ -316,6 +316,42 @@ describe("visibleMarkdownSource", () => {
       '> Title\n===\n[a]: x "A & B"\nA & B',
     );
     expect(visibleMarkdownSource('[a]: u\n---\n[b]: v "A &amp; B"\nA & B')).toBe("\n---\n\nA & B");
+    // Pseudo-Setext after a consumed ref def becomes a plain paragraph: container breaks start fresh
+    // ref defs, a second `===`/`---` promotes it to a real Setext heading, and same-paragraph `[b]` stays visible.
+    expect(visibleMarkdownSource('[a]: u\n===\n> [b]: v "A &amp; B"\n> A & B')).toBe(
+      "\n===\n\n> A & B",
+    );
+    expect(visibleMarkdownSource('[a]: u\n===\n- [b]: v "A &amp; B"\n  A & B')).toBe(
+      "\n===\n\n  A & B",
+    );
+    expect(visibleMarkdownSource('[a]: u\n===\n[b]: v "A &amp; B"\nA & B')).toBe(
+      '\n===\n[b]: v "A & B"\nA & B',
+    );
+    expect(visibleMarkdownSource('[a]: u\n===\n===\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\n===\n===\n\nA & B",
+    );
+    expect(visibleMarkdownSource('[a]: u\n===\n===\n===\n[b]: v "A &amp; B"\nA & B')).toBe(
+      '\n===\n===\n===\n[b]: v "A & B"\nA & B',
+    );
+    expect(visibleMarkdownSource('[a]: u\n===\n---\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\n===\n---\n\nA & B",
+    );
+    expect(visibleMarkdownSource('> [a]: u\n> ===\n> ===\n> [b]: v "A &amp; B"\n> A & B')).toBe(
+      "\n> ===\n> ===\n\n> A & B",
+    );
+    expect(visibleMarkdownSource('- [a]: u\n  ===\n  ===\n  [b]: v "A &amp; B"\n  A & B')).toBe(
+      "\n  ===\n  ===\n\n  A & B",
+    );
+    expect(visibleMarkdownSource('> [a]: u\n===\n> ===\n> [b]: v "A &amp; B"\n> A & B')).toBe(
+      "\n===\n> ===\n\n> A & B",
+    );
+    expect(visibleMarkdownSource('[a]: u\n    [b]: v "A &amp; B"\nA & B')).toBe("\n\nA & B");
+    expect(visibleMarkdownSource('[a]:\n===\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "[a]:\n===\n\nA & B",
+    );
+    expect(visibleMarkdownSource('[a]: u\n"t\n===\n"\n[b]: v "A &amp; B"\nA & B')).toBe(
+      '\n"t\n===\n"\n[b]: v "A & B"\nA & B',
+    );
     expect(visibleMarkdownSource('<?php ?>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
     expect(visibleMarkdownSource('<!DOCTYPE html>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
