@@ -152,10 +152,9 @@ describe("SnapshotPipeline structure", () => {
     expect(compact).toBe(
       [
         `- generic [ref=e1]:`,
-        `  - generic:`,
-        `    - button "Deep" [ref=e2]`,
-        `    - link "Docs" [ref=e3]:`,
-        `      - /url: https://docs.example.test/`,
+        `  - button "Deep" [ref=e2]`,
+        `  - link "Docs" [ref=e3]:`,
+        `    - /url: https://docs.example.test/`,
       ].join("\n"),
     );
     for (const line of compact.split("\n")) {
@@ -184,6 +183,177 @@ describe("SnapshotPipeline structure", () => {
     expect(compact).toContain(`link "Docs" [ref=e2]`);
     expect(compact).toContain(`- /url: https://docs.example.test/`);
     expect(compact).toContain(`- /url: /reports`);
+  });
+
+  it("collapses long select option lists while preserving head, selected, and tail options", () => {
+    const options = Array.from({ length: 40 }, (_, i) =>
+      i === 17 ? `    - option "Forum ${i + 1}" [selected]` : `    - option "Forum ${i + 1}"`,
+    );
+    const tree = [`- form "Post" [ref=e1]:`, `  - combobox "Forum" [ref=e2]:`, ...options].join(
+      "\n",
+    );
+    const compact = compactAccessibilityTree(tree);
+    expect(compact).toBe(
+      [
+        `- form "Post" [ref=e1]:`,
+        `  - combobox "Forum" [ref=e2]:`,
+        `    - option "Forum 1"`,
+        `    - option "Forum 2"`,
+        `    - option "Forum 3"`,
+        `    - text: ... (14 more options)`,
+        `    - option "Forum 18" [selected]`,
+        `    - text: ... (20 more options)`,
+        `    - option "Forum 39"`,
+        `    - option "Forum 40"`,
+      ].join("\n"),
+    );
+    // Selection changes still produce a clean minimal diff, and interactiveOnly keeps the summary.
+    const moved = compactAccessibilityTree(
+      tree
+        .replace(`- option "Forum 18" [selected]`, `- option "Forum 18"`)
+        .replace(`- option "Forum 25"`, `- option "Forum 25" [selected]`),
+    );
+    const diff = diffAccessibilityTree(compact, moved);
+    expect(diff.isDiff).toBe(true);
+    expect(diff.tree).toContain(`option "Forum 25" [selected]`);
+    expect(compactAccessibilityTree(tree, { interactiveOnly: true })).toBe(compact);
+  });
+
+  it("keeps short option lists untouched and uses a higher cap for ref-bearing custom listboxes", () => {
+    const shortSelect = [
+      `- combobox "Sort" [ref=e1]:`,
+      ...Array.from({ length: 12 }, (_, i) => `  - option "Item ${i + 1}"`),
+    ].join("\n");
+    expect(compactAccessibilityTree(shortSelect)).toBe(shortSelect);
+
+    const customListbox = [
+      `- listbox "Menu" [ref=e1]:`,
+      ...Array.from({ length: 18 }, (_, i) => `  - option "Choice ${i + 1}" [ref=e${i + 2}]`),
+    ].join("\n");
+    expect(compactAccessibilityTree(customListbox)).toBe(customListbox);
+
+    const largeCustom = [
+      `- listbox "Countries" [ref=e1]:`,
+      ...Array.from({ length: 30 }, (_, i) => `  - option "Country ${i + 1}" [ref=e${i + 2}]`),
+    ].join("\n");
+    const collapsed = compactAccessibilityTree(largeCustom);
+    expect(collapsed).toContain(`... (25 more options)`);
+    expect(collapsed).toContain(`option "Country 1" [ref=e2]`);
+    expect(collapsed).toContain(`option "Country 30" [ref=e31]`);
+  });
+
+  it("collapses grouped optgroup option lists while keeping selected groups", () => {
+    const makeGroup = (label: string, start: number, selectedIndex?: number) => [
+      `  - group "${label}":`,
+      ...Array.from({ length: 10 }, (_, i) =>
+        i === selectedIndex
+          ? `    - option "Opt ${start + i}" [selected]`
+          : `    - option "Opt ${start + i}"`,
+      ),
+    ];
+    const tree = [
+      `- combobox "Region" [ref=e1]:`,
+      ...makeGroup("Americas", 1),
+      ...makeGroup("Europe", 11, 4),
+      ...makeGroup("Asia", 21),
+      ...makeGroup("Oceania", 31),
+    ].join("\n");
+    const compact = compactAccessibilityTree(tree);
+    expect(compact).toContain(`group "Americas"`);
+    expect(compact).toContain(`group "Europe"`);
+    expect(compact).toContain(`option "Opt 15" [selected]`);
+    expect(compact).not.toContain(`group "Asia"`);
+    expect(compact).toContain(`group "Oceania"`);
+    expect(compact).toContain(`... (10 more options)`);
+  });
+
+  it("strips redundant cursor=pointer on interactive roles while keeping it on generic nodes", () => {
+    const tree = [
+      `- navigation [ref=e1]:`,
+      `  - link "Home" [ref=e2] [cursor=pointer]:`,
+      `    - /url: /`,
+      `  - button "Save" [ref=e3] [cursor=pointer]`,
+      `  - generic [ref=e4] [cursor=pointer]: Clickable card`,
+      `  - generic [ref=e5]:`,
+      `  - generic [ref=e6]:`,
+      `    - main [ref=e7]:`,
+      `      - text: Content`,
+    ].join("\n");
+    expect(compactAccessibilityTree(tree)).toBe(
+      [
+        `- navigation [ref=e1]:`,
+        `  - link "Home" [ref=e2]:`,
+        `    - /url: /`,
+        `  - button "Save" [ref=e3]`,
+        `  - generic [ref=e4] [cursor=pointer]: Clickable card`,
+        `  - main [ref=e7]:`,
+        `    - text: Content`,
+      ].join("\n"),
+    );
+  });
+
+  it("prunes static refs conservatively while keeping interactive, stateful, landmark, and named container refs", () => {
+    const tree = [
+      `- main [ref=e1]:`,
+      `  - heading "Orders" [level=1] [ref=e2]`,
+      `  - paragraph [ref=e3]: Summary text`,
+      `  - generic [ref=e4] [cursor=pointer]: Custom row action`,
+      `  - generic [ref=e5] [active]: Active chip`,
+      `  - generic "Scrollable feed" [ref=e6]:`,
+      `    - dialog "Confirm" [ref=e7]:`,
+      `      - button "Delete" [ref=e8]`,
+    ].join("\n");
+    const pruned = compactAccessibilityTree(tree, { pruneStaticRefs: true });
+    expect(pruned).toContain(`- main [ref=e1]:`);
+    expect(pruned).toContain(`- heading "Orders" [level=1]`);
+    expect(pruned).not.toContain(`heading "Orders" [level=1] [ref=e2]`);
+    expect(pruned).toContain(`- paragraph: Summary text`);
+    expect(pruned).toContain(`- generic [ref=e4] [cursor=pointer]: Custom row action`);
+    expect(pruned).toContain(`- generic [ref=e5] [active]: Active chip`);
+    expect(pruned).toContain(`- generic "Scrollable feed" [ref=e6]:`);
+    expect(pruned).toContain(`- dialog "Confirm" [ref=e7]:`);
+    expect(pruned).toContain(`- button "Delete" [ref=e8]`);
+
+    // interactiveOnly keeps non-standard pointer/active controls too.
+    const interactive = compactAccessibilityTree(tree, {
+      interactiveOnly: true,
+      pruneStaticRefs: true,
+    });
+    expect(interactive).toContain(`Custom row action`);
+    expect(interactive).toContain(`Active chip`);
+    expect(interactive).not.toContain(`Summary text`);
+
+    // includeBoxes preserves original refs for coordinate/layout inspection.
+    expect(compactAccessibilityTree(tree, { includeBoxes: true, pruneStaticRefs: true })).toContain(
+      `heading "Orders" [level=1] [ref=e2]`,
+    );
+  });
+
+  it("flattens sole/semantic generic wrappers while preserving sibling card boundaries", () => {
+    const cards = [
+      `- main [ref=e1]:`,
+      `  - generic:`,
+      `    - generic:`,
+      `      - heading "Card A" [level=3]`,
+      `      - button "Edit" [ref=e2]`,
+      `    - generic:`,
+      `      - heading "Card B" [level=3]`,
+      `      - button "Edit" [ref=e3]`,
+    ].join("\n");
+    const compact = compactAccessibilityTree(cards);
+    // Outer sole wrapper inside main flattens; the two sibling card wrappers stay distinct.
+    expect(compact).toBe(
+      [
+        `- main [ref=e1]:`,
+        `  - generic:`,
+        `    - heading "Card A" [level=3]`,
+        `    - button "Edit" [ref=e2]`,
+        `  - generic:`,
+        `    - heading "Card B" [level=3]`,
+        `    - button "Edit" [ref=e3]`,
+      ].join("\n"),
+    );
+    expect(compactAccessibilityTree(compact)).toBe(compact);
   });
 });
 
@@ -243,6 +413,61 @@ describe("SnapshotPipeline diff", () => {
     const second = state.tree(edited, true);
     expect(second.isDiff).toBe(true);
     expect(second.tree).not.toBe(edited);
+  });
+
+  it("detects deleting one of duplicate controls and swapping link URLs", () => {
+    const prevButtons = [
+      `- main [ref=e1]:`,
+      `  - button "Edit" [ref=e2]`,
+      `  - button "Edit" [ref=e3]`,
+      `  - button "Keep" [ref=e4]`,
+      `  - text: stable 1`,
+      `  - text: stable 2`,
+      `  - text: stable 3`,
+    ].join("\n");
+    const nextButtons = [
+      `- main [ref=e10]:`,
+      `  - button "Edit" [ref=e11]`,
+      `  - button "Keep" [ref=e12]`,
+      `  - text: stable 1`,
+      `  - text: stable 2`,
+      `  - text: stable 3`,
+    ].join("\n");
+    const buttonDiff = diffAccessibilityTree(prevButtons, nextButtons);
+    expect(buttonDiff.isDiff).toBe(true);
+    expect(buttonDiff.tree).toContain(`- - button "Edit"`);
+
+    const prevLinks = [
+      `- nav:`,
+      `  - link "Alpha" [ref=e1]:`,
+      `    - /url: /one`,
+      `  - link "Beta" [ref=e2]:`,
+      `    - /url: /two`,
+      `  - text: a`,
+      `  - text: b`,
+      `  - text: c`,
+      `  - text: d`,
+      `  - text: e`,
+    ].join("\n");
+    const swappedLinks = prevLinks
+      .replace(`/url: /one`, `/url: /TMP`)
+      .replace(`/url: /two`, `/url: /one`)
+      .replace(`/url: /TMP`, `/url: /two`);
+    const linkDiff = diffAccessibilityTree(prevLinks, swappedLinks);
+    expect(linkDiff.isDiff).toBe(true);
+    expect(linkDiff.tree).toContain(`+     - /url: /two`);
+    expect(linkDiff.tree).toContain(`+     - /url: /one`);
+  });
+
+  it("falls back to a full tree when the snapshot observation profile changes", () => {
+    const state = new SnapshotTabState();
+    const full = compactAccessibilityTree(rawTree());
+    const inter = compactAccessibilityTree(rawTree(), { interactiveOnly: true });
+    state.commitTree(full, '["full",null,false,false]');
+    expect(state.tree(inter, true, '["full",null,true,false]')).toEqual({
+      tree: inter,
+      isDiff: false,
+    });
   });
 });
 

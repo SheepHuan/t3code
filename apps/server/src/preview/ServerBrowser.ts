@@ -112,6 +112,7 @@ import * as ExternalChromiumBackend from "./ExternalChromiumBackend.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { truncateTreeAtLineBoundary } from "./SnapshotPipeline.ts";
 import { isPrivateBrowserThread, PRIVATE_BROWSER_THREAD_PREFIX } from "./privateBrowserTab.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
@@ -430,6 +431,10 @@ const NAVIGATION_TIMEOUT_MS = 15_000;
 const STATUS_READ_MS = 250;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
 const ACTION_TIMELINE_LIMIT = 50;
+// Bound inline `actBatch` diff receipts so a full-tree fallback cannot return an unbounded payload.
+const ACT_BATCH_MAX_TREE_BYTES = 14_000;
+const ACT_BATCH_MAX_LOG_ENTRIES = 20;
+const ACT_BATCH_TRUNCATION_NOTE = "\n- text: ... (truncated; call preview_snapshot for full tree)";
 
 export class ServerBrowserTabNotFoundError extends Schema.TaggedError<
   ServerBrowserTabNotFoundError,
@@ -3377,6 +3382,7 @@ const make = Effect.gen(function* () {
   const takeSnapshot = async (
     tab: ServerTab,
     input: PreviewAutomationSnapshotInput | undefined,
+    timeoutMs?: number,
   ) => {
     const rendering = {
       ...tab,
@@ -3392,6 +3398,7 @@ const make = Effect.gen(function* () {
       includeVisibleText: input?.includeVisibleText,
       diagnosticsMode: input?.diagnosticsMode,
       diff: input?.diff,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     } as const;
     // Text/metadata snapshots never invoke Page.captureScreenshot, so viewers stay streaming.
     const snapshot =
@@ -3770,19 +3777,23 @@ const make = Effect.gen(function* () {
         }),
       snapshot: (options) =>
         withAgent(() =>
-          takeSnapshot(tab, {
-            ...(options?.scope === undefined ? {} : { scope: options.scope }),
-            ...(options?.rootLocator === undefined ? {} : { rootLocator: options.rootLocator }),
-            ...(options?.interactiveOnly === undefined
-              ? {}
-              : { interactiveOnly: options.interactiveOnly }),
-            ...(options?.diff === undefined ? {} : { diff: options.diff }),
-            // The low-token default is no visible text; repeating the page would crowd the result cap.
-            ...(options?.includeVisibleText === undefined
-              ? {}
-              : { includeVisibleText: options.includeVisibleText }),
-            pixelsRequired: false,
-          }),
+          takeSnapshot(
+            tab,
+            {
+              ...(options?.scope === undefined ? {} : { scope: options.scope }),
+              ...(options?.rootLocator === undefined ? {} : { rootLocator: options.rootLocator }),
+              ...(options?.interactiveOnly === undefined
+                ? {}
+                : { interactiveOnly: options.interactiveOnly }),
+              ...(options?.diff === undefined ? {} : { diff: options.diff }),
+              // The low-token default is no visible text; repeating the page would crowd the result cap.
+              ...(options?.includeVisibleText === undefined
+                ? {}
+                : { includeVisibleText: options.includeVisibleText }),
+              pixelsRequired: false,
+            },
+            remaining(),
+          ),
         ),
       url: () => withAgent(async () => ServerBrowserPage.withoutDataPayload(tab.page.url())),
       resize: (input) => withAgent(() => resizeTab(tab, decodeResize(input), deadlineMs)),
@@ -4398,7 +4409,11 @@ const make = Effect.gen(function* () {
       case "setColorScheme":
         return setColorScheme(tab, (input as PreviewAutomationSetColorSchemeInput).colorScheme);
       case "snapshot":
-        return takeSnapshot(tab, input as PreviewAutomationSnapshotInput | undefined);
+        return takeSnapshot(
+          tab,
+          input as PreviewAutomationSnapshotInput | undefined,
+          Math.max(1_000, Math.floor(deadlineMs - performance.now()) - 1_500),
+        );
       case "run": {
         const runInput = input as PreviewAutomationRunInput;
         const controller = new AbortController();
@@ -4607,20 +4622,32 @@ const make = Effect.gen(function* () {
             const { url, title } = await handoffStatus(tab);
             page = { url, title, loading: tab.loading, dialog: tab.dialog };
           } else {
-            const diffSnap = await takeSnapshot(tab, {
-              diff: !refreshRefs,
-              interactiveOnly: true,
-              diagnosticsMode: "delta-errors",
-              pixelsRequired: false,
-            });
+            const diffSnap = await takeSnapshot(
+              tab,
+              {
+                diff: !refreshRefs,
+                interactiveOnly: true,
+                diagnosticsMode: "delta-errors",
+                pixelsRequired: false,
+              },
+              remainingStepMs(),
+            );
+            const rawTree = String(diffSnap.accessibilityTree);
+            const boundedTree =
+              Buffer.byteLength(rawTree, "utf8") > ACT_BATCH_MAX_TREE_BYTES
+                ? `${truncateTreeAtLineBoundary(
+                    rawTree,
+                    ACT_BATCH_MAX_TREE_BYTES - Buffer.byteLength(ACT_BATCH_TRUNCATION_NOTE, "utf8"),
+                  )}${ACT_BATCH_TRUNCATION_NOTE}`
+                : rawTree;
             page = {
               url: diffSnap.url,
               title: diffSnap.title,
               loading: diffSnap.loading,
-              accessibilityTree: String(diffSnap.accessibilityTree),
+              accessibilityTree: boundedTree,
               ...(diffSnap.isDiff ? { isDiff: true } : {}),
-              consoleEntries: diffSnap.consoleEntries,
-              networkEntries: diffSnap.networkEntries,
+              consoleEntries: diffSnap.consoleEntries.slice(-ACT_BATCH_MAX_LOG_ENTRIES),
+              networkEntries: diffSnap.networkEntries.slice(-ACT_BATCH_MAX_LOG_ENTRIES),
             };
           }
         }

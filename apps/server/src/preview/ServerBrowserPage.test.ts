@@ -83,6 +83,82 @@ describe("snapshot deadline diagnostics", () => {
       detail: { timeoutMs: 10_000, pendingStages: ["metrics"] },
     });
   });
+
+  it("gives late page-change retries proportional ariaSnapshot budgets and waits for domcontentloaded", async () => {
+    vi.useFakeTimers();
+    try {
+      const frame = {};
+      const listeners = new Map<string, Set<(...args: Array<unknown>) => void>>();
+      const emit = (event: string) => {
+        for (const handler of listeners.get(event) ?? []) handler(frame);
+      };
+      const ariaTimeouts: Array<number> = [];
+      const waitCalls: Array<string> = [];
+      const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let attempt = 0;
+      const page = {
+        viewportSize: () => ({ width: 1280, height: 800 }),
+        mainFrame: () => frame,
+        frames: () => [frame],
+        on: (event: string, handler: (...args: Array<unknown>) => void) => {
+          const set = listeners.get(event) ?? new Set();
+          set.add(handler);
+          listeners.set(event, set);
+        },
+        evaluate: async () => ({
+          url: "http://127.0.0.1/new",
+          title: "New Page",
+          loading: false,
+          visibleText: "",
+        }),
+        waitForLoadState: async (state: string) => {
+          waitCalls.push(state);
+        },
+        ariaSnapshot: async (options: { readonly timeout?: number }) => {
+          ariaTimeouts.push(options.timeout ?? -1);
+          const current = attempt++;
+          if (current < 2) {
+            entered[current]!.resolve();
+            await gates[current]!.promise;
+            emit("framenavigated");
+            return '- button "Old" [ref=e1]';
+          }
+          return '- button "Ready" [ref=e2]';
+        },
+      } as unknown as Page;
+      const cdp = {
+        send: async (method: string) => {
+          if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+          if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+          if (method === "Runtime.evaluate") return { result: { value: [] } };
+          throw new Error(`Unexpected command: ${method}`);
+        },
+      } as unknown as CDPSession;
+      const promise = ServerBrowserPage.snapshotMetadata({
+        page,
+        cdp,
+        renderScale: 1,
+        consoleEntries: [],
+        networkEntries: [],
+        actionTimeline: [],
+      });
+      await entered[0]!.promise;
+      await vi.advanceTimersByTimeAsync(8_500);
+      gates[0]!.resolve();
+      await entered[1]!.promise;
+      await vi.advanceTimersByTimeAsync(3_000);
+      gates[1]!.resolve();
+      const result = await promise;
+      expect(result.accessibilityTree).toContain('button "Ready"');
+      expect(waitCalls).toEqual(["domcontentloaded", "domcontentloaded"]);
+      // Attempt 1 gets 12s under the 13.5s metadata budget; late retries stay proportional (>1s), never 1ms.
+      expect(ariaTimeouts[0]).toBeGreaterThanOrEqual(11_900);
+      expect(ariaTimeouts[2]).toBeGreaterThanOrEqual(1_500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("server browser capture deadlines", () => {
@@ -415,6 +491,42 @@ describe("server browser element refs", () => {
     expect(line).toMatch(/: •+$/);
     await ServerBrowserPage.type(page, { locator: locators(line)[0]!, text: "next", clear: true });
     expect(await page.locator("#pw").inputValue()).toBe("next");
+  });
+
+  it("resolves a subtree snapshot from a previous snapshot's dialog ref and prunes static heading refs", async () => {
+    await page.setContent(`
+      <h1>Outside Title</h1>
+      <button id="outside">Outside</button>
+      <div role="dialog" aria-label="Settings">
+        <h2>Inside Title</h2>
+        <p>Details copy</p>
+        <button id="confirm">Confirm</button>
+      </div>`);
+    const full = await takeSnapshot();
+    const fullTree = String(full.accessibilityTree);
+    expect(fullTree).not.toMatch(/heading "Outside Title"[^\n]*\[ref=/);
+    const dialogLine = fullTree.split("\n").find((line) => line.includes('dialog "Settings"'));
+    const dialogLocator = locators(dialogLine)[0];
+    expect(dialogLocator).toBeTruthy();
+
+    const sub = await ServerBrowserPage.snapshotMetadata({
+      page,
+      cdp,
+      renderScale: 1,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      scope: "subtree",
+      rootLocator: dialogLocator,
+    });
+    const subTree = String(sub.accessibilityTree);
+    expect(subTree).toContain('button "Confirm"');
+    expect(subTree).not.toContain('button "Outside"');
+    const confirmLocator = locators(
+      subTree.split("\n").find((line) => line.includes('button "Confirm"')),
+    )[0];
+    expect(confirmLocator).toBeTruthy();
+    await ServerBrowserPage.click(page, { locator: confirmLocator });
   });
 
   it("shows a data: link or blocked data: navigation by media type only", async () => {
