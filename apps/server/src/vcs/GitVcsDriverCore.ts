@@ -4537,8 +4537,38 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       branch = branchNameFromHeadRef(branchResult.stdout);
       headRef = trimAsciiWhitespace(branchResult.stdout);
     }
+    // Name the branch read above, so a checkout that moves meanwhile cannot swap in another
+    // branch's upstream or divergence. `<branch>@{upstream}` rejects a full ref.
+    const statusBranch = headRef.startsWith("refs/heads/") && branch ? branch : undefined;
+    let precheckedUpstream:
+      | { readonly upstreamRef: string | null; readonly originDefault: string | null | undefined }
+      | undefined;
+    let precheckedHasPrimaryRemote: boolean | undefined;
+    let precheckedDefaultBranch: string | null | undefined;
+    let shouldRefreshUpstream = !requireDivergence && options.refreshUpstream !== false;
+    if (shouldRefreshUpstream && options.refreshUpstreamOnlyOnDefaultBranch === true) {
+      if (branch === null) {
+        shouldRefreshUpstream = false;
+      } else {
+        precheckedUpstream = yield* readCurrentUpstreamRefAndOriginDefault(cwd, statusBranch);
+        if (precheckedUpstream.originDefault != null) {
+          precheckedDefaultBranch = precheckedUpstream.originDefault;
+        } else {
+          precheckedHasPrimaryRemote = yield* hasAnyRemote(cwd);
+          precheckedDefaultBranch = precheckedHasPrimaryRemote
+            ? yield* resolvePrimaryDefaultBranchName(cwd, [], precheckedUpstream.originDefault)
+            : null;
+        }
+        if (
+          precheckedHasPrimaryRemote === false ||
+          (precheckedDefaultBranch !== null && branch !== precheckedDefaultBranch)
+        ) {
+          shouldRefreshUpstream = false;
+        }
+      }
+    }
     let upstreamRemoteName: string | undefined;
-    if (!requireDivergence && options.refreshUpstream !== false) {
+    if (shouldRefreshUpstream) {
       // A detached HEAD prints `HEAD`, which has no upstream to refresh.
       yield* refreshStatusUpstreamIfStale(cwd, headRef.startsWith("refs/") ? headRef : "").pipe(
         Effect.map((remoteName) => {
@@ -4551,14 +4581,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.ignoreCause({ log: true }),
       );
     }
-    // Name the branch read above, so a checkout that moves meanwhile cannot swap in another
-    // branch's upstream or divergence. `<branch>@{upstream}` rejects a full ref.
-    const statusBranch = headRef.startsWith("refs/heads/") && branch ? branch : undefined;
     // `%(upstream:remotename)` is empty exactly when `@{upstream}` does not resolve.
     const { upstreamRef: currentUpstreamRef, originDefault } =
       upstreamRemoteName === ""
         ? { upstreamRef: null, originDefault: undefined }
-        : yield* readCurrentUpstreamRefAndOriginDefault(cwd, statusBranch);
+        : precheckedUpstream !== undefined &&
+            (!shouldRefreshUpstream || precheckedUpstream.upstreamRef !== null)
+          ? {
+              upstreamRef: precheckedUpstream.upstreamRef,
+              originDefault:
+                shouldRefreshUpstream && precheckedUpstream.originDefault === null
+                  ? undefined
+                  : precheckedUpstream.originDefault,
+            }
+          : yield* readCurrentUpstreamRefAndOriginDefault(cwd, statusBranch);
     let upstreamRef = currentUpstreamRef;
     // Trimming a remote that starts with Unicode whitespace can leave a leading slash.
     if (currentUpstreamRef?.startsWith("/")) {
@@ -4605,10 +4641,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ).pipe(Effect.orElseSucceed(() => 0));
     }
 
-    const hasPrimaryRemote = yield* hasAnyRemote(cwd);
-    const defaultBranch = hasPrimaryRemote
-      ? yield* resolvePrimaryDefaultBranchName(cwd, [], originDefault)
-      : null;
+    const hasPrimaryRemote = precheckedHasPrimaryRemote ?? (yield* hasAnyRemote(cwd));
+    const defaultBranch = !hasPrimaryRemote
+      ? null
+      : precheckedDefaultBranch != null
+        ? precheckedDefaultBranch
+        : yield* resolvePrimaryDefaultBranchName(cwd, [], originDefault);
     const isDefaultBranch =
       branch !== null &&
       (branch === defaultBranch ||
