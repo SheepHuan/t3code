@@ -354,6 +354,46 @@ describe("visibleMarkdownSource", () => {
     );
     expect(visibleMarkdownSource('<?php ?>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
     expect(visibleMarkdownSource('<!DOCTYPE html>\n[a]: x "A &amp; B"\nA & B')).toBe("\n\nA & B");
+    // Multiline CommonMark HTML blocks (Types 1–7) and their container exits re-open ref defs cleanly.
+    expect(visibleMarkdownSource('[a]: u\n===\n<pre>\nx\n</pre>\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\n===\n\nx\n\n\nA & B",
+    );
+    expect(visibleMarkdownSource('<script>\nx\n</script>\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\nx\n\n\nA & B",
+    );
+    expect(visibleMarkdownSource('<?php\nx\n?>\n[b]: v "A &amp; B"\nA & B')).toBe("\n\n\n\nA & B");
+    expect(visibleMarkdownSource('<![CDATA[\nx\n]]>\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\n\n\n\nA & B",
+    );
+    expect(visibleMarkdownSource('<!DOCTYPE\nhtml>\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "\n\n\nA & B",
+    );
+    expect(visibleMarkdownSource('> <pre>\n> x\n> </pre>\n> [b]: v "A &amp; B"\n> A & B')).toBe(
+      "> \n> x\n> \n\n> A & B",
+    );
+    expect(visibleMarkdownSource('> <pre>\n> x\n[b]: v "A &amp; B"\nA & B')).toBe(
+      "> \n> x\n\nA & B",
+    );
+    expect(visibleMarkdownSource('- <pre>\n\n  </pre>\n  [b]: v "A &amp; B"\n  A & B')).toBe(
+      "- \n\n  \n\n  A & B",
+    );
+    expect(visibleMarkdownSource('<div>\n[b]: v "A &amp; B"\n</div>\nA & B')).toBe(
+      '\n[b]: v "A & B"\n\nA & B',
+    );
+    expect(visibleMarkdownSource('<span>\n[b]: v "A &amp; B"\n</span>\nA & B')).toBe(
+      '\n[b]: v "A & B"\n\nA & B',
+    );
+    expect(visibleMarkdownSource('foo <!--\nx\n-->\n[b]: v "A &amp; B"\nA & B')).toBe(
+      'foo \n\n\n[b]: v "A & B"\nA & B',
+    );
+    expect(visibleMarkdownSource('> <!--\n> x\n> -->\n> [b]: v "A &amp; B"\n> A & B')).toBe(
+      "> \n\n\n\n> A & B",
+    );
+    // Large definition/footnote batches must not overflow the JS argument stack when merging spans.
+    const manyRefs = "[a]: u\n".repeat(150_000) + "A & B";
+    expect(visibleMarkdownSource(manyRefs).endsWith("\nA & B")).toBe(true);
+    const manyFootnotes = "[^a]: x\n".repeat(150_000) + "\nA & B";
+    expect(visibleMarkdownSource(manyFootnotes).endsWith("\n\nA & B")).toBe(true);
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);

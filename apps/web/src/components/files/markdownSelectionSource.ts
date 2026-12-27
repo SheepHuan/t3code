@@ -682,9 +682,195 @@ function consumeLinkRefDef(
   return 0;
 }
 
+const HTML_BLOCK_TYPE1_TAGS = new Set(["pre", "script", "style", "textarea"]);
+const HTML_BLOCK_TYPE1_END = /<\/(?:pre|script|style|textarea)>/i;
+const HTML_BLOCK_TYPE6_TAGS = new Set([
+  "address",
+  "article",
+  "aside",
+  "base",
+  "basefont",
+  "blockquote",
+  "body",
+  "caption",
+  "center",
+  "col",
+  "colgroup",
+  "dd",
+  "details",
+  "dialog",
+  "dir",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "frame",
+  "frameset",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "head",
+  "header",
+  "hr",
+  "html",
+  "iframe",
+  "legend",
+  "li",
+  "link",
+  "main",
+  "menu",
+  "menuitem",
+  "nav",
+  "noframes",
+  "ol",
+  "optgroup",
+  "option",
+  "p",
+  "param",
+  "search",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "title",
+  "tr",
+  "track",
+  "ul",
+]);
+
+/** Matches a complete single-line CommonMark §6.6 open or closing tag followed only by spaces/tabs. */
+function isType7HtmlBlockLine(line: string, cp: number): boolean {
+  const len = line.length;
+  let i = cp + 1;
+  if (i >= len) return false;
+  const closing = line.charCodeAt(i) === 47;
+  if (closing) i += 1;
+  if (i >= len || !isAsciiLetter(line.charCodeAt(i))) return false;
+  i += 1;
+  while (i < len) {
+    const code = line.charCodeAt(i);
+    if (isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45) i += 1;
+    else break;
+  }
+  if (closing) {
+    while (i < len && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+    if (i >= len || line.charCodeAt(i) !== 62) return false;
+    return skipLineWhitespace(line, i + 1) === len;
+  }
+  while (i < len) {
+    const wsStart = i;
+    while (i < len && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+    if (i >= len) return false;
+    const code = line.charCodeAt(i);
+    if (code === 62) return skipLineWhitespace(line, i + 1) === len;
+    if (code === 47) {
+      return (
+        i + 1 < len && line.charCodeAt(i + 1) === 62 && skipLineWhitespace(line, i + 2) === len
+      );
+    }
+    if (i === wsStart || !isAttrNameStart(code)) return false;
+    i += 1;
+    while (i < len && isAttrNameChar(line.charCodeAt(i))) i += 1;
+    const afterName = i;
+    while (i < len && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+    if (i < len && line.charCodeAt(i) === 61) {
+      i += 1;
+      while (i < len && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+      if (i >= len) return false;
+      const valStart = line.charCodeAt(i);
+      if (valStart === 34 || valStart === 39) {
+        i += 1;
+        while (i < len && line.charCodeAt(i) !== valStart) i += 1;
+        if (i >= len) return false;
+        i += 1;
+      } else {
+        const uStart = i;
+        while (i < len) {
+          const c = line.charCodeAt(i);
+          if (c <= 32 || c === 34 || c === 39 || c === 61 || c === 60 || c === 62 || c === 96) {
+            break;
+          }
+          i += 1;
+        }
+        if (i === uStart) return false;
+      }
+    } else {
+      i = afterName;
+    }
+  }
+  return false;
+}
+
+/** Matches CommonMark §4.6 HTML block start conditions (Types 1–7); returns 0 when not an HTML block. */
+function matchHtmlBlockStart(line: string, cp: number, allowType7: boolean): number {
+  if (line.charCodeAt(cp) !== 60) return 0;
+  const next = line.charCodeAt(cp + 1);
+  if (next === 63) return 3;
+  if (next === 33) {
+    if (line.startsWith("<!--", cp)) return 2;
+    if (line.startsWith("<![CDATA[", cp)) return 5;
+    if (isAsciiLetter(line.charCodeAt(cp + 2))) return 4;
+    return 0;
+  }
+  const closing = next === 47;
+  const nameStart = closing ? cp + 2 : cp + 1;
+  if (nameStart >= line.length || !isAsciiLetter(line.charCodeAt(nameStart))) return 0;
+  let nameEnd = nameStart + 1;
+  while (nameEnd < line.length) {
+    const code = line.charCodeAt(nameEnd);
+    if (isAsciiLetter(code) || (code >= 48 && code <= 57)) nameEnd += 1;
+    else break;
+  }
+  const nextAfterName = nameEnd < line.length ? line.charCodeAt(nameEnd) : -1;
+  const isWordEnd =
+    nextAfterName === -1 || nextAfterName === 32 || nextAfterName === 9 || nextAfterName === 62;
+  const isType6End = isWordEnd || (nextAfterName === 47 && line.charCodeAt(nameEnd + 1) === 62);
+  if (isWordEnd || isType6End) {
+    const tag = line.slice(nameStart, nameEnd).toLowerCase();
+    if (!closing && isWordEnd && HTML_BLOCK_TYPE1_TAGS.has(tag)) return 1;
+    if (isType6End && HTML_BLOCK_TYPE6_TAGS.has(tag)) return 6;
+  }
+  if (allowType7 && isType7HtmlBlockLine(line, cp)) return 7;
+  return 0;
+}
+
+function htmlBlockLineCloses(type: number, text: string): boolean {
+  switch (type) {
+    case 1:
+      return HTML_BLOCK_TYPE1_END.test(text);
+    case 2:
+      return text.includes("-->");
+    case 3:
+      return text.includes("?>");
+    case 4:
+      return text.includes(">");
+    case 5:
+      return text.includes("]]>");
+    default:
+      return false;
+  }
+}
+
 type ContainerSegment =
   | { readonly kind: "q" }
   | { readonly kind: "li"; readonly contentCol: number };
+
+interface OpenHtmlBlock {
+  readonly type: number;
+  readonly path: readonly ContainerSegment[];
+  readonly lastQuoteIndex: number;
+}
 
 interface OpenListItem {
   readonly contentCol: number;
@@ -718,6 +904,7 @@ function computeLineContainers(
   let prevPath: ContainerSegment[] = [];
   let prevWasBreak = true;
   let paraStart = -1;
+  let openHtmlBlock: OpenHtmlBlock | null = null;
 
   const pruneListsDeeperThan = (depth: number) => {
     while (activeListsByQuote.length > depth + 1) activeListsByQuote.pop();
@@ -828,6 +1015,67 @@ function computeLineContainers(
       pendingSpaces = curPending;
       return true;
     };
+
+    if (openHtmlBlock !== null) {
+      let matched = true;
+      for (let si = 0; si < openHtmlBlock.path.length; si++) {
+        const seg = openHtmlBlock.path[si]!;
+        if (seg.kind === "li") {
+          const wsPeek = advanceWs();
+          if (wsPeek.wsPos >= line.length) {
+            if (si > openHtmlBlock.lastQuoteIndex) break;
+            matched = false;
+            break;
+          }
+          const need = seg.contentCol - (col - levelOriginCol);
+          if (need <= 0 || !consumeColumns(need)) {
+            matched = false;
+            break;
+          }
+        } else {
+          const ws = advanceWs();
+          if (ws.cols >= 4 || ws.wsPos >= line.length || line.charCodeAt(ws.wsPos) !== 62) {
+            matched = false;
+            break;
+          }
+          quoteDepth += 1;
+          pos = ws.wsPos + 1;
+          col = ws.wsCol + 1;
+          pendingSpaces = 0;
+          if (pos < line.length && line.charCodeAt(pos) === 32) {
+            pos += 1;
+            col += 1;
+          } else if (pos < line.length && line.charCodeAt(pos) === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += 1;
+            pendingSpaces = step - 1;
+          }
+          levelOriginCol = col;
+        }
+      }
+      const htmlWs = matched ? advanceWs() : null;
+      const isHtmlBlank = htmlWs !== null && htmlWs.wsPos >= line.length;
+      if (matched && !(openHtmlBlock.type >= 6 && isHtmlBlank)) {
+        if (openHtmlBlock.type <= 5 && htmlBlockLineCloses(openHtmlBlock.type, line.slice(pos))) {
+          openHtmlBlock = null;
+        }
+        while (liIdx < listItems.length && listItems[liIdx]!.start <= lineEnd) liIdx += 1;
+        prefixEnds[idx] = pos;
+        paragraphBreaks[idx] = true;
+        blanks[idx] = isHtmlBlank;
+        prevPath = [];
+        prevWasBreak = true;
+        pendingEmptyDepths = [];
+        continue;
+      }
+      openHtmlBlock = null;
+      pos = 0;
+      col = 0;
+      pendingSpaces = 0;
+      quoteDepth = 0;
+      levelOriginCol = 0;
+    }
 
     if (isBlocked) {
       flushParagraph(idx - 1);
@@ -1090,6 +1338,8 @@ function computeLineContainers(
     let isLeafBreak = false;
     let isSetextCandidate = false;
     let setextCanBeHr = false;
+    let startedHtmlBlockType = 0;
+    let startedHtmlCp = 0;
     if (!isBlank && contentWs.cols < 4) {
       const cp = contentWs.wsPos;
       const ch = line[cp]!;
@@ -1133,16 +1383,9 @@ function computeLineContainers(
         }
         if (ok && count >= 3) isLeafBreak = true;
       } else if (ch === "<") {
-        // CommonMark Type 3/4/5 single-line HTML blocks (`<?...?>`, `<!A...>`, `<![CDATA[...]]>`)
-        // end on the same line, so a following line begins a fresh block.
-        const next = line.charCodeAt(cp + 1);
-        if (next === 63 && line.indexOf("?>", cp + 2) >= 0) {
-          isLeafBreak = true;
-        } else if (
-          next === 33 &&
-          ((line.startsWith("<![CDATA[", cp) && line.indexOf("]]>", cp + 9) >= 0) ||
-            (isAsciiLetter(line.charCodeAt(cp + 2)) && line.indexOf(">", cp + 3) >= 0))
-        ) {
+        startedHtmlBlockType = matchHtmlBlockStart(line, cp, paraStart < 0 || diverged);
+        if (startedHtmlBlockType > 0) {
+          startedHtmlCp = cp;
           isLeafBreak = true;
         }
       }
@@ -1204,6 +1447,23 @@ function computeLineContainers(
       prevPath = curPath;
       prevWasBreak = isLeafBreak;
       if (!isLeafBreak) paraStart = idx;
+      if (
+        startedHtmlBlockType > 0 &&
+        !(
+          startedHtmlBlockType <= 5 &&
+          htmlBlockLineCloses(startedHtmlBlockType, line.slice(startedHtmlCp))
+        )
+      ) {
+        let lastQuoteIndex = -1;
+        for (let si = curPath.length - 1; si >= 0; si--) {
+          if (curPath[si]!.kind === "q") {
+            lastQuoteIndex = si;
+            break;
+          }
+        }
+        openHtmlBlock = { type: startedHtmlBlockType, path: curPath, lastQuoteIndex };
+        prevPath = [];
+      }
     } else {
       prevWasBreak = false;
     }
@@ -1650,7 +1910,7 @@ function projectWithWords(
     lines,
     lineStarts,
     structure.listItems,
-    blocked,
+    structure.codeBlocks,
     definedRefLabels,
   );
 
@@ -1675,19 +1935,19 @@ function projectWithWords(
     ) {
       linkImgIdx += 1;
     }
-    spans.push(
-      ...hiddenSpansForLink(
-        normalized,
-        link.start,
-        link.end,
-        linkLineIdx,
-        lineContainers,
-        structure.images,
-        linkImgIdx,
-        structure.links,
-        linkIdx + 1,
-      ),
-    );
+    for (const span of hiddenSpansForLink(
+      normalized,
+      link.start,
+      link.end,
+      linkLineIdx,
+      lineContainers,
+      structure.images,
+      linkImgIdx,
+      structure.links,
+      linkIdx + 1,
+    )) {
+      spans.push(span);
+    }
   }
   for (const img of structure.images) {
     spans.push({
@@ -1704,10 +1964,14 @@ function projectWithWords(
     });
   }
 
-  spans.push(...lineContainers.refDefSpans);
+  for (const span of lineContainers.refDefSpans) {
+    spans.push(span);
+  }
 
   if (options.stripFootnoteDefs && normalized.includes("[^")) {
-    spans.push(...collectFootnoteDefSpans(lines, lineStarts, structure.listIndents, blocked));
+    for (const span of collectFootnoteDefSpans(lines, lineStarts, structure.listIndents, blocked)) {
+      spans.push(span);
+    }
   }
 
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
