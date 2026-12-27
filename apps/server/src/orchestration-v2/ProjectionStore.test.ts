@@ -67,6 +67,7 @@ import {
   projectedRowEncodedBytes,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -19223,5 +19224,190 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-01T00:07:00.000Z' WHERE thread_id = ${threadId}`;
         assert.deepStrictEqual(yield* countFts, [0, 0]);
       }),
+  );
+
+  it.effect("keeps normal runs foldable when the same thread has an oversized run", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:mixed-oversized-fold");
+      const now = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+      const nowIso = DateTime.formatIso(now);
+      yield* store.apply(
+        threadCreatedEvent("event:mixed-oversized-fold:create", makeThread(threadId, now)),
+      );
+
+      const oversizedCount = THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS + 1;
+      const foldableCount = 1_000;
+      const runs = [
+        { id: RunId.make("run:mixed-oversized-fold:1"), ordinal: 1 },
+        { id: RunId.make("run:mixed-oversized-fold:2"), ordinal: 2 },
+        { id: RunId.make("run:mixed-oversized-fold:3"), ordinal: 3 },
+      ] as const;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const run of runs) {
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_runs (
+                run_id, thread_id, ordinal, provider, provider_thread_id, status,
+                requested_at, completed_at, payload_json
+              ) VALUES (
+                ${run.id}, ${threadId}, ${run.ordinal}, 'codex', NULL, 'completed',
+                ${nowIso}, ${nowIso},
+                ${encodeUnknownJsonString({
+                  id: run.id,
+                  threadId,
+                  ordinal: run.ordinal,
+                  providerInstanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: `message:mixed-oversized-fold:${run.ordinal}`,
+                  rootNodeId: `node:mixed-oversized-fold:${run.ordinal}`,
+                  activeAttemptId: null,
+                  status: "completed",
+                  requestedAt: nowIso,
+                  startedAt: nowIso,
+                  completedAt: nowIso,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                })}
+              )
+            `;
+          }
+
+          const insertRunItems = (runId: RunId, startOrdinal: number, count: number) => sql`
+            WITH RECURSIVE seq(n) AS (
+              SELECT 0
+              UNION ALL
+              SELECT n + 1 FROM seq WHERE n + 1 < ${count}
+            )
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+              parent_item_id, ordinal, type, status, updated_at, payload_json
+            )
+            SELECT
+              'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+              ${threadId},
+              ${runId},
+              NULL,
+              NULL,
+              NULL,
+              NULL,
+              ${startOrdinal} + n,
+              CASE
+                WHEN n = 0 THEN 'user_message'
+                WHEN n = ${count - 1} THEN 'assistant_message'
+                ELSE 'command_execution'
+              END,
+              'completed',
+              ${nowIso},
+              CASE
+                WHEN n = 0 THEN json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'user_message',
+                  'status', 'completed',
+                  'title', 'Turn ' || (${startOrdinal} + n),
+                  'createdBy', 'user',
+                  'creationSource', 'web',
+                  'messageId', 'message:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'inputIntent', 'turn_start',
+                  'text', 'Turn ' || (${startOrdinal} + n),
+                  'attachments', json('[]'),
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+                WHEN n = ${count - 1} THEN json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'assistant_message',
+                  'status', 'completed',
+                  'title', 'Reply ' || (${startOrdinal} + n),
+                  'messageId', 'message:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'text', 'Reply ' || (${startOrdinal} + n),
+                  'streaming', json('false'),
+                  'attachments', json('[]'),
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+                ELSE json_object(
+                  'id', 'turn-item:mixed-oversized-fold:' || (${startOrdinal} + n),
+                  'threadId', ${threadId},
+                  'runId', ${runId},
+                  'nodeId', NULL,
+                  'providerThreadId', NULL,
+                  'providerTurnId', NULL,
+                  'nativeItemRef', NULL,
+                  'parentItemId', NULL,
+                  'ordinal', ${startOrdinal} + n,
+                  'type', 'command_execution',
+                  'status', 'completed',
+                  'title', 'cmd ' || (${startOrdinal} + n),
+                  'input', 'echo ok',
+                  'output', 'ok',
+                  'exitCode', 0,
+                  'startedAt', ${nowIso},
+                  'completedAt', ${nowIso},
+                  'updatedAt', ${nowIso}
+                )
+              END
+            FROM seq
+          `;
+
+          yield* insertRunItems(runs[0].id, 1, oversizedCount);
+          yield* insertRunItems(runs[1].id, oversizedCount + 1, foldableCount);
+          yield* insertRunItems(runs[2].id, oversizedCount + foldableCount + 1, 2);
+        }),
+      );
+
+      const { statements, tracer } = traceSqlStatements();
+      const snapshot = yield* store
+        .getThreadSnapshotWindow(threadId, {
+          rowLimit: 77,
+          userTurnLimit: 10,
+          deferWork: "work",
+        })
+        .pipe(Effect.withTracer(tracer));
+
+      const items = snapshot.projection.visibleTurnItems;
+      // The 1,000-item middle run stays folded so the window continues back into the
+      // newest unfolded rows of the oversized run instead of truncating at ordinal 20,002.
+      assert.isBelow(items[0]!.item.ordinal, oversizedCount);
+      assert.isAtLeast(items.length, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      const foldedRunAnchor = items.find(
+        (row) => row.item.runId === runs[1].id && row.item.deferredWork !== undefined,
+      );
+      assert.isDefined(foldedRunAnchor);
+      assert.strictEqual(foldedRunAnchor!.item.deferredWork?.itemCount, foldableCount - 2);
+      assert.isUndefined(
+        items.find((row) => row.item.runId === runs[0].id && row.item.deferredWork !== undefined),
+      );
+
+      const tailQuery = statements.find((statement) => statement.includes("nonfolding_tail AS"));
+      assert.isDefined(tailQuery);
+      const tailPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${tailQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(tailPlan, "SEARCH size_counts USING PRIMARY KEY (thread_id=? AND run_key=?)");
+    }),
   );
 });

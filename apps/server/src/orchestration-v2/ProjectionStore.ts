@@ -4630,10 +4630,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const deferWorkEnabled = deferWorkMode !== undefined;
       const deferTurnEnabled = deferWorkMode === "turn";
       const foldableSize = (runId: Statement.Fragment) => sql`NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_turn_item_counts AS counts
-        WHERE counts.thread_id = ${threadId} AND counts.run_key = ${runId}
-          AND counts.run_key <> ''
-          AND counts.item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}
+        SELECT 1 FROM orchestration_v2_projection_turn_item_counts AS size_counts
+        WHERE size_counts.thread_id = ${threadId} AND size_counts.run_key = ${runId}
+          AND size_counts.run_key <> ''
+          AND size_counts.item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}
       )`;
       const runCanFold = (runId: Statement.Fragment) => sql`(
         (EXISTS (
