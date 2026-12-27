@@ -155,6 +155,10 @@ export function leaveSettingsPage(
   const below = state?.routes[state.index - 1];
   if (state && columns && below?.name === "Settings") {
     dispatchRootStackReset(navigation, state, settingsNavigationState(state, fallback));
+  } else if (state && below?.name === "NotFound") {
+    // Pairing or closing a page over NotFound should return to Home instead of landing back on NotFound.
+    const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
+    dispatchRootStackReset(navigation, state, { ...state, index: 0, routes: [home] });
   } else {
     navigation.goBack();
   }

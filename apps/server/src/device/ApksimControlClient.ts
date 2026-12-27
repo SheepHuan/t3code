@@ -188,6 +188,17 @@ export const parseApksimNodes = (raw: string): ReadonlyArray<Omit<ApksimNode, "r
     const top = Number(match[2]);
     const right = Number(match[3]);
     const bottom = Number(match[4]);
+    // apksim emits inverted rects (top > bottom) for views clipped out above a scroll viewport.
+    if (
+      !Number.isFinite(left) ||
+      !Number.isFinite(top) ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      right <= left ||
+      bottom <= top
+    ) {
+      continue;
+    }
     const rest = match[5] ?? "";
     const flags = new Set<string>();
     const attrs = new Map<string, string>();

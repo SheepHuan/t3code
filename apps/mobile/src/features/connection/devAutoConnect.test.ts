@@ -68,3 +68,42 @@ it("only prefills without the flag, and ignores the flag in production builds", 
   startDevAutoConnect(settingsLink({ pairingUrl: PAIRING_URL, autoConnect: "1" }));
   expect(harness.pair).not.toHaveBeenCalled();
 });
+
+it("resets to Home instead of returning to NotFound after auto-connect succeeds in split view", async () => {
+  harness.pair.mockReset();
+  harness.goBack.mockReset();
+  harness.dispatch.mockReset();
+  harness.columns = true;
+  harness.rootState = {
+    key: "root",
+    index: 2,
+    routes: [
+      { key: "home", name: "Home" },
+      { key: "not-found", name: "NotFound" },
+      { key: "connections-new", name: "ConnectionsNew" },
+    ],
+  };
+  harness.pair.mockResolvedValue({ ok: true, error: null });
+  vi.stubGlobal("__DEV__", true);
+
+  startDevAutoConnect({
+    routes: [
+      {
+        name: "ConnectionsNew",
+        params: { pairingUrl: PAIRING_URL, autoConnect: "1" },
+      },
+    ],
+  });
+  await vi.waitFor(() => expect(harness.dispatch).toHaveBeenCalledTimes(1));
+
+  expect(harness.goBack).not.toHaveBeenCalled();
+  expect(harness.dispatch).toHaveBeenCalledWith({
+    type: "RESET",
+    target: "root",
+    payload: {
+      key: "root",
+      index: 0,
+      routes: [{ key: "home", name: "Home" }],
+    },
+  });
+});

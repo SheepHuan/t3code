@@ -5,7 +5,17 @@ import * as NodeWS from "@effect/platform-node/NodeWS";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import * as Schema from "effect/Schema";
 import { parseSemuPacket } from "../../../../packages/client-runtime/src/device/stream.ts";
+import {
+  AgentDeviceEnvelopeSchema,
+  AuditPayloadSchema,
+  RawSnapshotDataSchema,
+} from "../../../../scripts/mobile-audit/diff.ts";
+
+const decodeEnvelopeJson = Schema.decodeEffect(Schema.fromJsonString(AgentDeviceEnvelopeSchema));
+const decodeRawSnapshot = Schema.decodeUnknownEffect(RawSnapshotDataSchema);
+const decodeAuditPayload = Schema.decodeUnknownEffect(AuditPayloadSchema);
 import {
   ApksimControlError,
   type ApksimControlSession,
@@ -287,7 +297,10 @@ const makeDeviceHarness = (options?: {
   readonly workspaceRoot?: string;
   readonly logs?: Array<string>;
   readonly compatReport?: string | null;
+  readonly pendingPermissions?: Array<string>;
+  readonly omitCloseSession?: boolean;
 }): DeviceHarness => {
+  const pendingPermissions = [...(options?.pendingPermissions ?? [])];
   const harness: DeviceHarness = {
     control: options?.control ?? null,
     loadedApk: options?.loadedApk ?? null,
@@ -316,15 +329,23 @@ const makeDeviceHarness = (options?: {
         }),
       getRecentLogs: (limit) =>
         limit !== undefined ? harness.logs.slice(-limit) : [...harness.logs],
+      getPendingPermissions: () => [...pendingPermissions],
+      clearPendingPermissions: () => {
+        pendingPermissions.length = 0;
+      },
       runCompat: (apkPath) =>
         Effect.sync(() => {
           harness.compatPaths.push(apkPath);
           return harness.compatReport;
         }),
-      closeSession: () =>
-        Effect.sync(() => {
-          harness.closedCount += 1;
-        }),
+      ...(options?.omitCloseSession
+        ? {}
+        : {
+            closeSession: () =>
+              Effect.sync(() => {
+                harness.closedCount += 1;
+              }),
+          }),
     },
   };
   return harness;
@@ -1335,5 +1356,256 @@ describe("ApksimBridgeServer", () => {
       );
       expect(hugeReply.status).toBe(413);
     }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "supports audit, snapshot --raw --json for mobile:audit, strict settings permission validation, and honest no-op close",
+    () =>
+      Effect.gen(function* () {
+        const bridge = yield* startApksimBridgeServer;
+        let permissionPending = true;
+        const control = makeFakeControl({
+          info: {
+            width: 822,
+            height: 1782,
+            density: 2,
+            packageName: "com.t3tools.t3code.dev",
+            activity: "com.t3tools.t3code.dev/.MainActivity",
+          },
+          nodes: [
+            // 30x30dp small target with no accessible name
+            {
+              ref: "e1",
+              bounds: [10, 20, 70, 80],
+              tap: [40, 50],
+              clickable: true,
+              field: false,
+              password: false,
+              text: "",
+              hint: "",
+              desc: "",
+              id: "icon_btn",
+              role: "Button",
+            },
+            // Two buttons sharing the same accessible name (100x50dp each -> passes size, flags ambiguous-name)
+            {
+              ref: "e2",
+              bounds: [10, 120, 210, 220],
+              tap: [110, 170],
+              clickable: true,
+              field: false,
+              password: false,
+              text: "Save",
+              hint: "",
+              desc: "",
+              id: "",
+              role: "Button",
+            },
+            {
+              ref: "e3",
+              bounds: [220, 120, 420, 220],
+              tap: [320, 170],
+              clickable: true,
+              field: false,
+              password: false,
+              text: "Save",
+              hint: "",
+              desc: "",
+              id: "",
+              role: "Button",
+            },
+            // Static heading (non-interactive -> excluded from audit findings)
+            {
+              ref: "e4",
+              bounds: [10, 260, 300, 300],
+              tap: [155, 280],
+              clickable: false,
+              field: false,
+              password: false,
+              text: "Settings",
+              hint: "",
+              desc: "",
+              id: "",
+              role: "TextView",
+            },
+          ],
+          onCommand: (line) => {
+            if (line === "permission") {
+              return Effect.succeed(
+                permissionPending
+                  ? "waiting: ACCESS_LOCAL_NETWORK; granted: none"
+                  : "waiting: none; granted: ACCESS_LOCAL_NETWORK",
+              );
+            }
+            if (line === "permission allow") {
+              if (!permissionPending) {
+                return Effect.succeed("no permission request is waiting");
+              }
+              permissionPending = false;
+              return Effect.succeed("ok");
+            }
+            if (line.startsWith("settle ")) {
+              return Effect.fail(
+                new ApksimControlError({
+                  operation: "settle",
+                  reason: "command_failed",
+                  cause: "error: not settled after 5003 ms: a message is due",
+                }),
+              );
+            }
+            return Effect.succeed("ok");
+          },
+        });
+        const device = makeDeviceHarness({
+          id: "apksim:audit",
+          control,
+          pendingPermissions: ["ACCESS_LOCAL_NETWORK"],
+          omitCloseSession: true,
+        });
+        bridge.attachDevice(device.handle);
+
+        const runCmd = (
+          command: string,
+          args: ReadonlyArray<string> = [],
+        ): Promise<ApksimAgentCommandResponse> =>
+          httpRequest(bridge.origin, "/agent/command", {
+            method: "POST",
+            token: bridge.token,
+            body: { deviceId: device.handle.id, session: "audit-session", command, args },
+          }).then((reply) => reply.json() as ApksimAgentCommandResponse);
+
+        // snapshot --raw --json and audit --json conform strictly to scripts/mobile-audit schemas.
+        const rawSnapRes = yield* Effect.promise(() => runCmd("snapshot", ["--raw", "--json"]));
+        expect(rawSnapRes.ok).toBe(true);
+        const rawEnvelope = yield* decodeEnvelopeJson(rawSnapRes.stdout ?? "");
+        expect(rawEnvelope.success).toBe(true);
+        const rawData = yield* decodeRawSnapshot(rawEnvelope.data);
+        expect(rawData.viewport).toEqual({ width: 822, height: 1782 });
+        expect(rawData.androidSnapshot).toEqual({ pixelDensity: 2, backend: "apksim" });
+        expect(rawData.nodes).toHaveLength(4);
+        expect(rawData.nodes[0]).toMatchObject({
+          index: 0,
+          ref: "e1",
+          role: "button",
+          identifier: "icon_btn",
+          rect: { x: 10, y: 20, width: 60, height: 60 },
+          hittable: true,
+        });
+
+        const auditJsonRes = yield* Effect.promise(() => runCmd("audit", ["--json"]));
+        expect(auditJsonRes.ok).toBe(true);
+        const auditEnvelope = yield* decodeEnvelopeJson(auditJsonRes.stdout ?? "");
+        const auditData = yield* decodeAuditPayload(auditEnvelope.data);
+        expect(auditData.findings).toEqual([
+          {
+            ref: "@e1",
+            kind: "small-target",
+            severity: "warning",
+            role: "button",
+            identifier: "icon_btn",
+            rect: { x: 10, y: 20, width: 60, height: 60 },
+            detail: { unit: "dp", width: 30, height: 30, recommendedSize: 48 },
+          },
+          {
+            ref: "@e1",
+            kind: "missing-name",
+            severity: "warning",
+            role: "button",
+            identifier: "icon_btn",
+            rect: { x: 10, y: 20, width: 60, height: 60 },
+          },
+          {
+            ref: "@e2",
+            kind: "ambiguous-name",
+            severity: "warning",
+            role: "button",
+            label: "Save",
+            rect: { x: 10, y: 120, width: 200, height: 100 },
+            detail: { name: "Save", count: 2 },
+          },
+          {
+            ref: "@e3",
+            kind: "ambiguous-name",
+            severity: "warning",
+            role: "button",
+            label: "Save",
+            rect: { x: 220, y: 120, width: 200, height: 100 },
+            detail: { name: "Save", count: 2 },
+          },
+        ]);
+        expect(auditData.guidance).toMatchObject({
+          "small-target": expect.stringContaining("48×48dp"),
+          "missing-name": expect.stringContaining("accessibility"),
+          "ambiguous-name": expect.stringContaining("unique label"),
+        });
+        expect(auditData.limitations?.some((line) => line.includes("ACCESS_LOCAL_NETWORK"))).toBe(
+          true,
+        );
+
+        const auditTextRes = yield* Effect.promise(() => runCmd("audit"));
+        expect(auditTextRes.ok).toBe(true);
+        expect(auditTextRes.stdout).toContain("small-target");
+        expect(auditTextRes.stdout).toContain("30×30dp, below 48×48dp");
+
+        // Pending headless permission shows up on snapshot, press --settle -i, and settings permission status.
+        const snapWithPending = yield* Effect.promise(() => runCmd("snapshot", ["-i"]));
+        expect(snapWithPending.stdout).toContain("ACCESS_LOCAL_NETWORK");
+        expect(snapWithPending.stdout).toContain("settings permission allow");
+
+        const settledInteractive = yield* Effect.promise(() =>
+          runCmd("press", ["@e2", "--settle", "-i"]),
+        );
+        expect(settledInteractive.ok).toBe(true);
+        expect(settledInteractive.stdout).toContain('@e2 [button] "Save"');
+        expect(settledInteractive.stdout).not.toContain('"Settings"');
+        expect(settledInteractive.stdout).toContain("not settled after 5003 ms");
+
+        // settings permission rejects extra arguments with a unified Usage message.
+        for (const badArgs of [
+          ["permission", "allow", "com.t3tools.t3code.dev", "ACCESS_LOCAL_NETWORK"],
+          ["permission", "grant", "com.t3tools.t3code.dev", "CAMERA"],
+          ["permission", "bogus"],
+        ]) {
+          const bad = yield* Effect.promise(() => runCmd("settings", badArgs));
+          expect(bad.ok).toBe(false);
+          expect(bad.stderr).toContain("status|allow|deny|reset");
+          expect(bad.stderr).toContain("<grant|revoke> <name>");
+        }
+
+        // settings permission status / allow / second allow (fails honestly) / alias grant.
+        const permStatus = yield* Effect.promise(() =>
+          runCmd("settings", ["permission", "status"]),
+        );
+        expect(permStatus).toMatchObject({
+          ok: true,
+          stdout: "waiting: ACCESS_LOCAL_NETWORK; granted: none\n",
+        });
+
+        const permAllow = yield* Effect.promise(() => runCmd("settings", ["permission", "allow"]));
+        expect(permAllow).toMatchObject({ ok: true, stdout: "ok\n" });
+
+        const permAllowAgain = yield* Effect.promise(() =>
+          runCmd("settings", ["permission", "allow"]),
+        );
+        expect(permAllowAgain).toMatchObject({
+          ok: false,
+          exitCode: 1,
+          stderr: "no permission request is waiting\n",
+        });
+
+        const permAlias = yield* Effect.promise(() =>
+          runCmd("settings", ["permission", "grant", "local-network"]),
+        );
+        expect(permAlias.ok).toBe(true);
+        expect(control.commands).toContain(
+          "permission grant android.permission.ACCESS_LOCAL_NETWORK",
+        );
+
+        // close without closeSession reports non-destructive no-op instead of misleading "Closed session."
+        const noOpClose = yield* Effect.promise(() => runCmd("close"));
+        expect(noOpClose.ok).toBe(true);
+        expect(noOpClose.stdout).toContain("device_close");
+        expect(noOpClose.stdout).not.toBe("Closed session.\n");
+      }).pipe(Effect.scoped),
   );
 });

@@ -3,11 +3,11 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 <server-port> <base-dir> <mobile-origin> <agent-device-command> <target-args...>" >&2
+  echo "Usage: $0 <server-port> <base-dir> <mobile-origin> <agent-device-command> [target-args...]" >&2
   exit 2
 }
 
-[[ $# -ge 5 ]] || usage
+[[ $# -ge 4 ]] || usage
 
 server_port="$1"
 base_dir="$2"
@@ -44,8 +44,12 @@ process.stdout.write(`t3code-dev://connections/new?${query}`);
 NODE
 )"
 
-if ! "$agent_device_command" open com.t3tools.t3code.dev "$deep_link" "$@" \
-  >/dev/null 2>&1; then
+open_cmd=("$agent_device_command" open com.t3tools.t3code.dev "$deep_link")
+if [[ $# -gt 0 ]]; then
+  open_cmd+=("$@")
+fi
+
+if ! "${open_cmd[@]}" >/dev/null 2>&1; then
   echo "AgentDevice could not open the pairing route. Check the Device panel and retry with a fresh credential." >&2
   exit 1
 fi

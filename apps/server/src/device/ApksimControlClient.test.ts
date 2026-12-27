@@ -189,6 +189,38 @@ describe("parseApksimNodes & ApksimNodeTree", () => {
     });
   });
 
+  it("drops inverted and zero-area clipped rects without disrupting wrapper folding", () => {
+    const raw = [
+      // Real apksim inverted clipped rects (top > bottom) from views scrolled past the top edge.
+      `[288,338,324,179] clickable text="Clipped button"`,
+      `[35,338,787,309] text="Clipped row"`,
+      // Inverted horizontal bounds and zero-area bounds.
+      `[200,10,100,50] clickable text="Inverted X"`,
+      `[10,20,10,60] clickable text="Zero width"`,
+      `[10,20,110,20] clickable text="Zero height"`,
+      // Wrapper containing one valid visible child and one inverted clipped child inside its bounds.
+      `[0,100,800,400] clickable`,
+      `[35,338,787,309] text="Scrolled past top"`,
+      `[40,200,300,260] text="Visible item" id="row_visible"`,
+    ].join("; ");
+
+    const nodes = parseApksimNodes(raw);
+    expect(nodes).toEqual([
+      {
+        bounds: [40, 200, 300, 260],
+        tap: [400, 250],
+        clickable: true,
+        field: false,
+        password: false,
+        text: "Visible item",
+        hint: "",
+        desc: "",
+        id: "row_visible",
+        role: "",
+      },
+    ]);
+  });
+
   it("preserves refs across updates and resolves @e1 and e1~scope forms", () => {
     const tree = new ApksimNodeTree();
     const first = tree.update(
