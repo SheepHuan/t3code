@@ -251,19 +251,28 @@ const RELAY_AGENT_ACTIVITY_STEADY_RETRY_DELAY_MS = 60_000;
 // back off exponentially at the environment level instead of retrying every thread or probing hourly forever.
 const RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS = 60 * 60_000;
 const RELAY_AGENT_ACTIVITY_UNSUPPORTED_MAX_COOLDOWN_MS = 24 * 60 * 60_000;
-// A transient transport failure is shared by every active thread, so one per-endpoint cooldown
-// replaces a burst of concurrent DNS/HTTP attempts.
+// A transient transport or gateway failure is shared by every active thread, so one per-endpoint
+// cooldown with exponential backoff replaces a burst of concurrent DNS/HTTP attempts.
 const RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS = 3_000;
+const RELAY_AGENT_ACTIVITY_TRANSPORT_MAX_COOLDOWN_MS = 30_000;
 // Subagents and side chats never own a relay row; remember the ones that vanished so a deleted
 // child is not mistaken for a top-level thread that still needs its tombstone.
 const UNLISTED_THREAD_ID_LIMIT = 4_096;
 const DELEGATED_THREAD_ID_PREFIX = "thread:delegated-task:";
 
+function httpResponseStatus(value: unknown): number | null {
+  if (!HttpClientError.isHttpClientError(value)) return null;
+  const reason = value.reason;
+  if (!("response" in reason) || reason.response === undefined) return null;
+  return reason.response.status;
+}
+
 function isTransportFailure(value: unknown): boolean {
-  return (
-    Cause.isTimeoutError(value) ||
-    (HttpClientError.isHttpClientError(value) && value.reason._tag === "TransportError")
-  );
+  if (Cause.isTimeoutError(value)) return true;
+  if (!HttpClientError.isHttpClientError(value)) return false;
+  if (value.reason._tag === "TransportError") return true;
+  const status = httpResponseStatus(value);
+  return status === 502 || status === 504;
 }
 
 function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
@@ -275,10 +284,7 @@ function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
 }
 
 function unsupportedWakeStatus(value: unknown): number | null {
-  if (!HttpClientError.isHttpClientError(value)) return null;
-  const reason = value.reason;
-  if (!("response" in reason) || reason.response === undefined) return null;
-  const status = reason.response.status;
+  const status = httpResponseStatus(value);
   return status === 404 || status === 410 ? status : null;
 }
 
@@ -645,6 +651,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
   let unsupportedWakeBlockedUntilNanos: bigint | null = null;
   let transportBlockedUntilNanos: bigint | null = null;
+  let transportFailureAttempts = 0;
+  const clearTransportCooldown = () => {
+    transportBlockedUntilNanos = null;
+    transportFailureAttempts = 0;
+  };
+  const nextTransportCooldownMs = () => {
+    transportFailureAttempts += 1;
+    const exponent = Math.min(transportFailureAttempts - 1, 10);
+    return Math.min(
+      RELAY_AGENT_ACTIVITY_TRANSPORT_MAX_COOLDOWN_MS,
+      RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS * 2 ** exponent,
+    );
+  };
   const unlistedThreadIds = new Set<string>();
   let unsupportedWakeAttempts = 0;
   let unsupportedWakeProbePending = false;
@@ -732,7 +751,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const resetPublishedConnection = Effect.gen(function* () {
     publishedRelayConfig = undefined;
     cachedRelayClient = undefined;
-    transportBlockedUntilNanos = null;
+    clearTransportCooldown();
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
@@ -790,6 +809,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         payload: { state, proof },
       })
       .pipe(Effect.timeout("10 seconds"));
+    clearTransportCooldown();
     unconfirmedWakes.delete(threadId);
     yield* Effect.logInfo("agent activity compatibility publish completed", {
       environmentId,
@@ -878,6 +898,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       return;
     }
     const response = result.success;
+    clearTransportCooldown();
     yield* clearUnsupportedWake;
     unconfirmedWakes.delete(threadId);
     yield* Effect.logInfo("agent activity publish completed", {
@@ -1326,19 +1347,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             return yield* pausePublishing(threadId, error.value.retryAfterSeconds);
           }
           const transportFailure = causeHasTransportFailure(cause);
-          if (transportFailure) {
+          const transportCooldownMs = transportFailure ? nextTransportCooldownMs() : undefined;
+          if (transportCooldownMs !== undefined) {
             transportBlockedUntilNanos =
-              (yield* Clock.monotonicTimeNanos) +
-              BigInt(RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS) * 1_000_000n;
+              (yield* Clock.monotonicTimeNanos) + BigInt(transportCooldownMs) * 1_000_000n;
           }
           yield* Effect.logWarning("agent activity publish failed", {
             threadId,
             cause: Cause.pretty(cause),
           });
-          yield* schedulePublishRetry(
-            threadId,
-            transportFailure ? RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS : undefined,
-          );
+          yield* schedulePublishRetry(threadId, transportCooldownMs);
         });
       }),
       Effect.withSpan("AgentAwarenessRelay.publishThread", { attributes: routineSpan }),

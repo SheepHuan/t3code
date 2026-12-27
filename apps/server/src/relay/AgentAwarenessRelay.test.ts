@@ -941,6 +941,54 @@ describe("AgentAwarenessRelay", () => {
       }),
   );
 
+  it.effect(
+    "backs off the shared endpoint cooldown across consecutive gateway timeouts and resets after recovery",
+    () =>
+      Effect.gen(function* () {
+        let mode: "504" | "ok" = "504";
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          readShell: (threadId) => Effect.succeed(shell({ id: threadId })),
+          respond: () =>
+            mode === "504"
+              ? new Response("Gateway Timeout", { status: 504 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        // First 504 arms a 3s shared endpoint cooldown; another thread must not hammer immediately.
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(httpAttempts.count, 1);
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.equal(httpAttempts.count, 1);
+
+        // After 3s, the retry probes once and hits a second 504, escalating cooldown to 6s.
+        yield* TestClock.adjust("3 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 2);
+
+        // At +4s (past 3s, before 6s), cooldown still suppresses attempts across threads.
+        yield* TestClock.adjust("4 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 2);
+
+        // Once the 6s cooldown expires with the relay healthy, both threads deliver and cooldown resets.
+        mode = "ok";
+        yield* TestClock.adjust("3 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 4);
+        assert.equal(publications.length, 4);
+
+        // A later 504 starts from the initial 3s cooldown again instead of the escalated 12s window.
+        mode = "504";
+        const THIRD_THREAD_ID = ThreadId.make("thread-3");
+        yield* relay.publishThread(THIRD_THREAD_ID);
+        assert.equal(httpAttempts.count, 5);
+        mode = "ok";
+        yield* TestClock.adjust("3 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 6);
+      }),
+  );
+
   it.effect("does not send a tombstone for a deleted subagent", () =>
     Effect.gen(function* () {
       const childShell = yield* Ref.make<OrchestrationV2ThreadShell | null>(
