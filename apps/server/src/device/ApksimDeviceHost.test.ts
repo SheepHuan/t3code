@@ -102,6 +102,7 @@ let appearance = "undefined";
 let fontScale = "1.0";
 let networkMode = "default";
 let locationText = "none";
+let waitingPermission = process.env.FAKE_APKSIM_WAIT_PERMISSION || "";
 
 const recordCommand = (line) => {
   if (process.env.FAKE_APKSIM_COMMANDS_LOG) {
@@ -144,9 +145,13 @@ const server = net.createServer((socket) => {
             : "com.example.demo.MainActivity";
           socket.write(pkg + "\\n");
         } else if (verb === "nodes") {
-          socket.write(
-            '[10,20,210,100] clickable text="Sign In" id="btn_sign_in" role="Button"; [10,120,300,200] text="Welcome" role="TextView"\\n',
-          );
+          if (waitingPermission && process.env.FAKE_APKSIM_WAIT_WITH_NODES !== "1") {
+            socket.write("\\n");
+          } else {
+            socket.write(
+              '[10,20,210,100] clickable text="Sign In" id="btn_sign_in" role="Button"; [10,120,300,200] text="Welcome" role="TextView"\\n',
+            );
+          }
         } else if (verb === "shot" && parts[1]) {
           fs.writeFileSync(parts[1], pngBytes);
           socket.write("ok\\n");
@@ -215,7 +220,24 @@ const server = net.createServer((socket) => {
           } else {
             socket.write("pushed through com.example.demo.PushReceiver: {body=Hello}\\n");
           }
-        } else if (verb === "permission" || verb === "restart" || verb === "home") {
+        } else if (verb === "permission") {
+          if (parts.length === 1) {
+            socket.write("waiting: " + (waitingPermission || "none") + "; granted: none\\n");
+          } else if (parts[1] === "allow" || parts[1] === "deny") {
+            if (!waitingPermission) {
+              socket.write("no permission request is waiting\\n");
+            } else {
+              const resolved = waitingPermission;
+              waitingPermission = "";
+              process.stderr.write(
+                "[apksim] permission " + (parts[1] === "allow" ? "allowed" : "denied") + ": " + resolved + "\\n",
+              );
+              socket.write("ok\\n");
+            }
+          } else {
+            socket.write("ok\\n");
+          }
+        } else if (verb === "restart" || verb === "home") {
           socket.write("ok\\n");
         } else if (verb === "quit") {
           socket.write("ok\\n");
@@ -244,6 +266,13 @@ server.listen(0, "127.0.0.1", () => {
   const port = server.address().port;
   process.stderr.write("[apksim] control port " + port + "\\n");
   process.stderr.write("[apksim] adb device on localhost:55555\\n");
+  if (waitingPermission) {
+    process.stderr.write(
+      "[apksim] permission request waiting: " +
+        waitingPermission +
+        " (answer with the control command \`permission allow\` or \`permission deny\`)\\n",
+    );
+  }
 });
 `;
 
@@ -951,6 +980,62 @@ describe("ApksimDeviceHost", () => {
         expect(shot.stdout).toContain(shotPath);
         const bytes = yield* f.fs.readFile(shotPath);
         expect(Array.from(bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+        const closeRes = yield* Effect.promise(() =>
+          execFile(launcherCmd, ["close"], { cwd: f.workspaceDir }),
+        );
+        expect(closeRes.stderr).toBe("");
+        expect(closeRes.stdout).toContain("device_close");
+      }).pipe(Effect.scoped, Effect.provide(testLayers)),
+  );
+
+  it.live(
+    "surfaces pending headless permission requests on empty and non-empty screens and clears them on allow",
+    () =>
+      Effect.gen(function* () {
+        for (const withNodes of [false, true]) {
+          const f = yield* makeFixture({
+            extraEnv: {
+              FAKE_APKSIM_WAIT_PERMISSION: "ACCESS_LOCAL_NETWORK",
+              ...(withNodes ? { FAKE_APKSIM_WAIT_WITH_NODES: "1" } : {}),
+            },
+          });
+          const ready = yield* f.host.ensureAgentReady(() => Effect.void);
+          const preset = (yield* ready.devices.list).devices[0]!;
+          const instanceId = yield* ready.devices.boot(preset, {
+            workspaceRoot: f.workspaceDir,
+            apkPath: f.apkPath,
+          });
+          const launcherCmd = yield* ready.devices.bindAgentLauncher!({
+            stateDir: f.stateDir,
+            session: withNodes ? "t3-apksim-perm-nodes" : "t3-apksim-perm",
+            deviceId: instanceId,
+          });
+
+          const waitingSnap = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["snapshot", ...(withNodes ? ["-i"] : [])], {
+              cwd: f.workspaceDir,
+            }),
+          );
+          if (withNodes) {
+            expect(waitingSnap.stdout).toContain('@e1 [button] "Sign In"');
+          } else {
+            expect(waitingSnap.stdout).toContain("(no nodes)");
+          }
+          expect(waitingSnap.stdout).toContain("ACCESS_LOCAL_NETWORK");
+          expect(waitingSnap.stdout).toContain("settings permission allow");
+
+          const allowed = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["settings", "permission", "allow"], { cwd: f.workspaceDir }),
+          );
+          expect(allowed.stdout).toBe("ok\n");
+
+          const unblockedSnap = yield* Effect.promise(() =>
+            execFile(launcherCmd, ["snapshot", "-i"], { cwd: f.workspaceDir }),
+          );
+          expect(unblockedSnap.stdout).toContain('@e1 [button] "Sign In"');
+          expect(unblockedSnap.stdout).not.toContain("ACCESS_LOCAL_NETWORK");
+        }
       }).pipe(Effect.scoped, Effect.provide(testLayers)),
   );
 

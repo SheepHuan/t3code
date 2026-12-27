@@ -71,26 +71,100 @@ function validateLoopbackBridgeOrigin(bridgeOrigin: string): string | null {
 }
 
 const APKSIM_COMMANDS: Readonly<Record<string, string>> = {
-  open: "open [apk|package]          Launch an app or load an APK in apksim",
+  open: "open [apk|package] [url]    Launch an app, load an APK, or open a deep link",
   install: "install <apk>               Install or load an APK into apksim",
   apps: "apps                        List installed apps in apksim",
-  snapshot: "snapshot [-i] [-c] [-d N]   Capture the UI tree with element refs",
-  press: "press <ref|x y>             Tap an element ref or screen coordinate",
-  tap: "tap <ref|x y>               Tap an element ref or screen coordinate",
-  fill: "fill <ref> <text>           Focus an element and enter text",
+  snapshot: "snapshot [-i] [--raw] [--json]  Capture the UI tree with element refs",
+  audit: "audit [--json]              Run accessibility heuristic audit on the visible UI",
+  press: "press <ref|x y|label>       Tap an element ref, screen coordinate, or label",
+  tap: "tap <ref|x y|label>         Tap an element ref, screen coordinate, or label",
+  fill: "fill <ref|x y> <text>       Focus an element and enter text",
   type: "type <text>                 Type text into the focused element",
   swipe: "swipe <x1> <y1> <x2> <y2>   Swipe across the screen",
-  gesture: "gesture <args...>           Perform a touch gesture",
+  gesture: "gesture pan <x> <y> <dx> <dy> [ms]  Perform a touch drag gesture",
   back: "back                        Press Android Back",
   home: "home                        Press Android Home",
   recents: "recents                     Open Android Recents",
   "app-switcher": "app-switcher                Open Android Recents / app switcher",
   screenshot:
     "screenshot [path]           Save a PNG screenshot on the host (supports --out <path>)",
-  settings: "settings [args...]          Inspect or change device settings",
-  logs: "logs [args...]              Read recent apksim runtime and app logs",
-  compat: "compat [args...]            Inspect apksim compatibility diagnostics",
-  close: "close                       Close the active apksim session",
+  settings: "settings <subcommand> ...   Inspect or change device settings and permissions",
+  logs: "logs [-n N]                 Read recent apksim runtime and app logs",
+  compat: "compat [apk]                Inspect apksim compatibility diagnostics",
+  close: "close                       Close the active apksim session (no-op; use device_close)",
+};
+
+const APKSIM_COMMAND_ALIASES: Readonly<Record<string, string>> = {
+  logcat: "logs",
+};
+
+const APKSIM_COMMAND_DETAILS: Readonly<Record<string, string>> = {
+  open:
+    "Usage: agent-device open [apk|package] [url] [--relaunch]\n\n" +
+    "Options:\n" +
+    "  --relaunch   Restart the loaded app (or relaunch directly into the deep link URL).\n\n" +
+    "Examples:\n" +
+    "  agent-device open com.example.app\n" +
+    "  agent-device open com.example.app myapp://route --relaunch",
+  install:
+    "Usage: agent-device install [appName] <apkPath>\n\n" +
+    "Loads the APK into this apksim device, replacing any previously running APK.",
+  snapshot:
+    "Usage: agent-device snapshot [-i|--interactive] [--raw] [--json] [-c|--compact] [-d N]\n\n" +
+    "Options:\n" +
+    "  -i, --interactive   Include only clickable elements and input fields.\n" +
+    "  --json              Emit structured JSON instead of compact ref lines.\n" +
+    "  --raw               With --json, emit the raw Android snapshot schema (including pixelDensity) used by mobile:audit.",
+  audit:
+    "Usage: agent-device audit [--json]\n\n" +
+    "Runs Material touch-target (48×48dp), missing accessible name, and ambiguous name checks against the visible apksim UI tree.\n" +
+    "Use --json for the machine-readable envelope expected by `vp run mobile:audit capture`.",
+  press:
+    "Usage: agent-device press <@ref | x y | label> [--settle] [-i|--interactive]\n\n" +
+    "Options:\n" +
+    "  --settle            Wait for UI animations to settle and print a refreshed snapshot.\n" +
+    "  -i, --interactive   With --settle, list only interactive elements in the refreshed snapshot.",
+  tap:
+    "Usage: agent-device tap <@ref | x y | label> [--settle] [-i|--interactive]\n\n" +
+    "Alias of `press`.",
+  fill:
+    "Usage: agent-device fill <@ref | x y> <text> [--settle] [-i|--interactive]\n\n" +
+    "Taps the target field and types UTF-8 text via base64 (`type64`). Use `--` before text starting with `-`.",
+  swipe: "Usage: agent-device swipe <x1> <y1> <x2> <y2> [durationMs]",
+  gesture:
+    "Usage: agent-device gesture pan <x> <y> <dx> <dy> [durationMs]\n\n" +
+    "Drags from (x, y) to (x + dx, y + dy) over durationMs.",
+  screenshot:
+    "Usage: agent-device screenshot [path] [--out <path>]\n\n" +
+    "Captures a PNG from apksim and writes it host-side so paths outside apksim's macOS sandbox work.",
+  settings:
+    "Usage: agent-device settings <subcommand> [args...]\n\n" +
+    "Subcommands:\n" +
+    "  appearance <dark|light|toggle>\n" +
+    "  text-size <small|default|large|extra-large|0.5..5.0>   (alias: fontscale)\n" +
+    "  permission [status]                                  Show pending and granted permissions\n" +
+    "  permission <allow|deny|reset>                        Answer a pending headless prompt or reset grants\n" +
+    "  permission <grant|revoke> <name>                     Grant or revoke one permission (no package arg)\n" +
+    "                                                       Accepts android.permission.*, short names like\n" +
+    "                                                       ACCESS_LOCAL_NETWORK, or aliases: camera, microphone,\n" +
+    "                                                       photos, contacts, calendar, location, notifications,\n" +
+    "                                                       motion, local-network\n" +
+    "  network <online|offline|3g|lossy>\n" +
+    "  locale <tag>                                         e.g. en-US, zh-CN\n" +
+    "  orientation <portrait|landscape|left|right>",
+  logs:
+    "Usage: agent-device logs [-n|--limit|--tail <count>]\n\n" +
+    "Prints recent buffered apksim stdout/stderr lines (alias: `logcat`).",
+  compat:
+    "Usage: agent-device compat [apkPath]\n\n" +
+    "Runs `apksim compat --json` against the given APK or the currently loaded APK.",
+  close:
+    "Usage: agent-device close\n\n" +
+    "Acknowledges teardown without stopping the apksim device. Call T3 Code's `device_close` tool to release or shut down the device.",
+};
+
+const APKSIM_HELP_HINTS: Readonly<Record<string, string>> = {
+  permission: "Hint: permission controls live under `agent-device help settings`.",
 };
 
 const quoteShell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
@@ -109,6 +183,9 @@ const managed = new Set(${JSON.stringify(MANAGED_COMMANDS)});
 const globalValueFlags = new Set(${JSON.stringify(GLOBAL_VALUE_FLAGS)});
 const screenshotValueFlags = new Set(${JSON.stringify(SCREENSHOT_VALUE_FLAGS)});
 const commands = ${JSON.stringify(APKSIM_COMMANDS)};
+const commandAliases = ${JSON.stringify(APKSIM_COMMAND_ALIASES)};
+const commandDetails = ${JSON.stringify(APKSIM_COMMAND_DETAILS)};
+const helpHints = ${JSON.stringify(APKSIM_HELP_HINTS)};
 
 const fullGuide = () =>
   "agent-device (apksim)\\n\\nUsage: agent-device <command> [args...]\\n\\nCommands:\\n" +
@@ -279,17 +356,34 @@ const main = async () => {
     options.includes("-h") ||
     options.includes("--version");
   if (informational) {
-    const topic =
+    const rawTopic =
       command === "help"
         ? args[commandIndex + 1]
         : command && command !== "version"
           ? command
           : undefined;
-    if (topic && Object.hasOwn(commands, topic)) {
-      process.stdout.write("agent-device (apksim)\\n\\nUsage: agent-device " + commands[topic] + "\\n");
-    } else {
+    const topic = rawTopic && !rawTopic.startsWith("-") ? rawTopic : undefined;
+    if (!topic) {
       process.stdout.write(fullGuide());
+      return;
     }
+    const resolvedTopic = Object.hasOwn(commandAliases, topic) ? commandAliases[topic] : topic;
+    if (Object.hasOwn(commands, resolvedTopic)) {
+      const detail = Object.hasOwn(commandDetails, resolvedTopic)
+        ? commandDetails[resolvedTopic]
+        : "Usage: agent-device " + commands[resolvedTopic];
+      process.stdout.write("agent-device (apksim)\\n\\n" + detail + "\\n");
+      return;
+    }
+    const hint = Object.hasOwn(helpHints, topic) ? "\\n" + helpHints[topic] : "";
+    console.error(
+      "Unknown apksim help topic: \\"" +
+        topic +
+        "\\"." +
+        hint +
+        "\\nRun \`agent-device help\` to list supported commands.",
+    );
+    process.exitCode = 1;
     return;
   }
 

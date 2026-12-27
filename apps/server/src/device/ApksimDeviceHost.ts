@@ -92,6 +92,8 @@ const QEMU_FALLBACK_HINT =
 const CONTROL_PORT_RE = /\[apksim\]\s+control\s+port\s+(\d+)\b/;
 // Match both `[apksim] adb port <M>` and apksim 0.102.0's `[apksim] adb device on localhost:<M>`.
 const ADB_PORT_RE = /\[apksim\]\s+(?:adb\s+port\s+(\d+)|adb\s+device\s+on\s+localhost:(\d+))\b/;
+const PERMISSION_WAITING_RE = /\[apksim\]\s+permission\s+request\s+waiting:\s+([^(]+?)(?:\s*\(|$)/;
+const PERMISSION_RESOLVED_RE = /\[apksim\]\s+permission\s+(?:allowed|denied):/;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const LAT_LNG_RE = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\b/;
 
@@ -198,6 +200,8 @@ interface ApksimInstance {
   width: number;
   height: number;
   readonly recentLogs: Array<string>;
+  pendingPermissions: Array<string>;
+  pendingPermissionsGeneration: number;
   settings: TrackedApksimSettings;
   removed: boolean;
 }
@@ -589,7 +593,13 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
       `${TOKEN_FILE_PREFIX}${NodeCrypto.randomBytes(16).toString("hex")}.txt`,
     );
     const procScope = yield* Scope.make("sequential");
-    yield* Scope.addFinalizer(procScope, fs.remove(tokenFile, { force: true }).pipe(Effect.ignore));
+    let processActive = true;
+    yield* Scope.addFinalizer(
+      procScope,
+      Effect.sync(() => {
+        processActive = false;
+      }).pipe(Effect.andThen(fs.remove(tokenFile, { force: true }).pipe(Effect.ignore))),
+    );
 
     const cleanupOnFailure = Scope.close(procScope, Exit.void).pipe(Effect.ignore);
     const launchStderr: Array<string> = [];
@@ -697,11 +707,41 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
             if (parsedAdb !== null) {
               adbPort = parsedAdb;
             }
+            const permWaitMatch = PERMISSION_WAITING_RE.exec(line);
+            const permWaitEffect = !processActive
+              ? Effect.void
+              : permWaitMatch !== null
+                ? Effect.gen(function* () {
+                    const waiting = permWaitMatch[1]!
+                      .split(",")
+                      .map((entry) => entry.trim())
+                      .filter((entry) => entry.length > 0 && entry.toLowerCase() !== "none");
+                    instance.pendingPermissions = waiting;
+                    instance.pendingPermissionsGeneration += 1;
+                    if (waiting.length > 0) {
+                      yield* Effect.logWarning(
+                        "apksim is waiting on a headless runtime permission request",
+                        {
+                          deviceId: instance.id,
+                          permissions: waiting.join(", "),
+                        },
+                      );
+                    }
+                  })
+                : PERMISSION_RESOLVED_RE.test(line)
+                  ? Effect.sync(() => {
+                      instance.pendingPermissions = [];
+                      instance.pendingPermissionsGeneration += 1;
+                    })
+                  : Effect.void;
             const controlMatch = CONTROL_PORT_RE.exec(line);
             const parsedControl = parsePortNumber(controlMatch?.[1]);
             return parsedControl === null
-              ? Effect.void
-              : Deferred.succeed(controlPortDeferred, parsedControl).pipe(Effect.asVoid);
+              ? permWaitEffect
+              : permWaitEffect.pipe(
+                  Effect.andThen(Deferred.succeed(controlPortDeferred, parsedControl)),
+                  Effect.asVoid,
+                );
           }),
           Effect.ignoreCause,
         );
@@ -814,6 +854,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           if (instance.process !== spawned || instance.removed) return;
           instance.process = null;
           instance.loadedApk = null;
+          instance.pendingPermissions = [];
+          instance.pendingPermissionsGeneration += 1;
           instance.settings = {};
           yield* spawned.control.close.pipe(Effect.ignore);
           yield* fs.remove(spawned.tokenFile, { force: true }).pipe(Effect.ignore);
@@ -920,6 +962,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           const previous = instance.process;
           instance.process = null;
           instance.loadedApk = null;
+          instance.pendingPermissions = [];
+          instance.pendingPermissionsGeneration += 1;
           instance.settings = {};
           yield* stopSpawnedProcess(previous);
           yield* persistLedger;
@@ -927,6 +971,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           runningBridge?.bridge.notifyVideoSessionReset(instance.id);
           yield* notifyDevicesChanged;
         }
+        instance.pendingPermissions = [];
+        instance.pendingPermissionsGeneration += 1;
 
         const { spawned, info } = yield* spawnApksimProcess(
           instance,
@@ -977,6 +1023,16 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         : limit <= 0
           ? []
           : instance.recentLogs.slice(-limit),
+    getPendingPermissionsState: () => ({
+      permissions: [...instance.pendingPermissions],
+      generation: instance.pendingPermissionsGeneration,
+    }),
+    syncPendingPermissions: (permissions, expectedGeneration) => {
+      if (instance.pendingPermissionsGeneration === expectedGeneration) {
+        instance.pendingPermissions = [...permissions];
+        instance.pendingPermissionsGeneration += 1;
+      }
+    },
     runCompat: (apkPath) =>
       resolveApksimBinary(config.binaryPath).pipe(
         provideCaptured,
@@ -1313,6 +1369,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
               width: preset.width,
               height: preset.height,
               recentLogs: [],
+              pendingPermissions: [],
+              pendingPermissionsGeneration: 0,
               settings: {},
               removed: false,
             };

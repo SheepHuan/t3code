@@ -53,6 +53,8 @@ export class ApksimControlError extends Schema.TaggedError<ApksimControlError>()
 export interface ApksimNode {
   readonly ref: string;
   readonly bounds: readonly [number, number, number, number];
+  /** Interactive container bounds when a single-label clickable wrapper folded onto this child. */
+  readonly hitBounds?: readonly [number, number, number, number];
   readonly tap: readonly [number, number];
   readonly clickable: boolean;
   readonly field: boolean;
@@ -91,6 +93,7 @@ export interface ApksimControlSession {
   readonly command: (line: string, timeoutMs?: number) => Effect.Effect<string, ApksimControlError>;
   readonly info: () => Effect.Effect<ApksimInfo, ApksimControlError>;
   readonly nodes: () => Effect.Effect<ReadonlyArray<ApksimNode>, ApksimControlError>;
+  readonly pendingPermissions: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
   readonly resolveRef: (ref: string) => ApksimNode | undefined;
   readonly screenshot: () => Effect.Effect<Uint8Array, ApksimControlError>;
   readonly subscribeFrames: (
@@ -105,6 +108,7 @@ export interface ApksimControlSession {
 
 interface MutableParsedNode {
   bounds: readonly [number, number, number, number];
+  hitBounds?: readonly [number, number, number, number];
   tap: readonly [number, number];
   clickable: boolean;
   field: boolean;
@@ -119,6 +123,16 @@ interface MutableParsedNode {
 const NODE_BOUNDS_RE = /^\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\](?:\s+(.*))?$/s;
 const STREAM_OK_RE = /^ok stream (h264|jpeg)(?:\s|$)/;
 const SIZE_REPLY_RE = /^(.+?)\s+(\d+)x(\d+)\s+dp(?:\s+@([0-9.]+))?\s+\((\d+)x(\d+)\s+px\)(?:;.*)?$/;
+const WAITING_PERMISSIONS_RE = /^waiting:\s*([^;]+)/i;
+
+export const parseApksimWaitingPermissions = (reply: string): ReadonlyArray<string> => {
+  const match = WAITING_PERMISSIONS_RE.exec(reply.trim());
+  if (!match) return [];
+  return match[1]!
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && entry.toLowerCase() !== "none");
+};
 
 const nodeLabel = (node: Pick<ApksimNode, "text" | "desc" | "hint">): string =>
   node.text || node.desc || node.hint;
@@ -188,6 +202,17 @@ export const parseApksimNodes = (raw: string): ReadonlyArray<Omit<ApksimNode, "r
     const top = Number(match[2]);
     const right = Number(match[3]);
     const bottom = Number(match[4]);
+    // apksim emits inverted rects (top > bottom) for views clipped out above a scroll viewport.
+    if (
+      !Number.isFinite(left) ||
+      !Number.isFinite(top) ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      right <= left ||
+      bottom <= top
+    ) {
+      continue;
+    }
     const rest = match[5] ?? "";
     const flags = new Set<string>();
     const attrs = new Map<string, string>();
@@ -240,10 +265,15 @@ export const parseApksimNodes = (raw: string): ReadonlyArray<Omit<ApksimNode, "r
     );
     if (inside.length === 1 && !inside[0]!.clickable) {
       const target = inside[0]!;
+      const hitBounds = wrapper.hitBounds ?? wrapper.bounds;
       target.clickable = true;
       target.field = target.field || wrapper.field;
       target.password = target.password || wrapper.password;
-      target.tap = [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)];
+      target.hitBounds = hitBounds;
+      target.tap = [
+        Math.floor((hitBounds[0] + hitBounds[2]) / 2),
+        Math.floor((hitBounds[1] + hitBounds[3]) / 2),
+      ];
       dropped.add(i);
     }
   }
@@ -1022,6 +1052,13 @@ export const connectApksimControl = Effect.fn("ApksimControlClient.connect")(fun
       return tree.update(raw).nodes;
     });
 
+    const pendingPermissions = Effect.fn("ApksimControlClient.pendingPermissions")(
+      function* (): Effect.fn.Return<ReadonlyArray<string>, ApksimControlError> {
+        const reply = yield* command("permission");
+        return parseApksimWaitingPermissions(reply);
+      },
+    );
+
     const screenshot = Effect.fn("ApksimControlClient.screenshot")(function* (): Effect.fn.Return<
       Uint8Array,
       ApksimControlError
@@ -1221,6 +1258,7 @@ export const connectApksimControl = Effect.fn("ApksimControlClient.connect")(fun
       command,
       info,
       nodes,
+      pendingPermissions,
       resolveRef: (ref: string) => tree.get(ref),
       screenshot,
       subscribeFrames,

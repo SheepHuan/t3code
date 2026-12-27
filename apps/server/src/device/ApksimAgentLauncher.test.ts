@@ -212,6 +212,7 @@ describe("ApksimAgentLauncher", () => {
             "install",
             "apps",
             "snapshot",
+            "audit",
             "press",
             "tap",
             "fill",
@@ -235,6 +236,36 @@ describe("ApksimAgentLauncher", () => {
         const subHelp = yield* Effect.promise(() => exec(command, ["help", "screenshot"]));
         expect(subHelp.stdout).toContain("screenshot");
         expect(subHelp.stderr).toBe("");
+
+        const settingsHelp = yield* Effect.promise(() => exec(command, ["help", "settings"]));
+        expect(settingsHelp.stderr).toBe("");
+        expect(settingsHelp.stdout).toContain("appearance <dark|light|toggle>");
+        expect(settingsHelp.stdout).toContain("permission <allow|deny|reset>");
+        expect(settingsHelp.stdout).toContain("permission <grant|revoke> <name>");
+        expect(settingsHelp.stdout).toContain("ACCESS_LOCAL_NETWORK");
+
+        const aliasHelp = yield* Effect.promise(() => exec(command, ["help", "logcat"]));
+        expect(aliasHelp.stderr).toBe("");
+        expect(aliasHelp.stdout).toContain("agent-device logs");
+
+        yield* Effect.promise(() =>
+          expect(exec(command, ["help", "alert"])).rejects.toMatchObject({
+            code: 1,
+            stderr: expect.stringContaining('Unknown apksim help topic: "alert"'),
+          }),
+        );
+        yield* Effect.promise(() =>
+          expect(exec(command, ["help", "permission"])).rejects.toMatchObject({
+            code: 1,
+            stderr: expect.stringContaining("help settings"),
+          }),
+        );
+        yield* Effect.promise(() =>
+          expect(exec(command, ["alert", "--help"])).rejects.toMatchObject({
+            code: 1,
+            stderr: expect.stringContaining('Unknown apksim help topic: "alert"'),
+          }),
+        );
 
         for (const managedArgs of [
           ["connect", "http://127.0.0.1:9999"],
