@@ -35,7 +35,10 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
-import { compactAccessibilityTree } from "../preview/SnapshotPipeline.ts";
+import {
+  compactAccessibilityTree,
+  truncateTreeAtLineBoundary,
+} from "../preview/SnapshotPipeline.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -680,21 +683,6 @@ const snapshotSpillThresholdBytes = (): number => {
   return Math.max(2_000, Math.min(MAX_SNAPSHOT_TEXT_BYTES, Math.floor(raw)));
 };
 
-const truncateTreeAtLineBoundary = (tree: string, maxBytes: number): string => {
-  if (utf8Length(tree) <= maxBytes) return tree;
-  const lines = tree.split("\n");
-  const kept: Array<string> = [];
-  let bytes = 0;
-  for (const line of lines) {
-    const nextBytes = bytes + (kept.length > 0 ? 1 : 0) + utf8Length(line);
-    if (nextBytes > maxBytes) break;
-    kept.push(line);
-    bytes = nextBytes;
-  }
-  if (kept.length > 0) return kept.join("\n");
-  return cutText(tree, Math.max(256, Math.floor(maxBytes / 2)));
-};
-
 const saveSnapshotTree = Effect.fn("McpHttpServer.saveSnapshotTree")(function* (
   threadId: string,
   pageUrl: string,
@@ -981,7 +969,11 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                   fullTree,
                 ).pipe(Effect.orElseSucceed(() => undefined));
                 if (spilledPath !== undefined) {
-                  const interactive = compactAccessibilityTree(fullTree, { interactiveOnly: true });
+                  // Diff lines carry `+`/`-` prefixes; passing them through compactAccessibilityTree would drop them.
+                  const interactive =
+                    page.isDiff === true
+                      ? fullTree
+                      : compactAccessibilityTree(fullTree, { interactiveOnly: true });
                   shapedTree = truncateTreeAtLineBoundary(
                     interactive.length > 0 ? interactive : fullTree,
                     spillThreshold,

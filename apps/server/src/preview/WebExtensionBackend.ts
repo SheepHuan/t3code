@@ -47,7 +47,11 @@ import * as PreviewManager from "./Manager.ts";
 import { runScript, type ScriptPageHost, type ScriptTarget } from "./ScriptRunner.ts";
 import { ServerBrowserOperationError, withoutDataPayload } from "./ServerBrowserPage.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
-import { compactAccessibilityTree, SnapshotTabState } from "./SnapshotPipeline.ts";
+import {
+  compactAccessibilityTree,
+  snapshotProfileKey,
+  SnapshotTabState,
+} from "./SnapshotPipeline.ts";
 
 const EXTENSION_BACKEND_PREFIX = "ext:";
 const HUMAN_VIEWER = "extension-human";
@@ -734,12 +738,9 @@ const make = Effect.gen(function* () {
       includeBoxes: input?.includeBoxes,
       interactiveOnly: input?.interactiveOnly,
     });
-    const tree = input?.diff === true ? tab.snapshotState.tree(compact, true) : null;
-    if (tree === null) {
-      tab.snapshotState.commitTree(compact);
-    } else if (!tree.isDiff) {
-      tab.snapshotState.commitTree(compact);
-    }
+    const profileKey = snapshotProfileKey(input);
+    const tree = input?.diff === true ? tab.snapshotState.tree(compact, true, profileKey) : null;
+    tab.snapshotState.commitTree(compact, profileKey);
     const mode = input?.diagnosticsMode ?? "delta-errors";
     const diagnostics = tab.snapshotState.diagnostics(
       { consoleEntries: tab.consoleEntries, networkEntries: tab.networkEntries },

@@ -31,6 +31,7 @@ import { BrowserControlInterrupted } from "./SessionControl.ts";
 import {
   clipAccessibilityTreeToViewport,
   compactAccessibilityTree,
+  snapshotProfileKey,
   SnapshotTabState,
 } from "./SnapshotPipeline.ts";
 
@@ -333,8 +334,10 @@ const withoutTreeDataPayloads = (tree: string) =>
     })
     .join("\n");
 
-// The broker waits 15s for the host; a snapshot, retry included, answers well before.
+// The broker waits 15s for the host; pixel snapshots leave room for screencast pause/resume,
+// while metadata-only snapshots skip screencast pauses and can use more of the broker budget.
 const SNAPSHOT_TIMEOUT_MS = 10_000;
+const METADATA_SNAPSHOT_TIMEOUT_MS = 13_500;
 const FRAME_ANSWER_MS = 1_000;
 
 // Include password and CSS-masked text in open shadow roots, normalized like accessible text.
@@ -366,11 +369,17 @@ const DOTTED_SCRIPT = `(() => {
   return [...new Set(values.filter((value) => value.trim()))];
 })()`;
 
+const PAGE_CHANGED_MESSAGE =
+  "The page changed while capturing its snapshot. Take another snapshot.";
+
 const pageChanged = () =>
   new ServerBrowserOperationError({
     tag: "PreviewAutomationExecutionError",
-    message: "The page changed while capturing its snapshot. Take another snapshot.",
+    message: PAGE_CHANGED_MESSAGE,
   });
+
+const isPageChanged = (cause: unknown) =>
+  isServerBrowserOperationError(cause) && cause.message === PAGE_CHANGED_MESSAGE;
 
 type SnapshotStage = typeof PreviewAutomationSnapshotStage.Type;
 
@@ -383,12 +392,12 @@ interface SnapshotStages {
   readonly timedOut: Set<SnapshotStage>;
 }
 
-const snapshotTimedOut = (stages?: SnapshotStages) =>
+const snapshotTimedOut = (stages?: SnapshotStages, timeoutMs = SNAPSHOT_TIMEOUT_MS) =>
   new ServerBrowserOperationError({
     tag: "PreviewAutomationTimeoutError",
-    message: `Snapshot capture timed out after ${SNAPSHOT_TIMEOUT_MS}ms. Try the snapshot again.`,
+    message: `Snapshot capture timed out after ${timeoutMs}ms. Try the snapshot again.`,
     detail: {
-      timeoutMs: SNAPSHOT_TIMEOUT_MS,
+      timeoutMs,
       pendingStages: stages ? [...new Set([...stages.timedOut, ...stages.running.keys()])] : [],
     },
   });
@@ -1010,6 +1019,7 @@ type SnapshotInput = {
   readonly includeVisibleText?: PreviewAutomationSnapshotInput["includeVisibleText"];
   readonly diagnosticsMode?: PreviewAutomationSnapshotInput["diagnosticsMode"];
   readonly diff?: PreviewAutomationSnapshotInput["diff"];
+  readonly timeoutMs?: number | undefined;
 };
 
 const snapshotRef = (generation: string, nativeRef: string) => `g${generation}${nativeRef}`;
@@ -1043,11 +1053,15 @@ const renderingOf = async (input: SnapshotInput) => {
   };
 };
 
+const reserveAfterBudget = (remainingMs: number, maxReserveMs: number) =>
+  Math.min(maxReserveMs, Math.floor(Math.max(0, remainingMs) * 0.2));
+
 const capture = async (
   input: SnapshotInput,
   deadline: number,
   stages: SnapshotStages,
   metadataOnly: boolean,
+  timeoutMs: number,
 ) => {
   const { running } = stages;
   const track = async <A>(stage: SnapshotStage, operation: () => Promise<A>) => {
@@ -1067,7 +1081,10 @@ const capture = async (
   };
   // Stage 3A Desktop fast-path: collect metrics, page state, and before dotted values in 1 pipe hop
   // when all frames belong to the main webContents debugger (falls back seamlessly otherwise).
-  const bundleTimeout = () => Math.max(1, deadline - Date.now() - 1_000);
+  const bundleTimeout = () => {
+    const remaining = deadline - Date.now();
+    return Math.max(1, remaining - reserveAfterBudget(remaining, 1_000));
+  };
   const initialBundle =
     input.desktopFastPath !== undefined
       ? await track("metrics", () =>
@@ -1098,16 +1115,26 @@ const capture = async (
       }
     : await track("metrics", () => renderingOf(input));
   // A late metrics reply must not begin a capture after viewers have resumed.
-  if (Date.now() >= deadline) throw snapshotTimedOut();
+  if (Date.now() >= deadline) throw snapshotTimedOut(stages, timeoutMs);
   const maxWidth =
     input.inlineFormat === "jpeg"
       ? Math.min(MAX_SCREENSHOT_WIDTH, viewport.width)
       : MAX_SCREENSHOT_WIDTH;
   const scale = Math.min(1, maxWidth / (viewport.width * renderScale));
   const state = refsFor(input.page);
+  // Resolve subtree root before advancing generation or replacing previous refs.
+  let subtreeRoot: Locator | null = null;
+  if (input.scope === "subtree") {
+    subtreeRoot = targetLocator(input.page, { locator: input.rootLocator });
+    if (subtreeRoot === null) {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationInvalidSelectorError",
+        message: "scope 'subtree' needs a rootLocator that names an element.",
+      });
+    }
+  }
   const generation = nextRefGeneration();
   state.generation = generation;
-  if (!input.diff) state.refs.clear();
   const fallbackReaders = useBundle
     ? null
     : await track("frames", () => openReaders(input.page, input.cdp));
@@ -1184,21 +1211,17 @@ const capture = async (
         }),
   ]);
   void pageAndScreenshot.catch(constVoid);
-  // Leaves time for the second read; a frame that never loads holds the tree until then.
-  const snapshotTimeout = () => Math.max(1, deadline - Date.now() - 2_000);
+  // Leaves proportional room for the second read so late retries do not collapse to a 1ms timeout.
+  const snapshotTimeout = () => {
+    const remaining = deadline - Date.now();
+    return Math.max(1, remaining - reserveAfterBudget(remaining, 1_500));
+  };
   const needsBoxes = input.scope === "viewport" || input.includeBoxes === true;
   const tree = await track("accessibility tree", () => {
     if (input.scope !== "subtree") {
       return input.page.ariaSnapshot({ mode: "ai", boxes: needsBoxes, timeout: snapshotTimeout() });
     }
-    const root = targetLocator(input.page, { locator: input.rootLocator });
-    if (root === null) {
-      throw new ServerBrowserOperationError({
-        tag: "PreviewAutomationInvalidSelectorError",
-        message: "scope 'subtree' needs a rootLocator that names an element.",
-      });
-    }
-    return root.ariaSnapshot({ mode: "ai", boxes: needsBoxes, timeout: snapshotTimeout() });
+    return subtreeRoot!.ariaSnapshot({ mode: "ai", boxes: needsBoxes, timeout: snapshotTimeout() });
   });
   const [after, viewportTree] = await Promise.all([
     useBundle
@@ -1283,13 +1306,21 @@ type CapturedSnapshot = Awaited<ReturnType<typeof capture>>;
  * Only a ref that survives clipping, compaction and truncation may resolve to an element:
  * registering refs from the raw tree would leave the caller holding refs its tree never showed.
  */
-const registerSnapshotRefs = (page: Page, generation: string, tree: string, compact: string) => {
+const registerSnapshotRefs = (
+  page: Page,
+  generation: string,
+  tree: string,
+  compact: string,
+  isDiff: boolean,
+) => {
   const state = refsFor(page);
   // A navigation or takeover while the snapshot was shaped revoked this generation's refs.
   if (state.generation !== generation) return;
   const prefix = `g${generation}`;
   const pattern = new RegExp(`\\[ref=(${prefix}(?:f\\d+)?e\\d+)\\]`, "g");
-  if (state.refs.size > 0) {
+  if (!isDiff) {
+    state.refs.clear();
+  } else if (state.refs.size > 0) {
     // The diff omits live controls and includes removed lines from older generations.
     const live = new Set(
       Array.from(compact.matchAll(pattern), (match) => match[1]!.slice(prefix.length)),
@@ -1313,9 +1344,11 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
   const compact = compactAccessibilityTree(clipped, {
     includeBoxes: input.includeBoxes,
     interactiveOnly: input.interactiveOnly,
+    pruneStaticRefs: input.includeBoxes !== true,
   });
-  const { tree, isDiff } = state.tree(compact, input.diff === true);
-  state.commitTree(compact);
+  const profileKey = snapshotProfileKey(input);
+  const { tree, isDiff } = state.tree(compact, input.diff === true, profileKey);
+  state.commitTree(compact, profileKey);
   const diagnostics = state.diagnostics(
     {
       consoleEntries: captured.consoleEntries,
@@ -1335,7 +1368,7 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
     ...rest
   } = captured;
   const accessibilityTree = tree.slice(0, MAX_FULL_SNAPSHOT_TREE_LENGTH);
-  registerSnapshotRefs(input.page, refGeneration, accessibilityTree, compact);
+  registerSnapshotRefs(input.page, refGeneration, accessibilityTree, compact, isDiff);
   return {
     ...rest,
     accessibilityTree,
@@ -1353,26 +1386,53 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
 const snapshotTurns = new WeakMap<Page, number>();
 
 const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
-  const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+  const defaultTimeoutMs = metadataOnly ? METADATA_SNAPSHOT_TIMEOUT_MS : SNAPSHOT_TIMEOUT_MS;
+  const timeoutMs =
+    input.timeoutMs === undefined
+      ? defaultTimeoutMs
+      : Math.max(1_000, Math.min(defaultTimeoutMs, Math.floor(input.timeoutMs)));
+  const deadline = Date.now() + timeoutMs;
   const stages: SnapshotStages = { running: new Map(), timedOut: new Set() };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(snapshotTimedOut(stages)), SNAPSHOT_TIMEOUT_MS);
+    timer = setTimeout(() => reject(snapshotTimedOut(stages, timeoutMs)), timeoutMs);
   });
   const turn = (snapshotTurns.get(input.page) ?? 0) + 1;
   snapshotTurns.set(input.page, turn);
   // Retry only before the deadline and the next snapshot, whose refs a later retry would revoke.
-  const captured = capture(input, deadline, stages, metadataOnly).catch((cause: unknown) =>
-    Date.now() < deadline &&
-    snapshotTurns.get(input.page) === turn &&
-    !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
-      ? capture(input, deadline, stages, metadataOnly)
-      : Promise.reject(cause),
-  );
+  const attemptLoop = async () => {
+    let pageChangedRetries = 0;
+    let otherRetries = 0;
+    for (;;) {
+      try {
+        return await capture(input, deadline, stages, metadataOnly, timeoutMs);
+      } catch (cause) {
+        const remaining = deadline - Date.now();
+        const changed = isPageChanged(cause);
+        const canRetry =
+          remaining > 250 &&
+          snapshotTurns.get(input.page) === turn &&
+          !(cause instanceof Error && cause.message === VALUE_TOO_LONG) &&
+          (changed ? pageChangedRetries < 2 : otherRetries < 1);
+        if (!canRetry) throw cause;
+        if (changed) {
+          pageChangedRetries += 1;
+          const settleBudget = Math.min(2_000, remaining - 1_000);
+          if (settleBudget > 50 && typeof input.page.waitForLoadState === "function") {
+            await input.page
+              .waitForLoadState("domcontentloaded", { timeout: settleBudget })
+              .catch(constVoid);
+          }
+        } else {
+          otherRetries += 1;
+        }
+      }
+    }
+  };
   try {
-    return await Promise.race([captured, expired]);
+    return await Promise.race([attemptLoop(), expired]);
   } catch (cause) {
-    throw isTimeout(cause) ? snapshotTimedOut(stages) : cause;
+    throw isTimeout(cause) ? snapshotTimedOut(stages, timeoutMs) : cause;
   } finally {
     clearTimeout(timer);
   }

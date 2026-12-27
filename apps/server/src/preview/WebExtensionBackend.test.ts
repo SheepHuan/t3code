@@ -735,4 +735,62 @@ describe("WebExtensionBackend", () => {
       }),
     ),
   );
+
+  it.effect(
+    "commits diff baselines across consecutive extension snapshots and keeps extension refs",
+    () =>
+      program(
+        Effect.gen(function* () {
+          const { backend, registration } = yield* openExtensionTab;
+          const snapshotOnce = (tree: string, diff: boolean) =>
+            Effect.gen(function* () {
+              const pending = yield* backend
+                .runOperation({
+                  threadId,
+                  tabId: "tab-1",
+                  operation: "snapshot",
+                  input: { diff, pixelsRequired: false },
+                  agentSessionId: "agent-1",
+                  timeoutMs: 2_000,
+                })
+                .pipe(Effect.forkChild);
+              const req = yield* takeMessage(registration, "bridge.request");
+              yield* respond(registration, req.requestId, {
+                url: "https://example.com",
+                title: "Example",
+                loading: false,
+                visibleText: "",
+                accessibilityTree: tree,
+                maskedValues: [],
+                screenshot: { width: 1280, height: 800 },
+              });
+              return (yield* Fiber.join(pending)) as {
+                readonly accessibilityTree: string;
+                readonly isDiff?: boolean;
+              };
+            });
+
+          const base = [
+            `- main:`,
+            `  - generic [ref=e1]: Focusable custom widget`,
+            `  - button "Save" [ref=e2]`,
+            `  - text: line 1`,
+            `  - text: line 2`,
+            `  - text: line 3`,
+          ].join("\n");
+          const first = yield* snapshotOnce(base, false);
+          expect(first.accessibilityTree).toContain(`generic [ref=e1]: Focusable custom widget`);
+
+          const updated = base.replace(`line 3`, `line 3 updated`);
+          const second = yield* snapshotOnce(updated, true);
+          expect(second.isDiff).toBe(true);
+          expect(second.accessibilityTree).toContain(`line 3 updated`);
+
+          // Third diff with the same tree must report no changes instead of repeating the second diff.
+          const third = yield* snapshotOnce(updated, true);
+          expect(third.isDiff).toBe(true);
+          expect(third.accessibilityTree).toContain("no changes");
+        }),
+      ),
+  );
 });

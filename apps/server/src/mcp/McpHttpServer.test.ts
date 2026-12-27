@@ -720,6 +720,22 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
       expect(Buffer.byteLength(body?.type === "text" ? body.text : "", "utf8")).toBeLessThanOrEqual(
         McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
       );
+
+      // Oversized diff snapshots must keep `+`/`-` lines intact when spilled instead of stripping them.
+      const diffTree = Array.from(
+        { length: 600 },
+        (_, index) => `+ - button "Changed ${index}" [ref=gccde${index}]`,
+      ).join("\n");
+      resultPage.accessibilityTree = diffTree;
+      (resultPage as { isDiff?: boolean }).isDiff = true;
+      const spilledDiff = yield* callSnapshot({ includeImage: false, diff: true });
+      expect(spilledDiff.isError).toBe(false);
+      const diffMeta = spilledDiff.structuredContent as {
+        accessibilityTree: string;
+        snapshotFilePath?: string;
+      };
+      expect(diffMeta.snapshotFilePath).toBeTruthy();
+      expect(diffMeta.accessibilityTree).toContain(`+ - button "Changed 0" [ref=gccde0]`);
     }),
   ).pipe(Effect.provide(layerTest)),
 );

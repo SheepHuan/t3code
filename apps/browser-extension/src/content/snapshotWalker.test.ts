@@ -123,4 +123,18 @@ describe("snapshotPage", () => {
     expect(snapshot.accessibilityTree).toContain('- heading "Inside"');
     expect(snapshot.accessibilityTree).not.toContain("Outside");
   });
+
+  it("omits refs on native select options while keeping the select ref and selected flag", () => {
+    document.body.innerHTML = `
+      <select aria-label="Forum">
+        <option value="a">Alpha</option>
+        <option value="b" selected>Beta</option>
+      </select>`;
+    const snapshot = snapshotPage();
+    expect(snapshot.accessibilityTree).toContain('- combobox "Forum" [ref=e1]: Beta');
+    expect(snapshot.accessibilityTree).toContain('- option "Alpha"');
+    expect(snapshot.accessibilityTree).toContain('- option "Beta" [selected]');
+    expect(snapshot.accessibilityTree).not.toMatch(/option "Alpha"[^\n]*\[ref=/);
+    expect(snapshot.accessibilityTree).not.toMatch(/option "Beta"[^\n]*\[ref=/);
+  });
 });

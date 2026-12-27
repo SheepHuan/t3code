@@ -138,6 +138,8 @@ const IMPLICIT_ROLES: Record<string, string> = {
   main: "main",
   nav: "navigation",
   ol: "list",
+  optgroup: "group",
+  option: "option",
   p: "paragraph",
   pre: "pre",
   section: "region",
@@ -291,6 +293,10 @@ const labelText = (element: Element): string | null => {
 const accessibleName = (element: Element, role: string): string | null => {
   const labelled = labelText(element);
   if (labelled !== null) return truncate(labelled);
+  if (element instanceof HTMLOptGroupElement) {
+    const label = element.getAttribute("label");
+    if (label !== null && collapse(label).length > 0) return truncate(collapse(label));
+  }
   if (element instanceof HTMLImageElement) {
     const alt = element.getAttribute("alt");
     if (alt !== null && collapse(alt).length > 0) return truncate(collapse(alt));
@@ -458,7 +464,10 @@ const buildNode = (element: Element, state: BuildState): SnapshotNode | null => 
   }
 
   let refId: string | null = null;
-  if (interactive) {
+  // Native <option> elements inside <select> are selected via their parent <select>, matching Playwright's ariaSnapshot.
+  const isNativeSelectOption =
+    element instanceof HTMLOptionElement && element.closest("select") !== null;
+  if (interactive && !isNativeSelectOption) {
     refId =
       (state.options.diff === true ? elementRefs.get(element) : undefined) ??
       `e${(refSequence += 1)}`;

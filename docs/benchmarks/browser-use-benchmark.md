@@ -2,9 +2,9 @@
 
 > **测试日期**：2026-12-27  
 > **测试宿主机**：Apple M5 Pro（15 核 CPU / 48 GB 内存，macOS 27.3 Build 26C62，arm64）  
-> **优化分支**：`lg/browser-use-optimization-benchmark`（`v0.2.9-nightly` 系列，基于 `v0.2.9-nightly.20261226.548` / `origin/main` `ed0e1d2297a`，含复审修复）
+> **优化分支**：PR #715（`v0.2.9-nightly` @ `c3b80782eba`，O1–O8）与后续快照/超时专项优化 `perf/browser-snapshot-v2-2`（基于 `origin/main` `83cf2669770`，v2.2）
 
-本报告记录了基于 GM5Pro / GM3Pro 双机真实生产日志（28 个会话、1,211 次 `preview_*` 调用）完成的 **O1–O8 高 ROI 浏览器自动化优化**验收结果，并在同一宿主机、同一确定性本地测试集（`M1–M6` / `T1–T6`）下，对 **T3 Code 三代演进版本**与当前主流 **9 款开源 Browser Use 工具/引擎**进行了完整实测横向对比。
+本报告记录了基于 GM5Pro / GM3Pro 双机真实生产日志（28 个会话、1,211 次 `preview_*` 调用）完成的 **O1–O8 高 ROI 浏览器自动化优化**验收结果，在同一宿主机、同一确定性本地测试集（`M1–M6` / `T1–T6`）下对 **T3 Code 三代演进版本**与当前主流 **9 款开源 Browser Use 工具/引擎**的完整实测横向对比，以及在公开评测集 **WebArena Verified `1.2.3`（Reddit / Postmill，20 题分层抽样）** 上开展的四组端到端对比与 **v2.2 快照压缩/超时重试专项优化**验证。
 
 ---
 
@@ -192,16 +192,62 @@
 
 ---
 
-## 6. 总结与复现方式
+## 6. WebArena Verified `1.2.3` 公开集实测与 v2.2 快照/超时定向优化
 
-### 6.1 核心结论
+为补充自建本地基准之外的真实复杂站点评测，我们在本机 Colima（`am1n3e/webarena-verified-reddit` Postmill 站点镜像）上接入了公开评测集 **WebArena Verified `1.2.3`**，按难度与类型分层抽样 **20 题**（Retrieve 5 题 + Mutate 15 题，其中 `hard` 17 题；含 2 题 `#723`/`#726` 不存在资源边界题；每次 Mutate 后自动重建干净容器，并通过透明 HAR 1.2 代理记录所有网络请求，由官方 `webarena-verified eval-tasks` 执行 `AgentResponseEvaluator` + `NetworkEventEvaluator` 确定性判分）。
 
-1. **综合生产力最优（安全 + 可视化 + 全场景 6/6 + 最低 DOM Token）**：**`t3code` G1-v2（O1–O8 优化版）**在守住 0/5 敏感凭据防泄露、沙箱隔离、桌面内嵌实时预览与人类接管的前提下，将桌面端 2× 截图内联体积压缩 **83.9%**（透明 `<webview>` PNG 铺白防黑底，耗时 -19.7%，无头模式耗时 -60.7%），Layer 2 全量任务仅需 **23 次调用 / 20,701 tokens**（较 `@playwright/mcp 0.0.88` 节省一半以上上下文开销）。
+### 6.1 v2.2 定向优化项（基于首轮 WebArena Verified 暴露的 2 类瓶颈）
+
+首轮 20 题对比中，`t3code` v2.0（PR #715）通过率第一（`18/20`），但暴露出两类高 ROI 改进点：① 表单页 96 项 `<select>` 与静态无交互节点/纯布局包装器导致快照 Token 达 `115.2k`（约为 `agent-browser` 的 1.9×）；② 大页面慢导航（如 `#596` 969 KB HTML 在 QEMU 下加载 ~8.9s）在 `preview_snapshot` 10s 超时与固定内层预留时间下触发 1 次 8.6s 超时。经与 GM3Pro 联合评审，在 `perf/browser-snapshot-v2-2` 落地以下定向优化（**零改动 `tools.ts` 工具描述与 `agentContextBudget.json` 预算**）：
+
+1. **长 `<select>` / `<optgroup>` 折叠与去冗余**：`SnapshotPipeline` 对超过 12 项（无 ref）或 24 项（带 ref）的 `combobox`/`listbox`（含 `optgroup`）保留前 3 项 + 全部 `[selected]`/`[active]`/`[checked]` + 末 2 项 + `- text: ... (N more options)` 折叠行；剥离默认可点击角色（`link`/`button` 等）上冗余的 `[cursor=pointer]`；浏览器扩展 `snapshotWalker.ts` 同步补齐 `option`/`optgroup` 隐式角色并省去原生 `<option>` 无效点击 ref。
+2. **保守静态 Ref 裁剪 + 条件布局展平**：Playwright 非坐标模式（`includeBoxes !== true`）剥离静态纯文本/装饰节点的 `[ref=...]`，同时完整保留全部 17 类交互角色、`iframe`、`[cursor=pointer]`/`[active]` 有状态节点、地标容器与命名容器的 Ref（并修复 `keepInteractive` 下误删 `[cursor=pointer]`/`[active]` 节点的问题）；安全展平空布局 `generic`、单子节点包装器及不破坏卡片边界的多子包装器。
+3. **慢导航快照超时与重试预算修复**：`ServerBrowserPage` 将纯元数据快照超时从 `10s` 提至 `13.5s`（像素截图维持 `10s`），将内层预留改为按剩余预算比例扣减（上限 20%，封顶 `1.5s`/`1.0s`，避免二次重试时预算被扣到 `1ms`），允许最多 2 次跨导航重拍；同时将 `scope: "subtree"` 的根定位解析提前至生成号推进之前，避免子树模式或失败快照误清空旧 Ref。
+4. **Diff 精度、扩展同步与批处理内联预算**：`diffAccessibilityTree` 改用归一化祖先路径多重集（可检出同名重复按钮删除与链接 URL 变更），`SnapshotTabState` 增加观察模式 `profileKey` 兼容校验；修复 `WebExtensionBackend` 在 diff 快照后漏提交 `commitTree` 的问题；为 `actBatch` 内联 `page` 增加 `14,000 B` 行边界截断与 20 条日志上限；`McpHttpServer` 落盘回退在 `page.isDiff === true` 时不再误删 `+`/`-` 差异行。
+
+### 6.2 同页确定性快照压缩 A/B（Postmill 真实页面，零模型波动）
+
+在同一组真实 Postmill 业务页面上直接运行 `compactAccessibilityTree`（对比 `v2.0` vs `v2.2`，估算 Token）：
+
+| Postmill 页面    | 页面特征                   | `t3code v2.0` (tok) | `t3code v2.2` (tok) |   压缩幅度 |
+| ---------------- | -------------------------- | ------------------: | ------------------: | ---------: |
+| `/submit/books`  | 96 项论坛 `<select>` 表单  |               4,989 |           **2,895** | **-42.0%** |
+| `/f/books/top`   | 热门榜单长列表             |              17,497 |          **12,670** | **-27.6%** |
+| `/create_forum`  | 建版表单 + Markdown 提示表 |               3,440 |           **2,524** | **-26.6%** |
+| `/f/books/2/...` | 帖子详情与评论表单         |               4,374 |           **3,249** | **-25.7%** |
+| `/forums`        | 95 个版块列表页            |               8,801 |           **6,712** | **-23.7%** |
+
+### 6.3 WebArena Verified `1.2.3`（Reddit 20 题）四组端到端实测对比
+
+> **固定变量**：评测模型 `gemini-4-neon`（`antigravity`，`thought_level: medium`）、共用 `chrome-headless-shell 159.0.8154.112`、同一 20 题分层子集与官方 `webarena-verified 1.2.3` 确定性判分；所有 MCP 桥接均提供一致的 `__tools_list` 工具清单自省。
+
+| 方案与精确版本                                             | 官方通过率 (Hard)  |                          总调用 / 报错 |               累计返回 Token / 体积 |           工具执行总耗时 (Batch A / B) | 合并 HAR 等待 / **非 HTTP 工具开销** |
+| ---------------------------------------------------------- | :----------------: | -------------------------------------: | ----------------------------------: | -------------------------------------: | -----------------------------------: |
+| `t3code v2.0`（PR #715，`v0.2.9-nightly` @ `c3b80782eba`） | **18/20**（17/17） |                                150 / 3 |                  115,235 / 253.1 KB |                 136.2 s（82.8 / 53.4） |                 120.3 s / **15.9 s** |
+| **`t3code v2.2`（本次优化，空闲宿主机双容器 20 题）**      |  17/20¹（16/17）   |       **120 / 4**（-20.0%，快照 0 错） | **84,344 / 186.9 KB**（**-26.8%**） |                158.4 s²（81.7 / 76.7） |     148.9 s² / **`9.5 s`（-40.3%）** |
+| `t3code v2.2`（单容器串行验证，见注脚³）                   |  17/20¹（16/17）   | 129 / 7³（快照 6 次 `130.3ms` / 0 错） |     85,676 / 189.7 KB（**-25.7%**） | **A: 69.4 s**（四组最快）/ B: 138.9 s³ |              A: 71.6 s / B: 121.7 s³ |
+| `@playwright/mcp` `0.0.88`                                 |  17/20¹（16/17）   |                                128 / 2 |                  219,937 / 513.9 KB |                 159.2 s（79.4 / 79.8） |                     116.8 s / 42.4 s |
+| `agent-browser` `0.45.1`（Rust+CDP）                       |  17/20¹（16/17）   |                                207 / 5 |                   61,112 / 126.2 KB |             **133.4 s**（69.7 / 63.7） |                  130.1 s / **3.3 s** |
+| `browser-use` `1.0.12`（`browser-harness 0.1.16` MCP）     |  17/20¹（16/17）   |                             **54 / 4** |                **45,304 / 93.5 KB** |                 164.5 s（81.9 / 82.6） |                     126.8 s / 37.6 s |
+
+**注脚说明**：
+
+1. **数据集边界与 `#409` 单轮波动**：`#723` 与 `#726` 题面均为 `"Like/DisLike all submissions..."` 且目标资源不存在，全部 4 组均正确识别并返回 `status: "NOT_FOUND_ERROR"`，但官方 `webarena-verified 1.2.3` 数据集将两题 `expected.task_type` 标注为 `retrieve`，导致全部方案在严格判分中均仅因 `task_type_mismatch` 失分（语义层面 2/2 正确）。`#409`（`"Reply to the manager of the website in this post"`）在单轮评测中存在字面理解分歧（独立书店店长 `ameliaspond` vs `bookshop.org` 站长不存在）；`t3code v2.2` 在 Batch B 全部 10 题复杂写任务中 **10/10 满分**（空闲态 0 报错）。
+2. **执行耗时中的 QEMU HTTP 等待与非 HTTP 工具开销**：由于 `am1n3e/webarena-verified-reddit` 为 `linux/amd64` 镜像，在 Apple Silicon 上需经 Colima QEMU 模拟执行，工具总耗时中 **73%–97%** 为 Postmill 服务端 HTTP 响应等待（按 `network.har` 请求时间区间并集计算）。`t3code v2.2` 双容器并行实测中，双 QEMU 进程竞争使合并 HAR 等待增加 `+28.6s`（`120.3s → 148.9s`），但扣除 HTTP 等待后的**纯非 HTTP 工具开销从 `15.9s` 降至 `9.5s`（-40.3%）**，仅为 `@playwright/mcp`（`42.4s`）与 `browser-use`（`37.6s`）的约 1/4。
+3. **单容器串行验证与宿主机外部负载记录**：为隔离双容器 QEMU 争抢，我们在单容器串行模式下复测了全部 20 题。**Batch A（10 题，宿主机空闲）实测总耗时 `69.4 s`**，较 `v2.0`（`82.8 s`）缩短 **16.2%** 并为四组最快（低于 `agent-browser` 的 `69.7 s`）；Batch B 执行中途宿主机突发无关的 6 进程离线 embedding 预计算作业（宿主机 `load average` 飙升至 `43.8`），导致单容器 Postmill 单次页面 `GET` 膨胀至 `18.7 s`（HAR 等待由 `53.9 s` 增至 `121.7 s`）并引发 4 次 HTTP 导航超时。即便在满载干扰下，`v2.2` 的 Token 与调用收益依然稳定复现（20 题总 Token `85,676`，**-25.7%**；Batch B `39,084 tok`，**-42.1%**；`preview_snapshot` 6 次总计仅 `130.3 ms`、0 报错）。
+
+---
+
+## 7. 总结与复现方式
+
+### 7.1 核心结论
+
+1. **综合生产力最优（安全 + 可视化 + 全场景通过 + 高效快照与低非 HTTP 开销）**：**`t3code` G1-v2 + v2.2 优化版**在守住 0/5 敏感凭据防泄露、沙箱隔离、桌面内嵌实时预览与人类接管的前提下，将桌面端 2× 截图内联体积压缩 **83.9%**（透明 `<webview>` PNG 铺白防黑底，耗时 -19.7%，无头模式耗时 -60.7%），Layer 2 全量任务仅需 **23 次调用 / 20,701 tokens**；在 **WebArena Verified `1.2.3`** 20 题公开实测中，v2.2 将累计返回 Token 进一步压降 **25.7%–26.8%**（`115.2k → 84.3k–85.7k`，较 `@playwright/mcp` 省 **61.7%**）、调用数降至 **120 次（-20.0%）**、非 HTTP 工具开销降至 **`9.5 s`（-40.3%）**，且完全消除慢页快照超时。
 2. **极速纯脚本/数据抓取**：若完全不需要像素渲染、暗色/响应式校验、安全脱敏或 iframe 交互，`Lightpanda 1.0.11`（`0.5ms` 树、`101.3ms` 总执行）与 `cdp-use 1.4.5`（裸 CDP）代表极限速度。
-3. **单工具 Code-Mode 极致低轮次**：`browser-use 1.0.12` 的单工具 `browser_exec` 验证了合并执行对减少 LLM 往返轮次的巨大价值（9 次调用 / 7,812 tokens）；`t3code` 已在 O2 中把核心高频页面操作补齐进沙箱化 `preview_run`，兼顾安全与低轮次。
+3. **单工具 Code-Mode 极致低轮次**：`browser-use 1.0.12` 的单工具 `browser_exec` 验证了合并执行对减少 LLM 往返轮次的巨大价值（Layer 2 9 次调用 / 7,812 tokens；WebArena 54 次调用 / 45,304 tokens）；`t3code` 已在 O2 中把核心高频页面操作补齐进沙箱化 `preview_run`，兼顾安全与低轮次。
 4. **登录态接管型代理**：`zcode-cdp 0.2.0` 在多会话端口租约与看门狗工程化上思路清晰，但因绑定旧版 `@playwright/mcp 0.0.30`，吞吐与 Token 效率大幅落后（单次点击 >1s、T2 膨胀至 158K tokens、M6 5/5 泄露）；T3 Code 内置桌面浏览器及外部 Chromium CDP / Zen 桥接已原生覆盖登录态复用。
 
-### 6.2 复现命令
+### 7.2 复现命令
 
 ```bash
 # 1. 运行 T3 Code Layer 1 确定性基准（M1–M6，3 轮）
