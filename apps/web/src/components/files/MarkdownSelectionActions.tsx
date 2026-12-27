@@ -15,90 +15,6 @@ import { countLineBreaks } from "./fullFileText";
 import type { MarkdownPiece } from "./markdownPieces";
 import type { ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
 
-const MAX_NEIGHBOR_ANCHOR_SCAN = 16;
-
-const pieceWindowCache = new WeakMap<
-  readonly MarkdownPiece[],
-  Map<number, readonly [number, number]>
->();
-
-function toNormalizedOffset(raw: string, rawOffset: number): number {
-  if (rawOffset <= 0 || !raw.includes("\r")) return rawOffset;
-  let crlfCount = 0;
-  for (let index = 0; index < rawOffset && index < raw.length; index++) {
-    if (raw.charCodeAt(index) === 13 && raw.charCodeAt(index + 1) === 10) {
-      crlfCount += 1;
-    }
-  }
-  return rawOffset - crlfCount;
-}
-
-function isFootnotesOnlyPiece(piece: MarkdownPiece): boolean {
-  if (piece.plainText !== undefined) return false;
-  const elements = piece.tree.children.filter((child) => child.type === "element");
-  return (
-    elements.length > 0 &&
-    elements.every(
-      (child) => child.tagName === "section" && child.properties.dataFootnotes !== undefined,
-    )
-  );
-}
-
-/**
- * Finds the tightest `[start, end)` window in `normalizedFull` guaranteed to contain `pieces[index]`
- * using only exact sourcepos anchors from nearby positioned pieces, keeping distant lazy pieces
- * unparsed and preventing entity-decoded neighbor text from overshooting into `pieces[index]`.
- */
-function pieceSourceWindow(
-  fullText: string,
-  normalizedFull: string,
-  pieces: readonly MarkdownPiece[],
-  index: number,
-): readonly [number, number] {
-  if (pieces.length <= 1) return [0, normalizedFull.length];
-  let byIndex = pieceWindowCache.get(pieces);
-  const cached = byIndex?.get(index);
-  if (cached) return cached;
-
-  const piece = pieces[index]!;
-  const ownStart = piece.source.length > 0 ? toNormalizedOffset(fullText, piece.start) : null;
-  const ownEnd = ownStart !== null ? ownStart + piece.source.replace(/\r\n?/g, "\n").length : null;
-
-  let windowStart = 0;
-  const minPrev = Math.max(0, index - MAX_NEIGHBOR_ANCHOR_SCAN);
-  for (let i = index - 1; i >= minPrev; i--) {
-    const previous = pieces[i]!;
-    if (isFootnotesOnlyPiece(previous) || previous.source.length === 0) continue;
-    const prevEnd =
-      toNormalizedOffset(fullText, previous.start) + previous.source.replace(/\r\n?/g, "\n").length;
-    if (ownStart === null || prevEnd <= ownStart) {
-      windowStart = prevEnd;
-      break;
-    }
-  }
-
-  let windowEnd = normalizedFull.length;
-  const maxNext = Math.min(pieces.length - 1, index + MAX_NEIGHBOR_ANCHOR_SCAN);
-  for (let i = index + 1; i <= maxNext; i++) {
-    const following = pieces[i]!;
-    if (isFootnotesOnlyPiece(following) || following.source.length === 0) continue;
-    const nextStart = toNormalizedOffset(fullText, following.start);
-    if (nextStart >= (ownEnd ?? windowStart)) {
-      windowEnd = nextStart;
-      break;
-    }
-  }
-
-  const result: readonly [number, number] =
-    windowEnd > windowStart ? [windowStart, windowEnd] : [0, normalizedFull.length];
-  if (!byIndex) {
-    byIndex = new Map();
-    pieceWindowCache.set(pieces, byIndex);
-  }
-  byIndex.set(index, result);
-  return result;
-}
-
 function findMatchInSource(
   source: string,
   row: HTMLElement,
@@ -106,44 +22,43 @@ function findMatchInSource(
   start: number,
   target: string,
 ): number | null {
-  let match = source.indexOf(target);
-  if (match < 0) return null;
-  if (match !== source.lastIndexOf(target)) {
-    const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    let cursor = 0;
-    const following: string[] = [];
-    let pastTarget = false;
-    for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      if (current.parentElement?.closest("button, [role=button]")) continue;
-      const parts = current.nodeValue?.split("\n") ?? [];
-      let partStart = 0;
-      for (const part of parts) {
-        const selected = current === node && partStart === start;
-        partStart += part.length + 1;
-        if (selected) {
-          pastTarget = true;
-          continue;
-        }
-        const token = part.trim();
-        if (!token) continue;
-        if (pastTarget) {
-          following.push(token);
-          continue;
-        }
-        const found = source.indexOf(token, cursor);
-        if (found >= 0) cursor = found + token.length;
+  if (!source.includes(target)) return null;
+  // Always bound the match by surrounding rendered text so HTML entities (e.g. `A &amp; B`)
+  // cannot snap to an identical literal match (`A & B`) elsewhere in the piece.
+  const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let cursor = 0;
+  const following: string[] = [];
+  let pastTarget = false;
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    if (current.parentElement?.closest("button, [role=button]")) continue;
+    const parts = current.nodeValue?.split("\n") ?? [];
+    let partStart = 0;
+    for (const part of parts) {
+      const selected = current === node && partStart === start;
+      partStart += part.length + 1;
+      if (selected) {
+        pastTarget = true;
+        continue;
       }
+      const token = part.trim();
+      if (!token) continue;
+      if (pastTarget) {
+        following.push(token);
+        continue;
+      }
+      const found = source.indexOf(token, cursor);
+      if (found >= 0) cursor = found + token.length;
     }
-    match = source.indexOf(target, cursor);
-    if (!pastTarget || match < 0) return null;
-    let limit = source.length;
-    for (const token of following.reverse()) {
-      const found = source.lastIndexOf(token, limit - token.length);
-      if (found >= 0) limit = found;
-    }
-    const latest = source.lastIndexOf(target, limit - target.length);
-    if (latest < match || source.slice(match, latest).includes("\n")) return null;
   }
+  const match = source.indexOf(target, cursor);
+  if (!pastTarget || match < 0) return null;
+  let limit = source.length;
+  for (const token of following.reverse()) {
+    const found = source.lastIndexOf(token, limit - token.length);
+    if (found >= cursor) limit = found;
+  }
+  const latest = source.lastIndexOf(target, limit - target.length);
+  if (latest < match || source.slice(match, latest).includes("\n")) return null;
   return match;
 }
 
@@ -167,39 +82,23 @@ function sourceLine(
   if (!target) return null;
 
   // Footnote sections render out of source order at the bottom, and their list items carry sourcepos.
-  if (node.parentElement?.closest("section[data-footnotes]") && piece.source.length > 0) {
-    const footnoteSource = maskMarkdownFrontmatter(piece.source).replace(/\r\n?/g, "\n");
-    const footnoteMatch = findMatchInSource(footnoteSource, row, node, start, target);
-    if (footnoteMatch !== null) {
-      return (
-        1 +
-        countLineBreaks(fullText.slice(0, piece.start)) +
-        countLineBreaks(footnoteSource.slice(0, footnoteMatch))
-      );
-    }
+  const isFootnote = node.parentElement?.closest("section[data-footnotes]") !== null;
+  if (pieces.length === 1 && !isFootnote) {
+    const normalizedFull = maskMarkdownFrontmatter(fullText).replace(/\r\n?/g, "\n");
+    const match = findMatchInSource(normalizedFull, row, node, start, target);
+    return match === null ? null : 1 + countLineBreaks(normalizedFull.slice(0, match));
   }
 
-  // Pieces without positioned nodes (code/links/lists/math) leave piece.source empty, so resolve
-  // selections against the piece's bounded window in the full file.
-  const normalizedFull = maskMarkdownFrontmatter(fullText).replace(/\r\n?/g, "\n");
-  const [windowStart, windowEnd] = pieceSourceWindow(fullText, normalizedFull, pieces, index);
-  const windowedMatch = findMatchInSource(
-    normalizedFull.slice(windowStart, windowEnd),
-    row,
-    node,
-    start,
-    target,
-  );
-  if (windowedMatch !== null) {
-    return 1 + countLineBreaks(normalizedFull.slice(0, windowStart + windowedMatch));
-  }
-  if (windowStart > 0 || windowEnd < normalizedFull.length) {
-    const fullMatch = findMatchInSource(normalizedFull, row, node, start, target);
-    if (fullMatch !== null) {
-      return 1 + countLineBreaks(normalizedFull.slice(0, fullMatch));
-    }
-  }
-  return null;
+  // Multi-piece files only resolve within a piece's own sourcepos range, refusing unpositioned
+  // prose rather than risking a cross-piece line mismatch or eager parsing of neighbor pieces.
+  if (piece.source.length === 0) return null;
+  const pieceSource = piece.source.replace(/\r\n?/g, "\n");
+  const match = findMatchInSource(pieceSource, row, node, start, target);
+  return match === null
+    ? null
+    : 1 +
+        countLineBreaks(fullText.slice(0, piece.start)) +
+        countLineBreaks(pieceSource.slice(0, match));
 }
 
 export function MarkdownSelectionActions({

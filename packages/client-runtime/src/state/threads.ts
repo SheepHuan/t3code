@@ -41,8 +41,14 @@ import { connectionProjectionPhase } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import {
+  pendingDeletedThreadSequence,
+  registerActiveThreadDeleteObserver,
+  registerResumeThreadDeleteTarget,
+} from "./deletedThreadCache.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
@@ -236,6 +242,8 @@ interface ThreadResumeSnapshot {
 interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  /** The sequence its environment deleted the thread at; the reader open then saves nothing older. */
+  deletedAt?: number | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -330,15 +338,48 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // Only a removal counts: an environment the registry never listed still saves its cache.
   const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
-  const candidate = resumeCache?.snapshot;
-  const retained =
-    candidate &&
-    Option.isSome(candidate.state.data) &&
-    hasMissingPendingQuestionCard(candidate.state.data.value)
-      ? undefined
-      : candidate;
+  // A restored backup can bring a deleted thread back under lower sequences, so a new reader
+  // inherits neither an earlier deletion nor the page it kept from being saved.
+  if (resumeCache !== undefined) {
+    if (resumeCache.deletedAt !== undefined) {
+      resumeCache.deletedAt = undefined;
+      resumeCache.snapshot = undefined;
+      resumeCache.owner = undefined;
+    }
+    registerResumeThreadDeleteTarget(cache, { environmentId, threadId }, resumeCache);
+  }
   const owner = {};
   if (resumeCache) resumeCache.owner = owner;
+  let deletedAt = pendingDeletedThreadSequence(cache, { environmentId, threadId });
+  const currentDeletedAt = () =>
+    Math.max(
+      deletedAt,
+      resumeCache?.deletedAt ?? 0,
+      pendingDeletedThreadSequence(cache, { environmentId, threadId }),
+    );
+  // Register before the persist finalizer so LIFO cleanup sees any deletion that arrived first.
+  const unregisterDeleteObserver = registerActiveThreadDeleteObserver(
+    cache,
+    { environmentId, threadId },
+    {
+      onDelete: (sequence) => {
+        deletedAt = Math.max(deletedAt, sequence);
+        if (resumeCache !== undefined && resumeCache.owner === owner) {
+          resumeCache.deletedAt = Math.max(resumeCache.deletedAt ?? 0, sequence);
+          resumeCache.snapshot = undefined;
+        }
+      },
+    },
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(unregisterDeleteObserver));
+  const candidate = resumeCache?.snapshot;
+  const retained =
+    candidate === undefined ||
+    candidate.sequence < currentDeletedAt() ||
+    (Option.isSome(candidate.state.data) &&
+      hasMissingPendingQuestionCard(candidate.state.data.value))
+      ? undefined
+      : candidate;
   const loaded =
     retained === undefined
       ? yield* cache.loadThread(environmentId, threadId).pipe(
@@ -357,7 +398,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Old bounded caches can omit a pending question's card; replay alone cannot restore it.
   const cached = Option.filter(
     loaded,
-    (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
+    (snapshot) =>
+      snapshot.snapshotSequence >= currentDeletedAt() &&
+      !hasMissingPendingQuestionCard(snapshot.projection),
   );
   const cachedThread = Option.map(cached, (snapshot) =>
     restoreCachedProjectionVisibility(snapshot.projection),
@@ -426,6 +469,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache?.owner === owner)
       resumeCache.snapshot =
         (yield* isEnvironmentRegistered) &&
+        sequence >= currentDeletedAt() &&
         !(current.status === "deleted" && !authoritativelyDeleted)
           ? committed
           : undefined;
@@ -445,6 +489,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     if (!(yield* isEnvironmentRegistered)) return;
     if (committed.state.status === "deleted") return;
+    if (snapshot.snapshotSequence < currentDeletedAt()) return;
     if (
       committed.persisted &&
       matchesThreadSnapshot(
@@ -456,25 +501,39 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     )
       return;
     yield* cache.saveThread(environmentId, snapshot).pipe(
-      Effect.tap(() =>
-        isEnvironmentRegistered.pipe(
-          Effect.map((registered) => {
-            savedSnapshot = snapshot;
-            if (
-              !matchesThreadSnapshot(
-                committed,
-                snapshot.projection,
-                snapshot.snapshotSequence,
-                historyMetaFromSnapshot(snapshot),
-              )
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          if (snapshot.snapshotSequence < currentDeletedAt()) {
+            if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
+            yield* cache.removeThread(environmentId, threadId).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
+                  Effect.annotateLogs({
+                    environmentId,
+                    threadId,
+                    ...safeErrorLogAttributes(error),
+                  }),
+                ),
+              ),
+            );
+            return;
+          }
+          const registered = yield* isEnvironmentRegistered;
+          savedSnapshot = snapshot;
+          if (
+            !matchesThreadSnapshot(
+              committed,
+              snapshot.projection,
+              snapshot.snapshotSequence,
+              historyMetaFromSnapshot(snapshot),
             )
-              return;
-            committed = { ...committed, persisted: true };
-            if (resumeCache?.owner === owner) {
-              resumeCache.snapshot = registered ? committed : undefined;
-            }
-          }),
-        ),
+          )
+            return;
+          committed = { ...committed, persisted: true };
+          if (resumeCache?.owner === owner) {
+            resumeCache.snapshot = registered ? committed : undefined;
+          }
+        }),
       ),
       Effect.catch((error) =>
         Effect.logWarning("Could not persist the thread cache.").pipe(
@@ -1892,6 +1951,11 @@ export function createEnvironmentThreadStateAtoms<R, E>(
           const exists = get(existsAtom);
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
+          if (resume.deletedAt !== undefined) {
+            resume.deletedAt = undefined;
+            resume.snapshot = undefined;
+            resume.owner = undefined;
+          }
           // A local draft the host has never seen has nothing to subscribe to yet;
           // the atom resubscribes when the shell confirms it or the draft is dropped.
           if (

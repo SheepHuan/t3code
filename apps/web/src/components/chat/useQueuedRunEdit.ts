@@ -368,6 +368,7 @@ export function useQueuedRunEdit(input: {
       threadId: activeThreadId,
       sentText,
       context,
+      isLeadingSlashSkill: input.isLeadingSlashSkill,
     });
     const store = useComposerDraftStore.getState();
     store.clearComposerContent(target);

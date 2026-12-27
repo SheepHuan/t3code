@@ -23,7 +23,11 @@ import {
   getPreparingComposerImages,
   movedPreparingImageThread,
 } from "./preparingComposerImages";
-import { prepareQueuedEditAttachments, recoverQueuedMessageEdit } from "./queuedMessageEdit";
+import {
+  hydrateQueuedEditContext,
+  prepareQueuedEditAttachments,
+  recoverQueuedMessageEdit,
+} from "./queuedMessageEdit";
 
 const environmentId = EnvironmentId.make("remote-environment");
 const threadTarget = scopeThreadRef(environmentId, ThreadId.make("thread:edit"));
@@ -223,5 +227,24 @@ describe("queued message file edits", () => {
     expect(recoverQueuedMessageEdit(originalMessage)).toBe("discarded");
     expect(store.getComposerDraft(threadTarget)).toBeNull();
     expect(getPreparingComposerImages(composerTargetKey(threadTarget))).toEqual([preparing]);
+  });
+
+  it("restores trailing space for a leading slash skill when hydrating a queued edit", () => {
+    const isLeadingSlashSkill = (name: string) => name.toLowerCase() === "ponytail-review";
+    const matched = hydrateQueuedEditContext({
+      threadId: ThreadId.make("thread:edit"),
+      sentText: "/ponytail-review",
+      context: undefined,
+      isLeadingSlashSkill,
+    });
+    expect(matched.text).toBe("/ponytail-review ");
+
+    const unmatched = hydrateQueuedEditContext({
+      threadId: ThreadId.make("thread:edit"),
+      sentText: "/unknown-command",
+      context: undefined,
+      isLeadingSlashSkill,
+    });
+    expect(unmatched.text).toBe("/unknown-command");
   });
 });

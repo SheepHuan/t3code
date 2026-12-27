@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
-import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isCurrencyAmountQuery, isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
@@ -38,10 +38,20 @@ const promptPartText = (
     : text;
 };
 
+// Matches leading `/name` (even with attachments) and `$name` explicit managed-skill invocations.
+const LEADING_EXPLICIT_SKILL_PATTERN = /^([/$])([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})(?:$|\s)/;
+
+const isLeadingExplicitSkillInvocation = (text: string): boolean => {
+  const match = LEADING_EXPLICIT_SKILL_PATTERN.exec(text.trimStart());
+  if (match === null) return false;
+  return match[1] === "/" || !isCurrencyAmountQuery(match[2]!);
+};
+
 const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.delegatedCompletion === undefined &&
   message.notification === undefined &&
   !isSlashCommand(message) &&
+  !isLeadingExplicitSkillInvocation(message.text) &&
   !isProviderCommand(message);
 
 /** Adds the queued steers waiting for `run` to its first prompt, in order, while they fit. */

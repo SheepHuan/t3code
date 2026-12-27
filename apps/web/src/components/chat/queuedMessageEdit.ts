@@ -186,6 +186,7 @@ export function hydrateQueuedEditContext(input: {
   readonly threadId: ThreadId;
   readonly sentText: string;
   readonly context: OrchestrationMessageContext | undefined;
+  readonly isLeadingSlashSkill?: ((name: string) => boolean) | undefined;
 }): HydratedQueuedEditContext {
   const referenced = new Set(collectInlineContextIds(input.sentText));
   const records = (input.context?.records ?? []).filter((record) =>
@@ -272,11 +273,15 @@ export function hydrateQueuedEditContext(input: {
   const withoutReply = reply
     ? removeInlineContextReference(input.sentText, reply.contextId).prompt
     : input.sentText;
+  const { isLeadingSlashSkill } = input;
+  const collectTokens = isLeadingSlashSkill
+    ? (text: string) =>
+        collectComposerPromptInlineTokens(text, {
+          isLeadingSlashSkill,
+        })
+    : collectComposerPromptInlineTokens;
   return {
-    text: restoreTrailingTokenSpace(
-      rewriteChips(withoutReply, rewrittenChips),
-      collectComposerPromptInlineTokens,
-    ),
+    text: restoreTrailingTokenSpace(rewriteChips(withoutReply, rewrittenChips), collectTokens),
     reply,
     threadContexts,
     environmentContexts,

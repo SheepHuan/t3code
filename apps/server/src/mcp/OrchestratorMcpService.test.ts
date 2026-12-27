@@ -63,6 +63,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -532,6 +533,7 @@ const layerIsolatedMcpEnvironment = (options: {
   readonly settings?: TestServerSettingsInput;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
+  readonly dbPath?: string;
   readonly wrapThreads?: (
     real: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -543,7 +545,11 @@ const layerIsolatedMcpEnvironment = (options: {
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
     prefix: `t3-${options.name}-`,
   }).pipe(Layer.provide(NodeServices.layer));
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+  const layerDatabase = (
+    options.dbPath === undefined
+      ? SqlitePersistence.layerMemory
+      : SqlitePersistence.layerFromPath(options.dbPath)
+  ).pipe(Layer.provide(NodeServices.layer));
   const layerSettings = ServerSettings.layerTest(options.settings ?? {});
   const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(options.adapters);
   const layerStores = Layer.mergeAll(
@@ -6664,6 +6670,167 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       );
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect(
+    "filters out a thread whose status changes to running before shell loading in a non-transactional mock",
+    () =>
+      Effect.gen(function* () {
+        const transitioningId = ThreadId.make("thread:a-transitioning");
+        const completedShell = shell("thread:a-transitioning", "project:a", false);
+        const runningShell: OrchestrationV2ThreadShell = {
+          ...completedShell,
+          status: "running",
+          activityRunStatus: "running",
+        };
+        const mockService = layerOrchestratorMcp({
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              listProjectThreads: () =>
+                Effect.succeed([
+                  {
+                    ...completedShell,
+                    knownStatus: "completed" as const,
+                  },
+                ]),
+              getShellSnapshot: () => Effect.succeed(makeShellSnapshot([runningShell])),
+            }),
+          wrapProjects: (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: (id) =>
+                id === ProjectId.make("project:a")
+                  ? Effect.succeedSome(
+                      makeProject({ id, title: id, workspaceRoot: `/projects/${id}` }),
+                    )
+                  : Effect.succeedNone,
+            }),
+        });
+        const listed = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp.listThreads(client, {
+            projectId: ProjectId.make("project:a"),
+            statuses: ["completed"],
+          });
+        }).pipe(Effect.provide(mockService));
+        assert.deepStrictEqual(
+          listed.threads.map((thread) => thread.threadId),
+          [],
+        );
+        assert.isFalse(listed.threads.some((thread) => thread.threadId === transitioningId));
+        assert.equal(listed.total, 0);
+      }),
+  );
+
+  it.effect(
+    "reads listProjectThreads and shell snapshots from one SQLite WAL snapshot across concurrent run starts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-list-snapshot-" });
+          const dbPath = path.join(tmpDir, "statev2.sqlite");
+          const afterList = yield* Deferred.make<void>();
+          const writeDone = yield* Deferred.make<void>();
+          let hookArmed = false;
+
+          const projectId = ProjectId.make("project:wal-snapshot");
+          const threadId = ThreadId.make("thread:wal-snapshot");
+          const modelSelection: ModelSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          };
+
+          const walLayer = layerIsolatedMcpEnvironment({
+            name: "mcp-list-wal-snapshot",
+            adapters: [
+              makeStubAdapter(ProviderInstanceId.make("codex"), ProviderDriverKind.make("codex")),
+            ],
+            dbPath,
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                listProjectThreads: (input) =>
+                  Effect.gen(function* () {
+                    const listed = yield* real.listProjectThreads(input);
+                    if (hookArmed) {
+                      hookArmed = false;
+                      yield* Deferred.succeed(afterList, undefined);
+                      yield* Deferred.await(writeDone);
+                    }
+                    return listed;
+                  }),
+              }),
+          });
+
+          yield* Effect.gen(function* () {
+            const projects = yield* ProjectService.ProjectService;
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            yield* projects.create({
+              commandId: CommandId.make("cmd:wal:project"),
+              projectId,
+              title: "WAL Snapshot",
+              workspaceRoot: tmpDir,
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("cmd:wal:create"),
+              threadId,
+              projectId,
+              title: "Idle thread",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+
+            // Start a turn on the writer connection while listThreads sits between
+            // candidate listing and shell loading on its read-only WAL transaction.
+            const writerFiber = yield* Effect.gen(function* () {
+              yield* Deferred.await(afterList);
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("cmd:wal:start-1"),
+                threadId,
+                messageId: MessageId.make("msg:wal:1"),
+                text: "Start turn",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+            }).pipe(Effect.ensuring(Deferred.succeed(writeDone, undefined)), Effect.forkChild);
+
+            hookArmed = true;
+            const duringRace = yield* mcp.listThreads(client, {
+              projectId,
+              statuses: ["idle"],
+            });
+            yield* Fiber.join(writerFiber);
+
+            assert.equal(duringRace.total, 1);
+            assert.deepStrictEqual(
+              duringRace.threads.map((thread) => [thread.threadId, thread.status]),
+              [[threadId, "idle"]],
+            );
+
+            // After the read snapshot closes, the committed new run is visible.
+            const afterRace = yield* mcp.listThreads(client, {
+              projectId,
+              statuses: ["idle"],
+            });
+            assert.equal(afterRace.total, 0);
+            assert.deepStrictEqual(afterRace.threads, []);
+          }).pipe(Effect.provide(walLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 

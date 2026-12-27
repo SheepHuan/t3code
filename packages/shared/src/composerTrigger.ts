@@ -100,7 +100,7 @@ const CURRENCY_AMOUNT_QUERY = new RegExp(
  * (`$5-10`, `$1,000+`, `$5+tax`, `$20/month`, `$3/1M`, `$8/user/month`) and the punctuation after
  * one (`$10k.`, `($5)`). Partial forms (`$5-`, `$20/`) match so the menu doesn't flash.
  */
-function isCurrencyAmountQuery(query: string): boolean {
+export function isCurrencyAmountQuery(query: string): boolean {
   return CURRENCY_AMOUNT_QUERY.test(query);
 }
 

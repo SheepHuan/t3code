@@ -109,6 +109,7 @@ import {
 import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
 import {
   normalizeThreadPullRequestKey,
@@ -118,6 +119,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1849,6 +1851,8 @@ function threadListRowsWithinBudget(
   }
   return count;
 }
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
@@ -1872,6 +1876,7 @@ const make = Effect.gen(function* () {
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathService = yield* Effect.serviceOption(Path.Path);
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const resolveParentInheritedTagIds = Effect.fn(
     "OrchestratorMcpService.resolveParentInheritedTagIds",
   )(function* (parentThread: OrchestrationV2AppThread) {
@@ -4854,37 +4859,14 @@ const make = Effect.gen(function* () {
         !archived &&
         statuses !== null &&
         [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status));
-      const projectThreads = yield* threadManagement
-        .listProjectThreads({
-          threadId,
-          projectId: projectId ?? undefined,
-          includeSubagents: input.includeSubagents !== false,
-          archived,
-          // The index can rule out inactive threads. Shells still determine the exact status.
-          liveCandidatesOnly,
-          statuses: statuses === null || liveCandidatesOnly ? undefined : [...statuses],
-        })
-        .pipe(Effect.mapError(listFailure));
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       // Only a snooze that ends later can hold.
       const maySnooze = ({ snoozedUntil }: ActiveThreadListEntry) =>
         snoozedUntil != null && DateTime.toEpochMillis(snoozedUntil) > nowMs;
-      const candidates = projectThreads
-        .filter(
-          (thread) =>
-            input.settled === undefined || threadSettlement(thread).settled === input.settled,
-        )
-        .filter(
-          (thread) =>
-            titleContains === undefined ||
-            thread.title.normalize("NFC").toLocaleLowerCase().includes(titleContains),
-        )
-        .filter((thread) => input.snoozed !== true || maySnooze(thread))
-        .filter(
-          ({ knownStatus }) =>
-            statuses === null || knownStatus === undefined || statuses.has(knownStatus),
-        );
+      const matchesShellFilters = (shell: OrchestrationV2ThreadShell) =>
+        (statuses === null || statuses.has(threadStatus(shell))) &&
+        (input.snoozed === undefined || isSnoozed(shell, nowMs) === input.snoozed);
       // Shells are the costly part, so build them only for the threads the page needs.
       const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>
         threads.length === 0
@@ -4904,29 +4886,75 @@ const make = Effect.gen(function* () {
               );
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
-      // What `cursor` counts. A thread with no shell is in here and not in `page`.
-      // Status and snooze state are derived from the shell where the listing cannot settle them.
-      const undecided = candidates.filter(
-        (thread) =>
-          (statuses !== null && thread.knownStatus === undefined) ||
-          (input.snoozed !== undefined && maySnooze(thread)),
-      );
-      const undecidedIds = new Set(undecided.map(({ id }) => id));
-      const shells = new Map(
-        (yield* shellsOf(undecided))
-          .filter((thread) => statuses === null || statuses.has(threadStatus(thread)))
+      // Candidate listing and shell reads share one SQLite snapshot so concurrent status changes
+      // cannot leak a mismatched thread into `page` or skew `total`.
+      const readList = Effect.gen(function* () {
+        const projectThreads = yield* threadManagement
+          .listProjectThreads({
+            threadId,
+            projectId: projectId ?? undefined,
+            includeSubagents: input.includeSubagents !== false,
+            archived,
+            // The index can rule out inactive threads. Shells still determine the exact status.
+            liveCandidatesOnly,
+            statuses: statuses === null || liveCandidatesOnly ? undefined : [...statuses],
+          })
+          .pipe(Effect.mapError(listFailure));
+        const candidates = projectThreads
           .filter(
-            (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
+            (thread) =>
+              input.settled === undefined || threadSettlement(thread).settled === input.settled,
           )
-          .map((shell) => [shell.id, shell]),
-      );
-      const matches = candidates.filter(({ id }) => !undecidedIds.has(id) || shells.has(id));
-      const total = matches.length;
-      const counted = matches.slice(cursor, cursor + limit);
-      for (const shell of yield* shellsOf(counted.filter(({ id }) => !shells.has(id)))) {
-        shells.set(shell.id, shell);
-      }
-      const page = counted.flatMap(({ id }) => shells.get(id) ?? []);
+          .filter(
+            (thread) =>
+              titleContains === undefined ||
+              thread.title.normalize("NFC").toLocaleLowerCase().includes(titleContains),
+          )
+          .filter((thread) => input.snoozed !== true || maySnooze(thread))
+          .filter(
+            ({ knownStatus }) =>
+              statuses === null || knownStatus === undefined || statuses.has(knownStatus),
+          );
+        // What `cursor` counts. A thread with no shell is in here and not in `page`.
+        // Status and snooze state are derived from the shell where the listing cannot settle them.
+        const undecided = candidates.filter(
+          (thread) =>
+            (statuses !== null && thread.knownStatus === undefined) ||
+            (input.snoozed !== undefined && maySnooze(thread)),
+        );
+        const undecidedIds = new Set(undecided.map(({ id }) => id));
+        const shells = new Map(
+          (yield* shellsOf(undecided))
+            .filter(matchesShellFilters)
+            .map((shell) => [shell.id, shell]),
+        );
+        const matches = candidates.filter(({ id }) => !undecidedIds.has(id) || shells.has(id));
+        const counted = matches.slice(cursor, cursor + limit);
+        let droppedFromPage = 0;
+        for (const shell of yield* shellsOf(counted.filter(({ id }) => !shells.has(id)))) {
+          if (matchesShellFilters(shell)) {
+            shells.set(shell.id, shell);
+          } else {
+            droppedFromPage += 1;
+          }
+        }
+        return {
+          total: matches.length - droppedFromPage,
+          matchCount: matches.length,
+          counted,
+          page: counted.flatMap(({ id }) => shells.get(id) ?? []),
+        };
+      });
+      const { total, matchCount, counted, page } = yield* Option.match(sql, {
+        onNone: () => readList,
+        onSome: (client) =>
+          client.withTransaction(readList).pipe(
+            NodeSqliteClient.readOnly,
+            Effect.mapError((error) =>
+              isOrchestratorMcpFailure(error) ? error : listFailure(error),
+            ),
+          ),
+      });
       const currentThreadId = parent?.thread.id ?? null;
       const rows = page.map((shell) =>
         threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
@@ -4942,7 +4970,7 @@ const make = Effect.gen(function* () {
         projectId,
         currentThreadId,
         threads: rows.slice(0, kept),
-        nextCursor: resumeAt < total ? resumeAt : null,
+        nextCursor: resumeAt < matchCount ? resumeAt : null,
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
