@@ -247,6 +247,8 @@ const UNMERGED_BRANCH_PR_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 const RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS = 15 * 60 * 1_000;
 /** Repository merged-PR listings stay cached across rapid automatic sweeps until TTL, merge, or manual refresh. */
 const MERGED_PR_BRANCHES_CACHE_TTL_MS = 15 * 60 * 1_000;
+/** Keep a quiescent repository's merged-PR listing while remote main/master SHAs stay unchanged. */
+const UNCHANGED_REMOTE_MERGED_PR_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 /** Remote main/master head SHAs stay cached across rapid automatic sweeps until TTL, merge, or manual refresh. */
 const REMOTE_MAIN_HEADS_CACHE_TTL_MS = 2 * 60 * 1_000;
 const REMOTE_DEFAULT_BRANCH_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
@@ -691,7 +693,22 @@ const make = Effect.gen(function* () {
       readonly projectId: ProjectId;
       readonly branches: ReadonlySet<string>;
       readonly truncated: boolean;
+      readonly remoteMainFingerprint: string | null;
       readonly checkedAt: number;
+      readonly expiresAt: number;
+      readonly unchangedRemoteExpiresAt: number;
+    }
+  >();
+  // Repositories with a recent merge event or base sync stay on the 15-minute TTL so forge
+  // search indexing lag cannot lock an incomplete merged-PR listing into the 6-hour fingerprint.
+  const recentMergeFingerprintGuards = new Map<
+    string,
+    {
+      readonly common: string | null;
+      readonly realCommon: string | null;
+      readonly canonicalKey: string | null;
+      readonly projectId: ProjectId | null;
+      readonly mergedAt: number;
       readonly expiresAt: number;
     }
   >();
@@ -720,6 +737,76 @@ const make = Effect.gen(function* () {
   const integratedBranchCache = new Map<string, boolean>();
   const integratedPatchesCache = new Map<string, boolean>();
 
+  const canonicalMergeRepositoryKey = (url: string): string | null => {
+    const repoKey = GitManager.pullRequestRepositoryKey(url);
+    if (repoKey === null) return null;
+    const normalized = sourceControlDefinitions
+      .canonicalRepositoryKey(repoKey)
+      .trim()
+      .toLowerCase();
+    return normalized.length > 0 ? normalized : repoKey.toLowerCase();
+  };
+  const recordRecentMergeFingerprintGuard = (entry: {
+    readonly common: string | null;
+    readonly realCommon: string | null;
+    readonly canonicalKey: string | null;
+    readonly projectId: ProjectId | null;
+    readonly now: number;
+  }) => {
+    const guardKey =
+      entry.realCommon !== null
+        ? `common:${pathKey(entry.realCommon)}`
+        : entry.common !== null
+          ? `common:${pathKey(entry.common)}`
+          : entry.canonicalKey !== null
+            ? `repo:${entry.canonicalKey}`
+            : entry.projectId !== null
+              ? `project:${entry.projectId}`
+              : "fallback";
+    recentMergeFingerprintGuards.delete(guardKey);
+    if (recentMergeFingerprintGuards.size >= MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES) {
+      const oldest = recentMergeFingerprintGuards.keys().next().value;
+      if (oldest !== undefined) recentMergeFingerprintGuards.delete(oldest);
+    }
+    recentMergeFingerprintGuards.set(guardKey, {
+      common: entry.common,
+      realCommon: entry.realCommon,
+      canonicalKey: entry.canonicalKey,
+      projectId: entry.projectId,
+      mergedAt: entry.now,
+      expiresAt: entry.now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
+    });
+  };
+  const isInRecentMergeFingerprintGuard = (target: {
+    readonly common: string;
+    readonly canonicalKey: string | null;
+    readonly owners: ReadonlySet<ProjectId>;
+    readonly now: number;
+  }): boolean => {
+    const targetCommonKey = pathKey(target.common);
+    for (const guard of recentMergeFingerprintGuards.values()) {
+      if (guard.mergedAt > target.now || target.now >= guard.expiresAt) continue;
+      if (
+        guard.common === null &&
+        guard.realCommon === null &&
+        guard.canonicalKey === null &&
+        guard.projectId === null
+      ) {
+        return true;
+      }
+      if (
+        (guard.common !== null && pathKey(guard.common) === targetCommonKey) ||
+        (guard.realCommon !== null && pathKey(guard.realCommon) === targetCommonKey) ||
+        (guard.canonicalKey !== null &&
+          target.canonicalKey !== null &&
+          guard.canonicalKey === target.canonicalKey) ||
+        (guard.projectId !== null && target.owners.has(guard.projectId))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const pathKey = (target: string) => path.resolve(target);
   const inside = (root: string, target: string) => {
     const relative = path.relative(pathKey(root), pathKey(target));
@@ -1671,6 +1758,13 @@ const make = Effect.gen(function* () {
     }
     // Removal keeps branches but drops a detached HEAD, so only commits held elsewhere are safe.
     if (parsedHead.kind === "detached") {
+      if (
+        parsedHead.sha !== undefined &&
+        mergedHead !== undefined &&
+        parsedHead.sha === mergedHead.toLowerCase()
+      ) {
+        return false;
+      }
       if (
         commonDirKey !== null &&
         parsedHead.sha !== undefined &&
@@ -5567,13 +5661,35 @@ const make = Effect.gen(function* () {
           let mergedPrListTruncated = false;
           let mergedPrListChecked = false;
           let automaticBranchPrLookups = 0;
+          let observedRemoteMainFingerprint: string | null = null;
+          let quiescentRemoteMainFingerprint: string | null = null;
+          let resolvedMergedPrCacheInfo: {
+            readonly key: string;
+            readonly canonicalKey: string | null;
+          } | null = null;
+          const getMergedPrCacheInfo = Effect.fnUntraced(function* () {
+            if (resolvedMergedPrCacheInfo !== null) return resolvedMergedPrCacheInfo;
+            const canonicalKey = yield* resolveSingleRepoCanonicalKey(project, cwd, remote);
+            resolvedMergedPrCacheInfo = {
+              key: canonicalKey !== null ? `repo:${canonicalKey}` : `common:${pathKey(common)}`,
+              canonicalKey,
+            };
+            return resolvedMergedPrCacheInfo;
+          });
+          const remoteMainFingerprintOf = (
+            heads: ReadonlyMap<string, string | null>,
+          ): string | null => {
+            const mainSha = heads.get("main") ?? null;
+            const masterSha = heads.get("master") ?? null;
+            return mainSha === null && masterSha === null
+              ? null
+              : `main=${mainSha ?? ""}\0master=${masterSha ?? ""}`;
+          };
           const loadMergedPrBranches = Effect.fnUntraced(function* () {
             if (mergedPrListChecked) return;
             mergedPrListChecked = true;
             if (typeof pullRequests.list !== "function") return;
-            const canonicalKey = yield* resolveSingleRepoCanonicalKey(project, cwd, remote);
-            const mergedPrCacheKey =
-              canonicalKey !== null ? `repo:${canonicalKey}` : `common:${pathKey(common)}`;
+            const { key: mergedPrCacheKey, canonicalKey } = yield* getMergedPrCacheInfo();
             const sweepCached = sweepMergedPrListings.get(mergedPrCacheKey);
             if (sweepCached !== undefined) {
               mergedPrBranches = sweepCached.branches;
@@ -5582,7 +5698,14 @@ const make = Effect.gen(function* () {
             }
             if (trigger !== "manual") {
               const cached = mergedPrBranchesCache.get(mergedPrCacheKey);
-              if (cached !== undefined && cached.checkedAt <= now && now < cached.expiresAt) {
+              if (
+                cached !== undefined &&
+                cached.checkedAt <= now &&
+                (now < cached.expiresAt ||
+                  (cached.remoteMainFingerprint !== null &&
+                    observedRemoteMainFingerprint === cached.remoteMainFingerprint &&
+                    now < cached.unchangedRemoteExpiresAt))
+              ) {
                 mergedPrBranches = cached.branches;
                 mergedPrListTruncated = cached.truncated;
                 return;
@@ -5645,8 +5768,10 @@ const make = Effect.gen(function* () {
                   projectId: project.id,
                   branches,
                   truncated,
+                  remoteMainFingerprint: quiescentRemoteMainFingerprint,
                   checkedAt: now,
                   expiresAt: now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
+                  unchangedRemoteExpiresAt: now + UNCHANGED_REMOTE_MERGED_PR_CACHE_TTL_MS,
                 });
               }
             }).pipe(
@@ -5897,6 +6022,8 @@ const make = Effect.gen(function* () {
               });
               const localTrackingRefs =
                 precheckedTrackingRefs ?? (yield* readTrackingCommitShas(refsToCompare));
+              observedRemoteMainFingerprint = remoteMainFingerprintOf(remoteHeads);
+              let anyRemoteMainUpdated = cachedHeads !== undefined;
               for (const name of ["main", "master"] as const) {
                 const remoteSha = remoteHeads.get(name);
                 if (remoteSha === undefined) continue;
@@ -5908,6 +6035,7 @@ const make = Effect.gen(function* () {
                   baseSet.add(localSha);
                   continue;
                 }
+                anyRemoteMainUpdated = true;
                 const refreshResult = yield* Effect.result(
                   git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: name }),
                 );
@@ -5915,18 +6043,65 @@ const make = Effect.gen(function* () {
                 if (Result.isFailure(refreshResult)) return yield* refreshResult.failure;
                 baseRefs.push(trackingRef);
               }
+              if (observedRemoteMainFingerprint !== null && !anyRemoteMainUpdated) {
+                const { canonicalKey } = yield* getMergedPrCacheInfo();
+                if (
+                  !isInRecentMergeFingerprintGuard({
+                    common,
+                    canonicalKey,
+                    owners,
+                    now,
+                  })
+                ) {
+                  quiescentRemoteMainFingerprint = observedRemoteMainFingerprint;
+                }
+              }
               return true;
             });
+            // Defer speculative PR listing when an expired-TTL cache entry can still be reused
+            // once ls-remote confirms remote main/master SHAs have not moved.
+            let shouldPreloadMergedPrBranches = preloadMergedPrBranches;
+            if (shouldPreloadMergedPrBranches && trigger !== "manual") {
+              const { key: mergedPrCacheKey } = yield* getMergedPrCacheInfo();
+              const cached = mergedPrBranchesCache.get(mergedPrCacheKey);
+              if (
+                cached !== undefined &&
+                cached.checkedAt <= now &&
+                now >= cached.expiresAt &&
+                cached.remoteMainFingerprint !== null &&
+                now < cached.unchangedRemoteExpiresAt
+              ) {
+                shouldPreloadMergedPrBranches = false;
+              }
+            }
             // Overlap remote Git head discovery with the repository's merged-PR listing when
             // unmerged candidates exist, avoiding back-to-back multi-second network waits.
             const [remoteHeadsReady] = yield* Effect.all(
               [
                 refreshRemoteMainBases,
-                preloadMergedPrBranches ? loadMergedPrBranches() : Effect.void,
+                shouldPreloadMergedPrBranches ? loadMergedPrBranches() : Effect.void,
               ],
               { concurrency: "unbounded" },
             );
             if (!remoteHeadsReady) return;
+            if (
+              trigger !== "manual" &&
+              shouldPreloadMergedPrBranches &&
+              quiescentRemoteMainFingerprint !== null
+            ) {
+              const { key: mergedPrCacheKey } = yield* getMergedPrCacheInfo();
+              const entry = mergedPrBranchesCache.get(mergedPrCacheKey);
+              if (
+                entry !== undefined &&
+                entry.checkedAt === now &&
+                entry.remoteMainFingerprint === null
+              ) {
+                mergedPrBranchesCache.set(mergedPrCacheKey, {
+                  ...entry,
+                  remoteMainFingerprint: quiescentRemoteMainFingerprint,
+                });
+              }
+            }
           }
           for (const revision of baseRefs) {
             const resolved = yield* git.resolveCommit({ cwd, revision }).pipe(Effect.option);
@@ -7582,6 +7757,7 @@ const make = Effect.gen(function* () {
       unmergedCommitPrCache.clear();
       unmergedWorktreePrCache.clear();
       mergedPrBranchesCache.clear();
+      recentMergeFingerprintGuards.clear();
       remoteMainHeadsCache.clear();
       remoteDefaultBranchCache.clear();
       integratedBranchCache.clear();
@@ -7594,8 +7770,13 @@ const make = Effect.gen(function* () {
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedCommitPrCache.delete(key);
     for (const [key, entry] of unmergedWorktreePrCache)
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedWorktreePrCache.delete(key);
-    for (const [key, entry] of mergedPrBranchesCache)
-      if (entry.checkedAt > now || now >= entry.expiresAt) mergedPrBranchesCache.delete(key);
+    for (const [key, entry] of mergedPrBranchesCache) {
+      const effectiveExpiresAt =
+        entry.remoteMainFingerprint !== null ? entry.unchangedRemoteExpiresAt : entry.expiresAt;
+      if (entry.checkedAt > now || now >= effectiveExpiresAt) mergedPrBranchesCache.delete(key);
+    }
+    for (const [key, entry] of recentMergeFingerprintGuards)
+      if (entry.mergedAt > now || now >= entry.expiresAt) recentMergeFingerprintGuards.delete(key);
     for (const [key, entry] of remoteMainHeadsCache)
       if (entry.checkedAt > now || now >= entry.expiresAt) remoteMainHeadsCache.delete(key);
     for (const [key, entry] of remoteDefaultBranchCache)
@@ -7912,8 +8093,16 @@ const make = Effect.gen(function* () {
   };
   // Inner git.execute traces actual repo lookups; avoid empty-cache wrapper spans on PR merges.
   const invalidatePrCachesForMerge = Effect.fnUntraced(
-    function* (merge: MergedBase) {
+    function* (merge: MergedBase, now: number) {
       const mergedBranch = merge.headBranch?.trim() || null;
+      const mergedCanonicalKey = canonicalMergeRepositoryKey(merge.url);
+      recordRecentMergeFingerprintGuard({
+        common: null,
+        realCommon: null,
+        canonicalKey: mergedCanonicalKey,
+        projectId: merge.projectId,
+        now,
+      });
       invalidateUnmergedWorktreePrCache(mergedBranch);
       if (
         unmergedBranchPrCache.size === 0 &&
@@ -7957,18 +8146,32 @@ const make = Effect.gen(function* () {
         }
       }
       if (common === null) {
+        if (mergedCanonicalKey === null) {
+          recordRecentMergeFingerprintGuard({
+            common: null,
+            realCommon: null,
+            canonicalKey: null,
+            projectId: null,
+            now,
+          });
+        }
         clearPrCachesFallback(mergedBranch);
         return;
       }
       const realCommon = yield* fs
         .realPath(common)
         .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+      recordRecentMergeFingerprintGuard({
+        common,
+        realCommon,
+        canonicalKey: mergedCanonicalKey,
+        projectId: merge.projectId,
+        now,
+      });
       const matchesCommon = (candidate: string) => {
         const key = pathKey(candidate);
         return key === pathKey(common) || key === pathKey(realCommon);
       };
-      const mergedCanonicalKey =
-        GitManager.pullRequestRepositoryKey(merge.url)?.toLowerCase() ?? null;
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
           (matchesCommon(entry.common) || entry.projectId === merge.projectId) &&
@@ -8002,10 +8205,17 @@ const make = Effect.gen(function* () {
         }
       }
     },
-    (effect, merge) =>
+    (effect, merge, now) =>
       effect.pipe(
         Effect.catch(() =>
           Effect.sync(() => {
+            recordRecentMergeFingerprintGuard({
+              common: null,
+              realCommon: null,
+              canonicalKey: null,
+              projectId: null,
+              now,
+            });
             clearPrCachesFallback(merge.headBranch?.trim() || null);
           }),
         ),
@@ -8086,6 +8296,16 @@ const make = Effect.gen(function* () {
       const key = `${common}\0${repository}\0${merge.number}\0${branch}`;
       if (synchronizedMerges.has(key)) return;
       yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: branch });
+      const realCommon = yield* fs
+        .realPath(common)
+        .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+      recordRecentMergeFingerprintGuard({
+        common,
+        realCommon,
+        canonicalKey: canonicalMergeRepositoryKey(merge.url),
+        projectId: merge.projectId,
+        now: yield* Clock.currentTimeMillis,
+      });
       const target = (yield* git.resolveCommit({
         cwd,
         revision: `refs/remotes/${remote}/${branch}`,
@@ -8231,7 +8451,7 @@ const make = Effect.gen(function* () {
             baseBranch: baseBranch ?? (previousActive ? previous.baseBranch : null),
             handledAt: now,
           });
-          yield* invalidatePrCachesForMerge(merge);
+          yield* invalidatePrCachesForMerge(merge, now);
           yield* synchronizeMergedBase(merge);
           yield* requestProjectSweep(merge.projectId);
         });

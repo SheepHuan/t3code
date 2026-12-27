@@ -10318,11 +10318,34 @@ it.effect(
             updatedAt: "2026-06-08T12:00:00.000Z",
           } as GitManager.GitBranchPullRequest,
         });
+        const checksBeforeMergedRemoval = fixture.branchChangedChecks();
         const removedMergedDetached = yield* fixture.service.runNow;
         expect(fixture.workspaceRemovals()).toBe(1);
         expect(
           removedMergedDetached.entries.find((entry) => entry.threadId === settledThread.id),
         ).toMatchObject({ outcome: "removed" });
+        // Only the initial inspection runs rev-list; beforeRemove short-circuits when detached HEAD still equals mergedHead.
+        expect(fixture.branchChangedChecks() - checksBeforeMergedRemoval).toBe(1);
+
+        // Moving detached HEAD to a different unmerged commit before removal must still block cleanup.
+        fixture.beforeWorkspaceRemoval(
+          fs
+            .writeFileString(`${worktree}/tracked.txt`, "raced detached commit\n")
+            .pipe(
+              Effect.andThen(command(worktree, ["commit", "-am", "raced detached commit"])),
+              Effect.orDie,
+              Effect.asVoid,
+            ),
+        );
+        const racedDetachedCommit = yield* fixture.service.runNow;
+        expect(fixture.workspaceRemovals()).toBe(1);
+        expect(
+          racedDetachedCommit.entries.find((entry) => entry.threadId === settledThread.id),
+        ).toMatchObject({
+          outcome: "failed",
+          reason: "Detached worktree state changed since inspection.",
+        });
+        fixture.beforeWorkspaceRemoval(Effect.void);
 
         // Reachable detached checkout on main: unsettled top-level thread stays kept even if main matches a merged PR.
         yield* command(worktree, ["checkout", "--detach", "main"]);
@@ -12165,12 +12188,17 @@ it.effect("delays the first automatic sweep after startup while manual sweeps st
 );
 
 it.effect(
-  "reuses mergedPrBranchesCache across automatic sweeps until manual refresh, TTL expiry, or merge",
+  "reuses mergedPrBranchesCache across automatic sweeps until remote main advance, TTL expiry, merge, or manual refresh",
   () =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture();
+        let allowPeriodicSweep = true;
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, {
+            shouldRunHostWork: Effect.sync(() => allowPeriodicSweep),
+          } as unknown as BackgroundPolicy.BackgroundPolicy["Service"]),
+        );
         fixture.disable();
         fixture.setSettings({ autoDeleteMergedBranches: true });
         yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
@@ -12180,22 +12208,30 @@ it.effect(
         // Non-truncated empty listing leaves unmergedBranchPrCache empty while populating mergedPrBranchesCache.
         fixture.setPullRequestListResult(mergedPullRequestList([]));
 
-        const triggerSecondSweep = yield* Deferred.make<void>();
-        const secondDelivered = yield* Deferred.make<void>();
-        const triggerTtlSweep = yield* Deferred.make<void>();
-        const ttlDelivered = yield* Deferred.make<void>();
-        const triggerPostManualSweep = yield* Deferred.make<void>();
-        const postManualDelivered = yield* Deferred.make<void>();
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
         const triggerMerge = yield* Deferred.make<void>();
         const mergeDelivered = yield* Deferred.make<void>();
-        const deleted = (id: string) =>
-          ({
-            id: EventId.make(id),
-            type: "thread.deleted",
-            threadId: ThreadId.make(id),
-            occurredAt: at(1_000),
-            payload: shell({ id: ThreadId.make(id) }),
-          }) as unknown as OrchestrationV2DomainEvent;
+        let sweepCounter = 0;
+        const triggerAutomaticSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:merged-cache-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(1_000),
+              payload: shell({ id: ThreadId.make(id) }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
         const mergeEvent: PullRequestService.PullRequestMergeEvent = {
           projectId: ProjectId.make("project-1"),
           repository: "owner/repo",
@@ -12207,26 +12243,11 @@ it.effect(
         };
 
         yield* fixture.activate(
-          Stream.fromEffect(Deferred.await(triggerSecondSweep)).pipe(
-            Stream.flatMap(() => Stream.make(deleted("event:merged-cache-2"))),
-            Stream.concat(
-              Stream.fromEffect(Deferred.succeed(secondDelivered, undefined)).pipe(Stream.drain),
-            ),
-            Stream.concat(
-              Stream.fromEffect(Deferred.await(triggerTtlSweep)).pipe(
-                Stream.flatMap(() => Stream.make(deleted("event:merged-cache-ttl"))),
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
                 Stream.concat(
-                  Stream.fromEffect(Deferred.succeed(ttlDelivered, undefined)).pipe(Stream.drain),
-                ),
-              ),
-            ),
-            Stream.concat(
-              Stream.fromEffect(Deferred.await(triggerPostManualSweep)).pipe(
-                Stream.flatMap(() => Stream.make(deleted("event:merged-cache-post-manual"))),
-                Stream.concat(
-                  Stream.fromEffect(Deferred.succeed(postManualDelivered, undefined)).pipe(
-                    Stream.drain,
-                  ),
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
                 ),
               ),
             ),
@@ -12248,38 +12269,63 @@ it.effect(
         expect(fixture.pullRequestListCalls()).toBe(1);
         expect(fixture.pullRequestListInputs()[0]?.brief).toBe(true);
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+        // Prevent periodic timer sweeps so each TestClock jump exercises one controlled sweep.
+        allowPeriodicSweep = false;
 
         // Consecutive automatic sweep within TTL reuses mergedPrBranchesCache.
-        yield* TestClock.adjust("1 minute");
-        yield* Deferred.succeed(triggerSecondSweep, undefined);
-        yield* Deferred.await(secondDelivered);
-        yield* fixture.service.drain;
+        yield* TestClock.setTime(NOW_MS + 60_000);
+        yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(1);
 
-        // Merge event invalidates mergedPrBranchesCache even when unmergedBranchPrCache is empty.
-        yield* TestClock.adjust("1 minute");
+        // Merge event invalidates mergedPrBranchesCache and starts a 15-minute recent-merge guard
+        // so forge indexing lag right after a merge cannot be locked into the 6-hour fingerprint.
+        yield* TestClock.setTime(NOW_MS + 2 * 60_000);
         yield* Deferred.succeed(triggerMerge, undefined);
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(2);
 
-        // TTL expiry (15 minutes) invalidates mergedPrBranchesCache on the next automatic sweep.
-        yield* TestClock.adjust("15 minutes");
-        yield* Deferred.succeed(triggerTtlSweep, undefined);
-        yield* Deferred.await(ttlDelivered);
-        yield* fixture.service.drain;
+        // Past the 15-minute post-merge guard: refreshes once and now locks the quiescent fingerprint.
+        yield* TestClock.setTime(NOW_MS + 17 * 60_000);
+        yield* triggerAutomaticSweep;
         expect(fixture.pullRequestListCalls()).toBe(3);
+
+        // Now quiescent past the post-merge guard: past 15 minutes reuses cache while remote main is unchanged.
+        yield* TestClock.setTime(NOW_MS + 47 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(3);
+
+        // Advancing remote main changes its fingerprint and refreshes on the next automatic sweep.
+        yield* fixture.fs.writeFileString(`${fixture.repo}/main-advance.txt`, "merged\n");
+        yield* fixture.command(fixture.repo, ["add", "main-advance.txt"]);
+        yield* fixture.command(fixture.repo, ["commit", "-m", "advance main"]);
+        yield* TestClock.setTime(NOW_MS + 77 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(4);
+
+        // Because the previous sweep fetched an advanced remote main, it did not lock a quiescent
+        // fingerprint; past 15 minutes the next sweep refreshes once and locks it.
+        yield* TestClock.setTime(NOW_MS + 92 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(5);
+
+        // Now quiescent again: past 15 minutes reuses cache, then expires at the 6-hour cap.
+        yield* TestClock.setTime(NOW_MS + 122 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(5);
+
+        yield* TestClock.setTime(NOW_MS + 92 * 60_000 + 6 * 60 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(6);
 
         // Manual runNow() clears mergedPrBranchesCache and queries pullRequests.list directly.
         yield* fixture.service.runNow;
-        expect(fixture.pullRequestListCalls()).toBe(4);
-        expect(fixture.pullRequestListInputs()[3]?.brief).toBe(true);
+        expect(fixture.pullRequestListCalls()).toBe(7);
+        expect(fixture.pullRequestListInputs()[6]?.brief).toBe(true);
 
-        yield* TestClock.adjust("1 minute");
-        yield* Deferred.succeed(triggerPostManualSweep, undefined);
-        yield* Deferred.await(postManualDelivered);
-        yield* fixture.service.drain;
-        expect(fixture.pullRequestListCalls()).toBe(5);
+        yield* TestClock.setTime(NOW_MS + 93 * 60_000 + 6 * 60 * 60_000);
+        yield* triggerAutomaticSweep;
+        expect(fixture.pullRequestListCalls()).toBe(8);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
