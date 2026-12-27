@@ -1986,6 +1986,7 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
 
 export interface FootnoteDefCandidate {
   readonly label: string;
+  readonly bracketOffset: number;
   readonly afterColonOffset: number;
   readonly afterColonCol: number;
   readonly quoteDepth: number;
@@ -2152,295 +2153,406 @@ function matchListMarker(
   };
 }
 
-function matchFenceLine(
+function columnAtOffset(
   line: string,
-  start: number,
-  startCol: number,
+  fromPos: number,
+  fromCol: number,
   pendingSpaces: number,
-): { readonly char: "`" | "~"; readonly length: number; readonly hasInfoBacktick: boolean } | null {
-  const ws = leadingWhitespaceColumns(line, start, startCol, pendingSpaces);
-  if (ws.columns >= 4 || ws.next >= line.length) return null;
-  const ch = line[ws.next];
-  if (ch !== "`" && ch !== "~") return null;
-  let end = ws.next;
-  while (end < line.length && line[end] === ch) end += 1;
-  const length = end - ws.next;
-  if (length < 3) return null;
-  return { char: ch, length, hasInfoBacktick: ch === "`" && line.indexOf("`", end) >= 0 };
-}
-
-function isFenceCloseLine(
-  line: string,
-  start: number,
-  startCol: number,
-  pendingSpaces: number,
-  char: "`" | "~",
-  minLength: number,
-): boolean {
-  const ws = leadingWhitespaceColumns(line, start, startCol, pendingSpaces);
-  if (ws.columns >= 4 || ws.next >= line.length || line[ws.next] !== char) return false;
-  let i = ws.next;
-  while (i < line.length && line[i] === char) i += 1;
-  if (i - ws.next < minLength) return false;
-  while (i < line.length) {
+  targetPos: number,
+): number {
+  let col = fromCol + pendingSpaces;
+  for (let i = fromPos; i < targetPos && i < line.length; i++) {
     const code = line.charCodeAt(i);
-    if (code !== 32 && code !== 9) return false;
-    i += 1;
+    if (code === 9) col += 4 - (col % 4);
+    else col += 1;
   }
-  return true;
+  return col;
 }
 
-const HTML_BLOCK_TYPE6_TAGS = new Set(
-  "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul".split(
-    " ",
-  ),
-);
-const HTML_BLOCK_TYPE1_TAGS = new Set(["pre", "script", "style", "textarea"]);
-
-function isHtmlBlockStart(line: string, start: number): boolean {
-  if (line[start] !== "<") return false;
-  const next = line[start + 1];
-  if (next === "!" || next === "?") return true;
-  let i = start + 1;
-  const closing = next === "/";
-  if (closing) i += 1;
-  const nameStart = i;
-  while (i < line.length) {
-    const code = line.charCodeAt(i);
-    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
-      i += 1;
-    } else {
-      break;
-    }
-  }
-  if (i === nameStart) return false;
-  const boundary = line[i];
-  if (
-    boundary !== undefined &&
-    boundary !== " " &&
-    boundary !== "\t" &&
-    boundary !== ">" &&
-    !(boundary === "/" && line[i + 1] === ">")
-  ) {
-    return false;
-  }
-  const tag = line.slice(nameStart, i).toLowerCase();
-  return HTML_BLOCK_TYPE6_TAGS.has(tag) || (!closing && HTML_BLOCK_TYPE1_TAGS.has(tag));
+export interface SelectionCodeBlockSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
 }
 
-function isAtxHeadingStart(line: string, start: number): boolean {
-  if (line[start] !== "#") return false;
-  let hashes = 0;
-  let i = start;
-  while (i < line.length && line[i] === "#" && hashes <= 6) {
-    hashes += 1;
-    i += 1;
-  }
-  return hashes >= 1 && hashes <= 6 && (i === line.length || line[i] === " " || line[i] === "\t");
+export interface SelectionLinkSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
 }
 
-function isThematicBreakAt(line: string, start: number): boolean {
-  const marker = line[start];
-  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
-  let count = 0;
-  for (let i = start; i < line.length; i++) {
-    const ch = line[i]!;
-    if (ch === marker) count += 1;
-    else if (ch !== " " && ch !== "\t") return false;
-  }
-  return count >= 3;
+export interface SelectionOffsetRange {
+  readonly start: number;
+  readonly end: number;
 }
 
-function isSetextEqualsAt(line: string, start: number): boolean {
-  if (line[start] !== "=") return false;
-  let i = start;
-  while (i < line.length && line[i] === "=") i += 1;
-  while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
-  return i === line.length;
+export interface MarkdownSelectionStructure {
+  readonly codeBlocks: readonly SelectionCodeBlockSpan[];
+  readonly links: readonly SelectionLinkSpan[];
+  readonly images: readonly SelectionOffsetRange[];
+  readonly listIndents: readonly number[];
 }
 
-function maskHtmlCommentsForLines(normalized: string): string {
-  if (!normalized.includes("<!--")) return normalized;
-  const ranges = markdownHtmlComments(normalized);
-  if (ranges.length === 0) return normalized;
-  let out = "";
-  let from = 0;
-  for (const { start, end } of ranges) {
-    if (start > from) out += normalized.slice(from, start);
-    for (let k = start; k < end; k++) {
-      if (normalized.charCodeAt(k) === 10) out += "\n";
-    }
-    from = end;
-  }
-  if (from < normalized.length) out += normalized.slice(from);
-  return out;
+function selectionRenderOptions(math: boolean): RenderOptions {
+  return {
+    math,
+    texDelimiters: math,
+    autolinkBoundaries: true,
+    cjk: true,
+    singleTilde: true,
+    leadingWhitespace: false,
+    windowsPaths: true,
+    codeMeta: true,
+    directives: CODEX_DIRECTIVES,
+  };
 }
 
-/**
- * Computes, for each line index in `lines`, the active enclosing list-item content indentation
- * (in columns relative to the line's blockquote prefix) so footnote definitions on list
- * continuation lines are recognized without misclassifying top-level indented code blocks.
- */
-export function computeEnclosingListIndents(lines: readonly string[]): readonly number[] {
-  const indents: number[] = new Array(lines.length).fill(0);
-  const stack: Array<{ readonly quoteDepth: number; readonly contentCol: number }> = [];
-  let fence: {
-    readonly char: "`" | "~";
-    readonly length: number;
-    readonly quoteDepth: number;
-    readonly listIndent: number;
-  } | null = null;
-  let sawBlank = false;
-  let inParagraph = false;
-
+function computeLineStarts(lines: readonly string[]): readonly number[] {
+  const starts: number[] = new Array(lines.length);
+  let offset = 0;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const bq = stripBlockquotePrefixForList(line);
-    const ws = leadingWhitespaceColumns(line, bq.next, bq.col, bq.pendingSpaces);
-    const blank = ws.next === line.length;
+    starts[i] = offset;
+    offset += lines[i]!.length + 1;
+  }
+  return starts;
+}
 
-    if (fence !== null) {
-      if (bq.depth < fence.quoteDepth) {
-        fence = null;
-      } else if (fence.listIndent > 0) {
-        if (blank) {
-          indents[i] = fence.listIndent;
-          continue;
-        }
-        if (ws.columns < fence.listIndent) {
-          fence = null;
-        } else {
-          const stripped = advanceLeadingColumns(
-            line,
-            bq.next,
-            bq.col,
-            bq.pendingSpaces,
-            fence.listIndent,
-          );
-          if (
-            stripped !== null &&
-            isFenceCloseLine(
-              line,
-              stripped.next,
-              stripped.col,
-              stripped.pendingSpaces,
-              fence.char,
-              fence.length,
-            )
-          ) {
-            fence = null;
-          }
-          continue;
-        }
-      } else {
-        const closed = isFenceCloseLine(
-          line,
-          bq.next,
-          bq.col,
-          bq.pendingSpaces,
-          fence.char,
-          fence.length,
-        );
-        if (closed) fence = null;
-        continue;
-      }
+function collectListIndentsFromItems(
+  lines: readonly string[],
+  lineStarts: readonly number[],
+  rawItems: readonly SelectionOffsetRange[],
+): readonly number[] {
+  const indents: number[] = new Array(lines.length).fill(0);
+  if (rawItems.length === 0) return indents;
+
+  // Compute each Words-parsed <li>'s starting line, blockquote depth, and content indent in O(N).
+  const parsed: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly startLine: number;
+    readonly quoteDepth: number;
+    readonly contentCol: number;
+  }> = [];
+  let scanLine = 0;
+  let cachedLine = -1;
+  let cachedBq: ReturnType<typeof stripBlockquotePrefixForList> | null = null;
+  let cachedPos = 0;
+  let cachedCol = 0;
+  for (const item of rawItems) {
+    while (scanLine + 1 < lines.length && lineStarts[scanLine + 1]! <= item.start) {
+      scanLine += 1;
     }
-
-    while (stack.length > 0 && stack.at(-1)!.quoteDepth > bq.depth) {
-      stack.pop();
+    const line = lines[scanLine]!;
+    const liPosInLine = item.start - lineStarts[scanLine]!;
+    if (cachedLine !== scanLine) {
+      cachedLine = scanLine;
+      cachedBq = stripBlockquotePrefixForList(line);
+      cachedPos = cachedBq.next;
+      cachedCol = cachedBq.col + cachedBq.pendingSpaces;
     }
+    const bq = cachedBq!;
+    if (liPosInLine < bq.next) continue;
+    const colAtMarker =
+      liPosInLine >= cachedPos
+        ? columnAtOffset(line, cachedPos, cachedCol, 0, liPosInLine)
+        : columnAtOffset(line, bq.next, bq.col, bq.pendingSpaces, liPosInLine);
+    cachedPos = liPosInLine;
+    cachedCol = colAtMarker;
+    const colsBeforeMarker = colAtMarker - bq.col;
+    const marker = matchListMarker(line, liPosInLine, colAtMarker, 0);
+    if (marker === null) continue;
+    parsed.push({
+      start: item.start,
+      end: item.end,
+      startLine: scanLine,
+      quoteDepth: bq.depth,
+      contentCol: colsBeforeMarker + marker.width,
+    });
+  }
 
-    if (blank) {
-      sawBlank = true;
-      inParagraph = false;
-      indents[i] = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
-      continue;
-    }
+  // Sweep lines once with a nested stack of open <li>s (amortized O(1) per line, O(N) total).
+  const activeByDepth = new Map<
+    number,
+    Array<{ readonly end: number; readonly startLine: number; readonly contentCol: number }>
+  >();
+  let itemIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lineStart = lineStarts[i]!;
+    const lineEnd = lineStart + lines[i]!.length;
+    const bqDepth = stripBlockquotePrefixForList(lines[i]!).depth;
 
-    const top = stack.at(-1);
-    if (top !== undefined && top.quoteDepth === bq.depth && ws.columns < top.contentCol) {
-      // Compute paragraph-interruption once per line outside the pop loop so deep lists stay O(N).
-      const canLazyContinue =
-        !sawBlank &&
-        inParagraph &&
-        ws.columns < 4 &&
-        !isAtxHeadingStart(line, ws.next) &&
-        !isThematicBreakAt(line, ws.next) &&
-        !isHtmlBlockStart(line, ws.next) &&
-        matchListMarker(line, bq.next, bq.col, bq.pendingSpaces) === null &&
-        (() => {
-          const f = matchFenceLine(line, bq.next, bq.col, bq.pendingSpaces);
-          return f === null || f.hasInfoBacktick;
-        })() &&
-        scanFootnoteDefCandidate(line) === null;
-      if (!canLazyContinue) {
-        while (
-          stack.length > 0 &&
-          stack.at(-1)!.quoteDepth === bq.depth &&
-          ws.columns < stack.at(-1)!.contentCol
-        ) {
-          stack.pop();
+    const stack = activeByDepth.get(bqDepth);
+    if (stack !== undefined) {
+      while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k]!.startLine < i) {
+          indents[i] = stack[k]!.contentCol;
+          break;
         }
       }
     }
 
-    const baseIndent = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
-    indents[i] = baseIndent;
-    sawBlank = false;
-
-    const afterList =
-      baseIndent > 0
-        ? advanceLeadingColumns(line, bq.next, bq.col, bq.pendingSpaces, baseIndent)
-        : { next: bq.next, col: bq.col, pendingSpaces: bq.pendingSpaces };
-    if (afterList === null) {
-      // Lazy continuation line stays inside the open paragraph.
-      inParagraph = true;
-      continue;
-    }
-
-    // Consume nested list markers first so a fence opened on the same line (e.g. `- ~~~`) is tracked.
-    let curPos = afterList.next;
-    let curCol = afterList.col;
-    let curPending = afterList.pendingSpaces;
-    let curBase = baseIndent;
-    while (curPos < line.length) {
-      const marker = matchListMarker(line, curPos, curCol, curPending);
-      if (marker === null) break;
-      curBase += marker.width;
-      stack.push({ quoteDepth: bq.depth, contentCol: curBase });
-      curPos = marker.next;
-      curCol = marker.col;
-      curPending = marker.pendingSpaces;
-    }
-
-    const openFence = matchFenceLine(line, curPos, curCol, curPending);
-    if (openFence !== null && !openFence.hasInfoBacktick) {
-      fence = {
-        char: openFence.char,
-        length: openFence.length,
-        quoteDepth: bq.depth,
-        listIndent: curBase,
-      };
-      inParagraph = false;
-      continue;
-    }
-
-    const curWs = leadingWhitespaceColumns(line, curPos, curCol, curPending);
-    if (
-      curWs.next === line.length ||
-      curWs.columns >= 4 ||
-      isAtxHeadingStart(line, curWs.next) ||
-      isThematicBreakAt(line, curWs.next) ||
-      isSetextEqualsAt(line, curWs.next) ||
-      isHtmlBlockStart(line, curWs.next) ||
-      scanFootnoteDefCandidate(line, baseIndent) !== null
-    ) {
-      inParagraph = false;
-    } else {
-      inParagraph = true;
+    while (itemIdx < parsed.length && parsed[itemIdx]!.start <= lineEnd) {
+      const entry = parsed[itemIdx]!;
+      itemIdx += 1;
+      if (entry.end <= lineStart) continue;
+      let depthStack = activeByDepth.get(entry.quoteDepth);
+      if (depthStack === undefined) {
+        depthStack = [];
+        activeByDepth.set(entry.quoteDepth, depthStack);
+      }
+      while (depthStack.length > 0 && depthStack.at(-1)!.end <= lineStart) depthStack.pop();
+      depthStack.push({
+        end: entry.end,
+        startLine: entry.startLine,
+        contentCol: entry.contentCol,
+      });
     }
   }
   return indents;
+}
+
+const FOOTNOTES_SECTION_TAG = '<section class="footnotes" data-footnotes>';
+
+function findHtmlTagClose(html: string, start: number, limit: number): number {
+  let i = start + 1;
+  let quote = 0;
+  while (i < limit) {
+    const code = html.charCodeAt(i);
+    if (quote !== 0) {
+      if (code === quote) quote = 0;
+    } else if (code === 34 || code === 39) {
+      quote = code;
+    } else if (code === 62) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function parseSourceposAttr(
+  tag: string,
+  offsetOf: (byte: number) => number,
+  sourceLength: number,
+): SelectionOffsetRange | null {
+  const attr = 'data-sourcepos="';
+  const idx = tag.indexOf(attr);
+  if (idx < 0) return null;
+  const valStart = idx + attr.length;
+  const dash = tag.indexOf("-", valStart);
+  const valEnd = tag.indexOf('"', valStart);
+  if (dash <= valStart || valEnd <= dash + 1) return null;
+  const startByte = Number(tag.slice(valStart, dash));
+  const endByte = Number(tag.slice(dash + 1, valEnd));
+  if (!Number.isFinite(startByte) || !Number.isFinite(endByte)) return null;
+  const start = offsetOf(startByte);
+  const end = Math.min(offsetOf(endByte), sourceLength);
+  return start < sourceLength && end > start ? { start, end } : null;
+}
+
+function stripTagsAndDecode(fragment: string): string {
+  let out = "";
+  let i = 0;
+  while (i < fragment.length) {
+    const lt = fragment.indexOf("<", i);
+    if (lt < 0) {
+      out += decode(fragment.slice(i));
+      break;
+    }
+    if (lt > i) out += decode(fragment.slice(i, lt));
+    const gt = findHtmlTagClose(fragment, lt, fragment.length);
+    if (gt < 0) break;
+    i = gt + 1;
+  }
+  return out;
+}
+
+function findRealFootnotesSectionStart(
+  html: string,
+  source: string,
+  options: RenderOptions,
+): number {
+  const idx = html.lastIndexOf(FOOTNOTES_SECTION_TAG);
+  if (idx < 0 || !html.trimEnd().endsWith("</section>")) return -1;
+  if (!/data-footnotes/i.test(source)) return idx;
+  const escapedHtml = decoder.decode(
+    renderToHtml(source, { ...options, escapeHtml: true }, source),
+  );
+  return escapedHtml.includes(FOOTNOTES_SECTION_TAG) ? idx : -1;
+}
+
+function scanHtmlStructureSpans(
+  html: string,
+  limit: number,
+  offsetOf: (byte: number) => number,
+  sourceLength: number,
+): {
+  readonly codeBlocks: SelectionCodeBlockSpan[];
+  readonly links: SelectionLinkSpan[];
+  readonly images: SelectionOffsetRange[];
+  readonly listItems: SelectionOffsetRange[];
+} {
+  const codeBlocks: SelectionCodeBlockSpan[] = [];
+  const links: SelectionLinkSpan[] = [];
+  const images: SelectionOffsetRange[] = [];
+  const listItems: SelectionOffsetRange[] = [];
+
+  let i = 0;
+  let noPreClose = false;
+  let noAnchorClose = false;
+  while (i < limit) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0 || lt >= limit) break;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      i = close < 0 || close + 3 > limit ? limit : close + 3;
+      continue;
+    }
+    const gt = findHtmlTagClose(html, lt, limit);
+    if (gt < 0) break;
+    const tag = html.slice(lt, gt + 1);
+    i = gt + 1;
+
+    if (!tag.includes('data-sourcepos="')) continue;
+    const range = parseSourceposAttr(tag, offsetOf, sourceLength);
+    if (range === null) continue;
+
+    if (tag.startsWith("<pre ") && !noPreClose) {
+      const codeOpenEnd = html.indexOf(">", i);
+      const closeIdx = html.indexOf("</code></pre>", i);
+      if (closeIdx < 0) {
+        noPreClose = true;
+      } else if (codeOpenEnd >= 0 && closeIdx >= codeOpenEnd && closeIdx < limit) {
+        const text = decode(html.slice(codeOpenEnd + 1, closeIdx));
+        codeBlocks.push({ ...range, text });
+        i = closeIdx + "</code></pre>".length;
+      }
+    } else if (tag.startsWith("<a ") && !noAnchorClose) {
+      const closeIdx = html.indexOf("</a>", i);
+      if (closeIdx < 0) {
+        noAnchorClose = true;
+      } else if (closeIdx < limit) {
+        links.push({ ...range, text: stripTagsAndDecode(html.slice(i, closeIdx)) });
+        i = closeIdx + "</a>".length;
+      }
+    } else if (tag.startsWith("<img ")) {
+      images.push(range);
+    } else if (tag.startsWith("<li ")) {
+      listItems.push(range);
+    }
+  }
+  return { codeBlocks, links, images, listItems };
+}
+
+function renderSourceHtmlForSelection(
+  markdown: string,
+  options: RenderOptions,
+): {
+  readonly html: string;
+  readonly offsetOf: (byte: number) => number;
+  readonly preparedSource: string;
+} {
+  const escaped =
+    options.math && markdown.includes("$")
+      ? escapeFileLinkDollars(markdown, (links) => mathRanges(parse(markdown, options), links))
+      : null;
+  const source = escaped ? escaped.source : markdown;
+  const preparedSource = options.texDelimiters
+    ? markdownWithWholeDisplayMath(source, false)
+    : source;
+  const utf16 = utf16Offsets(source);
+  const offsetOf = escaped ? (byte: number) => escaped.toOriginal(utf16(byte)) : utf16;
+  const html = decoder.decode(
+    renderToHtml(preparedSource, { ...options, sourcePositions: true }, markdown),
+  );
+  return { html, offsetOf, preparedSource };
+}
+
+function extractSelectionStructureFromHtml(
+  html: string,
+  limit: number,
+  offsetOf: (byte: number) => number,
+  source: string,
+  sourceLength: number,
+  lines: readonly string[],
+  options: RenderOptions,
+): MarkdownSelectionStructure {
+  let scanned = scanHtmlStructureSpans(html, limit, offsetOf, sourceLength);
+  if (/data-sourcepos/i.test(source)) {
+    const escapedHtml = decoder.decode(
+      renderToHtml(source, { ...options, escapeHtml: true, sourcePositions: true }, source),
+    );
+    const escapedLimit = escapedHtml.lastIndexOf(FOOTNOTES_SECTION_TAG);
+    const trusted = scanHtmlStructureSpans(
+      escapedHtml,
+      escapedLimit >= 0 ? escapedLimit : escapedHtml.length,
+      offsetOf,
+      sourceLength,
+    );
+    const filterTrusted = <T extends SelectionOffsetRange>(
+      claimed: readonly T[],
+      real: readonly SelectionOffsetRange[],
+    ): T[] => {
+      const realCounts = new Map<string, number>();
+      for (const r of real) {
+        const key = `${r.start}-${r.end}`;
+        realCounts.set(key, (realCounts.get(key) ?? 0) + 1);
+      }
+      const claimedCounts = new Map<string, number>();
+      for (const c of claimed) {
+        const key = `${c.start}-${c.end}`;
+        claimedCounts.set(key, (claimedCounts.get(key) ?? 0) + 1);
+      }
+      return claimed.filter((c) => {
+        const key = `${c.start}-${c.end}`;
+        return (claimedCounts.get(key) ?? 0) <= (realCounts.get(key) ?? 0);
+      });
+    };
+    scanned = {
+      codeBlocks: filterTrusted(scanned.codeBlocks, trusted.codeBlocks),
+      links: filterTrusted(scanned.links, trusted.links),
+      images: filterTrusted(scanned.images, trusted.images),
+      listItems: filterTrusted(scanned.listItems, trusted.listItems),
+    };
+  }
+  const lineStarts = computeLineStarts(lines);
+  const listIndents = collectListIndentsFromItems(lines, lineStarts, scanned.listItems);
+  return {
+    codeBlocks: scanned.codeBlocks,
+    links: scanned.links,
+    images: scanned.images,
+    listIndents,
+  };
+}
+
+/**
+ * Extracts Words-exact code blocks, links, images, and enclosing list-item indents for LF-normalized
+ * `markdown` directly from Words' HTML output (linear O(N), avoiding full HAST construction).
+ * Optional `extraDefinitions` (from the full file) are appended past `markdown.length` so
+ * reference links in single-piece or footnote slices resolve without shifting source offsets.
+ */
+export function markdownSelectionStructure(
+  normalizedMarkdown: string,
+  options: { readonly math?: boolean; readonly extraDefinitions?: readonly string[] } = {},
+): MarkdownSelectionStructure {
+  const extra =
+    options.extraDefinitions !== undefined && options.extraDefinitions.length > 0
+      ? `\n\n${options.extraDefinitions.join("\n")}`
+      : "";
+  const full = normalizedMarkdown + extra;
+  const renderOptions = selectionRenderOptions(options.math === true);
+  const { html, offsetOf, preparedSource } = renderSourceHtmlForSelection(full, renderOptions);
+  const fnStart = findRealFootnotesSectionStart(html, preparedSource, renderOptions);
+  return extractSelectionStructureFromHtml(
+    html,
+    fnStart >= 0 ? fnStart : html.length,
+    offsetOf,
+    preparedSource,
+    normalizedMarkdown.length,
+    normalizedMarkdown.split("\n"),
+    renderOptions,
+  );
 }
 
 /**
@@ -2563,6 +2675,7 @@ export function scanFootnoteDefCandidate(
   if (j === p + 2 || line[j] !== "]" || line[j + 1] !== ":") return null;
   return {
     label: line.slice(p + 2, j),
+    bracketOffset: p,
     afterColonOffset: j + 2,
     afterColonCol: ws.endCol + (j + 2 - p),
     quoteDepth,
@@ -2718,6 +2831,44 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function collectBodyFootnoteRefsFromHtml(html: string, limit: number): readonly string[] {
+  const refs: string[] = [];
+  let i = 0;
+  while (i < limit) {
+    const tagStart = html.indexOf("<a ", i);
+    if (tagStart < 0 || tagStart >= limit) break;
+    const tagEnd = findHtmlTagClose(html, tagStart, limit);
+    if (tagEnd < 0) break;
+    const tag = html.slice(tagStart, tagEnd + 1);
+    if (tag.includes("data-footnote-ref")) {
+      const hrefAttr = 'href="';
+      const hrefIdx = tag.indexOf(hrefAttr);
+      if (hrefIdx >= 0) {
+        const valStart = hrefIdx + hrefAttr.length;
+        const valEnd = tag.indexOf('"', valStart);
+        if (valEnd > valStart) refs.push(tag.slice(valStart, valEnd));
+      }
+    }
+    i = tagEnd + 1;
+  }
+  return refs;
+}
+
+function collectFootnoteSignatureFromHtml(
+  html: string,
+  source: string,
+  options: RenderOptions,
+  mark?: string,
+  lineCount?: number,
+): FootnoteRenderSignature {
+  const fnStart = findRealFootnotesSectionStart(html, source, options);
+  if (fnStart < 0) return { bodyRefs: [], items: [] };
+  const bodyRefs = collectBodyFootnoteRefsFromHtml(html, fnStart);
+  const fnTree = tokenize(html.slice(fnStart), () => 0).root;
+  const sig = collectFootnoteSignature(fnTree, mark, lineCount);
+  return { bodyRefs, items: sig.items };
+}
+
 /**
  * Returns, in rendered `<section data-footnotes> > ol > li` order, the 0-based source line index
  * of the winning footnote definition Words actually renders for each item, verified against an
@@ -2731,40 +2882,55 @@ export function markdownRenderedFootnoteLines(
   if (!markdown.includes("[^")) return [];
   const normalized = markdown.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
-  const listIndents = computeEnclosingListIndents(maskHtmlCommentsForLines(normalized).split("\n"));
+  const renderOptions = selectionRenderOptions(math);
+  const actualRender = renderSourceHtmlForSelection(normalized, renderOptions);
+  const actualFnStart = findRealFootnotesSectionStart(
+    actualRender.html,
+    actualRender.preparedSource,
+    renderOptions,
+  );
+  if (actualFnStart < 0) return [];
+  const actualSig = collectFootnoteSignatureFromHtml(
+    actualRender.html,
+    actualRender.preparedSource,
+    renderOptions,
+  );
+  if (actualSig.items.length === 0) return [];
+
+  const structure = extractSelectionStructureFromHtml(
+    actualRender.html,
+    actualFnStart,
+    actualRender.offsetOf,
+    actualRender.preparedSource,
+    normalized.length,
+    lines,
+    renderOptions,
+  );
+  const lineStarts = computeLineStarts(lines);
   const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
   let foundAny = false;
+  let codeIdx = 0;
   for (let i = 0; i < lines.length; i++) {
+    const lineStart = lineStarts[i]!;
     const line = lines[i]!;
     if (!line.includes("[^")) continue;
-    const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
-    if (cand !== null) {
-      candidates[i] = cand;
-      foundAny = true;
+    const cand = scanFootnoteDefCandidate(line, structure.listIndents[i] ?? 0);
+    if (cand === null) continue;
+    const bracketPos = lineStart + cand.bracketOffset;
+    while (
+      codeIdx < structure.codeBlocks.length &&
+      structure.codeBlocks[codeIdx]!.end <= bracketPos
+    ) {
+      codeIdx += 1;
     }
+    const activeCode = structure.codeBlocks[codeIdx];
+    if (activeCode !== undefined && activeCode.start <= bracketPos && activeCode.end > bracketPos) {
+      continue;
+    }
+    candidates[i] = cand;
+    foundAny = true;
   }
   if (!foundAny) return [];
-
-  const renderOptions: RenderOptions = {
-    math,
-    texDelimiters: math,
-    autolinkBoundaries: true,
-    cjk: true,
-    singleTilde: true,
-    leadingWhitespace: false,
-    windowsPaths: true,
-    codeMeta: true,
-    directives: CODEX_DIRECTIVES,
-  };
-  const prepareForRender = (source: string): string => {
-    if (!math) return source;
-    const baseTree = parse(source, renderOptions);
-    const escaped = escapeFileLinkDollars(source, (links) => mathRanges(baseTree, links));
-    return markdownWithWholeDisplayMath(escaped ? escaped.source : source, false);
-  };
-
-  const actualSig = collectFootnoteSignature(parse(prepareForRender(normalized), renderOptions));
-  if (actualSig.items.length === 0) return [];
 
   const mark = uniquePrivateMarker(normalized);
   const probeLines = lines.slice();
@@ -2791,8 +2957,11 @@ export function markdownRenderedFootnoteLines(
     }
   }
 
-  const probeSig = collectFootnoteSignature(
-    parse(prepareForRender(probeLines.join("\n")), renderOptions),
+  const probeRender = renderSourceHtmlForSelection(probeLines.join("\n"), renderOptions);
+  const probeSig = collectFootnoteSignatureFromHtml(
+    probeRender.html,
+    probeRender.preparedSource,
+    renderOptions,
     mark,
     lines.length,
   );

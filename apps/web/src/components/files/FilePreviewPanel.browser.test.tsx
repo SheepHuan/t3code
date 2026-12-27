@@ -1516,6 +1516,41 @@ describe("source file highlight quoting", () => {
         text: "hello",
         expectedLineLabel: "Comment on lines L9",
       },
+      {
+        contents: "- ~~~\n  foo\n  ~~~\n\n      A &amp; B\n      A &amp;amp; B",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L5",
+      },
+      {
+        contents: "- - ~~~txt A &amp;amp; B\n    A &amp; B\n    ~~~",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "A &amp; B",
+        expectedLineLabel: "Comment on lines L2",
+      },
+      {
+        contents: "- item\n* * *\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- item\n<!-- end -->\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "- item\n> quote\n\n    [^a]: same",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
     ] as const;
 
     for (const testCase of positiveCases) {

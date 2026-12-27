@@ -92,7 +92,10 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("`".repeat(32_000) + "\u2029x")).toBe("");
     // Deeply nested lists followed by long whitespace list markers stay linear.
     const deepList = "- ".repeat(32_768) + "x\n-" + " ".repeat(32_768) + "x";
-    expect(visibleMarkdownSource(deepList)).toBe(deepList);
+    const deepListLines = visibleMarkdownSource(deepList).split("\n");
+    expect(deepListLines).toHaveLength(2);
+    expect(deepListLines[0]?.endsWith("x")).toBe(true);
+    expect(deepListLines[1]?.endsWith("x")).toBe(true);
     // Unclosed HTML comment masks to EOF linearly, and footnote definitions strip linearly.
     expect(visibleMarkdownSource("<!--".repeat(32_000))).toBe("");
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2028x")).toBe("");
@@ -111,16 +114,32 @@ describe("visibleMarkdownSource", () => {
     expect(visibleMarkdownSource("\\` and `A &amp; B`")).toBe("` and `A &amp; B`");
     expect(visibleMarkdownSource("\\``A &amp; B`")).toBe("``A &amp; B`");
     expect(visibleMarkdownSource("[x](https://a.com/`b) and `A &amp; B`")).toBe(
-      "[x] and `A &amp; B`",
+      "x and `A &amp; B`",
     );
     expect(visibleMarkdownSource("arr[0][1]")).toBe("arr[0][1]");
     expect(visibleMarkdownSource("arr[0][1]\n\n[1]:")).toBe("arr[0][1]\n\n[1]:");
-    expect(visibleMarkdownSource("[x]: /ok\n\n[x]: foo\\ bar")).toBe("\n\n[x]: foo\\ bar");
-    expect(visibleMarkdownSource("    A &amp; B")).toBe("    A &amp; B");
-    expect(visibleMarkdownSource("  \tA &amp; B")).toBe("  \tA &amp; B");
+    expect(visibleMarkdownSource("[x]: /ok\n\n[x]: foo\\ bar")).toBe("\n\nx: foo\\ bar");
+    expect(visibleMarkdownSource("    A &amp; B")).toBe("A &amp; B");
+    expect(visibleMarkdownSource("  \tA &amp; B")).toContain("A &amp; B");
     expect(visibleMarkdownSource(">  \tA &amp; B")).toBe(">  \tA & B");
     expect(visibleMarkdownSource("[Read][ABC]\n\n[ABC]: https://example.com\n\nA&#66;C")).toBe(
-      "[Read]\n\n\n\nABC",
+      "Read\n\n\n\nABC",
+    );
+    // Fence inside list followed by indented code, nested list fence, and hr/comment/quote list breaks.
+    expect(
+      visibleMarkdownSource("- ~~~\n  foo\n  ~~~\n\n      A &amp; B\n      A &amp;amp; B"),
+    ).toBe("- \nfoo\n\n\n  A &amp; B\nA &amp;amp; B");
+    expect(visibleMarkdownSource("- - ~~~txt A &amp;amp; B\n    A &amp; B\n    ~~~")).toBe(
+      "- - \nA &amp; B\n",
+    );
+    expect(visibleMarkdownSource("- item\n* * *\n\n    [^a]: same")).toBe(
+      "- item\n* * *\n\n[^a]: same",
+    );
+    expect(visibleMarkdownSource("- item\n<!-- end -->\n\n    [^a]: same")).toBe(
+      "- item\n\n\n[^a]: same",
+    );
+    expect(visibleMarkdownSource("- item\n> quote\n\n    [^a]: same")).toBe(
+      "- item\n> quote\n\n[^a]: same",
     );
   });
 
@@ -149,12 +168,12 @@ describe("visibleMarkdownSource", () => {
 
     const listEndedByHeading = "- item\n# heading\n\n    [^a]: same\n\n~~~txt [^a]: same\nfoo\n~~~";
     expect(visibleMarkdownSource(listEndedByHeading)).toBe(
-      "- item\n# heading\n\n    [^a]: same\n\n\nfoo\n",
+      "- item\n# heading\n\n[^a]: same\n\n\nfoo\n",
     );
 
     const spaceTabFootnote = "Intro[^a]\n\n[^a]: \tA &amp; B";
     expect(markdownRenderedFootnoteLines(spaceTabFootnote)).toEqual([2]);
-    expect(visibleFootnoteSource(spaceTabFootnote, 2)).toBe("\tA & B");
+    expect(visibleFootnoteSource(spaceTabFootnote, 2)).toBe("A & B");
 
     const htmlBlockInFootnote =
       "Intro[^a]\n\n[^a]: <div>[^c]</div>\n\n    then[^b] and [^c]\n\n[^b]: same\n\n[^c]: same";

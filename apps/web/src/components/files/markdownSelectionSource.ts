@@ -1,13 +1,13 @@
 import { decodeHTML } from "entities";
 
 import {
-  computeEnclosingListIndents,
   markdownHtmlComments,
   markdownReferenceDefinitions,
+  markdownSelectionStructure,
   scanFootnoteDefCandidate,
+  type SelectionCodeBlockSpan,
 } from "~/markdown/wordsHast";
 
-const AUTOLINK = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>/y;
 const HTML_TAG_START = /<\/?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])/y;
 const HTML_ENTITY = /&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/y;
 const ESCAPABLE_PUNCTUATION = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
@@ -15,6 +15,12 @@ const ESCAPABLE_PUNCTUATION = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
 // CommonMark / cmark / Words cap nested parentheses inside link destinations.
 const MAX_LINK_PAREN_DEPTH = 32;
 const MAX_REF_LABEL_LENGTH = 999;
+
+interface VerbatimSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
 
 function normalizeRefLabel(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").toLowerCase();
@@ -86,36 +92,6 @@ function stripLeadingColumns(
   return { rest: line.slice(i), startCol: col };
 }
 
-function stripBlockquotePrefix(
-  line: string,
-  initialCol = 0,
-): { readonly depth: number; readonly rest: string; readonly startCol: number } {
-  let rest = line;
-  let startCol = initialCol;
-  let depth = 0;
-  while (rest.length > 0) {
-    const cols = leadingColumns(rest, startCol);
-    if (cols >= 4) break;
-    let i = 0;
-    while (i < rest.length && isSpaceOrTab(rest.charCodeAt(i))) i += 1;
-    if (rest[i] !== ">") break;
-    depth += 1;
-    const afterGtCol = startCol + cols + 1;
-    rest = rest.slice(i + 1);
-    if (rest.startsWith(" ")) {
-      rest = rest.slice(1);
-      startCol = afterGtCol + 1;
-    } else if (rest.startsWith("\t")) {
-      const tabStep = 4 - (afterGtCol % 4);
-      rest = " ".repeat(tabStep - 1) + rest.slice(1);
-      startCol = afterGtCol + 1;
-    } else {
-      startCol = afterGtCol;
-    }
-  }
-  return { depth, rest, startCol };
-}
-
 function stripExactContainerPrefix(
   line: string,
   quoteDepth: number,
@@ -150,39 +126,25 @@ function stripExactContainerPrefix(
   return { rest, startCol };
 }
 
-function keepNewlines(text: string, start: number, end: number): string {
-  let out = "";
+function countNewlines(text: string, start = 0, end = text.length): number {
+  let count = 0;
   for (let i = start; i < end; i++) {
-    if (text.charCodeAt(i) === 10) out += "\n";
+    if (text.charCodeAt(i) === 10) count += 1;
   }
-  return out;
+  return count;
 }
 
-/** Masks real HTML comments (as Words parses them) while keeping every `\n` at its original line. */
-function maskHtmlComments(normalized: string): string {
-  if (!normalized.includes("<!--")) return normalized;
-  const ranges = markdownHtmlComments(normalized);
-  if (ranges.length === 0) return normalized;
-  let out = "";
-  let from = 0;
-  for (const { start, end } of ranges) {
-    if (start > from) out += normalized.slice(from, start);
-    out += keepNewlines(normalized, start, end);
-    from = end;
-  }
-  if (from < normalized.length) out += normalized.slice(from);
-  return out;
+function keepNewlines(text: string, start: number, end: number): string {
+  const n = countNewlines(text, start, end);
+  return n === 0 ? "" : "\n".repeat(n);
 }
 
-/** Linear CommonMark fence opener check (immune to regex backtracking and U+2028/U+2029). */
-function matchFenceOpen(
+function matchFenceDelimiter(
   line: string,
-  startCol = 0,
 ): { readonly char: "`" | "~"; readonly length: number } | null {
-  if (leadingColumns(line, startCol) >= 4) return null;
   let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  if (i >= line.length) return null;
+  while (i < line.length && i < 4 && line.charCodeAt(i) === 32) i += 1;
+  if (i >= 4 || i >= line.length) return null;
   const ch = line[i];
   if (ch !== "`" && ch !== "~") return null;
   let end = i;
@@ -193,11 +155,10 @@ function matchFenceOpen(
   return { char: ch, length };
 }
 
-function isFenceClose(line: string, char: "`" | "~", minLength: number, startCol = 0): boolean {
-  if (leadingColumns(line, startCol) >= 4) return false;
+function isFenceCloseDelimiter(line: string, char: "`" | "~", minLength: number): boolean {
   let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  if (i >= line.length || line[i] !== char) return false;
+  while (i < line.length && i < 4 && line.charCodeAt(i) === 32) i += 1;
+  if (i >= 4 || i >= line.length || line[i] !== char) return false;
   const start = i;
   while (i < line.length && line[i] === char) i += 1;
   if (i - start < minLength) return false;
@@ -208,83 +169,43 @@ function isFenceClose(line: string, char: "`" | "~", minLength: number, startCol
   return true;
 }
 
-function isAtxHeading(line: string, startCol = 0): boolean {
-  if (leadingColumns(line, startCol) >= 4) return false;
-  let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  let hashes = 0;
-  while (i < line.length && line[i] === "#" && hashes <= 6) {
-    hashes += 1;
-    i += 1;
+/**
+ * Formats a Words-parsed `<pre>` code block into line-aligned literal code text, hiding opening
+ * and closing fence delimiter lines while preserving every `\n` at its original line number.
+ */
+function formatCodeBlockSpan(source: string, block: SelectionCodeBlockSpan): string {
+  const rawNewlines = countNewlines(source, block.start, block.end);
+  const rawLineCount = rawNewlines + 1;
+  const firstNewline = source.indexOf("\n", block.start);
+  const firstLine = source.slice(
+    block.start,
+    firstNewline >= 0 && firstNewline < block.end ? firstNewline : block.end,
+  );
+  const fenced = matchFenceDelimiter(firstLine) !== null;
+  const trimmedCode = block.text.endsWith("\n") ? block.text.slice(0, -1) : block.text;
+  const codeLines = trimmedCode.length === 0 ? [] : trimmedCode.split("\n");
+  const outLines: string[] = new Array(rawLineCount).fill("");
+  const targetOffset = fenced ? 1 : 0;
+  for (let i = 0; i < codeLines.length && targetOffset + i < rawLineCount; i++) {
+    outLines[targetOffset + i] = codeLines[i]!;
   }
-  return hashes >= 1 && hashes <= 6 && (i === line.length || isSpaceOrTab(line.charCodeAt(i)));
+  return outLines.join("\n");
 }
 
-function isThematicBreak(line: string, startCol = 0): boolean {
-  if (leadingColumns(line, startCol) >= 4) return false;
-  let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  const marker = line[i];
-  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
-  let count = 0;
-  while (i < line.length) {
-    const ch = line[i]!;
-    if (ch === marker) count += 1;
-    else if (!isSpaceOrTab(line.charCodeAt(i))) return false;
-    i += 1;
+/**
+ * Formats a Words-parsed `<a>` link into line-aligned visible link text, replacing hidden URLs
+ * and defined reference labels while preserving exact line counts.
+ */
+function formatLinkSpan(source: string, start: number, end: number, text: string): string {
+  const targetNewlines = countNewlines(source, start, end);
+  const lines = text.split("\n");
+  if (lines.length - 1 === targetNewlines) return text;
+  if (lines.length - 1 < targetNewlines) {
+    return text + "\n".repeat(targetNewlines - (lines.length - 1));
   }
-  return count >= 3;
-}
-
-function isListItemStart(line: string, startCol = 0): boolean {
-  if (leadingColumns(line, startCol) >= 4) return false;
-  let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  const ch = line[i];
-  if (ch === undefined) return false;
-  if (ch === "-" || ch === "*" || ch === "+") {
-    return i + 1 === line.length || isSpaceOrTab(line.charCodeAt(i + 1));
-  }
-  if (ch >= "0" && ch <= "9") {
-    let d = i;
-    while (d < line.length && d - i < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
-    if (line[d] === "." || line[d] === ")") {
-      return d + 1 === line.length || isSpaceOrTab(line.charCodeAt(d + 1));
-    }
-  }
-  return false;
-}
-
-function stripListMarkerPrefix(
-  line: string,
-  startCol = 0,
-): { readonly rest: string; readonly startCol: number; readonly width: number } | null {
-  const indent = leadingColumns(line, startCol);
-  if (indent >= 4) return null;
-  let i = 0;
-  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
-  const ch = line[i];
-  let markerLen = 0;
-  if (ch === "-" || ch === "*" || ch === "+") {
-    markerLen = 1;
-  } else if (ch !== undefined && ch >= "0" && ch <= "9") {
-    let d = i;
-    while (d < line.length && d - i < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
-    if (line[d] === "." || line[d] === ")") markerLen = d - i + 1;
-  }
-  if (markerLen === 0) return null;
-  const afterMarkerPos = i + markerLen;
-  const afterMarkerCol = startCol + indent + markerLen;
-  const afterRest = line.slice(afterMarkerPos);
-  const spaceCols = leadingColumns(afterRest, afterMarkerCol);
-  if (spaceCols === 0 && afterRest.length > 0) return null;
-  const take = spaceCols <= 4 ? spaceCols : 1;
-  const stripped = stripLeadingColumns(afterRest, take, afterMarkerCol);
-  return {
-    rest: stripped.rest,
-    startCol: stripped.startCol,
-    width: indent + markerLen + Math.max(1, take),
-  };
+  const clamped = lines.slice(0, targetNewlines + 1);
+  clamped[targetNewlines] = lines.slice(targetNewlines).join(" ");
+  return clamped.join("\n");
 }
 
 function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
@@ -293,15 +214,33 @@ function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
   while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
   const ch = line[i];
   if (ch === undefined) return false;
-  if (ch === ">") return true;
-  if (
-    isAtxHeading(line, startCol) ||
-    isThematicBreak(line, startCol) ||
-    isListItemStart(line, startCol)
-  ) {
-    return true;
+  if (ch === ">" || ch === "#") return true;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    if (i + 1 === line.length || isSpaceOrTab(line.charCodeAt(i + 1))) return true;
   }
-  if (matchFenceOpen(line, startCol) !== null) return true;
+  if (ch === "-" || ch === "*" || ch === "_") {
+    let count = 0;
+    let ok = true;
+    for (let k = i; k < line.length; k++) {
+      if (line[k] === ch) count += 1;
+      else if (!isSpaceOrTab(line.charCodeAt(k))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && count >= 3) return true;
+  }
+  if (ch >= "0" && ch <= "9") {
+    let d = i;
+    while (d < line.length && d - i < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+    if (
+      (line[d] === "." || line[d] === ")") &&
+      (d + 1 === line.length || isSpaceOrTab(line.charCodeAt(d + 1)))
+    ) {
+      return true;
+    }
+  }
+  if (matchFenceDelimiter(line.slice(i)) !== null) return true;
   if (scanFootnoteDefCandidate(line) !== null) return true;
   return false;
 }
@@ -371,16 +310,6 @@ function scanTitleToLineEnd(line: string, start: number): boolean {
   return false;
 }
 
-function isStandaloneTitleLine(line: string): boolean {
-  if (leadingColumns(line) >= 4) return false;
-  const start = skipLineWhitespace(line, 0);
-  return scanTitleToLineEnd(line, start);
-}
-
-/**
- * Matches a CommonMark link reference definition header at the start of a line (0..3 spaces,
- * `[label]:`), returning its normalized label and offset after `]:`.
- */
 function parseLinkRefHeader(
   line: string,
 ): { readonly label: string; readonly afterColon: number } | null {
@@ -403,11 +332,6 @@ function parseLinkRefHeader(
   return { label: normalized, afterColon: j + 2 };
 }
 
-/**
- * Consumes a valid CommonMark link reference definition starting at `lines[index]`, returning
- * the number of lines consumed (1–3) when both its label is confirmed by Words and this
- * occurrence carries a valid destination, or 0 otherwise.
- */
 function consumeLinkRefDef(
   lines: readonly string[],
   index: number,
@@ -431,7 +355,11 @@ function consumeLinkRefDef(
   const afterSpace = skipLineWhitespace(destLine, afterDest);
   if (afterSpace === destLine.length) {
     const nextLine = lines[destLineIndex + 1];
-    if (nextLine !== undefined && isStandaloneTitleLine(nextLine)) {
+    if (
+      nextLine !== undefined &&
+      leadingColumns(nextLine) < 4 &&
+      scanTitleToLineEnd(nextLine, skipLineWhitespace(nextLine, 0))
+    ) {
       return destLineIndex - index + 2;
     }
     return destLineIndex - index + 1;
@@ -440,19 +368,6 @@ function consumeLinkRefDef(
     return destLineIndex - index + 1;
   }
   return 0;
-}
-
-/** Collects valid link reference definition labels as Words parses them. */
-function collectDefinedRefLabels(source: string): ReadonlySet<string> {
-  if (!source.includes("]:")) return new Set();
-  const labels = new Set<string>();
-  for (const def of markdownReferenceDefinitions(source)) {
-    const sep = def.indexOf("]: <");
-    if (def.startsWith("[") && sep > 1) {
-      labels.add(normalizeRefLabel(def.slice(1, sep)));
-    }
-  }
-  return labels;
 }
 
 /**
@@ -491,9 +406,7 @@ function computeNextBacktickClosers(text: string): Map<number, number> {
     while (runEnd < text.length && text.charCodeAt(runEnd) === 96) runEnd += 1;
     const ticks = runEnd - i;
     const prevStart = lastStartByTicks.get(ticks);
-    if (prevStart !== undefined) {
-      closers.set(prevStart, runEnd);
-    }
+    if (prevStart !== undefined) closers.set(prevStart, runEnd);
     const pendingEscaped = pendingEscapedByTicks.get(ticks);
     if (pendingEscaped !== undefined) {
       for (const openStart of pendingEscaped) closers.set(openStart, runEnd);
@@ -515,152 +428,8 @@ function computeNextBacktickClosers(text: string): Map<number, number> {
   return closers;
 }
 
-function skipOptionalLinkWhitespace(text: string, start: number): number {
-  let i = start;
-  let seenNewline = false;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === " " || ch === "\t") {
-      i += 1;
-    } else if (ch === "\n" && !seenNewline && !isBlankLineAfterNewline(text, i)) {
-      seenNewline = true;
-      i += 1;
-    } else {
-      break;
-    }
-  }
-  return i;
-}
-
 /**
- * CommonMark-bounded inline link destination/title matcher starting at `openParen`.
- * Bounded by `MAX_LINK_PAREN_DEPTH`, whitespace rules, and blank-line stops so repeated unclosed
- * `](` sequences stay O(N) overall.
- */
-function findLinkDestinationEnd(text: string, openParen: number): number {
-  let i = skipOptionalLinkWhitespace(text, openParen + 1);
-  if (i >= text.length) return -1;
-  if (text[i] === ")") return i;
-
-  if (text[i] === "<") {
-    i += 1;
-    while (i < text.length) {
-      const ch = text[i]!;
-      if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
-        i += 2;
-        continue;
-      }
-      if (ch === "\n" || ch === "<") return -1;
-      if (ch === ">") {
-        i += 1;
-        break;
-      }
-      i += 1;
-    }
-    if (i > text.length || text[i - 1] !== ">") return -1;
-  } else {
-    let depth = 0;
-    while (i < text.length) {
-      const ch = text[i]!;
-      const code = text.charCodeAt(i);
-      if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
-        i += 2;
-        continue;
-      }
-      if (code <= 32) {
-        if (depth !== 0) return -1;
-        break;
-      }
-      if (ch === "(") {
-        depth += 1;
-        if (depth > MAX_LINK_PAREN_DEPTH) return -1;
-      } else if (ch === ")") {
-        if (depth === 0) return i;
-        depth -= 1;
-      }
-      i += 1;
-    }
-    if (depth !== 0) return -1;
-  }
-
-  const afterDest = i;
-  i = skipOptionalLinkWhitespace(text, afterDest);
-  if (i >= text.length) return -1;
-  if (text[i] === ")") return i;
-  if (i === afterDest) return -1;
-
-  // Optional title: `"..."`, `'...'`, or `(...)`.
-  const opener = text[i]!;
-  if (opener !== '"' && opener !== "'" && opener !== "(") return -1;
-  const closer = opener === "(" ? ")" : opener;
-  i += 1;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
-      i += 2;
-      continue;
-    }
-    if (ch === "\n" && isBlankLineAfterNewline(text, i)) return -1;
-    if (opener === "(" && ch === "(") return -1;
-    if (ch === closer) {
-      i += 1;
-      break;
-    }
-    i += 1;
-  }
-  if (i > text.length || text[i - 1] !== closer) return -1;
-  i = skipOptionalLinkWhitespace(text, i);
-  return text[i] === ")" ? i : -1;
-}
-
-/** O(N) pre-scan matching `[` to `]` within each paragraph, skipping escapes, code spans, and link destinations. */
-function computeBracketClosers(
-  text: string,
-  backtickClosers: ReadonlyMap<number, number>,
-): Map<number, number> {
-  const closers = new Map<number, number>();
-  if (!text.includes("[")) return closers;
-  const stack: number[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === "\\" && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
-      i += 2;
-      continue;
-    }
-    if (ch === "\n" && isBlankLineAfterNewline(text, i)) {
-      stack.length = 0;
-      i += 1;
-      continue;
-    }
-    if (ch === "`") {
-      const closeEnd = backtickClosers.get(i);
-      if (closeEnd !== undefined) {
-        i = closeEnd;
-        continue;
-      }
-      while (i < text.length && text.charCodeAt(i) === 96) i += 1;
-      continue;
-    }
-    if (ch === "[") {
-      stack.push(i);
-    } else if (ch === "]") {
-      if (stack.length > 0) closers.set(stack.pop()!, i);
-      if (text[i + 1] === "(") {
-        const destEnd = findLinkDestinationEnd(text, i + 1);
-        if (destEnd >= 0) {
-          i = destEnd + 1;
-          continue;
-        }
-      }
-    }
-    i += 1;
-  }
-  return closers;
-}
-
-/**
- * Finds the closing `>` of an HTML tag without crossing a blank line.
+ * Finds the closing `>` of a raw HTML tag without crossing a blank line.
  * Tracks failed `(index, quoteState)` visits in `failedMask` so repeated unclosed tags remain O(N).
  */
 function findHtmlTagEnd(
@@ -695,18 +464,16 @@ function findHtmlTagEnd(
   return -1;
 }
 
-function stripInlineHiddenMarkdown(chunk: string, definedRefLabels: ReadonlySet<string>): string {
+/** Linear inline prose pass over text outside Words-parsed code blocks, links, images, and comments. */
+function stripInlineProse(chunk: string): string {
   const backtickClosers = computeNextBacktickClosers(chunk);
-  const bracketClosers = computeBracketClosers(chunk, backtickClosers);
   const failedHtmlMask: { value: Uint8Array | null } = { value: null };
-  let noCommentCloseAfter = Number.POSITIVE_INFINITY;
   let out = "";
   let i = 0;
 
   while (i < chunk.length) {
     const ch = chunk[i]!;
 
-    // Inline code spans render literally (no entity decoding or link stripping).
     if (ch === "`") {
       const closeEnd = backtickClosers.get(i);
       if (closeEnd !== undefined) {
@@ -721,26 +488,7 @@ function stripInlineHiddenMarkdown(chunk: string, definedRefLabels: ReadonlySet<
       continue;
     }
 
-    // Inline HTML comments render nothing.
-    if (ch === "<" && i < noCommentCloseAfter && chunk.startsWith("<!--", i)) {
-      const close = chunk.indexOf("-->", i + 4);
-      if (close >= 0) {
-        out += keepNewlines(chunk, i, close + 3);
-        i = close + 3;
-        continue;
-      }
-      noCommentCloseAfter = i;
-    }
-
-    // Autolinks stay visible; raw HTML tags strip hidden attributes while preserving line breaks.
     if (ch === "<") {
-      AUTOLINK.lastIndex = i;
-      const auto = AUTOLINK.exec(chunk);
-      if (auto) {
-        out += auto[1]!;
-        i = AUTOLINK.lastIndex;
-        continue;
-      }
       HTML_TAG_START.lastIndex = i;
       if (HTML_TAG_START.test(chunk)) {
         const end = findHtmlTagEnd(chunk, i, failedHtmlMask);
@@ -752,69 +500,12 @@ function stripInlineHiddenMarkdown(chunk: string, definedRefLabels: ReadonlySet<
       }
     }
 
-    // Images (`![alt](url)` or defined `![alt][ref]`) do not produce selectable text nodes.
-    if (ch === "!" && chunk[i + 1] === "[") {
-      const labelEnd = bracketClosers.get(i + 1);
-      if (labelEnd !== undefined) {
-        if (chunk[labelEnd + 1] === "(") {
-          const destEnd = findLinkDestinationEnd(chunk, labelEnd + 1);
-          if (destEnd >= 0) {
-            out += keepNewlines(chunk, i, destEnd + 1);
-            i = destEnd + 1;
-            continue;
-          }
-        } else if (definedRefLabels.size > 0 && chunk[labelEnd + 1] === "[") {
-          const refEnd = bracketClosers.get(labelEnd + 1);
-          if (refEnd !== undefined) {
-            const rawRef = chunk.slice(labelEnd + 2, refEnd);
-            const lookup = rawRef.length === 0 ? chunk.slice(i + 2, labelEnd) : rawRef;
-            if (
-              lookup.length <= MAX_REF_LABEL_LENGTH &&
-              definedRefLabels.has(normalizeRefLabel(lookup))
-            ) {
-              out += keepNewlines(chunk, i, refEnd + 1);
-              i = refEnd + 1;
-              continue;
-            }
-          }
-        }
-      }
-    }
-
-    // Link destinations `](url)` and defined full reference labels `][ref]` are hidden.
-    if (ch === "]") {
-      if (chunk[i + 1] === "(") {
-        const destEnd = findLinkDestinationEnd(chunk, i + 1);
-        if (destEnd >= 0) {
-          out += "]" + keepNewlines(chunk, i + 1, destEnd + 1);
-          i = destEnd + 1;
-          continue;
-        }
-      } else if (definedRefLabels.size > 0 && chunk[i + 1] === "[") {
-        const refEnd = bracketClosers.get(i + 1);
-        if (refEnd !== undefined) {
-          const rawRef = chunk.slice(i + 2, refEnd);
-          if (
-            rawRef.length > 0 &&
-            rawRef.length <= MAX_REF_LABEL_LENGTH &&
-            definedRefLabels.has(normalizeRefLabel(rawRef))
-          ) {
-            out += "]" + keepNewlines(chunk, i + 1, refEnd + 1);
-            i = refEnd + 1;
-            continue;
-          }
-        }
-      }
-    }
-
-    // Backslash escapes render as the literal punctuation character.
     if (ch === "\\" && i + 1 < chunk.length && ESCAPABLE_PUNCTUATION.test(chunk[i + 1]!)) {
       out += chunk[i + 1]!;
       i += 2;
       continue;
     }
 
-    // Decode HTML entities so rendered prose matches its own line without shifting line counts.
     if (ch === "&") {
       HTML_ENTITY.lastIndex = i;
       const entity = HTML_ENTITY.exec(chunk);
@@ -831,237 +522,201 @@ function stripInlineHiddenMarkdown(chunk: string, definedRefLabels: ReadonlySet<
   return out;
 }
 
-function projectMarkdownLines(
+function collectFootnoteDefSpans(
   lines: readonly string[],
-  definedRefLabels: ReadonlySet<string>,
-  stripFootnoteDefs: boolean,
-  lineStartCols?: readonly number[],
-): string {
-  const outLines: string[] = new Array(lines.length).fill("");
-  const proseRuns: Array<Array<{ readonly index: number; readonly text: string }>> = [];
-  let currentRun: Array<{ readonly index: number; readonly text: string }> = [];
-  const enclosingListIndents = stripFootnoteDefs ? computeEnclosingListIndents(lines) : undefined;
-
-  const flushRun = () => {
-    if (currentRun.length === 0) return;
-    proseRuns.push(currentRun);
-    currentRun = [];
+  lineStarts: readonly number[],
+  listIndents: readonly number[],
+  blocked: readonly { readonly start: number; readonly end: number }[],
+): readonly VerbatimSpan[] {
+  const spans: VerbatimSpan[] = [];
+  let blockIdx = 0;
+  const isOffsetBlocked = (offset: number): boolean => {
+    while (blockIdx < blocked.length && blocked[blockIdx]!.end <= offset) blockIdx += 1;
+    const cur = blocked[blockIdx];
+    return cur !== undefined && cur.start <= offset && cur.end > offset;
   };
 
-  let fence: {
-    readonly char: "`" | "~";
-    readonly length: number;
-    readonly quoteDepth: number;
-    readonly listIndent: number;
-  } | null = null;
-  let inIndentedCode = false;
-  let indentedCodeQuoteDepth = 0;
-  let canStartIndentedCode = true;
-  let inList = false;
-  let activeFootnote: {
-    readonly quoteDepth: number;
-    readonly listIndent: number;
-    sawBlank: boolean;
-    fence: { readonly char: "`" | "~"; readonly length: number } | null;
-  } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const lineStart = lineStarts[i]!;
+    const line = lines[i]!;
+    if (!line.includes("[^")) continue;
+    const cand = scanFootnoteDefCandidate(line, listIndents[i] ?? 0);
+    if (cand === null || isOffsetBlocked(lineStart + cand.bracketOffset)) continue;
 
-  for (let index = 0; index < lines.length; index++) {
-    const raw = lines[index]!;
-    const initialCol = lineStartCols?.[index] ?? 0;
-
-    if (fence !== null) {
-      const stripped =
-        fence.quoteDepth > 0 || fence.listIndent > 0
-          ? stripExactContainerPrefix(raw, fence.quoteDepth, fence.listIndent)
-          : { rest: raw, startCol: initialCol };
-      if (stripped === null) {
-        fence = null;
-        canStartIndentedCode = true;
-      } else {
-        if (isFenceClose(stripped.rest, fence.char, fence.length, stripped.startCol)) {
-          // Fence delimiter lines render no visible text.
-          fence = null;
-          canStartIndentedCode = true;
-        } else {
-          outLines[index] = raw;
+    let endLine = i;
+    let sawBlank = false;
+    let openFence = matchFenceDelimiter(line.slice(cand.afterColonOffset).trimStart());
+    for (let k = i + 1; k < lines.length; k++) {
+      if (isOffsetBlocked(lineStarts[k]!)) break;
+      const stripped = stripExactContainerPrefix(lines[k]!, cand.quoteDepth, cand.listIndent);
+      if (stripped === null) break;
+      if (openFence !== null) {
+        const dedented =
+          leadingColumns(stripped.rest, stripped.startCol) >= 4
+            ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
+            : stripped;
+        endLine = k;
+        if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) {
+          openFence = null;
         }
         continue;
       }
-    }
-
-    if (activeFootnote !== null) {
-      const stripped = stripExactContainerPrefix(
-        raw,
-        activeFootnote.quoteDepth,
-        activeFootnote.listIndent,
-      );
-      if (activeFootnote.fence !== null) {
-        if (stripped === null) {
-          activeFootnote = null;
-        } else {
-          const dedented =
-            leadingColumns(stripped.rest, stripped.startCol) >= 4
-              ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
-              : stripped;
-          if (
-            isFenceClose(
-              dedented.rest,
-              activeFootnote.fence.char,
-              activeFootnote.fence.length,
-              dedented.startCol,
-            )
-          ) {
-            activeFootnote.fence = null;
-          }
-          continue;
-        }
-      } else if (stripped !== null) {
-        if (isBlankLine(stripped.rest)) {
-          activeFootnote.sawBlank = true;
-          continue;
-        }
-        if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
-          activeFootnote.sawBlank = false;
-          const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-          const innerFence = matchFenceOpen(dedented.rest, dedented.startCol);
-          if (innerFence !== null) activeFootnote.fence = innerFence;
-          continue;
-        }
-        if (!activeFootnote.sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
-          continue;
-        }
-        activeFootnote = null;
-      } else {
-        activeFootnote = null;
-      }
-    }
-
-    const { depth: quoteDepth, rest, startCol } = stripBlockquotePrefix(raw, initialCol);
-
-    if (inIndentedCode) {
-      if (quoteDepth === indentedCodeQuoteDepth && leadingColumns(rest, startCol) >= 4) {
-        outLines[index] = raw;
+      if (isBlankLine(stripped.rest)) {
+        sawBlank = true;
         continue;
       }
-      if (quoteDepth === indentedCodeQuoteDepth && isBlankLine(rest)) {
+      if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
+        sawBlank = false;
+        const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
+        openFence = matchFenceDelimiter(dedented.rest);
+        endLine = k;
         continue;
       }
-      inIndentedCode = false;
-      canStartIndentedCode = isBlankLine(rest);
-    }
-
-    if (stripFootnoteDefs && raw.includes("[^")) {
-      const cand = scanFootnoteDefCandidate(raw, enclosingListIndents?.[index] ?? 0);
-      if (cand !== null) {
-        flushRun();
-        const afterColon = raw.slice(cand.afterColonOffset);
-        const trimmedAfter = afterColon.trimStart();
-        const firstFence = matchFenceOpen(trimmedAfter);
-        activeFootnote = {
-          quoteDepth: cand.quoteDepth,
-          listIndent: cand.listIndent,
-          sawBlank: false,
-          fence: firstFence,
-        };
-        inList = false;
-        canStartIndentedCode = true;
+      if (!sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
+        endLine = k;
         continue;
       }
+      break;
     }
 
-    if (isBlankLine(rest)) {
-      canStartIndentedCode = true;
-      currentRun.push({ index, text: "" });
-      continue;
-    }
+    const spanEnd = lineStarts[endLine]! + lines[endLine]!.length;
+    spans.push({
+      start: lineStart,
+      end: spanEnd,
+      replacement: endLine === i ? "" : "\n".repeat(endLine - i),
+    });
+    i = endLine;
+  }
+  return spans;
+}
 
-    if (canStartIndentedCode && !inList && leadingColumns(rest, startCol) >= 4) {
-      flushRun();
-      inIndentedCode = true;
-      indentedCodeQuoteDepth = quoteDepth;
-      outLines[index] = raw;
-      continue;
-    }
+function projectWithWords(
+  normalized: string,
+  options: {
+    readonly stripFootnoteDefs: boolean;
+    readonly referenceDefinitions: readonly string[];
+    readonly extraDefinitionsForWords?: readonly string[];
+  },
+): string {
+  const lines = normalized.split("\n");
+  const lineStarts: number[] = new Array(lines.length);
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    lineStarts[i] = offset;
+    offset += lines[i]!.length + 1;
+  }
 
-    const fenceOpen = matchFenceOpen(rest, startCol);
-    if (fenceOpen !== null) {
-      flushRun();
-      fence = { ...fenceOpen, quoteDepth, listIndent: 0 };
-      inList = false;
-      canStartIndentedCode = false;
-      continue;
-    }
+  const structure =
+    options.extraDefinitionsForWords !== undefined
+      ? markdownSelectionStructure(normalized, {
+          extraDefinitions: options.extraDefinitionsForWords,
+        })
+      : markdownSelectionStructure(normalized);
+  const comments = normalized.includes("<!--") ? markdownHtmlComments(normalized) : [];
 
-    if (definedRefLabels.size > 0 && quoteDepth === 0) {
-      const consumed = consumeLinkRefDef(lines, index, definedRefLabels);
+  const spans: VerbatimSpan[] = [];
+  for (const block of structure.codeBlocks) {
+    spans.push({
+      start: block.start,
+      end: block.end,
+      replacement: formatCodeBlockSpan(normalized, block),
+    });
+  }
+  for (const link of structure.links) {
+    spans.push({
+      start: link.start,
+      end: link.end,
+      replacement: formatLinkSpan(normalized, link.start, link.end, link.text),
+    });
+  }
+  for (const img of structure.images) {
+    spans.push({
+      start: img.start,
+      end: img.end,
+      replacement: keepNewlines(normalized, img.start, img.end),
+    });
+  }
+  for (const comment of comments) {
+    spans.push({
+      start: comment.start,
+      end: comment.end,
+      replacement: keepNewlines(normalized, comment.start, comment.end),
+    });
+  }
+
+  const blocked = [...structure.codeBlocks, ...comments].sort((a, b) => a.start - b.start);
+
+  if (options.referenceDefinitions.length > 0 && normalized.includes("]:")) {
+    const definedRefLabels = new Set<string>();
+    for (const def of options.referenceDefinitions) {
+      const sep = def.indexOf("]: <");
+      if (def.startsWith("[") && sep > 1) {
+        definedRefLabels.add(normalizeRefLabel(def.slice(1, sep)));
+      }
+    }
+    let blockIdx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const lineStart = lineStarts[i]!;
+      while (blockIdx < blocked.length && blocked[blockIdx]!.end <= lineStart) blockIdx += 1;
+      const cur = blocked[blockIdx];
+      if (cur !== undefined && cur.start <= lineStart && cur.end > lineStart) continue;
+      const consumed = consumeLinkRefDef(lines, i, definedRefLabels);
       if (consumed > 0) {
-        flushRun();
-        inList = false;
-        canStartIndentedCode = true;
-        index += consumed - 1;
-        continue;
+        const endLine = i + consumed - 1;
+        spans.push({
+          start: lineStart,
+          end: lineStarts[endLine]! + lines[endLine]!.length,
+          replacement: consumed === 1 ? "" : "\n".repeat(consumed - 1),
+        });
+        i = endLine;
       }
     }
-
-    if (isListItemStart(rest, startCol)) {
-      const listStart = stripListMarkerPrefix(rest, startCol);
-      if (listStart !== null) {
-        const inlineFence = matchFenceOpen(listStart.rest, listStart.startCol);
-        if (inlineFence !== null) {
-          flushRun();
-          fence = { ...inlineFence, quoteDepth, listIndent: listStart.width };
-          inList = true;
-          canStartIndentedCode = false;
-          continue;
-        }
-      }
-      inList = true;
-      canStartIndentedCode = false;
-    } else if (isAtxHeading(rest, startCol) || isThematicBreak(rest, startCol)) {
-      inList = false;
-      canStartIndentedCode = true;
-    } else if (leadingColumns(rest, startCol) < 2) {
-      inList = false;
-      canStartIndentedCode = false;
-    } else {
-      canStartIndentedCode = false;
-    }
-
-    currentRun.push({ index, text: raw });
   }
 
-  flushRun();
-
-  for (const run of proseRuns) {
-    const processed = stripInlineHiddenMarkdown(
-      run.map((entry) => entry.text).join("\n"),
-      definedRefLabels,
-    ).split("\n");
-    for (let i = 0; i < run.length; i++) {
-      outLines[run[i]!.index] = processed[i] ?? "";
-    }
+  if (options.stripFootnoteDefs && normalized.includes("[^")) {
+    spans.push(...collectFootnoteDefSpans(lines, lineStarts, structure.listIndents, blocked));
   }
-  return outLines.join("\n");
+
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    if (span.start > cursor) {
+      out += stripInlineProse(normalized.slice(cursor, span.start));
+    }
+    out += span.replacement;
+    cursor = span.end;
+  }
+  if (cursor < normalized.length) {
+    out += stripInlineProse(normalized.slice(cursor));
+  }
+  return out;
 }
 
 /**
  * Projects Markdown body source into line-aligned visible text for selection line lookup.
- * Every `\n` stays at the same 1-based line index as the input while stripping hidden syntax
- * (HTML comments, footnote definitions, link URLs, defined reference labels/definitions, HTML
- * attributes, images) and decoding entities outside code blocks.
+ * Uses Words' own source positions for code blocks, links, images, and list boundaries so every
+ * `\n` stays at its 1-based source line while hiding syntax that does not render as visible text.
  */
 export function visibleMarkdownSource(
   markdown: string,
   referenceSource: string = markdown,
 ): string {
   const normalized = markdown.replace(/\r\n?/g, "\n");
-  const masked = maskHtmlComments(normalized);
   const normalizedRef =
-    referenceSource === markdown
-      ? masked
-      : maskHtmlComments(referenceSource.replace(/\r\n?/g, "\n"));
-  const definedRefLabels = collectDefinedRefLabels(normalizedRef);
-  return projectMarkdownLines(masked.split("\n"), definedRefLabels, true);
+    referenceSource === markdown ? normalized : referenceSource.replace(/\r\n?/g, "\n");
+  const referenceDefinitions = normalizedRef.includes("]:")
+    ? markdownReferenceDefinitions(normalizedRef)
+    : [];
+  return projectWithWords(normalized, {
+    stripFootnoteDefs: true,
+    referenceDefinitions,
+    ...(referenceSource !== markdown && referenceDefinitions.length > 0
+      ? { extraDefinitionsForWords: referenceDefinitions }
+      : {}),
+  });
 }
 
 /**
@@ -1070,12 +725,12 @@ export function visibleMarkdownSource(
  */
 export function visibleFootnoteSource(markdown: string, defStartLine: number): string | null {
   const normalized = markdown.replace(/\r\n?/g, "\n");
-  const masked = maskHtmlComments(normalized);
-  const lines = masked.split("\n");
+  const lines = normalized.split("\n");
   const startLine = lines[defStartLine];
   if (startLine === undefined) return null;
-  const listIndents = computeEnclosingListIndents(lines);
-  const cand = scanFootnoteDefCandidate(startLine, listIndents[defStartLine] ?? 0);
+
+  const structure = markdownSelectionStructure(normalized);
+  const cand = scanFootnoteDefCandidate(startLine, structure.listIndents[defStartLine] ?? 0);
   if (cand === null) return null;
 
   const afterColon = startLine.slice(cand.afterColonOffset);
@@ -1092,53 +747,56 @@ export function visibleFootnoteSource(markdown: string, defStartLine: number): s
     firstBodyLine = afterColon;
     firstStartCol = cand.afterColonCol;
   }
+  // Normalize line 0's leading whitespace to column 0 using its exact tab stop from `firstStartCol`.
+  const firstCols = leadingColumns(firstBodyLine, firstStartCol);
+  if (firstCols >= 4) {
+    firstBodyLine = "    " + firstBodyLine.trimStart();
+  } else {
+    firstBodyLine = firstBodyLine.trimStart();
+  }
 
   const extracted: string[] = [firstBodyLine];
-  const startCols: number[] = [firstStartCol];
   let sawBlank = false;
-  let innerFence = matchFenceOpen(firstBodyLine, firstStartCol);
+  let openFence = matchFenceDelimiter(firstBodyLine);
 
   for (let index = defStartLine + 1; index < lines.length; index++) {
     const stripped = stripExactContainerPrefix(lines[index]!, cand.quoteDepth, cand.listIndent);
     if (stripped === null) break;
-    if (innerFence !== null) {
+    if (openFence !== null) {
       const dedented =
         leadingColumns(stripped.rest, stripped.startCol) >= 4
           ? stripLeadingColumns(stripped.rest, 4, stripped.startCol)
           : stripped;
       extracted.push(dedented.rest);
-      startCols.push(dedented.startCol);
-      if (isFenceClose(dedented.rest, innerFence.char, innerFence.length, dedented.startCol)) {
-        innerFence = null;
-      }
+      if (isFenceCloseDelimiter(dedented.rest, openFence.char, openFence.length)) openFence = null;
       continue;
     }
     if (isBlankLine(stripped.rest)) {
       sawBlank = true;
       extracted.push("");
-      startCols.push(stripped.startCol);
       continue;
     }
     if (leadingColumns(stripped.rest, stripped.startCol) >= 4) {
       sawBlank = false;
       const dedented = stripLeadingColumns(stripped.rest, 4, stripped.startCol);
-      innerFence = matchFenceOpen(dedented.rest, dedented.startCol);
+      openFence = matchFenceDelimiter(dedented.rest);
       extracted.push(dedented.rest);
-      startCols.push(dedented.startCol);
       continue;
     }
     if (!sawBlank && !isFootnoteBlockBreak(stripped.rest, stripped.startCol)) {
       extracted.push(stripped.rest);
-      startCols.push(stripped.startCol);
       continue;
     }
     break;
   }
-  while (extracted.length > 1 && extracted.at(-1) === "") {
-    extracted.pop();
-    startCols.pop();
-  }
+  while (extracted.length > 1 && extracted.at(-1) === "") extracted.pop();
 
-  const definedRefLabels = collectDefinedRefLabels(masked);
-  return projectMarkdownLines(extracted, definedRefLabels, false, startCols);
+  const referenceDefinitions = normalized.includes("]:")
+    ? markdownReferenceDefinitions(normalized)
+    : [];
+  return projectWithWords(extracted.join("\n"), {
+    stripFootnoteDefs: false,
+    referenceDefinitions,
+    ...(referenceDefinitions.length > 0 ? { extraDefinitionsForWords: referenceDefinitions } : {}),
+  });
 }
