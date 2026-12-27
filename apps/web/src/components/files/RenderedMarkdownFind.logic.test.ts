@@ -241,6 +241,21 @@ describe("visibleMarkdownSource", () => {
       "**target**\n\n\n",
     );
     expect(visibleMarkdownSource("**target**\n\n[a\nb]: target")).toBe("**target**\n\n\n");
+    const tabMixedProj = visibleMarkdownProjection(
+      '> - > `b\n>\t  > c` **target**\n\n> [r]: u "foo\nb c target"',
+    );
+    expect(tabMixedProj.searchable).toBe("> - > `b c` **target**\n\n\n");
+    expect(lineAtSearchableOffset(tabMixedProj, tabMixedProj.searchable.indexOf("b c"))).toBe(0);
+    expect(lineAtSearchableOffset(tabMixedProj, tabMixedProj.searchable.indexOf("b c") + 2)).toBe(
+      1,
+    );
+    expect(lineAtSearchableOffset(tabMixedProj, tabMixedProj.searchable.indexOf("target"))).toBe(1);
+    expect(visibleMarkdownSource('**target**\n\n> [a]: url "foo\ntarget"')).toBe(
+      "**target**\n\n\n",
+    );
+    expect(visibleMarkdownSource("**target**\n\n> [a\nb]: target")).toBe("**target**\n\n\n");
+    expect(visibleMarkdownSource("**target**\n\n> [a]:\ntarget")).toBe("**target**\n\n\n");
+    expect(visibleMarkdownSource('**target**\n\n[a]: url\n    "target"')).toBe("**target**\n\n\n");
     const listCodeProj = visibleMarkdownProjection("- `b\n    c` **target**\n\nb c target");
     expect(listCodeProj.searchable).toBe("- `b c` **target**\n\nb c target");
     expect(lineAtSearchableOffset(listCodeProj, listCodeProj.searchable.indexOf("target"))).toBe(1);

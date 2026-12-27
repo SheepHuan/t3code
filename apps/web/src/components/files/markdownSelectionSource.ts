@@ -223,8 +223,6 @@ function formatCodeBlockSpan(source: string, block: SelectionCodeBlockSpan): str
 interface LineContainers {
   /** UTF-16 length of the container prefix (`>` / list indent / list markers) on each line. */
   readonly prefixEnds: readonly number[];
-  /** Number of blockquote `>` markers in each line's container prefix. */
-  readonly quoteDepths: readonly number[];
   /** Whether each line breaks a preceding paragraph (blank, blocked, block starter, or deeper `>`). */
   readonly paragraphBreaks: readonly boolean[];
   /** Whether each line is blank after its container prefix. */
@@ -541,7 +539,6 @@ function scanMultilineTitle(
   lines: readonly string[],
   startLine: number,
   startPos: number,
-  baseQuoteDepth: number,
   lineContainers: LineContainers,
   unclosedTitleLimits: Map<string, number>,
 ): number {
@@ -554,11 +551,7 @@ function scanMultilineTitle(
 
   for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
     if (lineIdx > startLine) {
-      if (
-        lineContainers.blanks[lineIdx] ||
-        lineContainers.paragraphBreaks[lineIdx] ||
-        lineContainers.quoteDepths[lineIdx] !== baseQuoteDepth
-      ) {
+      if (lineContainers.blanks[lineIdx] || lineContainers.paragraphBreaks[lineIdx]) {
         unclosedTitleLimits.set(opener, lineIdx - 1);
         return -1;
       }
@@ -593,17 +586,12 @@ function parseLinkRefHeader(
     spaces += 1;
   }
   if (spaces >= 4 || firstContent[spaces] !== "[") return null;
-  const baseQuoteDepth = lineContainers.quoteDepths[index] ?? 0;
   let rawLabel = "";
   let chars = 0;
 
   for (let lineIdx = index; lineIdx < lines.length; lineIdx++) {
     if (lineIdx > index) {
-      if (
-        lineContainers.blanks[lineIdx] ||
-        lineContainers.paragraphBreaks[lineIdx] ||
-        lineContainers.quoteDepths[lineIdx] !== baseQuoteDepth
-      ) {
+      if (lineContainers.blanks[lineIdx] || lineContainers.paragraphBreaks[lineIdx]) {
         return null;
       }
       rawLabel += " ";
@@ -646,7 +634,6 @@ function consumeLinkRefDef(
   const header = parseLinkRefHeader(lines, index, lineContainers);
   if (header === null || !definedRefLabels.has(header.label)) return 0;
 
-  const baseQuoteDepth = lineContainers.quoteDepths[index] ?? 0;
   let destLineIndex = header.endLine;
   const headerContent = lines[destLineIndex]!.slice(lineContainers.prefixEnds[destLineIndex] ?? 0);
   let pos = skipLineWhitespace(headerContent, header.afterColon);
@@ -655,8 +642,7 @@ function consumeLinkRefDef(
     if (
       nextIdx >= lines.length ||
       lineContainers.blanks[nextIdx] ||
-      lineContainers.paragraphBreaks[nextIdx] ||
-      lineContainers.quoteDepths[nextIdx] !== baseQuoteDepth
+      lineContainers.paragraphBreaks[nextIdx]
     ) {
       return 0;
     }
@@ -677,21 +663,17 @@ function consumeLinkRefDef(
     if (
       nextIdx < lines.length &&
       !lineContainers.blanks[nextIdx] &&
-      !lineContainers.paragraphBreaks[nextIdx] &&
-      lineContainers.quoteDepths[nextIdx] === baseQuoteDepth
+      !lineContainers.paragraphBreaks[nextIdx]
     ) {
       const nextContent = lines[nextIdx]!.slice(lineContainers.prefixEnds[nextIdx] ?? 0);
-      if (leadingColumns(nextContent) < 4) {
-        const titleEndLine = scanMultilineTitle(
-          lines,
-          nextIdx,
-          skipLineWhitespace(nextContent, 0),
-          baseQuoteDepth,
-          lineContainers,
-          unclosedTitleLimits,
-        );
-        if (titleEndLine >= 0) return titleEndLine - index + 1;
-      }
+      const titleEndLine = scanMultilineTitle(
+        lines,
+        nextIdx,
+        skipLineWhitespace(nextContent, 0),
+        lineContainers,
+        unclosedTitleLimits,
+      );
+      if (titleEndLine >= 0) return titleEndLine - index + 1;
     }
     return destLineIndex - index + 1;
   }
@@ -700,7 +682,6 @@ function consumeLinkRefDef(
       lines,
       destLineIndex,
       afterSpace,
-      baseQuoteDepth,
       lineContainers,
       unclosedTitleLimits,
     );
@@ -722,7 +703,6 @@ function computeLineContainers(
 ): LineContainers {
   const n = lines.length;
   const prefixEnds: number[] = new Array(n);
-  const quoteDepths: number[] = new Array(n);
   const paragraphBreaks: boolean[] = new Array(n);
   const blanks: boolean[] = new Array(n);
 
@@ -746,7 +726,6 @@ function computeLineContainers(
       curBlock !== undefined && curBlock.start <= lineStart && curBlock.end > lineStart;
     if (isBlocked) {
       prefixEnds[idx] = 0;
-      quoteDepths[idx] = 0;
       paragraphBreaks[idx] = true;
       blanks[idx] = false;
       effectiveQuotes = 0;
@@ -828,7 +807,7 @@ function computeLineContainers(
           while (stack.length > 0 && stack.at(-1)!.end <= lineStart) stack.pop();
           const top = stack.at(-1);
           if (top !== undefined && top.startLine < idx) {
-            const need = top.contentCol - (col + pendingSpaces - levelOriginCol);
+            const need = top.contentCol - (col - levelOriginCol);
             if (need > 0 && consumeColumns(need)) continue;
           }
         }
@@ -930,7 +909,6 @@ function computeLineContainers(
     }
 
     prefixEnds[idx] = pos;
-    quoteDepths[idx] = quoteDepth;
     const contentWs = advanceWs();
     const isBlank = contentWs.wsPos >= line.length;
     blanks[idx] = isBlank;
@@ -980,7 +958,7 @@ function computeLineContainers(
     }
   }
 
-  return { prefixEnds, quoteDepths, paragraphBreaks, blanks };
+  return { prefixEnds, paragraphBreaks, blanks };
 }
 
 function stripLeadingSpacesAndTabs(text: string): string {
