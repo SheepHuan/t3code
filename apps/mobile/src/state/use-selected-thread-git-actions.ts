@@ -457,11 +457,13 @@ export function useSelectedThreadGitActions(
         }
 
         if (result.value.branch.status === "created" && result.value.branch.name) {
-          // The commit stands even when the server refuses this because the thread already moved on.
-          await syncSelectedThreadBranchState({
+          const syncResult = await syncSelectedThreadBranchState({
             thread,
             cwd,
           });
+          if (AsyncResult.isFailure(syncResult)) {
+            return AsyncResult.failure(syncResult.cause);
+          }
         } else {
           await refreshSelectedThreadGitStatus({ quiet: true, cwd });
         }
