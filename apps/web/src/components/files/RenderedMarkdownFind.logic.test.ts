@@ -69,25 +69,30 @@ describe("rendered Markdown find", () => {
 });
 
 describe("visibleMarkdownSource", () => {
-  it("stays linear on repeated unclosed delimiters and U+2028/U+2029 line separators", () => {
-    const adversarial = [
+  it("stays linear on repeated unclosed delimiters, deep lists, and U+2028/U+2029 line separators", () => {
+    const literalAdversarial = [
       "](".repeat(32_000),
       "](a ".repeat(32_000),
       '](a "'.repeat(32_000),
       "![".repeat(32_000),
       "<a ".repeat(32_000),
       '<a "'.repeat(32_000),
-      "`".repeat(32_000),
+      "`".repeat(32_000) + "a`",
       "][".repeat(32_000),
-      "`".repeat(32_000) + "\u2028x",
-      "`".repeat(32_000) + "\u2029x",
       "-".repeat(32_000) + "\u2028x",
     ];
-    for (const sample of adversarial) {
+    for (const sample of literalAdversarial) {
       const projected = visibleMarkdownSource(sample);
       expect(projected).toBe(sample);
       expect(projected.split("\n")).toHaveLength(1);
     }
+    // Opening fence lines render no visible text, and scan linearly even with U+2028/U+2029.
+    expect(visibleMarkdownSource("`".repeat(32_000))).toBe("");
+    expect(visibleMarkdownSource("`".repeat(32_000) + "\u2028x")).toBe("");
+    expect(visibleMarkdownSource("`".repeat(32_000) + "\u2029x")).toBe("");
+    // Deeply nested lists followed by long whitespace list markers stay linear.
+    const deepList = "- ".repeat(32_768) + "x\n-" + " ".repeat(32_768) + "x";
+    expect(visibleMarkdownSource(deepList)).toBe(deepList);
     // Unclosed HTML comment masks to EOF linearly, and footnote definitions strip linearly.
     expect(visibleMarkdownSource("<!--".repeat(32_000))).toBe("");
     expect(visibleMarkdownSource("[^a]:" + " ".repeat(32_000) + "\u2028x")).toBe("");
@@ -136,6 +141,16 @@ describe("visibleMarkdownSource", () => {
     const listContinuation = "Intro[^a]\n\n- item\n\n    [^a]: hello\n\n[^a]: second";
     expect(markdownRenderedFootnoteLines(listContinuation)).toEqual([4]);
     expect(visibleFootnoteSource(listContinuation, 4)).toBe("hello");
+
+    const listWithInlineFence =
+      "Intro[^a]\n\n- ~~~\n  foo\n  ~~~\n\n- item\n\n    [^a]: hello\n\n[^a]: second";
+    expect(markdownRenderedFootnoteLines(listWithInlineFence)).toEqual([8]);
+    expect(visibleFootnoteSource(listWithInlineFence, 8)).toBe("hello");
+
+    const listEndedByHeading = "- item\n# heading\n\n    [^a]: same\n\n~~~txt [^a]: same\nfoo\n~~~";
+    expect(visibleMarkdownSource(listEndedByHeading)).toBe(
+      "- item\n# heading\n\n    [^a]: same\n\n\nfoo\n",
+    );
 
     const spaceTabFootnote = "Intro[^a]\n\n[^a]: \tA &amp; B";
     expect(markdownRenderedFootnoteLines(spaceTabFootnote)).toEqual([2]);

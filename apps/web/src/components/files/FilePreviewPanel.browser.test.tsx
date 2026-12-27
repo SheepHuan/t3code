@@ -1502,6 +1502,20 @@ describe("source file highlight quoting", () => {
         text: "A &amp; B",
         expectedLineLabel: "Comment on lines L1",
       },
+      {
+        contents: "- item\n# heading\n\n    [^a]: same\n\n~~~txt [^a]: same\nfoo\n~~~",
+        selector: "pre code",
+        matchIndex: 0,
+        text: "[^a]: same",
+        expectedLineLabel: "Comment on lines L4",
+      },
+      {
+        contents: "Intro[^a]\n\n- ~~~\n  foo\n  ~~~\n\n- item\n\n    [^a]: hello\n\n[^a]: second",
+        selector: "section[data-footnotes] > ol > li p",
+        matchIndex: 0,
+        text: "hello",
+        expectedLineLabel: "Comment on lines L9",
+      },
     ] as const;
 
     for (const testCase of positiveCases) {

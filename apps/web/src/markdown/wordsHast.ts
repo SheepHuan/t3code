@@ -2190,6 +2190,92 @@ function isFenceCloseLine(
   return true;
 }
 
+const HTML_BLOCK_TYPE6_TAGS = new Set(
+  "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul".split(
+    " ",
+  ),
+);
+const HTML_BLOCK_TYPE1_TAGS = new Set(["pre", "script", "style", "textarea"]);
+
+function isHtmlBlockStart(line: string, start: number): boolean {
+  if (line[start] !== "<") return false;
+  const next = line[start + 1];
+  if (next === "!" || next === "?") return true;
+  let i = start + 1;
+  const closing = next === "/";
+  if (closing) i += 1;
+  const nameStart = i;
+  while (i < line.length) {
+    const code = line.charCodeAt(i);
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  if (i === nameStart) return false;
+  const boundary = line[i];
+  if (
+    boundary !== undefined &&
+    boundary !== " " &&
+    boundary !== "\t" &&
+    boundary !== ">" &&
+    !(boundary === "/" && line[i + 1] === ">")
+  ) {
+    return false;
+  }
+  const tag = line.slice(nameStart, i).toLowerCase();
+  return HTML_BLOCK_TYPE6_TAGS.has(tag) || (!closing && HTML_BLOCK_TYPE1_TAGS.has(tag));
+}
+
+function isAtxHeadingStart(line: string, start: number): boolean {
+  if (line[start] !== "#") return false;
+  let hashes = 0;
+  let i = start;
+  while (i < line.length && line[i] === "#" && hashes <= 6) {
+    hashes += 1;
+    i += 1;
+  }
+  return hashes >= 1 && hashes <= 6 && (i === line.length || line[i] === " " || line[i] === "\t");
+}
+
+function isThematicBreakAt(line: string, start: number): boolean {
+  const marker = line[start];
+  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
+  let count = 0;
+  for (let i = start; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === marker) count += 1;
+    else if (ch !== " " && ch !== "\t") return false;
+  }
+  return count >= 3;
+}
+
+function isSetextEqualsAt(line: string, start: number): boolean {
+  if (line[start] !== "=") return false;
+  let i = start;
+  while (i < line.length && line[i] === "=") i += 1;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
+  return i === line.length;
+}
+
+function maskHtmlCommentsForLines(normalized: string): string {
+  if (!normalized.includes("<!--")) return normalized;
+  const ranges = markdownHtmlComments(normalized);
+  if (ranges.length === 0) return normalized;
+  let out = "";
+  let from = 0;
+  for (const { start, end } of ranges) {
+    if (start > from) out += normalized.slice(from, start);
+    for (let k = start; k < end; k++) {
+      if (normalized.charCodeAt(k) === 10) out += "\n";
+    }
+    from = end;
+  }
+  if (from < normalized.length) out += normalized.slice(from);
+  return out;
+}
+
 /**
  * Computes, for each line index in `lines`, the active enclosing list-item content indentation
  * (in columns relative to the line's blockquote prefix) so footnote definitions on list
@@ -2202,8 +2288,10 @@ export function computeEnclosingListIndents(lines: readonly string[]): readonly 
     readonly char: "`" | "~";
     readonly length: number;
     readonly quoteDepth: number;
+    readonly listIndent: number;
   } | null = null;
   let sawBlank = false;
+  let inParagraph = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -2214,6 +2302,36 @@ export function computeEnclosingListIndents(lines: readonly string[]): readonly 
     if (fence !== null) {
       if (bq.depth < fence.quoteDepth) {
         fence = null;
+      } else if (fence.listIndent > 0) {
+        if (blank) {
+          indents[i] = fence.listIndent;
+          continue;
+        }
+        if (ws.columns < fence.listIndent) {
+          fence = null;
+        } else {
+          const stripped = advanceLeadingColumns(
+            line,
+            bq.next,
+            bq.col,
+            bq.pendingSpaces,
+            fence.listIndent,
+          );
+          if (
+            stripped !== null &&
+            isFenceCloseLine(
+              line,
+              stripped.next,
+              stripped.col,
+              stripped.pendingSpaces,
+              fence.char,
+              fence.length,
+            )
+          ) {
+            fence = null;
+          }
+          continue;
+        }
       } else {
         const closed = isFenceCloseLine(
           line,
@@ -2234,24 +2352,36 @@ export function computeEnclosingListIndents(lines: readonly string[]): readonly 
 
     if (blank) {
       sawBlank = true;
+      inParagraph = false;
       indents[i] = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
       continue;
     }
 
-    while (
-      stack.length > 0 &&
-      stack.at(-1)!.quoteDepth === bq.depth &&
-      ws.columns < stack.at(-1)!.contentCol
-    ) {
-      if (
+    const top = stack.at(-1);
+    if (top !== undefined && top.quoteDepth === bq.depth && ws.columns < top.contentCol) {
+      // Compute paragraph-interruption once per line outside the pop loop so deep lists stay O(N).
+      const canLazyContinue =
         !sawBlank &&
+        inParagraph &&
+        ws.columns < 4 &&
+        !isAtxHeadingStart(line, ws.next) &&
+        !isThematicBreakAt(line, ws.next) &&
+        !isHtmlBlockStart(line, ws.next) &&
         matchListMarker(line, bq.next, bq.col, bq.pendingSpaces) === null &&
-        matchFenceLine(line, bq.next, bq.col, bq.pendingSpaces) === null &&
-        scanFootnoteDefCandidate(line) === null
-      ) {
-        break;
+        (() => {
+          const f = matchFenceLine(line, bq.next, bq.col, bq.pendingSpaces);
+          return f === null || f.hasInfoBacktick;
+        })() &&
+        scanFootnoteDefCandidate(line) === null;
+      if (!canLazyContinue) {
+        while (
+          stack.length > 0 &&
+          stack.at(-1)!.quoteDepth === bq.depth &&
+          ws.columns < stack.at(-1)!.contentCol
+        ) {
+          stack.pop();
+        }
       }
-      stack.pop();
     }
 
     const baseIndent = stack.at(-1)?.quoteDepth === bq.depth ? stack.at(-1)!.contentCol : 0;
@@ -2262,15 +2392,13 @@ export function computeEnclosingListIndents(lines: readonly string[]): readonly 
       baseIndent > 0
         ? advanceLeadingColumns(line, bq.next, bq.col, bq.pendingSpaces, baseIndent)
         : { next: bq.next, col: bq.col, pendingSpaces: bq.pendingSpaces };
-    if (afterList === null) continue;
-
-    const openFence = matchFenceLine(line, afterList.next, afterList.col, afterList.pendingSpaces);
-    if (openFence !== null && !openFence.hasInfoBacktick) {
-      fence = { char: openFence.char, length: openFence.length, quoteDepth: bq.depth };
+    if (afterList === null) {
+      // Lazy continuation line stays inside the open paragraph.
+      inParagraph = true;
       continue;
     }
 
-    // Consume nested list markers started on this line (e.g. `- outer`, `  - inner`).
+    // Consume nested list markers first so a fence opened on the same line (e.g. `- ~~~`) is tracked.
     let curPos = afterList.next;
     let curCol = afterList.col;
     let curPending = afterList.pendingSpaces;
@@ -2283,6 +2411,33 @@ export function computeEnclosingListIndents(lines: readonly string[]): readonly 
       curPos = marker.next;
       curCol = marker.col;
       curPending = marker.pendingSpaces;
+    }
+
+    const openFence = matchFenceLine(line, curPos, curCol, curPending);
+    if (openFence !== null && !openFence.hasInfoBacktick) {
+      fence = {
+        char: openFence.char,
+        length: openFence.length,
+        quoteDepth: bq.depth,
+        listIndent: curBase,
+      };
+      inParagraph = false;
+      continue;
+    }
+
+    const curWs = leadingWhitespaceColumns(line, curPos, curCol, curPending);
+    if (
+      curWs.next === line.length ||
+      curWs.columns >= 4 ||
+      isAtxHeadingStart(line, curWs.next) ||
+      isThematicBreakAt(line, curWs.next) ||
+      isSetextEqualsAt(line, curWs.next) ||
+      isHtmlBlockStart(line, curWs.next) ||
+      scanFootnoteDefCandidate(line, baseIndent) !== null
+    ) {
+      inParagraph = false;
+    } else {
+      inParagraph = true;
     }
   }
   return indents;
@@ -2576,7 +2731,7 @@ export function markdownRenderedFootnoteLines(
   if (!markdown.includes("[^")) return [];
   const normalized = markdown.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
-  const listIndents = computeEnclosingListIndents(lines);
+  const listIndents = computeEnclosingListIndents(maskHtmlCommentsForLines(normalized).split("\n"));
   const candidates: Array<FootnoteDefCandidate | null> = new Array(lines.length).fill(null);
   let foundAny = false;
   for (let i = 0; i < lines.length; i++) {

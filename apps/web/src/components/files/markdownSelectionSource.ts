@@ -255,6 +255,38 @@ function isListItemStart(line: string, startCol = 0): boolean {
   return false;
 }
 
+function stripListMarkerPrefix(
+  line: string,
+  startCol = 0,
+): { readonly rest: string; readonly startCol: number; readonly width: number } | null {
+  const indent = leadingColumns(line, startCol);
+  if (indent >= 4) return null;
+  let i = 0;
+  while (i < line.length && isSpaceOrTab(line.charCodeAt(i))) i += 1;
+  const ch = line[i];
+  let markerLen = 0;
+  if (ch === "-" || ch === "*" || ch === "+") {
+    markerLen = 1;
+  } else if (ch !== undefined && ch >= "0" && ch <= "9") {
+    let d = i;
+    while (d < line.length && d - i < 9 && line[d]! >= "0" && line[d]! <= "9") d += 1;
+    if (line[d] === "." || line[d] === ")") markerLen = d - i + 1;
+  }
+  if (markerLen === 0) return null;
+  const afterMarkerPos = i + markerLen;
+  const afterMarkerCol = startCol + indent + markerLen;
+  const afterRest = line.slice(afterMarkerPos);
+  const spaceCols = leadingColumns(afterRest, afterMarkerCol);
+  if (spaceCols === 0 && afterRest.length > 0) return null;
+  const take = spaceCols <= 4 ? spaceCols : 1;
+  const stripped = stripLeadingColumns(afterRest, take, afterMarkerCol);
+  return {
+    rest: stripped.rest,
+    startCol: stripped.startCol,
+    width: indent + markerLen + Math.max(1, take),
+  };
+}
+
 function isFootnoteBlockBreak(line: string, startCol = 0): boolean {
   if (leadingColumns(line, startCol) >= 4) return false;
   let i = 0;
@@ -820,6 +852,7 @@ function projectMarkdownLines(
     readonly char: "`" | "~";
     readonly length: number;
     readonly quoteDepth: number;
+    readonly listIndent: number;
   } | null = null;
   let inIndentedCode = false;
   let indentedCodeQuoteDepth = 0;
@@ -838,17 +871,19 @@ function projectMarkdownLines(
 
     if (fence !== null) {
       const stripped =
-        fence.quoteDepth > 0
-          ? stripExactContainerPrefix(raw, fence.quoteDepth, 0)
+        fence.quoteDepth > 0 || fence.listIndent > 0
+          ? stripExactContainerPrefix(raw, fence.quoteDepth, fence.listIndent)
           : { rest: raw, startCol: initialCol };
       if (stripped === null) {
         fence = null;
         canStartIndentedCode = true;
       } else {
-        outLines[index] = raw;
         if (isFenceClose(stripped.rest, fence.char, fence.length, stripped.startCol)) {
+          // Fence delimiter lines render no visible text.
           fence = null;
           canStartIndentedCode = true;
+        } else {
+          outLines[index] = raw;
         }
         continue;
       }
@@ -951,10 +986,9 @@ function projectMarkdownLines(
     const fenceOpen = matchFenceOpen(rest, startCol);
     if (fenceOpen !== null) {
       flushRun();
-      fence = { ...fenceOpen, quoteDepth };
+      fence = { ...fenceOpen, quoteDepth, listIndent: 0 };
       inList = false;
       canStartIndentedCode = false;
-      outLines[index] = raw;
       continue;
     }
 
@@ -970,6 +1004,17 @@ function projectMarkdownLines(
     }
 
     if (isListItemStart(rest, startCol)) {
+      const listStart = stripListMarkerPrefix(rest, startCol);
+      if (listStart !== null) {
+        const inlineFence = matchFenceOpen(listStart.rest, listStart.startCol);
+        if (inlineFence !== null) {
+          flushRun();
+          fence = { ...inlineFence, quoteDepth, listIndent: listStart.width };
+          inList = true;
+          canStartIndentedCode = false;
+          continue;
+        }
+      }
       inList = true;
       canStartIndentedCode = false;
     } else if (isAtxHeading(rest, startCol) || isThematicBreak(rest, startCol)) {
