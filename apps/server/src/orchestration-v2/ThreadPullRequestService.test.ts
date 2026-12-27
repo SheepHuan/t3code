@@ -1524,4 +1524,113 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }).pipe(Effect.provide(dependencies));
       }),
   );
+
+  it.effect(
+    "paces scheduled sweeps for mixed terminal-PR branch groups where newer threads drop the historical PR",
+    () =>
+      Effect.gen(function* () {
+        const mergedRef = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/project",
+          number: 42,
+          url: "https://github.com/acme/project/pull/42",
+        };
+        const olderThread = makeThread("mixed-older-thread", {
+          createdAt: DateTime.makeUnsafe("2026-09-01T00:00:00.000Z"),
+          updatedAt: NOW,
+          branch: "feature/mixed",
+          branchPullRequest: mergedRef,
+        });
+        const newerThread = makeThread("mixed-newer-thread", {
+          createdAt: NOW,
+          updatedAt: NOW,
+          branch: "feature/mixed",
+          branchPullRequest: null,
+        });
+        const joiningThread = makeThread("mixed-joining-thread", {
+          createdAt: NOW,
+          updatedAt: NOW,
+          branch: "feature/mixed",
+          branchPullRequest: null,
+        });
+        let activeThreads = [olderThread, newerThread];
+        const project = defaultProject({ id: mergedRef.projectId });
+        const activation = yield* Deferred.make<void>();
+        const sweeps = yield* Queue.unbounded<void>();
+        let branchLookups = 0;
+        let checkedOutLookups = 0;
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const detected: GitManager.GitBranchPullRequest = {
+          number: 42,
+          title: "Merged work",
+          url: mergedRef.url,
+          baseRef: "main",
+          headRef: "feature/mixed",
+          state: "merged",
+          repositoryKey: "github.com/acme/project",
+          updatedAt: "2026-09-19T00:00:00.000Z",
+          closedAt: null,
+          mergedAt: "2026-09-19T00:00:00.000Z",
+        };
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          getPullRequestSnapshot: () =>
+            Effect.sync(() => ({
+              snapshotSequence: 1,
+              threads: activeThreads,
+            })).pipe(Effect.tap(() => Queue.offer(sweeps, undefined))),
+          onDispatch: (command) => {
+            commands.push(command);
+          },
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return detected;
+              }),
+            checkedOutPullRequest: () =>
+              Effect.sync(() => {
+                checkedOutLookups += 1;
+                return false;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(true),
+          },
+          activation: Deferred.await(activation),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+          expect(checkedOutLookups).toBe(1);
+          expect(commands).toEqual([]);
+
+          // Next 1-minute sweep honors backoff for the mixed linked/historical terminal group.
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+          expect(checkedOutLookups).toBe(1);
+
+          // Adding an unverified thread to the group forces one recheck, then backoff resumes.
+          activeThreads = [olderThread, newerThread, joiningThread];
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+          expect(checkedOutLookups).toBe(2);
+
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+          expect(checkedOutLookups).toBe(2);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
 });

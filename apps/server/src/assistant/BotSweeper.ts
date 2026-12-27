@@ -6,6 +6,7 @@ import {
   type OrchestrationV2NotificationSource,
   type OrchestrationV2RunStatus,
   type OrchestrationV2ThreadShell,
+  type ProjectId,
   type PullRequestListEntry,
   type ServerSettings,
   type ThreadId,
@@ -736,49 +737,84 @@ const make = Effect.gen(function* () {
           project.repositoryIdentity != null &&
           path.resolve(project.workspaceRoot) !== botWorkspaceDir,
       );
+      const projectsWithBranchThreads = new Set(
+        activeThreads
+          .filter(
+            (thread) =>
+              isSupervisedTopLevelThread(thread, settings) &&
+              typeof thread.branch === "string" &&
+              thread.branch.length > 0,
+          )
+          .map((thread) => thread.projectId),
+      );
       const scopedProjects = settings.botGlobalSupervision
-        ? candidateProjects
-        : (() => {
-            const projectsWithBranchThreads = new Set(
-              activeThreads
-                .filter(
-                  (thread) =>
-                    isSupervisedTopLevelThread(thread, settings) &&
-                    typeof thread.branch === "string" &&
-                    thread.branch.length > 0,
-                )
-                .map((thread) => thread.projectId),
-            );
-            return candidateProjects.filter((project) => projectsWithBranchThreads.has(project.id));
-          })();
+        ? candidateProjects.filter(
+            (project) => project.archivedAt == null || projectsWithBranchThreads.has(project.id),
+          )
+        : candidateProjects.filter((project) => projectsWithBranchThreads.has(project.id));
       if (scopedProjects.length === 0) return;
+
+      // Single-repository projects sharing a canonical repository need only one PR listing;
+      // multi-root projects stay distinct so every tracked or configured root is still listed.
+      type DiscoveryTarget = {
+        project: OrchestrationProjectShell;
+        readonly projectIds: Set<ProjectId>;
+      };
+      const discoveryTargets: Array<DiscoveryTarget> = [];
+      const singleRepoTargetsByKey = new Map<string, DiscoveryTarget>();
+      for (const project of scopedProjects) {
+        const isSingleRepository =
+          (project.trackedFolders?.length ?? 0) === 0 &&
+          (project.workspaceConfig?.roots.length ?? 0) <= 1;
+        const canonicalKey =
+          isSingleRepository &&
+          typeof project.repositoryIdentity?.canonicalKey === "string" &&
+          project.repositoryIdentity.canonicalKey.length > 0
+            ? project.repositoryIdentity.canonicalKey.toLowerCase()
+            : null;
+        if (canonicalKey !== null) {
+          const existing = singleRepoTargetsByKey.get(canonicalKey);
+          if (existing !== undefined) {
+            existing.projectIds.add(project.id);
+            if (existing.project.archivedAt != null && project.archivedAt == null) {
+              existing.project = project;
+            }
+            continue;
+          }
+          const created: DiscoveryTarget = { project, projectIds: new Set([project.id]) };
+          singleRepoTargetsByKey.set(canonicalKey, created);
+          discoveryTargets.push(created);
+        } else {
+          discoveryTargets.push({ project, projectIds: new Set([project.id]) });
+        }
+      }
 
       const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
 
       yield* pullRequests.withSharedProjectReads(
         Effect.gen(function* () {
           // Non-batched providers (e.g. CLI-backed repos) otherwise block the sweep serially per project.
-          const listedByProject = yield* Effect.forEach(
-            scopedProjects,
-            (project) =>
+          const listedByTarget = yield* Effect.forEach(
+            discoveryTargets,
+            (target) =>
               pullRequests
                 .list(
                   {
-                    projectId: project.id,
+                    projectId: target.project.id,
                     state: "open",
                     involvement: "authored",
                     limit: PR_DISCOVERY_LIMIT,
                   },
-                  project.workspaceRoot,
+                  target.project.workspaceRoot,
                 )
                 .pipe(
                   Effect.orElseSucceed(() => null),
-                  Effect.map((listed) => ({ project, listed })),
+                  Effect.map((listed) => ({ ...target, listed })),
                 ),
             { concurrency: PR_DISCOVERY_PROJECT_CONCURRENCY },
           );
 
-          for (const { project, listed } of listedByProject) {
+          for (const { project, projectIds, listed } of listedByTarget) {
             if (listed === null) continue;
 
             for (const pr of listed.entries) {
@@ -815,7 +851,7 @@ const make = Effect.gen(function* () {
               const matchingBranchThread = activeThreads
                 .filter(
                   (thread) =>
-                    thread.projectId === project.id &&
+                    projectIds.has(thread.projectId) &&
                     thread.branch === pr.headBranch &&
                     isSupervisedTopLevelThread(thread, settings),
                 )
@@ -839,7 +875,7 @@ const make = Effect.gen(function* () {
                 yield* pullRequestWatches
                   .setWatching({
                     threadId: matchingBranchThread.id,
-                    projectId: project.id,
+                    projectId: matchingBranchThread.projectId,
                     target: {
                       url: pr.url,
                       host: pr.host,
@@ -867,8 +903,8 @@ const make = Effect.gen(function* () {
                 continue;
               }
 
-              // Single-thread supervision never hijacks unrelated orphan PRs onto the Bot.
-              if (!settings.botGlobalSupervision) continue;
+              // Single-thread supervision and archived projects never hijack unrelated orphan PRs onto the Bot.
+              if (!settings.botGlobalSupervision || project.archivedAt != null) continue;
               const botEndedWatch = threadPullRequestsOf(botShell).some(
                 (link) =>
                   threadPullRequestKeysEqual(link, prIdentity) &&
