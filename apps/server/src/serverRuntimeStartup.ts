@@ -181,7 +181,11 @@ export interface AutoPullPacing {
 }
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
-  projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
+  projects: ReadonlyArray<
+    Pick<Project, "id" | "workspaceRoot" | "autoPull"> & {
+      readonly archivedAt?: Project["archivedAt"];
+    }
+  >,
   settings = DEFAULT_SERVER_SETTINGS,
   pacing?: AutoPullPacing,
 ) {
@@ -190,7 +194,11 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   const workspaceRoots = [
     ...new Set(
       projects
-        .filter((project) => resolveProjectSettings(settings, project.id).settings.defaultAutoPull)
+        .filter(
+          (project) =>
+            project.archivedAt == null &&
+            resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
+        )
         .map((project) => project.workspaceRoot),
     ),
   ];
@@ -208,7 +216,10 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           // Startup checks once, so it waits for the fetch rather than reading the old references.
           // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
           const remote = yield* git
-            .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
+            .statusDetailsRemote(cwd, {
+              includeAheadOfDefault: false,
+              refreshUpstreamOnlyOnDefaultBranch: true,
+            })
             .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
           const skip = (reason: string) =>
             Effect.logDebug("Skipped automatic project pull", { cwd, reason });

@@ -34,7 +34,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { isMainOrMasterBranch } from "@t3tools/shared/git";
+import { isMainOrMasterBranch, parseGitRemoteRepository } from "@t3tools/shared/git";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -659,6 +659,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly branches: ReadonlySet<string>;
       readonly truncated: boolean;
@@ -5120,7 +5121,36 @@ const make = Effect.gen(function* () {
       : uniqueTargets;
     let prLookups = 0;
     let prDeferred = 0;
-    const repoOutcomes = yield* Effect.forEach(
+    type MergedPrBranchListing = {
+      readonly branches: ReadonlySet<string>;
+      readonly truncated: boolean;
+    };
+    const sweepMergedPrListings = new Map<string, MergedPrBranchListing>();
+    const inFlightMergedPrListings = new Map<
+      string,
+      Deferred.Deferred<MergedPrBranchListing | null>
+    >();
+    const resolveSingleRepoCanonicalKey = Effect.fnUntraced(function* (
+      project: (typeof enabledProjects)[number],
+      cwd: string,
+      remote: string | null,
+    ) {
+      if (remote === null) return null;
+      const isSingleRepository =
+        (project.trackedFolders?.length ?? 0) === 0 &&
+        (project.workspaceConfig?.roots.length ?? 0) <= 1;
+      if (!isSingleRepository) return null;
+      const remoteUrl = yield* git
+        .readConfigValue(cwd, `remote.${remote}.url`)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (remoteUrl === null || parseGitRemoteRepository(remoteUrl) === null) return null;
+      const canonical = sourceControlDefinitions
+        .canonicalRepositoryKey(sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl))
+        .trim()
+        .toLowerCase();
+      return canonical.length > 0 ? canonical : null;
+    });
+    const runTargets = Effect.forEach(
       targets,
       ({ project, cwd, cwds, owners, common, projectEntry, repoEntries }) => {
         const repoSessionWaitTargets: CleanupWaitTarget[] = [];
@@ -5136,6 +5166,41 @@ const make = Effect.gen(function* () {
             nextPrBranch.delete(common);
           }
           if (candidates.length === 0) return;
+          const projectRootCandidates = new Map<string, boolean>();
+          const isProjectRootCandidate = Effect.fnUntraced(function* (
+            branch: (typeof candidates)[number],
+          ) {
+            const cached = projectRootCandidates.get(branch.name);
+            if (cached !== undefined) return cached;
+            const result =
+              branch.worktreePath !== null &&
+              (yield* containsProjectRoot(
+                yield* worktreePaths(branch.worktreePath),
+                projects,
+                projectRealPathCache,
+              ));
+            projectRootCandidates.set(branch.name, result);
+            return result;
+          });
+          // Skip remote Git and PR probes when every non-main branch is checked out in a project root.
+          let hasNonProjectRootCandidate = false;
+          for (const branch of candidates) {
+            if (!(yield* isProjectRootCandidate(branch))) {
+              hasNonProjectRootCandidate = true;
+              break;
+            }
+          }
+          if (!hasNonProjectRootCandidate) {
+            for (const branch of candidates) {
+              repoEntries.push({
+                ...projectEntry,
+                outcome: "kept",
+                path: branch.name,
+                reason: sentence("contains a project checkout"),
+              });
+            }
+            return;
+          }
           const remote = yield* git
             .resolvePrimaryRemoteName(cwd)
             .pipe(Effect.orElseSucceed(() => null));
@@ -5149,59 +5214,94 @@ const make = Effect.gen(function* () {
             if (mergedPrListChecked) return;
             mergedPrListChecked = true;
             if (typeof pullRequests.list !== "function") return;
-            const commonKey = pathKey(common);
+            const canonicalKey = yield* resolveSingleRepoCanonicalKey(project, cwd, remote);
+            const mergedPrCacheKey =
+              canonicalKey !== null ? `repo:${canonicalKey}` : `common:${pathKey(common)}`;
+            const sweepCached = sweepMergedPrListings.get(mergedPrCacheKey);
+            if (sweepCached !== undefined) {
+              mergedPrBranches = sweepCached.branches;
+              mergedPrListTruncated = sweepCached.truncated;
+              return;
+            }
             if (trigger !== "manual") {
-              const cached = mergedPrBranchesCache.get(commonKey);
+              const cached = mergedPrBranchesCache.get(mergedPrCacheKey);
               if (cached !== undefined && cached.checkedAt <= now && now < cached.expiresAt) {
                 mergedPrBranches = cached.branches;
                 mergedPrListTruncated = cached.truncated;
                 return;
               }
             }
-            const listed = yield* pullRequests
-              .list(
-                {
-                  state: "merged",
-                  projectId: project.id,
-                  limit: trigger === "manual" ? 500 : 99,
-                  brief: true,
-                },
-                cwd,
-              )
-              .pipe(Effect.option);
-            if (Option.isNone(listed)) return;
-            const result = listed.value;
-            if (
-              result.errors.length > 0 ||
-              !result.providers.some((provider) => provider.configured)
-            )
-              return;
-            const branches = new Set(
-              result.entries
-                .filter(
-                  (entry) => entry.state === "merged" && isMainOrMasterBranch(entry.baseBranch),
-                )
-                .map((entry) => entry.headBranch),
-            );
-            mergedPrBranches = branches;
-            mergedPrListTruncated =
-              result.truncated || Object.keys(result.nextCursors ?? {}).length > 0;
-            if (trigger !== "manual") {
-              // Re-insert to keep the entry newest, and evict the oldest when full.
-              mergedPrBranchesCache.delete(commonKey);
-              if (mergedPrBranchesCache.size >= MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES) {
-                const oldest = mergedPrBranchesCache.keys().next().value;
-                if (oldest !== undefined) mergedPrBranchesCache.delete(oldest);
+            const inFlight = yield* Deferred.make<MergedPrBranchListing | null>();
+            const existingInFlight = inFlightMergedPrListings.get(mergedPrCacheKey);
+            if (existingInFlight !== undefined) {
+              const shared = yield* Deferred.await(existingInFlight);
+              if (shared !== null) {
+                mergedPrBranches = shared.branches;
+                mergedPrListTruncated = shared.truncated;
               }
-              mergedPrBranchesCache.set(commonKey, {
-                common,
-                projectId: project.id,
-                branches,
-                truncated: mergedPrListTruncated,
-                checkedAt: now,
-                expiresAt: now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
-              });
+              return;
             }
+            inFlightMergedPrListings.set(mergedPrCacheKey, inFlight);
+            let resolved: MergedPrBranchListing | null = null;
+            yield* Effect.gen(function* () {
+              const listed = yield* pullRequests
+                .list(
+                  {
+                    state: "merged",
+                    projectId: project.id,
+                    limit: trigger === "manual" ? 500 : 99,
+                    brief: true,
+                  },
+                  cwd,
+                )
+                .pipe(Effect.option);
+              if (Option.isNone(listed)) return;
+              const result = listed.value;
+              if (
+                result.errors.length > 0 ||
+                !result.providers.some((provider) => provider.configured)
+              )
+                return;
+              const branches = new Set(
+                result.entries
+                  .filter(
+                    (entry) => entry.state === "merged" && isMainOrMasterBranch(entry.baseBranch),
+                  )
+                  .map((entry) => entry.headBranch),
+              );
+              const truncated =
+                result.truncated || Object.keys(result.nextCursors ?? {}).length > 0;
+              resolved = { branches, truncated };
+              mergedPrBranches = branches;
+              mergedPrListTruncated = truncated;
+              sweepMergedPrListings.set(mergedPrCacheKey, resolved);
+              if (trigger !== "manual") {
+                // Re-insert to keep the entry newest, and evict the oldest when full.
+                mergedPrBranchesCache.delete(mergedPrCacheKey);
+                if (mergedPrBranchesCache.size >= MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES) {
+                  const oldest = mergedPrBranchesCache.keys().next().value;
+                  if (oldest !== undefined) mergedPrBranchesCache.delete(oldest);
+                }
+                mergedPrBranchesCache.set(mergedPrCacheKey, {
+                  common,
+                  canonicalKey,
+                  projectId: project.id,
+                  branches,
+                  truncated,
+                  checkedAt: now,
+                  expiresAt: now + MERGED_PR_BRANCHES_CACHE_TTL_MS,
+                });
+              }
+            }).pipe(
+              Effect.ensuring(
+                Effect.gen(function* () {
+                  if (inFlightMergedPrListings.get(mergedPrCacheKey) === inFlight) {
+                    inFlightMergedPrListings.delete(mergedPrCacheKey);
+                  }
+                  yield* Deferred.succeed(inFlight, resolved).pipe(Effect.ignore);
+                }),
+              ),
+            );
           });
           const baseSet = new Set<string>();
           for (const branch of branches) {
@@ -5274,22 +5374,6 @@ const make = Effect.gen(function* () {
           for (const base of baseSet) {
             yield* inspectMergedIntoBase(base);
           }
-          const projectRootCandidates = new Map<string, boolean>();
-          const isProjectRootCandidate = Effect.fnUntraced(function* (
-            branch: (typeof candidates)[number],
-          ) {
-            const cached = projectRootCandidates.get(branch.name);
-            if (cached !== undefined) return cached;
-            const result =
-              branch.worktreePath !== null &&
-              (yield* containsProjectRoot(
-                yield* worktreePaths(branch.worktreePath),
-                projects,
-                projectRealPathCache,
-              ));
-            projectRootCandidates.set(branch.name, result);
-            return result;
-          });
           const baseRefs: string[] = [];
           if (remote !== null) {
             const remoteHeadsKey = `${pathKey(common)}\0${remote}`;
@@ -5975,6 +6059,9 @@ const make = Effect.gen(function* () {
       },
       { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
     );
+    const repoOutcomes = yield* typeof pullRequests.withSharedProjectReads === "function"
+      ? pullRequests.withSharedProjectReads(runTargets)
+      : runTargets;
     yield* Effect.annotateCurrentSpan({
       "cleanup.repositories": targets.length,
       "cleanup.automaticPrLookups": prLookups,
@@ -7497,6 +7584,8 @@ const make = Effect.gen(function* () {
         return;
       }
       const commonKey = pathKey(common);
+      const mergedCanonicalKey =
+        GitManager.pullRequestRepositoryKey(merge.url)?.toLowerCase() ?? null;
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
           (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) &&
@@ -7506,7 +7595,11 @@ const make = Effect.gen(function* () {
         }
       }
       for (const [key, entry] of mergedPrBranchesCache) {
-        if (pathKey(entry.common) === commonKey || entry.projectId === merge.projectId) {
+        if (
+          pathKey(entry.common) === commonKey ||
+          entry.projectId === merge.projectId ||
+          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+        ) {
           mergedPrBranchesCache.delete(key);
         }
       }

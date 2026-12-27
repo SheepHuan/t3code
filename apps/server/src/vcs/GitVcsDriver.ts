@@ -380,6 +380,8 @@ export interface GitSetBranchUpstreamInput {
 
 export interface GitRemoteStatusOptions {
   readonly refreshUpstream?: boolean;
+  /** Skip the remote fetch when the checkout is known to be on a non-default branch. */
+  readonly refreshUpstreamOnlyOnDefaultBranch?: boolean;
   /** False skips the base-branch lookups and reports `aheadOfDefaultCount`, and `aheadCount` without an upstream, as 0. */
   readonly includeAheadOfDefault?: boolean;
   /** Fail if Git cannot compare a tracked branch, so a failed read cannot suppress a push. */

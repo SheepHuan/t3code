@@ -1239,6 +1239,59 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "skips remote fetch on known non-default branches when refreshUpstreamOnlyOnDefaultBranch is enabled",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch } = yield* cloneBehindRemote;
+        yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+        yield* git(cwd, ["checkout", "-b", "feature/wip"]);
+        yield* git(cwd, ["push", "-u", "origin", "feature/wip"]);
+
+        const driver = yield* makeGitVcsDriverCore();
+        let statusFetchCalls = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") {
+              statusFetchCalls += 1;
+            }
+            return span;
+          },
+        });
+
+        const featureStatus = yield* driver
+          .statusDetailsRemote(cwd, {
+            includeAheadOfDefault: false,
+            refreshUpstreamOnlyOnDefaultBranch: true,
+          })
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(featureStatus.branch, "feature/wip");
+        assert.equal(featureStatus.defaultBranch, initialBranch);
+        assert.equal(featureStatus.isDefaultBranch, false);
+        assert.equal(featureStatus.hasUpstream, true);
+        assert.equal(statusFetchCalls, 0);
+
+        yield* git(cwd, ["checkout", initialBranch]);
+        const defaultStatus = yield* driver
+          .statusDetailsRemote(cwd, {
+            includeAheadOfDefault: false,
+            refreshUpstreamOnlyOnDefaultBranch: true,
+          })
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(defaultStatus.branch, initialBranch);
+        assert.equal(defaultStatus.isDefaultBranch, true);
+        assert.equal(defaultStatus.behindCount, 1);
+        assert.equal(statusFetchCalls, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
