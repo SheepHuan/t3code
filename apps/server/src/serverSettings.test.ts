@@ -2790,6 +2790,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           github: { tokens: { "github.com": personal("GitHub/token"), "ghe.acme.test": work } },
         },
         cloudSpeechCredentials: { openai: personal("Voice/key"), xai: work },
+        botMemoryEmbedding: {
+          mode: "openai_compatible",
+          apiBaseUrl: "https://api.openai.com/v1",
+          apiModel: "text-embedding-3-small",
+          apiKey: personal("Embedding/key"),
+        },
         usageLimitSources: {
           [hub]: {
             kind: "cliproxy",
@@ -2839,6 +2845,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         xai: work,
         openrouter: "",
       });
+      assert.equal(removed.botMemoryEmbedding.apiKey, "");
       assert.equal(removed.easDeviceHosts[0]?.accessToken, "");
       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
@@ -2855,6 +2862,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",
         "textGenerators.*.apiKey",
+        "botMemoryEmbedding.apiKey",
       ]);
     }),
   );

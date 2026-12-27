@@ -8,10 +8,20 @@ import {
   AuthSettingsWriteScope,
   BOT_ACTIVITY_WINDOWS,
   BOT_ICON_IDS,
+  BOT_MEMORY_EMBEDDING_MODES,
+  BOT_THREAD_MEMORY_HANDOFF_MODES,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL,
+  DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
+  DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
+  DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
   DEFAULT_BOT_NAME,
   effectiveBotName,
+  isSecretReference,
+  resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
   type BotIconId,
+  type BotMemoryEmbeddingMode,
+  type BotThreadMemoryHandoffMode,
   type EnvironmentId,
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
@@ -83,6 +93,317 @@ const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Ms
   "7d": msg`Last 7 days`,
   all: msg`All history`,
 };
+
+const BOT_HANDOFF_MODE_LABELS: Readonly<Record<BotThreadMemoryHandoffMode, string | Msg>> = {
+  off: msg({ context: "bot memory handoff mode" })`Off`,
+  router_decides: msg({ context: "bot memory handoff mode" })`Router decides`,
+  auto: msg({ context: "bot memory handoff mode" })`Automatic`,
+};
+
+const BOT_EMBEDDING_MODE_LABELS: Readonly<Record<BotMemoryEmbeddingMode, string | Msg>> = {
+  off: msg({ context: "bot memory embedding mode" })`Off`,
+  local_onnx: msg({ context: "bot memory embedding mode" })`Local offline`,
+  openai_compatible: msg({ context: "bot memory embedding mode" })`API / Ollama`,
+};
+
+function BotEmbeddingConfigFields(props: {
+  readonly environmentId: EnvironmentId;
+  readonly embedding: ServerSettings["botMemoryEmbedding"];
+  readonly disabled: boolean;
+  readonly saving: boolean;
+  readonly onSave: (patch: NonNullable<ServerSettingsPatch["botMemoryEmbedding"]>) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const memoryListQuery = useEnvironmentQuery(
+    props.embedding.mode !== "off" && typeof serverEnvironment.botMemoryList === "function"
+      ? serverEnvironment.botMemoryList({
+          environmentId: props.environmentId,
+          input: { limit: 1 },
+        })
+      : null,
+  );
+  const canMutateMemory = useAtomValue(
+    (
+      serverEnvironment.botMemoryMutate ??
+      serverEnvironment.botMemoryUpdate ??
+      serverEnvironment.mutateWechat
+    ).permissionAtom(props.environmentId),
+  );
+  const mutateMemory = useAtomCommand(
+    serverEnvironment.botMemoryMutate ??
+      serverEnvironment.botMemoryUpdate ??
+      serverEnvironment.mutateWechat,
+    { reportFailure: false },
+  );
+  const [reindexing, setReindexing] = useState(false);
+  const [localModelDraft, setLocalModelDraft] = useState(props.embedding.localModelId);
+  const [syncedLocalModel, setSyncedLocalModel] = useState(props.embedding.localModelId);
+  if (syncedLocalModel !== props.embedding.localModelId) {
+    setSyncedLocalModel(props.embedding.localModelId);
+    setLocalModelDraft(props.embedding.localModelId);
+  }
+
+  const [baseUrlDraft, setBaseUrlDraft] = useState(props.embedding.apiBaseUrl);
+  const [syncedBaseUrl, setSyncedBaseUrl] = useState(props.embedding.apiBaseUrl);
+  if (syncedBaseUrl !== props.embedding.apiBaseUrl) {
+    setSyncedBaseUrl(props.embedding.apiBaseUrl);
+    setBaseUrlDraft(props.embedding.apiBaseUrl);
+  }
+
+  const [apiModelDraft, setApiModelDraft] = useState(props.embedding.apiModel);
+  const [syncedApiModel, setSyncedApiModel] = useState(props.embedding.apiModel);
+  if (syncedApiModel !== props.embedding.apiModel) {
+    setSyncedApiModel(props.embedding.apiModel);
+    setApiModelDraft(props.embedding.apiModel);
+  }
+
+  const [apiKeyDraft, setApiKeyDraft] = useState<string | null>(null);
+  const hasSavedKey =
+    (typeof props.embedding.apiKey === "string" && props.embedding.apiKey.length > 0) ||
+    isSecretReference(props.embedding.apiKey);
+
+  const embeddingStatus = memoryListQuery.data?.embeddingStatus;
+  const hasMutateCommand = serverEnvironment.botMemoryMutate !== undefined;
+  const normalizedLocalModel = localModelDraft.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
+  const localConfigDirty =
+    props.embedding.mode === "local_onnx" && normalizedLocalModel !== props.embedding.localModelId;
+  const apiConfigDirty =
+    props.embedding.mode === "openai_compatible" &&
+    (baseUrlDraft.trim() !== props.embedding.apiBaseUrl ||
+      apiModelDraft.trim() !== props.embedding.apiModel ||
+      apiKeyDraft !== null);
+  const configDirty = localConfigDirty || apiConfigDirty;
+  const expectedModelId = resolveBotMemoryEmbeddingModelId(props.embedding);
+  const statusMatchesConfig =
+    embeddingStatus !== undefined &&
+    embeddingStatus.mode === props.embedding.mode &&
+    expectedModelId !== null &&
+    embeddingStatus.modelId === expectedModelId;
+  const indexDisabled =
+    reindexing ||
+    props.disabled ||
+    props.saving ||
+    configDirty ||
+    !hasMutateCommand ||
+    !canMutateMemory ||
+    !statusMatchesConfig ||
+    embeddingStatus.state === "downloading" ||
+    embeddingStatus.state === "indexing";
+
+  const triggerReindex = async () => {
+    if (indexDisabled) return;
+    setReindexing(true);
+    const result = await mutateMemory({
+      environmentId: props.environmentId,
+      input: { action: "reindex", force: false } as never,
+    });
+    setReindexing(false);
+    if (result._tag === "Success") {
+      memoryListQuery.refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not reindex memory`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+      );
+    }
+  };
+
+  const indexStatusRow =
+    embeddingStatus !== undefined && embeddingStatus.mode !== "off" ? (
+      <View className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-2">
+        <Text className="flex-1 text-xs text-foreground-muted">
+          {embeddingStatus.state === "downloading"
+            ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Downloading…`
+            : embeddingStatus.state === "indexing"
+              ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Indexing…`
+              : embeddingStatus.state === "ready"
+                ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Ready`
+                : embeddingStatus.state === "error"
+                  ? embeddingStatus.lastError
+                    ? gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Error: ${{ error: embeddingStatus.lastError }}`
+                    : gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }} · Error`
+                  : gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+        </Text>
+        <Button
+          label={
+            props.embedding.mode === "local_onnx" &&
+            embeddingStatus.indexedCount === 0 &&
+            embeddingStatus.state === "idle"
+              ? gt`Download & index`
+              : gt`Reindex`
+          }
+          size="inline"
+          tone="text"
+          loading={reindexing}
+          disabled={indexDisabled}
+          onPress={() => void triggerReindex()}
+        />
+      </View>
+    ) : null;
+
+  if (props.embedding.mode === "local_onnx") {
+    const normalized = localModelDraft.trim() || DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL;
+    const dirty = normalized !== props.embedding.localModelId;
+    return (
+      <View className="gap-2 border-t border-border-subtle px-4 py-3">
+        <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Local model ID`}</Text>
+        <AppTextInput
+          accessibilityLabel={gt`Local model ID`}
+          value={localModelDraft}
+          onChangeText={setLocalModelDraft}
+          editable={!props.disabled}
+          maxLength={160}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder={DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL}
+          className="rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+        />
+        <Text className="text-xs text-foreground-muted">
+          {gt`Downloads ~118 MB of quantized ONNX weights on demand into local state.`}
+        </Text>
+        {dirty ? (
+          <View className="flex-row justify-end gap-2">
+            <Button
+              label={gt`Discard`}
+              size="inline"
+              tone="secondary"
+              disabled={props.disabled}
+              onPress={() => setLocalModelDraft(props.embedding.localModelId)}
+            />
+            <Button
+              label={gt`Save`}
+              size="inline"
+              tone="primary"
+              disabled={props.disabled}
+              onPress={() => {
+                setLocalModelDraft(normalized);
+                props.onSave({ localModelId: normalized });
+              }}
+            />
+          </View>
+        ) : null}
+        {indexStatusRow}
+      </View>
+    );
+  }
+
+  if (props.embedding.mode === "openai_compatible") {
+    const trimmedBaseUrl = baseUrlDraft.trim();
+    const trimmedApiModel = apiModelDraft.trim();
+    const dirty =
+      trimmedBaseUrl !== props.embedding.apiBaseUrl ||
+      trimmedApiModel !== props.embedding.apiModel ||
+      apiKeyDraft !== null;
+    return (
+      <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+        <View className="gap-1">
+          <Text className="text-xs font-t3-medium text-foreground-muted">{gt`API base URL`}</Text>
+          <AppTextInput
+            accessibilityLabel={gt`API base URL`}
+            value={baseUrlDraft}
+            onChangeText={setBaseUrlDraft}
+            editable={!props.disabled}
+            maxLength={512}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={DEFAULT_BOT_MEMORY_API_EMBEDDING_BASE_URL}
+            className="rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+          />
+        </View>
+        <View className="gap-1">
+          <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Embedding model`}</Text>
+          <AppTextInput
+            accessibilityLabel={gt`Embedding model`}
+            value={apiModelDraft}
+            onChangeText={setApiModelDraft}
+            editable={!props.disabled}
+            maxLength={160}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL}
+            className="rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+          />
+        </View>
+        <View className="gap-1">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-xs font-t3-medium text-foreground-muted">
+              {gt`API key (optional for local Ollama)`}
+            </Text>
+            {hasSavedKey && apiKeyDraft === null ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={props.disabled}
+                onPress={() => setApiKeyDraft("")}
+              >
+                <Text className="text-xs text-foreground-muted">{gt`Clear`}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <AppTextInput
+            accessibilityLabel={gt`API key`}
+            value={apiKeyDraft ?? ""}
+            onChangeText={(text) => setApiKeyDraft(text.length > 0 ? text : null)}
+            editable={!props.disabled}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={
+              hasSavedKey && apiKeyDraft !== ""
+                ? gt`Saved key · enter a new one to replace`
+                : gt`Optional for local Ollama`
+            }
+            className="rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+          />
+        </View>
+        {dirty ? (
+          <View className="flex-row justify-end gap-2">
+            <Button
+              label={gt`Discard`}
+              size="inline"
+              tone="secondary"
+              disabled={props.disabled}
+              onPress={() => {
+                setBaseUrlDraft(props.embedding.apiBaseUrl);
+                setApiModelDraft(props.embedding.apiModel);
+                setApiKeyDraft(null);
+              }}
+            />
+            <Button
+              label={gt`Save`}
+              size="inline"
+              tone="primary"
+              disabled={props.disabled}
+              onPress={() => {
+                const patch: {
+                  apiBaseUrl?: string;
+                  apiModel?: string;
+                  apiKey?: string;
+                } = {};
+                if (trimmedBaseUrl !== props.embedding.apiBaseUrl) {
+                  patch.apiBaseUrl = trimmedBaseUrl;
+                }
+                if (trimmedApiModel !== props.embedding.apiModel) {
+                  patch.apiModel = trimmedApiModel;
+                }
+                if (apiKeyDraft !== null) {
+                  patch.apiKey = apiKeyDraft;
+                }
+                setApiKeyDraft(null);
+                props.onSave(patch);
+              }}
+            />
+          </View>
+        ) : null}
+        {indexStatusRow}
+      </View>
+    );
+  }
+
+  return null;
+}
 
 /**
  * Picks the one connected environment this page edits. A manual switch in the page wins, then the
@@ -408,6 +729,8 @@ export function SettingsBotRouteScreen({
   const [supervisionModelPickerEnvId, setSupervisionModelPickerEnvId] =
     useState<EnvironmentId | null>(null);
   const [activityPickerEnvId, setActivityPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [handoffPickerEnvId, setHandoffPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [embeddingPickerEnvId, setEmbeddingPickerEnvId] = useState<EnvironmentId | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [instructionsDraft, setInstructionsDraft] = useState<{
     readonly environmentId: EnvironmentId;
@@ -422,8 +745,17 @@ export function SettingsBotRouteScreen({
   if (activityPickerEnvId !== null && activityPickerEnvId !== activeEnvironmentId) {
     setActivityPickerEnvId(null);
   }
+  if (handoffPickerEnvId !== null && handoffPickerEnvId !== activeEnvironmentId) {
+    setHandoffPickerEnvId(null);
+  }
+  if (embeddingPickerEnvId !== null && embeddingPickerEnvId !== activeEnvironmentId) {
+    setEmbeddingPickerEnvId(null);
+  }
   const inFlightEnvironments = useRef<Set<EnvironmentId>>(new Set());
   const queuedPatches = useRef<Map<EnvironmentId, ServerSettingsPatch>>(new Map());
+  const [pendingEmbeddingEnvs, setPendingEmbeddingEnvs] = useState<ReadonlySet<EnvironmentId>>(
+    () => new Set(),
+  );
   const writeSettings = useSettingsWriter();
   // Switch toggles paint immediately instead of flickering back while the write is in flight.
   // `writeToTarget` already serializes and merges concurrent writes per environment.
@@ -432,6 +764,24 @@ export function SettingsBotRouteScreen({
     readonly patch: ServerSettingsPatch;
   } | null>(null);
 
+  const markEmbeddingWritePending = (environmentId: EnvironmentId) => {
+    setPendingEmbeddingEnvs((current) => {
+      if (current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.add(environmentId);
+      return next;
+    });
+  };
+
+  const clearEmbeddingWritePending = (environmentId: EnvironmentId) => {
+    setPendingEmbeddingEnvs((current) => {
+      if (!current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.delete(environmentId);
+      return next;
+    });
+  };
+
   /** Returns true when this patch was actually started or queued for a write. */
   const writeToTarget = (target: SettingsTarget | null, patch: ServerSettingsPatch): boolean => {
     if (target === null) return false;
@@ -439,6 +789,9 @@ export function SettingsBotRouteScreen({
     if (inFlightEnvironments.current.has(environmentId)) {
       const queued = queuedPatches.current.get(environmentId);
       queuedPatches.current.set(environmentId, { ...queued, ...patch });
+      if (patch.botMemoryEmbedding !== undefined) {
+        markEmbeddingWritePending(environmentId);
+      }
       return true;
     }
     if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return false;
@@ -446,6 +799,9 @@ export function SettingsBotRouteScreen({
     const writes = planMobileScopedSettingsPatch(scoped, false, patch);
     if (writes.length === 0) return false;
     inFlightEnvironments.current.add(environmentId);
+    if (patch.botMemoryEmbedding !== undefined) {
+      markEmbeddingWritePending(environmentId);
+    }
     void writeSettings(scoped, writes).finally(() => {
       inFlightEnvironments.current.delete(environmentId);
       const queued = queuedPatches.current.get(environmentId);
@@ -453,6 +809,7 @@ export function SettingsBotRouteScreen({
       if (queued !== undefined && writeToTarget(target, queued)) return;
       // The queue drained (or the queued patch could no longer be written). Roll the override
       // back whether the write succeeded, failed, or was dropped by the server.
+      clearEmbeddingWritePending(environmentId);
       setOptimisticPatch((current) =>
         current !== null && current.environmentId === environmentId ? null : current,
       );
@@ -477,6 +834,8 @@ export function SettingsBotRouteScreen({
     setModelPickerEnvId(null);
     setSupervisionModelPickerEnvId(null);
     setActivityPickerEnvId(null);
+    setHandoffPickerEnvId(null);
+    setEmbeddingPickerEnvId(null);
   };
 
   const canWriteSettings =
@@ -829,6 +1188,77 @@ export function SettingsBotRouteScreen({
 
                 {advancedOpen ? (
                   <>
+                    <SettingsSection title={gt`Memory`}>
+                      <ListRow
+                        icon="brain"
+                        label={gt`Thread memory handoff`}
+                        description={m(
+                          BOT_HANDOFF_MODE_LABELS[scopedTarget.settings.botThreadMemoryHandoff],
+                        )}
+                        disabled={disabledFor("botThreadMemoryHandoff")}
+                        onPress={() =>
+                          setHandoffPickerEnvId(scopedTarget.environment.environmentId)
+                        }
+                      />
+                      <SettingsSwitchRow
+                        icon="doc.text"
+                        label={gt`Auto-learn & consolidate memories`}
+                        subtitle={managedSubtitle(
+                          "botAutoMemoryCapture",
+                          gt`Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.`,
+                        )}
+                        value={optimisticValue(
+                          "botAutoMemoryCapture",
+                          scopedTarget.settings.botAutoMemoryCapture,
+                        )}
+                        disabled={disabledFor("botAutoMemoryCapture")}
+                        onValueChange={(value) => writeOptimistic({ botAutoMemoryCapture: value })}
+                      />
+                      <SettingsSwitchRow
+                        icon="arrow.triangle.2.circlepath"
+                        label={gt`Cross-machine memory sync`}
+                        subtitle={managedSubtitle(
+                          "botMemorySyncEnabled",
+                          gt`Opt-in sync for portable global, tag, and Git repository memories across trusted peers.`,
+                        )}
+                        value={optimisticValue(
+                          "botMemorySyncEnabled",
+                          scopedTarget.settings.botMemorySyncEnabled,
+                        )}
+                        disabled={disabledFor("botMemorySyncEnabled")}
+                        onValueChange={(value) => writeOptimistic({ botMemorySyncEnabled: value })}
+                      />
+                      <ListRow
+                        icon="magnifyingglass"
+                        label={gt`Semantic memory recall`}
+                        description={m(
+                          BOT_EMBEDDING_MODE_LABELS[
+                            (
+                              scopedTarget.settings.botMemoryEmbedding ??
+                              DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS
+                            ).mode
+                          ],
+                        )}
+                        disabled={disabledFor("botMemoryEmbedding")}
+                        onPress={() =>
+                          setEmbeddingPickerEnvId(scopedTarget.environment.environmentId)
+                        }
+                      />
+                      <BotEmbeddingConfigFields
+                        key={scopedTarget.environment.environmentId}
+                        environmentId={scopedTarget.environment.environmentId}
+                        embedding={
+                          scopedTarget.settings.botMemoryEmbedding ??
+                          DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS
+                        }
+                        disabled={disabledFor("botMemoryEmbedding")}
+                        saving={pendingEmbeddingEnvs.has(scopedTarget.environment.environmentId)}
+                        onSave={(botMemoryEmbedding) =>
+                          writeToTarget(scopedTarget.environment, { botMemoryEmbedding })
+                        }
+                      />
+                    </SettingsSection>
+
                     <SettingsSection title={gt`Automation`}>
                       <SettingsSwitchRow
                         icon="exclamationmark.shield"
@@ -943,6 +1373,53 @@ export function SettingsBotRouteScreen({
                 onPress={() => {
                   writeToTarget(activeEnvironment, { botActivityWindow: window });
                   setActivityPickerEnvId(null);
+                }}
+              />
+            ))}
+          </View>
+        </Sheet>
+      ) : null}
+      {handoffPickerEnvId !== null &&
+      handoffPickerEnvId === activeEnvironmentId &&
+      scopedTarget !== null ? (
+        <Sheet title={gt`Thread memory handoff`} onClose={() => setHandoffPickerEnvId(null)}>
+          <View className="px-5 pb-6 pt-2">
+            {BOT_THREAD_MEMORY_HANDOFF_MODES.map((mode, index) => (
+              <SelectionRow
+                key={mode}
+                title={m(BOT_HANDOFF_MODE_LABELS[mode])}
+                selected={scopedTarget.settings.botThreadMemoryHandoff === mode}
+                isFirst={index === 0}
+                isLast={index === BOT_THREAD_MEMORY_HANDOFF_MODES.length - 1}
+                onPress={() => {
+                  writeToTarget(activeEnvironment, { botThreadMemoryHandoff: mode });
+                  setHandoffPickerEnvId(null);
+                }}
+              />
+            ))}
+          </View>
+        </Sheet>
+      ) : null}
+      {embeddingPickerEnvId !== null &&
+      embeddingPickerEnvId === activeEnvironmentId &&
+      scopedTarget !== null ? (
+        <Sheet title={gt`Semantic memory recall`} onClose={() => setEmbeddingPickerEnvId(null)}>
+          <View className="px-5 pb-6 pt-2">
+            {BOT_MEMORY_EMBEDDING_MODES.map((mode, index) => (
+              <SelectionRow
+                key={mode}
+                title={m(BOT_EMBEDDING_MODE_LABELS[mode])}
+                selected={
+                  (
+                    scopedTarget.settings.botMemoryEmbedding ??
+                    DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS
+                  ).mode === mode
+                }
+                isFirst={index === 0}
+                isLast={index === BOT_MEMORY_EMBEDDING_MODES.length - 1}
+                onPress={() => {
+                  writeToTarget(activeEnvironment, { botMemoryEmbedding: { mode } });
+                  setEmbeddingPickerEnvId(null);
                 }}
               />
             ))}

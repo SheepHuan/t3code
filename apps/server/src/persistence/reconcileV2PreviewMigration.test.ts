@@ -118,6 +118,15 @@ describe("V2 preview upgrade", () => {
           [209, "SkillSyncAndScopes"],
           [210, "ScheduledTaskTagIds"],
           [211, "TagDraftScopeDefault"],
+          [212, "BotMemories"],
+          [213, "BotMemoryEmbeddings"],
+          [214, "BotMemoryPropagationExplicit"],
+          [215, "DeletedThreadCleanupClaims"],
+          [216, "LatestAuthoredMessageIndex"],
+          [217, "FewerEventIndexWrites"],
+          [218, "ResumingMessageIndex"],
+          [219, "RunningNativeSubagentIndex"],
+          [220, "RefreshMultilineInlineCodeSearchText"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -207,6 +216,15 @@ describe("V2 preview upgrade", () => {
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
             { name: "TagDraftScopeDefault" },
+            { name: "BotMemories" },
+            { name: "BotMemoryEmbeddings" },
+            { name: "BotMemoryPropagationExplicit" },
+            { name: "DeletedThreadCleanupClaims" },
+            { name: "LatestAuthoredMessageIndex" },
+            { name: "FewerEventIndexWrites" },
+            { name: "ResumingMessageIndex" },
+            { name: "RunningNativeSubagentIndex" },
+            { name: "RefreshMultilineInlineCodeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -312,6 +330,15 @@ describe("V2 preview upgrade", () => {
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
                 [211, "TagDraftScopeDefault"],
+                [212, "BotMemories"],
+                [213, "BotMemoryEmbeddings"],
+                [214, "BotMemoryPropagationExplicit"],
+                [215, "DeletedThreadCleanupClaims"],
+                [216, "LatestAuthoredMessageIndex"],
+                [217, "FewerEventIndexWrites"],
+                [218, "ResumingMessageIndex"],
+                [219, "RunningNativeSubagentIndex"],
+                [220, "RefreshMultilineInlineCodeSearchText"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -385,6 +412,15 @@ describe("V2 preview upgrade", () => {
                 [209, "SkillSyncAndScopes"],
                 [210, "ScheduledTaskTagIds"],
                 [211, "TagDraftScopeDefault"],
+                [212, "BotMemories"],
+                [213, "BotMemoryEmbeddings"],
+                [214, "BotMemoryPropagationExplicit"],
+                [215, "DeletedThreadCleanupClaims"],
+                [216, "LatestAuthoredMessageIndex"],
+                [217, "FewerEventIndexWrites"],
+                [218, "ResumingMessageIndex"],
+                [219, "RunningNativeSubagentIndex"],
+                [220, "RefreshMultilineInlineCodeSearchText"],
               ],
         );
         assert.deepStrictEqual(
@@ -462,6 +498,15 @@ describe("V2 preview upgrade", () => {
             { name: "SkillSyncAndScopes" },
             { name: "ScheduledTaskTagIds" },
             { name: "TagDraftScopeDefault" },
+            { name: "BotMemories" },
+            { name: "BotMemoryEmbeddings" },
+            { name: "BotMemoryPropagationExplicit" },
+            { name: "DeletedThreadCleanupClaims" },
+            { name: "LatestAuthoredMessageIndex" },
+            { name: "FewerEventIndexWrites" },
+            { name: "ResumingMessageIndex" },
+            { name: "RunningNativeSubagentIndex" },
+            { name: "RefreshMultilineInlineCodeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -640,6 +685,15 @@ describe("V2 preview upgrade", () => {
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
         [211, "TagDraftScopeDefault"],
+        [212, "BotMemories"],
+        [213, "BotMemoryEmbeddings"],
+        [214, "BotMemoryPropagationExplicit"],
+        [215, "DeletedThreadCleanupClaims"],
+        [216, "LatestAuthoredMessageIndex"],
+        [217, "FewerEventIndexWrites"],
+        [218, "ResumingMessageIndex"],
+        [219, "RunningNativeSubagentIndex"],
+        [220, "RefreshMultilineInlineCodeSearchText"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -879,6 +933,15 @@ describe("V2 preview upgrade", () => {
         [209, "SkillSyncAndScopes"],
         [210, "ScheduledTaskTagIds"],
         [211, "TagDraftScopeDefault"],
+        [212, "BotMemories"],
+        [213, "BotMemoryEmbeddings"],
+        [214, "BotMemoryPropagationExplicit"],
+        [215, "DeletedThreadCleanupClaims"],
+        [216, "LatestAuthoredMessageIndex"],
+        [217, "FewerEventIndexWrites"],
+        [218, "ResumingMessageIndex"],
+        [219, "RunningNativeSubagentIndex"],
+        [220, "RefreshMultilineInlineCodeSearchText"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

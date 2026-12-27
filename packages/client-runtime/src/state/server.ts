@@ -2157,6 +2157,10 @@ export function createServerEnvironmentAtoms<R, E>(
           : input,
       );
     },
+    onSuccess: ({ environmentId, input }, registry) =>
+      input.patch.botMemoryEmbedding !== undefined || input.patch.botEnabled !== undefined
+        ? bumpBotMemoryRefresh(registry, environmentId)
+        : Effect.void,
   });
   const workItemsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:work-items:live",
@@ -2490,6 +2494,19 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:bot:memory-update",
       tag: WS_METHODS.botMemoryUpdate,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+      onSuccess: ({ environmentId }, registry) => bumpBotMemoryRefresh(registry, environmentId),
+    }),
+    /** Scoped structured Bot memories from SQLite. */
+    botMemoryList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bot:memory-list",
+      tag: WS_METHODS.botMemoryList,
+      refreshTrigger: ({ environmentId }) => botMemoryRefreshVersion(environmentId),
+      refreshIntervalMs: 30_000,
+    }),
+    /** Create, update, delete, record feedback, or trigger Dream consolidation on Bot memories. */
+    botMemoryMutate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:memory-mutate",
+      tag: WS_METHODS.botMemoryMutate,
       onSuccess: ({ environmentId }, registry) => bumpBotMemoryRefresh(registry, environmentId),
     }),
     /** Confirm one proposed external issue from the Router inbox. */

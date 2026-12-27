@@ -75,6 +75,7 @@ import {
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SkillDigest, SkillId, SkillSyncPayload, SkillSyncResult } from "./skillsSync.ts";
+import { BotMemorySyncPayload, BotMemorySyncResult } from "./botMemory.ts";
 import { TagSyncPayload, TagSyncResult } from "./tags.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -1216,6 +1217,18 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       headers: OptionalBearerHeaders,
       payload: TagSyncPayload,
       success: TagSyncResult,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("botMemorySync", "/peer/bot-memory/sync", {
+      headers: OptionalBearerHeaders,
+      payload: BotMemorySyncPayload,
+      success: BotMemorySyncResult,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,

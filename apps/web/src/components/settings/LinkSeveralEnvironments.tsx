@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import {
   linkBatchBlockLabel,
   linkBatchCandidates,
@@ -15,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as Result from "effect/Result";
 import { T, useGT, useMessages, plural, part, n } from "gt-react";
-import { useId, useRef, useState } from "react";
+import { useContext, useId, useRef, useState } from "react";
 
 import { useEnvironments } from "~/state/environments";
 import { mintPairingCodeOn } from "~/state/peerPairingCode";
@@ -85,6 +86,7 @@ export function LinkSeveralEnvironmentsDialog({
   const gt = useGT();
   const m = useMessages();
   const formId = useId();
+  const registry = useContext(RegistryContext);
   const sourceLabel = useEnvironments().environments.find(
     (environment) => environment.environmentId === environmentId,
   )?.label;
@@ -221,7 +223,7 @@ export function LinkSeveralEnvironmentsDialog({
             },
           }
         : {}),
-      refreshLinks: links.refresh,
+      refreshLinks: () => peerLinkEnvironment.refreshLinks(registry, environmentId),
       onOutcome: (id, outcome) => {
         setOutcomes((current) => new Map(current).set(id, outcome));
         setLinking((current) => {

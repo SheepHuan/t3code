@@ -511,14 +511,14 @@ describe("runMigrations", () => {
   it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 212 });
+      yield* runMigrations({ toMigrationInclusive: 215 });
       yield* sql`
           INSERT INTO orchestration_v2_projection_messages
             (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
           VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
         `;
 
-      yield* runMigrations({ toMigrationInclusive: 215 });
+      yield* runMigrations({ toMigrationInclusive: 218 });
 
       const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
       assert.includeMembers(
@@ -534,7 +534,7 @@ describe("runMigrations", () => {
   it.effect("refreshes the search text of settled messages with multiline or quoted code", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 216 });
+      yield* runMigrations({ toMigrationInclusive: 219 });
       const code = "Find `before\nold\\_東京\nafter`.";
       const stale = "Find `before\nold_東京\nafter`.";
       const quote = serializeAssistantCitation({
@@ -565,7 +565,7 @@ describe("runMigrations", () => {
       yield* insert("quote", 0, `See \`${quote}\`.`, null);
       yield* insert("streaming", 1, code, stale);
 
-      yield* runMigrations({ toMigrationInclusive: 217 });
+      yield* runMigrations({ toMigrationInclusive: 220 });
 
       const rows = yield* sql`
         SELECT message_id, search_text, cjk_bigrams

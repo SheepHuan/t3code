@@ -28,7 +28,12 @@ const harness = vi.hoisted(() => ({
         }) => void)
       | undefined;
     readonly highlights:
-      | ReadonlyArray<{ readonly start: number; readonly end: number; readonly color: string }>
+      | ReadonlyArray<{
+          readonly start: number;
+          readonly end: number;
+          readonly color: string;
+          readonly borderRadius?: number;
+        }>
       | undefined;
     readonly onRenderedTextChange:
       | ((event: {
@@ -68,6 +73,7 @@ vi.mock("react-native-enriched-markdown", () => ({
       readonly start: number;
       readonly end: number;
       readonly color: string;
+      readonly borderRadius?: number;
     }>;
     readonly onRenderedTextChange?: (event: {
       readonly text: string;
@@ -118,7 +124,14 @@ vi.mock("../features/settings/appearance/AppearancePreferencesProvider", () => (
 vi.mock("./useEnrichedLinkVariants", () => ({
   useEnrichedLinkVariants: () => ({ linkVariants: undefined, linkPillContent: undefined }),
 }));
-vi.mock("./codeBlockMarkdown", () => ({ codeFenceRenderer: () => ({ kind: "native" }) }));
+vi.mock("./codeBlockMarkdown", () => ({
+  codeFenceRenderer: (fence: string, mathRenderingEnabled: boolean) => {
+    if (fence === "mermaid") return { kind: "mermaid" };
+    if (fence === "math" && mathRenderingEnabled) return { kind: "math" };
+    if (fence === "sql") return { kind: "highlight", language: "sql" };
+    return { kind: "native" };
+  },
+}));
 vi.mock("./HighlightedCodeBlock", () => ({ HighlightedCodeBlock: () => null }));
 vi.mock("./MermaidCodeBlock", () => ({ MermaidCodeBlock: () => null }));
 vi.mock("../components/ui/Menu", () => ({
@@ -135,6 +148,7 @@ vi.mock("./selectionCopyComposerContext", () => ({
 }));
 
 import {
+  canTrimAndroidTrailingSpace,
   INITIAL_ANDROID_HEIGHT_FLOOR,
   MobileEnrichedMarkdownText,
   reduceAndroidHeightFloor,
@@ -364,7 +378,32 @@ it("selects the last non-empty paragraph or trailing block for Android height pr
   ).toBeNull();
 });
 
-it("tracks Android height overflow, resize, shrink, and reset without latching stale bounds", () => {
+it("guards Android trailing-space trimming against unprobed trailing blocks", () => {
+  expect(canTrimAndroidTrailingSpace("第一段\n\n并走双审与回归门禁。", false)).toBe(true);
+  expect(canTrimAndroidTrailingSpace("说明\n\n```ts\nconst x = 1;\n```", false)).toBe(true);
+  expect(canTrimAndroidTrailingSpace("```mermaid\ngraph TD\n```\n\n结尾正文", true)).toBe(true);
+  expect(canTrimAndroidTrailingSpace("> 引用内容", false)).toBe(true);
+  expect(canTrimAndroidTrailingSpace("正文\n\n---\n\n最后一段", false)).toBe(true);
+
+  expect(canTrimAndroidTrailingSpace("正文\n\n---", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("正文\n\n---\n\n[ref]: https://example.com", false)).toBe(
+    false,
+  );
+  expect(canTrimAndroidTrailingSpace("正文\n\n$$x^2 + y^2$$", true)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("正文\n\n$$x^2 + y^2$$", false)).toBe(true);
+  expect(canTrimAndroidTrailingSpace("正文\n\n```mermaid\ngraph TD\n```", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("正文\n\n```math\nx^2\n```", true)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("正文\n\n```sql\nselect 1;\n```", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("正文\n\n```mermaid\ngraph TD", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("> ![图](a.png)", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("> ![第一行\n> 第二行](a.png)", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("- 第一项\n- ---", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("> ", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("> [!NOTE]", false)).toBe(false);
+  expect(canTrimAndroidTrailingSpace("- [ ]", false)).toBe(false);
+});
+
+it("tracks Android overflow, over-measurement trim, resize, style change, and self-healing without latching stale bounds", () => {
   const portraitMarkdown = "第一段\n\n验证结果：全绿。";
   const portraitText = "第一段\n验证结果：全绿。";
 
@@ -391,8 +430,9 @@ it("tracks Android height overflow, resize, shrink, and reset without latching s
     markdown: portraitMarkdown,
   });
   expect(state.minHeight).toBe(266);
+  expect(state.marginBottom).toBeUndefined();
 
-  // Relayout at the raised height stays stable instead of oscillating.
+  // Relayout at the raised height keeps the unclamped natural height and stays stable.
   state = reduceAndroidHeightFloor(state, {
     kind: "layout",
     width: 360,
@@ -401,36 +441,229 @@ it("tracks Android height overflow, resize, shrink, and reset without latching s
   });
   expect(state.minHeight).toBe(266);
 
-  // Rotation / pane widen drops the floor to the new rendered bottom once native reports it.
+  // If native reports the real bottom back at natural height (e.g. backup probe after slow render),
+  // minHeight clears cleanly.
+  state = reduceAndroidHeightFloor(state, {
+    kind: "highlightLayout",
+    renderedBottom: 240,
+    markdown: portraitMarkdown,
+  });
+  expect(state.minHeight).toBeUndefined();
+
+  // Re-establish overflow, then widen viewport: stale portrait floor clears immediately so Yoga
+  // re-measures landscape naturally instead of pinning height at 266dp.
+  state = reduceAndroidHeightFloor(state, {
+    kind: "highlightLayout",
+    renderedBottom: 266,
+    markdown: portraitMarkdown,
+  });
+  expect(state.minHeight).toBe(266);
   state = reduceAndroidHeightFloor(state, {
     kind: "layout",
     width: 720,
     height: 266,
     markdown: portraitMarkdown,
   });
-  expect(state.minHeight).toBe(266);
+  expect(state.minHeight).toBeUndefined();
+  expect(state.marginBottom).toBeUndefined();
   state = reduceAndroidHeightFloor(state, {
     kind: "highlightLayout",
     renderedBottom: 120,
     markdown: portraitMarkdown,
   });
-  expect(state.minHeight).toBe(120);
-
-  // Empty rendered text clears the floor.
   state = reduceAndroidHeightFloor(state, {
+    kind: "layout",
+    width: 720,
+    height: 120,
+    markdown: portraitMarkdown,
+  });
+  expect(state.minHeight).toBeUndefined();
+  expect(state.marginBottom).toBeUndefined();
+
+  // Over-measurement: StaticLayout measured 10500.4dp while AppCompatTextView ended at 9970dp.
+  let overMeasured = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
+    kind: "layout",
+    width: 360,
+    height: 10500.4,
+    markdown: portraitMarkdown,
+    canTrim: true,
+  });
+  overMeasured = reduceAndroidHeightFloor(overMeasured, {
+    kind: "renderedText",
+    text: portraitText,
+    blocks: [{ start: 0, end: portraitText.length, kind: "text" }],
+    markdown: portraitMarkdown,
+  });
+  overMeasured = reduceAndroidHeightFloor(overMeasured, {
+    kind: "highlightLayout",
+    renderedBottom: 9970,
+    markdown: portraitMarkdown,
+    canTrim: true,
+  });
+  expect(overMeasured.minHeight).toBeUndefined();
+  expect(overMeasured.marginBottom).toBe(-530);
+
+  // Dynamic native growth (e.g. code block wrap toggle) holds the trimmed wrapper steady until
+  // the accompanying onHighlightLayout reports the new bottom, and also trims immediately if Yoga
+  // grew without moving the drawn bottom (where native deduplicates onHighlightLayout).
+  overMeasured = reduceAndroidHeightFloor(overMeasured, {
+    kind: "layout",
+    width: 360,
+    height: 10700.4,
+    markdown: portraitMarkdown,
+    canTrim: true,
+  });
+  expect(overMeasured.marginBottom).toBe(-730);
+  overMeasured = reduceAndroidHeightFloor(overMeasured, {
+    kind: "highlightLayout",
+    renderedBottom: 10170,
+    markdown: portraitMarkdown,
+    canTrim: true,
+  });
+  expect(overMeasured.marginBottom).toBe(-530);
+
+  // Rotating landscape (with active minHeight) back to taller portrait keeps portrait's
+  // unclamped naturalHeight so subsequent highlightLayout still detects portrait overflow.
+  let landscapeToPortrait = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
+    kind: "layout",
+    width: 720,
+    height: 120,
+    markdown: portraitMarkdown,
+  });
+  landscapeToPortrait = reduceAndroidHeightFloor(landscapeToPortrait, {
+    kind: "renderedText",
+    text: portraitText,
+    blocks: [{ start: 0, end: portraitText.length, kind: "text" }],
+    markdown: portraitMarkdown,
+  });
+  landscapeToPortrait = reduceAndroidHeightFloor(landscapeToPortrait, {
+    kind: "highlightLayout",
+    renderedBottom: 135,
+    markdown: portraitMarkdown,
+  });
+  expect(landscapeToPortrait.minHeight).toBe(135);
+  landscapeToPortrait = reduceAndroidHeightFloor(landscapeToPortrait, {
+    kind: "layout",
+    width: 360,
+    height: 240,
+    markdown: portraitMarkdown,
+  });
+  expect(landscapeToPortrait.minHeight).toBeUndefined();
+  expect(landscapeToPortrait.naturalHeight).toBe(240);
+  landscapeToPortrait = reduceAndroidHeightFloor(landscapeToPortrait, {
+    kind: "highlightLayout",
+    renderedBottom: 266,
+    markdown: portraitMarkdown,
+  });
+  expect(landscapeToPortrait.minHeight).toBe(266);
+
+  // Native organic shrink (e.g. code block unwrap 500 -> 400) clears stale renderedBottom instead
+  // of bouncing minHeight back to 500 for a frame.
+  let unwrapped = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
+    kind: "layout",
+    width: 360,
+    height: 500,
+    markdown: portraitMarkdown,
+  });
+  unwrapped = reduceAndroidHeightFloor(unwrapped, {
+    kind: "renderedText",
+    text: portraitText,
+    blocks: [{ start: 0, end: portraitText.length, kind: "text" }],
+    markdown: portraitMarkdown,
+  });
+  unwrapped = reduceAndroidHeightFloor(unwrapped, {
+    kind: "highlightLayout",
+    renderedBottom: 500,
+    markdown: portraitMarkdown,
+  });
+  unwrapped = reduceAndroidHeightFloor(unwrapped, {
+    kind: "layout",
+    width: 360,
+    height: 400,
+    markdown: portraitMarkdown,
+  });
+  expect(unwrapped.minHeight).toBeUndefined();
+  expect(unwrapped.marginBottom).toBeUndefined();
+
+  // Empty trailing native code block (block.end === block.start) must not trim to the earlier block.
+  let emptyCodeTail = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
+    kind: "layout",
+    width: 360,
+    height: 120,
+    markdown: "说明\n\n```ts\n```",
+    canTrim: true,
+  });
+  emptyCodeTail = reduceAndroidHeightFloor(emptyCodeTail, {
+    kind: "renderedText",
+    text: "说明\n",
+    blocks: [
+      { start: 0, end: 2, kind: "text" },
+      { start: 3, end: 3, kind: "code" },
+    ],
+    markdown: "说明\n\n```ts\n```",
+  });
+  emptyCodeTail = reduceAndroidHeightFloor(emptyCodeTail, {
+    kind: "highlightLayout",
+    renderedBottom: 30,
+    markdown: "说明\n\n```ts\n```",
+    canTrim: true,
+  });
+  expect(emptyCodeTail.marginBottom).toBeUndefined();
+
+  // Unprobed trailing blocks (canTrim: false) never apply negative marginBottom.
+  const unprobed = reduceAndroidHeightFloor(overMeasured, {
+    kind: "highlightLayout",
+    renderedBottom: 9800,
+    markdown: portraitMarkdown,
+    canTrim: false,
+  });
+  expect(unprobed.marginBottom).toBeUndefined();
+
+  // Style/link layout key change invalidates previous renderedBottom so shrinking never latches.
+  let styleShrank = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
+    kind: "layout",
+    width: 360,
+    height: 9968,
+    markdown: portraitMarkdown,
+    layoutKey: "style-0",
+  });
+  styleShrank = reduceAndroidHeightFloor(styleShrank, {
+    kind: "renderedText",
+    text: portraitText,
+    blocks: [{ start: 0, end: portraitText.length, kind: "text" }],
+    markdown: portraitMarkdown,
+  });
+  styleShrank = reduceAndroidHeightFloor(styleShrank, {
+    kind: "highlightLayout",
+    renderedBottom: 9968,
+    markdown: portraitMarkdown,
+    layoutKey: "style-0",
+  });
+  styleShrank = reduceAndroidHeightFloor(styleShrank, {
+    kind: "layout",
+    width: 360,
+    height: 9923.8,
+    markdown: portraitMarkdown,
+    layoutKey: "style-1",
+  });
+  expect(styleShrank.minHeight).toBeUndefined();
+  expect(styleShrank.marginBottom).toBeUndefined();
+
+  // Empty rendered text clears all adjustments.
+  state = reduceAndroidHeightFloor(overMeasured, {
     kind: "renderedText",
     text: "",
     blocks: [],
     markdown: "",
   });
   expect(state.minHeight).toBeUndefined();
+  expect(state.marginBottom).toBeUndefined();
 
-  // Non-overflowing message must not falsely latch minHeight when width widens or text shrinks
-  // before a fresh onHighlightLayout arrives.
+  // Shorter markdown's onLayout arrives before onRenderedTextChange: stale bounds never latch.
   let clean = reduceAndroidHeightFloor(INITIAL_ANDROID_HEIGHT_FLOOR, {
     kind: "layout",
-    width: 360,
-    height: 240,
+    width: 720,
+    height: 120,
     markdown: portraitMarkdown,
   });
   clean = reduceAndroidHeightFloor(clean, {
@@ -441,27 +674,9 @@ it("tracks Android height overflow, resize, shrink, and reset without latching s
   });
   clean = reduceAndroidHeightFloor(clean, {
     kind: "highlightLayout",
-    renderedBottom: 240,
-    markdown: portraitMarkdown,
-  });
-  expect(clean.minHeight).toBeUndefined();
-
-  // Landscape onLayout arrives before onHighlightLayout: stale 240 must not latch over 120.
-  clean = reduceAndroidHeightFloor(clean, {
-    kind: "layout",
-    width: 720,
-    height: 120,
-    markdown: portraitMarkdown,
-  });
-  expect(clean.minHeight).toBeUndefined();
-  clean = reduceAndroidHeightFloor(clean, {
-    kind: "highlightLayout",
     renderedBottom: 120,
     markdown: portraitMarkdown,
   });
-  expect(clean.minHeight).toBeUndefined();
-
-  // Shorter markdown's onLayout arrives before onRenderedTextChange: stale 120 must not latch over 40.
   clean = reduceAndroidHeightFloor(clean, {
     kind: "layout",
     width: 720,
@@ -469,16 +684,17 @@ it("tracks Android height overflow, resize, shrink, and reset without latching s
     markdown: "简短",
   });
   expect(clean.minHeight).toBeUndefined();
-  // Late highlightLayout from the previous markdown is ignored.
+  expect(clean.marginBottom).toBeUndefined();
   clean = reduceAndroidHeightFloor(clean, {
     kind: "highlightLayout",
     renderedBottom: 120,
     markdown: "简短",
   });
   expect(clean.minHeight).toBeUndefined();
+  expect(clean.marginBottom).toBeUndefined();
 });
 
-it("defers Android overflow probing while streaming, reserves height once settled, and stays inert on iOS", async () => {
+it("defers Android height probing while streaming, trims over-measurement, resets across style changes, and stays inert on iOS", async () => {
   const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -544,12 +760,223 @@ it("defers Android overflow probing while streaming, reserves height once settle
       },
     ]);
 
+    // Overflow raises minHeight.
     await act(async () => {
       probed.onHighlightLayout?.({
         highlights: [{ index: 0, x: 0, y: 242, width: 300, height: 23.4 }],
       });
     });
     expect(harness.segments.at(-1)?.containerStyle?.minHeight).toBe(266);
+    expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBeUndefined();
+
+    // Over-measurement trims with negative marginBottom and clips the wrapper View.
+    await act(async () => {
+      harness.segments.at(-1)?.onHighlightLayout?.({
+        highlights: [{ index: 0, x: 0, y: 150, width: 300, height: 20 }],
+      });
+    });
+    expect(harness.segments.at(-1)?.containerStyle?.minHeight).toBeUndefined();
+    expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBe(-70);
+    const clipWrapper = container.querySelector("[data-enriched]")?.parentElement;
+    expect(JSON.parse(clipWrapper?.dataset.style ?? "null")).toEqual({
+      flexShrink: 1,
+      minWidth: 0,
+      overflow: "hidden",
+    });
+
+    // Pure color changes (theme toggle) do not disturb highlights or trigger style re-probing.
+    await act(async () =>
+      root.render(
+        <MobileEnrichedMarkdownText
+          markdown={"第一段\n\n验证结果：全绿。"}
+          streaming={false}
+          textStyle={{ ...textStyle, color: "#fff" }}
+        />,
+      ),
+    );
+    expect(harness.segments.at(-1)?.highlights).toBeDefined();
+    expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBe(-70);
+
+    // Layout-affecting style change (fontSize shrink) immediately clears stale adjustment and
+    // pauses highlights until native's async render executor settles, then runs primary + backup probes.
+    vi.useFakeTimers();
+    try {
+      await act(async () =>
+        root.render(
+          <MobileEnrichedMarkdownText
+            markdown={"第一段\n\n验证结果：全绿。"}
+            streaming={false}
+            textStyle={{ ...textStyle, fontSize: 14, lineHeight: 20 }}
+          />,
+        ),
+      );
+      const midStyleChange = harness.segments.at(-1)!;
+      expect(midStyleChange.containerStyle?.marginBottom).toBeUndefined();
+      expect(midStyleChange.containerStyle?.minHeight).toBeUndefined();
+      expect(midStyleChange.highlights).toBeUndefined();
+
+      // Synchronous layout + stale highlight clear echo while paused must not latch.
+      await act(async () => {
+        midStyleChange.onLayout?.({ nativeEvent: { layout: { width: 360, height: 210 } } });
+        midStyleChange.onHighlightLayout?.({
+          highlights: [{ index: 0, x: 0, y: 242, width: 300, height: 23.4 }],
+        });
+      });
+      expect(harness.segments.at(-1)?.containerStyle?.minHeight).toBeUndefined();
+
+      // Primary probe after 80ms re-enables highlights (pass 0); backup probe at 300ms nudges pass 1
+      // when highlightLayout hasn't settled cleanly yet.
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(harness.segments.at(-1)?.highlights?.[0]?.borderRadius).toBe(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(harness.segments.at(-1)?.highlights?.[0]?.borderRadius).toBe(1);
+
+      // Rapid A -> B -> A style round-trip within 80ms still pauses highlights instead of colliding
+      // with the old key; once 80ms probe matches naturalHeight cleanly, 300ms backup probe is skipped.
+      await act(async () =>
+        root.render(
+          <MobileEnrichedMarkdownText
+            markdown={"第一段\n\n验证结果：全绿。"}
+            streaming={false}
+            textStyle={{ ...textStyle, fontSize: 18, lineHeight: 24 }}
+          />,
+        ),
+      );
+      expect(harness.segments.at(-1)?.highlights).toBeUndefined();
+
+      await act(async () => {
+        vi.advanceTimersByTime(40);
+      });
+      await act(async () =>
+        root.render(
+          <MobileEnrichedMarkdownText
+            markdown={"第一段\n\n验证结果：全绿。"}
+            streaming={false}
+            textStyle={{ ...textStyle, fontSize: 14, lineHeight: 20 }}
+          />,
+        ),
+      );
+      expect(harness.segments.at(-1)?.highlights).toBeUndefined();
+      await act(async () => {
+        harness.segments
+          .at(-1)
+          ?.onLayout?.({ nativeEvent: { layout: { width: 360, height: 210 } } });
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      const afterRoundTrip = harness.segments.at(-1)!;
+      expect(afterRoundTrip.highlights?.[0]?.borderRadius).toBe(0);
+      await act(async () => {
+        afterRoundTrip.onHighlightLayout?.({
+          highlights: [{ index: 0, x: 0, y: 190, width: 300, height: 20 }],
+        });
+      });
+
+      const rendersBeforeBackup = harness.segments.length;
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(harness.segments.length).toBe(rendersBeforeBackup);
+      expect(harness.segments.at(-1)?.highlights?.[0]?.borderRadius).toBe(0);
+
+      // Post-mount markdown edit with unchanged plain renderedText (e.g. task checkbox toggle)
+      // cycles onRenderedTextChange so native re-emits and keeps height probing active.
+      await act(async () =>
+        root.render(
+          <MobileEnrichedMarkdownText
+            markdown={"- [ ] 第一项"}
+            streaming={false}
+            textStyle={textStyle}
+          />,
+        ),
+      );
+      expect(harness.segments.at(-1)?.onRenderedTextChange).toBeUndefined();
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(harness.segments.at(-1)?.onRenderedTextChange).toBeTypeOf("function");
+      await act(async () => {
+        harness.segments
+          .at(-1)
+          ?.onLayout?.({ nativeEvent: { layout: { width: 360, height: 100 } } });
+        harness.segments.at(-1)?.onRenderedTextChange?.({
+          text: "第一项",
+          blocks: [{ start: 0, end: 3, kind: "text" }],
+        });
+      });
+
+      await act(async () =>
+        root.render(
+          <MobileEnrichedMarkdownText
+            markdown={"- [x] 第一项"}
+            streaming={false}
+            textStyle={textStyle}
+          />,
+        ),
+      );
+      expect(harness.segments.at(-1)?.onRenderedTextChange).toBeUndefined();
+      await act(async () => {
+        vi.advanceTimersByTime(80);
+      });
+      const afterCheckbox = harness.segments.at(-1)!;
+      expect(afterCheckbox.onRenderedTextChange).toBeTypeOf("function");
+      await act(async () => {
+        afterCheckbox.onLayout?.({ nativeEvent: { layout: { width: 360, height: 100 } } });
+        afterCheckbox.onRenderedTextChange?.({
+          text: "第一项",
+          blocks: [{ start: 0, end: 3, kind: "text" }],
+        });
+      });
+      await act(async () => {
+        harness.segments.at(-1)?.onHighlightLayout?.({
+          highlights: [{ index: 0, x: 0, y: 0, width: 100, height: 40 }],
+        });
+      });
+      expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBe(-60);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("does not trim Android trailing space when markdown ends with an unprobed block", async () => {
+  if (process.env.T3_MOBILE_TEST_PLATFORM !== "android") return;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <MobileEnrichedMarkdownText
+          markdown={"结尾说明\n\n---"}
+          streaming={false}
+          textStyle={textStyle}
+        />,
+      ),
+    );
+    const segment = harness.segments.at(-1)!;
+    await act(async () => {
+      segment.onLayout?.({ nativeEvent: { layout: { width: 360, height: 120 } } });
+      segment.onRenderedTextChange?.({
+        text: "结尾说明\n \n",
+        blocks: [{ start: 0, end: 7, kind: "text" }],
+      });
+    });
+    await act(async () => {
+      harness.segments.at(-1)?.onHighlightLayout?.({
+        highlights: [{ index: 0, x: 0, y: 0, width: 100, height: 22 }],
+      });
+    });
+    expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBeUndefined();
+    expect(harness.segments.at(-1)?.containerStyle?.minHeight).toBeUndefined();
   } finally {
     await act(async () => root.unmount());
   }

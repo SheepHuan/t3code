@@ -350,7 +350,7 @@ it.effect.each([
           threadId,
         });
         expect(event.request.input).toEqual(
-          images && requests !== 7 ? {} : { pixelsRequired: false },
+          images && requests !== 7 ? { inlineFormat: "jpeg" } : { pixelsRequired: false },
         );
         return broker.respond({
           clientId: "mcp-image-option-client",
@@ -436,7 +436,7 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
       const events = yield* broker.connect({ clientId: "mcp-save-client", environmentId });
       yield* Stream.runForEach(events, (event) => {
         if (event.type === "connected") return Deferred.succeed(connected, undefined);
-        expect(event.request.input).toEqual({ fullScreenshot: true });
+        expect(event.request.input).toEqual({ fullScreenshot: true, inlineFormat: "jpeg" });
         return broker.respond({
           clientId: "mcp-save-client",
           connectionId: event.connectionId,
@@ -444,7 +444,7 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
           ok: true,
           result: {
             ...snapshotResult,
-            screenshot: { mimeType: "image/png", data: capped, width: 1, height: 1 },
+            screenshot: { mimeType: "image/jpeg", data: capped, width: 1, height: 1 },
             fullScreenshot: { data: full, width: 2, height: 2 },
           },
         });
@@ -467,7 +467,7 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
       expect(snapshot.structuredContent).not.toHaveProperty("fullScreenshot");
       expect(snapshot.content.at(-1)).toEqual({
         type: "image",
-        mimeType: "image/png",
+        mimeType: "image/jpeg",
         data: new Uint8Array(Buffer.from(capped, "base64")),
       });
     }),
@@ -689,11 +689,12 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
       const visibleText = Array.from({ length: 700 }, (_, index) => `Row ${index} value`).join(
         "\n",
       );
-      yield* serveSnapshots("mcp-large-server-refs", {
+      const resultPage = {
         ...snapshotResult,
         visibleText,
-        accessibilityTree,
-      });
+        accessibilityTree: accessibilityTree.replaceAll("t3-snapshot-e", "gaae"),
+      };
+      yield* serveSnapshots("mcp-large-server-refs", resultPage);
       const result = yield* callSnapshot({ includeImage: false });
       expect(result.isError).toBe(false);
       const metadata = result.structuredContent as {
@@ -703,15 +704,18 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
         snapshotTotalLines?: number;
       };
       expect(metadata.visibleText.slice(0, 1_000)).toBe(visibleText.slice(0, 1_000));
-      expect(metadata.accessibilityTree).toContain("[ref=t3-snapshot-e0]");
+      expect(metadata.accessibilityTree).toContain("[ref=gaae0]");
       expect(metadata.accessibilityTree.length).toBeLessThan(accessibilityTree.length);
-      // Trees larger than the 6 KB threshold spill their full YAML to disk while keeping a compact skeleton inline.
       expect(metadata.snapshotFilePath).toBeTruthy();
       expect(metadata.snapshotTotalLines).toBe(2_000);
       const fs = yield* FileSystem.FileSystem;
-      expect(yield* fs.readFileString(metadata.snapshotFilePath!)).toContain(
-        "[ref=t3-snapshot-e1999]",
-      );
+      expect(yield* fs.readFileString(metadata.snapshotFilePath!)).toContain("[ref=gaae1999]");
+      resultPage.accessibilityTree = accessibilityTree.replaceAll("t3-snapshot-e", "gbbe");
+      const repeated = yield* callSnapshot({ includeImage: false });
+      expect(repeated.structuredContent).toMatchObject({
+        snapshotFilePath: metadata.snapshotFilePath,
+      });
+      expect(yield* fs.readFileString(metadata.snapshotFilePath!)).toContain("[ref=gbbe1999]");
       const body = result.content[1];
       expect(Buffer.byteLength(body?.type === "text" ? body.text : "", "utf8")).toBeLessThanOrEqual(
         McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,

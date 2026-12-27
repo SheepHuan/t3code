@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   linkBatchBlockLabel,
   linkBatchCandidates,
@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import * as Result from "effect/Result";
 import { T, useGT, useMessages, plural, part, n } from "gt-react-native";
-import { useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -77,6 +77,7 @@ function LinkSeveralSheet(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const registry = useContext(RegistryContext);
   const machines = useLinkableMachines(props.environmentId, true);
   // The same shared list `useLinkableMachines` reads `linked` from.
   const links = useEnvironmentQuery(
@@ -172,7 +173,7 @@ function LinkSeveralSheet(props: {
           ? Result.succeed(result.value)
           : Result.fail(squashAtomCommandFailure(result));
       },
-      refreshLinks: links.refresh,
+      refreshLinks: () => peerLinkEnvironment.refreshLinks(registry, props.environmentId),
       onOutcome: (id, outcome) => {
         setOutcomes((current) => new Map(current).set(id, outcome));
         setLinking((current) => {

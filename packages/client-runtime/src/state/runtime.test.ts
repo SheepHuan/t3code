@@ -55,6 +55,7 @@ import { createIssueEnvironmentAtoms } from "./issues.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import {
   atomCommandFailureMessage,
+  awaitAtomResult,
   createAtomCommandScheduler,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
@@ -2884,45 +2885,69 @@ describe("persisted environment queries", () => {
       }),
   );
 
-  it.effect("revalidates stale requirement prefetches without refetching fresh pages", () =>
-    Effect.gen(function* () {
-      let now = 0;
-      using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
-      let executions = 0;
-      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
-        rpcSession: {
-          client: {
-            [WS_METHODS.requirementIssuesList]: () =>
-              Effect.sync(() => {
-                executions++;
-                return { groups: [], failures: [] };
-              }),
-          },
-        } as unknown as RpcSession.RpcSession,
-      });
-      const registry = AtomRegistry.make();
-      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
-      const runtime = harness.runtime as unknown as Atom.AtomRuntime<
-        EnvironmentRegistry.EnvironmentRegistry | Persistence.EnvironmentCacheStore
-      >;
-      const { issues } = createSourceControlEnvironmentAtoms(runtime);
-      const prefetch = Effect.promise(() =>
-        prefetchRequirementIssues(registry, issues, [QUERY_ENVIRONMENT.environmentId]),
-      );
-      const afterScheduledTasks = Effect.callback<void>((resume) => {
-        registry.schedulerAsync.makeDispatcher().scheduleTask(() => resume(Effect.void), 0);
-      });
-      yield* prefetch;
-      yield* afterScheduledTasks;
-      expect(executions).toBe(2);
-      now = 20_000;
-      yield* prefetch;
-      yield* afterScheduledTasks;
-      expect(executions).toBe(2);
-      now = 31_000;
-      yield* prefetch;
-      expect(executions).toBe(4);
-    }),
+  it.effect(
+    "keeps warm requirement prefetches off the wire while views and invalidated caches still revalidate",
+    () =>
+      Effect.gen(function* () {
+        let now = 0;
+        using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+        let executions = 0;
+        const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+          rpcSession: {
+            client: {
+              [WS_METHODS.requirementIssuesList]: () =>
+                Effect.sync(() => {
+                  executions++;
+                  return { groups: [], failures: [] };
+                }),
+            },
+          } as unknown as RpcSession.RpcSession,
+        });
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+          EnvironmentRegistry.EnvironmentRegistry | Persistence.EnvironmentCacheStore
+        >;
+        const { issues } = createSourceControlEnvironmentAtoms(runtime);
+        const githubAtom = issues({
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { provider: "github", assignee: "me", query: "", page: 1 },
+        });
+        const meituanAtom = issues({
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { provider: "meituan", assignee: "me", query: "", page: 1 },
+        });
+        const prefetch = Effect.promise(() =>
+          prefetchRequirementIssues(registry, issues, [QUERY_ENVIRONMENT.environmentId]),
+        );
+        const afterScheduledTasks = Effect.callback<void>((resume) => {
+          registry.schedulerAsync.makeDispatcher().scheduleTask(() => resume(Effect.void), 0);
+        });
+        yield* prefetch;
+        yield* afterScheduledTasks;
+        expect(executions).toBe(2);
+        now = 20_000;
+        yield* prefetch;
+        yield* afterScheduledTasks;
+        expect(executions).toBe(2);
+        // Past staleTimeMs (30s) but inside the 5-minute warm window: prefetch skips, direct view mount still revalidates.
+        now = 31_000;
+        yield* prefetch;
+        yield* afterScheduledTasks;
+        expect(executions).toBe(2);
+        yield* awaitAtomResult(registry, githubAtom);
+        yield* afterScheduledTasks;
+        expect(executions).toBe(3);
+        // Invalidating an idle cached node (e.g. refresh or reconnect) forces the next prefetch to refetch it.
+        registry.refresh(meituanAtom);
+        yield* prefetch;
+        yield* afterScheduledTasks;
+        expect(executions).toBe(4);
+        // Past the 5-minute prefetch freshness window: prefetch warms both providers again.
+        now += 5 * 60_000;
+        yield* prefetch;
+        expect(executions).toBe(6);
+      }),
   );
 
   it.effect.each(["resolved", "discovery-failure", "lookup-failure", "unconfigured"] as const)(

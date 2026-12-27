@@ -228,12 +228,15 @@ import Migration0208 from "./Migrations/208_WorkflowStepMessage.ts";
 import Migration0209 from "./Migrations/209_SkillSyncAndScopes.ts";
 import Migration0210 from "./Migrations/210_ScheduledTaskTagIds.ts";
 import Migration0211 from "./Migrations/211_TagDraftScopeDefault.ts";
-import Migration0212 from "./Migrations/212_DeletedThreadCleanupClaims.ts";
-import Migration0213 from "./Migrations/213_LatestAuthoredMessageIndex.ts";
-import Migration0214 from "./Migrations/214_FewerEventIndexWrites.ts";
-import Migration0215 from "./Migrations/215_ResumingMessageIndex.ts";
-import Migration0216 from "./Migrations/216_RunningNativeSubagentIndex.ts";
-import Migration0217 from "./Migrations/217_RefreshMultilineInlineCodeSearchText.ts";
+import Migration0212 from "./Migrations/212_BotMemories.ts";
+import Migration0213 from "./Migrations/213_BotMemoryEmbeddings.ts";
+import Migration0214 from "./Migrations/214_BotMemoryPropagationExplicit.ts";
+import Migration0215 from "./Migrations/215_DeletedThreadCleanupClaims.ts";
+import Migration0216 from "./Migrations/216_LatestAuthoredMessageIndex.ts";
+import Migration0217 from "./Migrations/217_FewerEventIndexWrites.ts";
+import Migration0218 from "./Migrations/218_ResumingMessageIndex.ts";
+import Migration0219 from "./Migrations/219_RunningNativeSubagentIndex.ts";
+import Migration0220 from "./Migrations/220_RefreshMultilineInlineCodeSearchText.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -450,12 +453,15 @@ const migrationEntries = [
   [209, "SkillSyncAndScopes", Migration0209],
   [210, "ScheduledTaskTagIds", Migration0210],
   [211, "TagDraftScopeDefault", Migration0211],
-  [212, "DeletedThreadCleanupClaims", Migration0212],
-  [213, "LatestAuthoredMessageIndex", Migration0213],
-  [214, "FewerEventIndexWrites", Migration0214],
-  [215, "ResumingMessageIndex", Migration0215],
-  [216, "RunningNativeSubagentIndex", Migration0216],
-  [217, "RefreshMultilineInlineCodeSearchText", Migration0217],
+  [212, "BotMemories", Migration0212],
+  [213, "BotMemoryEmbeddings", Migration0213],
+  [214, "BotMemoryPropagationExplicit", Migration0214],
+  [215, "DeletedThreadCleanupClaims", Migration0215],
+  [216, "LatestAuthoredMessageIndex", Migration0216],
+  [217, "FewerEventIndexWrites", Migration0217],
+  [218, "ResumingMessageIndex", Migration0218],
+  [219, "RunningNativeSubagentIndex", Migration0219],
+  [220, "RefreshMultilineInlineCodeSearchText", Migration0220],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -464,7 +470,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 80, 92, 93, 96, 97, 99, 104, 106, 108, 112, 151, 154, 157, 162, 171,
-  173, 174, 175, 185, 205, 213, 214, 215, 217,
+  173, 174, 175, 185, 205, 216, 217, 218, 220,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>

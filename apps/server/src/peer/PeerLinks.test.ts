@@ -798,6 +798,12 @@ it.effect("lists a peer asleep at every address as unreachable within one probe 
       });
 
       yield* Ref.set(b.asleep, true);
+      const stored = yield* a.links.listStored;
+      expect(stored).toMatchObject([
+        { environmentId: box.environmentId, access: "auto", status: "unreachable" },
+      ]);
+      expect(yield* Queue.size(b.unanswered)).toBe(0);
+
       const listing = yield* a.links.list.pipe(Effect.forkScoped);
       yield* Queue.take(b.unanswered);
       yield* TestClock.adjust(Duration.seconds(3));
@@ -1075,6 +1081,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
 
       yield* TestClock.adjust(Duration.days(31));
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["expired"]);
+      expect((yield* a.links.listStored).map((link) => link.status)).toEqual(["expired"]);
       expect(yield* a.links.names).toEqual([]);
       yield* Ref.set(b.bearers, []);
       const expired = yield* probe(a).pipe(Effect.flip);

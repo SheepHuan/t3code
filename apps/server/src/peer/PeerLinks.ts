@@ -155,6 +155,8 @@ export class PeerLinks extends Context.Service<
       input: PeerLinkCreateInput,
     ) => Effect.Effect<{ readonly link: PeerLink; readonly alreadyLinked: boolean }, PeerLinkError>;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
+    /** Stored links without live reachability probes. */
+    readonly listStored: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
     /** The stored link, without asking the peer whether it answers. */
@@ -1090,6 +1092,17 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const listStored: PeerLinks["Service"]["listStored"] = Effect.gen(function* () {
+    const rows = yield* readRows;
+    const links = yield* Effect.forEach(rows, toLink);
+    const now = yield* DateTime.now;
+    return links.map((link): PeerLinkSummary => ({
+      ...link,
+      status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
+      ...(disabled !== undefined ? { lastError: disabled } : {}),
+    }));
+  }).pipe(Effect.withSpan("PeerLinks.listStored"));
+
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
     const rows = yield* readRows;
     const items = yield* Effect.forEach(rows, (row) =>
@@ -1305,6 +1318,7 @@ const make = Effect.gen(function* () {
     link,
     linkUnlessLinked,
     list,
+    listStored,
     names,
     get,
     unlink,

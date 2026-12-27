@@ -1,4 +1,5 @@
 import { DesktopCopyFileInputSchema, DesktopCopyFileResultSchema } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -11,7 +12,11 @@ import * as Stream from "effect/Stream";
 import * as Electron from "electron";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
-import { windowFocused, writeClipboardFile } from "../../electron/ElectronClipboard.ts";
+import {
+  isWaylandSession,
+  windowFocused,
+  writeClipboardFile,
+} from "../../electron/ElectronClipboard.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
@@ -178,15 +183,18 @@ export const copyFile = makeIpcMethod({
 });
 
 /**
- * Removes what an earlier run left behind, unless files are still on the clipboard. Waits for
- * focus because Wayland shows the clipboard only to the focused app.
+ * Removes what an earlier run left behind, unless files are still on the clipboard. On Wayland,
+ * waits for focus first because the compositor shows the clipboard only to the focused app.
  */
 export const removeStaleCopies = Effect.gen(function* () {
-  yield* windowFocused;
-  const holdsFiles = yield* Effect.promise(() =>
-    Electron.clipboard.has("text/uri-list").catch(() => true),
-  );
-  // Listed before the check, so a copy that starts meanwhile is not in the list.
-  const copies = yield* listCopies;
-  if (!holdsFiles && latestCopy === null) yield* removeCopies(copies);
-}).pipe(Effect.withSpan("desktop.copyFile.removeStaleCopies"));
+  const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+  if (isWaylandSession(platform, yield* HostProcess.Environment)) yield* windowFocused;
+  yield* Effect.gen(function* () {
+    const holdsFiles = yield* Effect.promise(() =>
+      Electron.clipboard.has("text/uri-list").catch(() => true),
+    );
+    // Listed before the check, so a copy that starts meanwhile is not in the list.
+    const copies = yield* listCopies;
+    if (!holdsFiles && latestCopy === null) yield* removeCopies(copies);
+  }).pipe(Effect.withSpan("desktop.copyFile.removeStaleCopies"));
+});

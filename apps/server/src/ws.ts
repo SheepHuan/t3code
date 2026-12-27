@@ -359,6 +359,8 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
+import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "./assistant/BotMemoryService.ts";
 import * as BotService from "./assistant/BotService.ts";
 import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
@@ -3944,6 +3946,8 @@ const layerWsRpc = (
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const bot = yield* BotService.BotService;
+        const botMemory = yield* BotMemoryService.BotMemoryService;
+        const botMemoryEvolution = yield* BotMemoryEvolutionService.BotMemoryEvolutionService;
         const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
         const botLane = yield* BotLaneStateStore.BotLaneStateStore;
         const botSupervision = yield* BotSupervisionLaneService.BotSupervisionLaneService;
@@ -4735,8 +4739,10 @@ const layerWsRpc = (
           [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
           [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
           [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
-          [WS_METHODS.peerLinksList]: (_input) =>
-            peerLinks.list.pipe(Effect.map((links) => ({ links }))),
+          [WS_METHODS.peerLinksList]: (input) =>
+            (input.skipProbe === true ? peerLinks.listStored : peerLinks.list).pipe(
+              Effect.map((links) => ({ links })),
+            ),
           [WS_METHODS.peerLinksNames]: (_input) =>
             peerLinks.names.pipe(Effect.map((links) => ({ links }))),
           [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
@@ -5538,6 +5544,17 @@ const layerWsRpc = (
           [WS_METHODS.botRouterActOnTriage]: (input) => botSupervision.actOnTriageProposal(input),
           [WS_METHODS.botMemoryRead]: () => bot.readMemory(),
           [WS_METHODS.botMemoryUpdate]: (input) => bot.updateMemory(input),
+          [WS_METHODS.botMemoryList]: (input) => botMemory.list(input),
+          [WS_METHODS.botMemoryMutate]: (input) =>
+            input.action === "dream"
+              ? botMemoryEvolution.runDream({ force: input.force ?? true }).pipe(
+                  Effect.map((dream) => ({
+                    item: null,
+                    dream,
+                    affectedCount: dream.mergedCount + dream.promotedCount + dream.archivedCount,
+                  })),
+                )
+              : botMemory.mutate(input),
           [WS_METHODS.wechatSubscribe]: () => wechat.subscribe,
           [WS_METHODS.wechatMutate]: (input) => wechat.mutate(input),
           [WS_METHODS.usageLimitLogin]: (input) => usageLimitLogin.mutate(input, currentSessionId),

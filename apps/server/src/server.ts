@@ -284,6 +284,11 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotIssueTriageService from "./assistant/BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotSemanticInspector from "./assistant/BotSemanticInspector.ts";
+import * as BotMemoryEmbeddingService from "./assistant/BotMemoryEmbeddingService.ts";
+import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
+import * as BotMemoryService from "./assistant/BotMemoryService.ts";
+import * as BotMemorySyncService from "./assistant/BotMemorySyncService.ts";
+import * as BotMemoryStore from "./assistant/BotMemoryStore.ts";
 import * as BotService from "./assistant/BotService.ts";
 import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotSweeper from "./assistant/BotSweeper.ts";
@@ -789,12 +794,25 @@ const layerBotIssueTriage = BotIssueTriageService.layer.pipe(
   Layer.provide(layerThreadIssueService),
 );
 
+const layerBotMemory = BotMemoryEvolutionService.layer.pipe(
+  Layer.provideMerge(BotMemoryService.layer),
+  Layer.provideMerge(BotMemoryEmbeddingService.layer),
+  Layer.provideMerge(BotMemoryStore.layer),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerServerEnvironment),
+);
+
+// Share a single BotService layer wired with BotMemoryService so Effect's Layer MemoMap never
+// constructs an un-backed BotService instance that silently falls back to flat disk MEMORY.md.
+const layerBotService = BotService.layer.pipe(Layer.provide(layerBotMemory));
+
 const layerBotLaneServices = Layer.mergeAll(
   BotSemanticInspector.layer,
   BotSupervisionLaneService.layer,
 ).pipe(
   Layer.provideMerge(BotLaneStateStore.layer),
-  Layer.provideMerge(BotService.layer),
+  Layer.provideMerge(layerBotService),
+  Layer.provideMerge(layerBotMemory),
   Layer.provideMerge(layerBotIssueTriage),
   Layer.provide(layerDeliveryAutomation),
   Layer.provide(layerIssueServiceWithSourceControl),
@@ -814,7 +832,11 @@ const layerBotWatchdog = Layer.effectDiscard(
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(BotLaneStateStore.layer), Layer.provide(ProjectionStoreV2.layer));
+).pipe(
+  Layer.provide(BotLaneStateStore.layer),
+  Layer.provide(layerBotMemory),
+  Layer.provide(ProjectionStoreV2.layer),
+);
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -822,7 +844,7 @@ const layerBackgroundCompactionWorker = Layer.effectDiscard(
     const service = yield* BackgroundCompactionService.make;
     yield* service.start(orchestrator.streamDomainEvents);
   }),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+).pipe(Layer.provide(layerBotMemory), Layer.provide(ProjectionStoreV2.layer));
 
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -910,7 +932,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerMeituanExternalStatusCache),
   ),
   WechatBridge.layer.pipe(
-    Layer.provide(BotService.layer),
+    Layer.provide(layerBotService),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(WechatClient.layer),
   ),
@@ -982,7 +1004,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provideMerge(BotWatchReactor.layer),
-    Layer.provide(BotService.layer),
+    Layer.provide(layerBotService),
     Layer.provide(layerBotWatchdogServices),
     Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
@@ -997,14 +1019,15 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provide(BotSweeper.layer),
-    Layer.provide(BotService.layer),
+    Layer.provide(layerBotService),
     Layer.provide(layerBotWatchdogServices),
     Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),
-  BotService.layer,
+  layerBotService,
+  layerBotMemory,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -1235,6 +1258,10 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Syncs repo tags across linked peers on mutations and link/reconnect events.
   Layer.effectDiscard(TagSync.TagSync.pipe(Effect.flatMap((sync) => sync.start))),
+  // Syncs opt-in portable Bot memories across linked peers on mutations, toggle-on, and reconnects.
+  Layer.effectDiscard(
+    BotMemorySyncService.BotMemorySyncService.pipe(Effect.flatMap((sync) => sync.start)),
+  ),
   // Syncs managed skill definitions and blobs across linked peers on mutations and link/reconnect events.
   Layer.effectDiscard(SkillSyncService.SkillSyncService.pipe(Effect.flatMap((sync) => sync.start))),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
@@ -1273,6 +1300,7 @@ const layerMakeRoutes = Layer.mergeAll(
       PeerThreadRelay.layer,
       PeerClientPairing.layer,
       TagSync.layer,
+      BotMemorySyncService.layer,
       SkillSyncService.layer,
       SkillMarketplaceService.layer,
     ).pipe(
