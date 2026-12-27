@@ -119,7 +119,7 @@ certificate and support in-app in-place updates on macOS after trusting the
 certificate once (see [apps/desktop/certs/README.md](../../apps/desktop/certs/README.md));
 otherwise Nightly builds fall back to ad hoc DMG-only releases. The installer
 does not remove quarantine attributes or change Gatekeeper settings. If macOS
-blocks the app, follow [the fork's macOS instructions](../../README.md#macos-提示无法验证应用).
+blocks the app, follow [the fork's macOS instructions](../USAGE.md#macos-提示无法验证应用).
 
 ### Linux
 
