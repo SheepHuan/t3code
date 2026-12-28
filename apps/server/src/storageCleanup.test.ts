@@ -2754,20 +2754,25 @@ describe("merged local branch cleanup", () => {
     runCleanupTest(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        let sawSnapshotProtectionQuery = false;
+        const snapshotQueries: Array<{
+          readonly text: string;
+          readonly params: ReadonlyArray<unknown>;
+        }> = [];
         const fixture = yield* cleanupFixture(
           undefined,
           {},
           new Proxy(sql, {
             apply(target, thisArg, args) {
+              const result = Reflect.apply(target, thisArg, args);
               const text = args[0].join("");
               if (
-                text.includes('SELECT w.payload_json AS "payloadJson"') &&
-                text.includes("JOIN managed_worktree_snapshot_threads st") &&
+                text.includes("managed_worktree_snapshot_threads st") &&
                 text.includes("JOIN managed_worktree_snapshots w")
-              )
-                sawSnapshotProtectionQuery = true;
-              return Reflect.apply(target, thisArg, args);
+              ) {
+                const [compiledText, params] = result.compile();
+                snapshotQueries.push({ text: compiledText, params });
+              }
+              return result;
             },
           }),
         );
@@ -2843,27 +2848,53 @@ describe("merged local branch cleanup", () => {
         )`;
         const report = yield* fixture.service.runNow;
         expect(report.counts.failed).toBe(0);
-        expect(sawSnapshotProtectionQuery).toBe(true);
+        const explain = (query: {
+          readonly text: string;
+          readonly params: ReadonlyArray<unknown>;
+        }) =>
+          sql
+            .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query.text}`, query.params)
+            .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
+        const protectionQuery = snapshotQueries.find((query) =>
+          query.text.includes("live_ids(thread_id)"),
+        );
+        expect(protectionQuery).toBeDefined();
+        expect(protectionQuery!.text).not.toContain('w.payload_json AS "payloadJson"');
+        expect(protectionQuery!.text).toContain("json_extract(r.value, '$.identity.commonDir')");
+        const protectionPlan = yield* explain(protectionQuery!);
+        expect(protectionPlan).toContain("SEARCH st USING PRIMARY KEY (thread_id=?)");
+        expect(protectionPlan).toMatch(/SEARCH w USING .*group_id=\?/);
+        expect(protectionPlan).not.toMatch(/\bSCAN st\b/);
+        expect(protectionPlan).not.toMatch(/\bSCAN w\b/);
+        expect(protectionPlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
+        const candidateQuery = snapshotQueries.find((query) =>
+          query.text.includes("WITH eligible(thread_id)"),
+        );
+        expect(candidateQuery).toBeDefined();
+        const removalQuery = snapshotQueries.find(
+          (query) =>
+            query.text.includes("INDEXED BY orchestration_v2_projection_threads_deleted_idx") &&
+            query.text.includes("LEFT JOIN orchestration_v2_projection_threads member"),
+        );
+        expect(removalQuery).toBeDefined();
+        expect(removalQuery).not.toBe(candidateQuery);
+        expect(removalQuery).not.toBe(protectionQuery);
+        const candidatePlan = yield* explain(candidateQuery!);
+        expect(candidatePlan).toMatch(/SEARCH w USING .*group_id=\?/);
+        expect(candidatePlan).not.toMatch(/\bSCAN w\b/);
+        expect(candidatePlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
+        const removalPlan = yield* explain(removalQuery!);
+        expect(removalPlan).toContain(
+          "SCAN t USING INDEX orchestration_v2_projection_threads_deleted_idx",
+        );
+        expect(removalPlan).toContain("SEARCH st USING PRIMARY KEY (thread_id=?)");
+        expect(removalPlan).toMatch(/SEARCH w USING .*group_id=\?/);
+        expect(removalPlan).not.toMatch(/\bSCAN st\b/);
+        expect(removalPlan).not.toMatch(/\bSCAN w\b/);
+        expect(removalPlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
         const branch = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
           .stdout;
         expect(branch).toContain("feature");
-        const plan = (yield* sql<{ readonly detail: string }>`
-          EXPLAIN QUERY PLAN
-          SELECT w.payload_json AS "payloadJson"
-          FROM (
-            SELECT DISTINCT st.group_id
-            FROM json_each(${JSON.stringify(["live-at-start"])}) ids
-            JOIN managed_worktree_snapshot_threads st ON st.thread_id = ids.value
-          ) AS matched
-          JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id
-        `)
-          .map((row) => row.detail)
-          .join("\n");
-        expect(plan).toContain("SEARCH st USING PRIMARY KEY (thread_id=?)");
-        expect(plan).toMatch(/SEARCH w USING .*group_id=\?/);
-        expect(plan).not.toMatch(/\bSCAN st\b/);
-        expect(plan).not.toMatch(/\bSCAN w\b/);
-        expect(plan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );
@@ -11169,7 +11200,9 @@ it.live("deduplicates protected SQL rows and skips tracing on resolveCommonDir c
   return runCleanupTest(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      let liveRevisionBranchesQuery = "";
+      let liveRevisionBranchesQuery:
+        | { readonly text: string; readonly params: ReadonlyArray<unknown> }
+        | undefined;
       const fixture = yield* cleanupFixture(
         {
           ...disabledCleanup,
@@ -11179,13 +11212,16 @@ it.live("deduplicates protected SQL rows and skips tracing on resolveCommonDir c
         {},
         new Proxy(sql, {
           apply(target, thisArg, args) {
+            const result = Reflect.apply(target, thisArg, args);
             const text = args[0].join("");
             if (
               text.includes("FROM orchestration_v2_projection_workspace_revisions w") &&
               text.includes("SELECT DISTINCT")
-            )
-              liveRevisionBranchesQuery = text;
-            return Reflect.apply(target, thisArg, args);
+            ) {
+              const [compiledText, params] = result.compile();
+              liveRevisionBranchesQuery = { text: compiledText, params };
+            }
+            return result;
           },
         }),
       );
@@ -11379,9 +11415,10 @@ it.live("deduplicates protected SQL rows and skips tracing on resolveCommonDir c
       expect(spans.some((span) => span.name === "StorageCleanup.sweep")).toBe(true);
       expect(resolveSpans.length).toBeGreaterThan(0);
       expect(resolveSpans.length).toBeLessThanOrEqual(2);
-      expect(liveRevisionBranchesQuery).not.toBe("");
+      expect(liveRevisionBranchesQuery).toBeDefined();
       const liveRevisionPlan = (yield* sql.unsafe<{ readonly detail: string }>(
-        `EXPLAIN QUERY PLAN ${liveRevisionBranchesQuery}`,
+        `EXPLAIN QUERY PLAN ${liveRevisionBranchesQuery!.text}`,
+        liveRevisionBranchesQuery!.params,
       ))
         .map((row) => row.detail)
         .join("\n");

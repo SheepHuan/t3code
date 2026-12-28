@@ -171,17 +171,7 @@ const CleanupThreadSchema = OrchestrationV2AppThreadJson.mapFields(
     workspace,
   }),
 );
-const CleanupBranchProtectionThreadSchema = OrchestrationV2AppThreadJson.mapFields(
-  ({ id, branch, workspace }) => ({
-    id,
-    branch,
-    workspace,
-  }),
-);
 const decodeCleanupThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
-const decodeBranchProtectionThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(CleanupBranchProtectionThreadSchema),
-);
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
@@ -7312,12 +7302,35 @@ const make = Effect.gen(function* () {
           });
         }
       }
+      const eligibleSnapshotThreadIds = [...deletedThreadMeta].flatMap(([threadId, meta]) =>
+        !meta.busy && resolveWorktreeCleanup(serverSettings, meta.projectId).worktreeOnDelete
+          ? [threadId]
+          : [],
+      );
+      const eligibleThreadIdsJson =
+        eligibleSnapshotThreadIds.length === 0
+          ? null
+          : yield* encodeThreadIdsJson(eligibleSnapshotThreadIds);
       const snapshotRows =
-        deletedThreadMeta.size === 0
+        eligibleThreadIdsJson === null
           ? []
           : yield* sql<{ groupId: string; payloadJson: string }>`
-              SELECT group_id AS "groupId", payload_json AS "payloadJson"
-              FROM managed_worktree_snapshots
+              WITH eligible(thread_id) AS MATERIALIZED (
+                SELECT value FROM json_each(${eligibleThreadIdsJson})
+              )
+              SELECT w.group_id AS "groupId", w.payload_json AS "payloadJson"
+              FROM (
+                SELECT st.group_id
+                FROM managed_worktree_snapshot_threads st
+                WHERE st.thread_id IN (SELECT thread_id FROM eligible)
+                GROUP BY st.group_id
+                HAVING NOT EXISTS (
+                  SELECT 1 FROM managed_worktree_snapshot_threads other
+                  WHERE other.group_id = st.group_id
+                    AND other.thread_id NOT IN (SELECT thread_id FROM eligible)
+                )
+              ) AS matched
+              JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id
             `.pipe(NodeSqliteClient.readOnly);
       for (const row of snapshotRows) {
         if (typeof row.payloadJson !== "string") continue;
@@ -7353,6 +7366,10 @@ const make = Effect.gen(function* () {
       }
       if (candidatesByKey.size === 0) return;
 
+      const candidateBranches = new Set(
+        [...candidatesByKey.values()].map((candidate) => candidate.branch),
+      );
+      const candidateBranchesJson = yield* encodeThreadIdsJson([...candidateBranches]);
       const projectRootById = new Map(
         projects.map((project) => [project.id, project.workspaceRoot]),
       );
@@ -7364,6 +7381,18 @@ const make = Effect.gen(function* () {
               protectedSet.add(`${pathKey(commonDir)}\0${branch}`);
             }
           };
+          const protectSqlRows = Effect.fnUntraced(function* (
+            rows: ReadonlyArray<{
+              readonly commonDir: string | null;
+              readonly branch: string | null;
+            }>,
+          ) {
+            for (const row of rows) {
+              if (row.commonDir && row.branch && candidateBranches.has(row.branch)) {
+                protect(yield* resolveCommonDir(row.commonDir), row.branch);
+              }
+            }
+          });
           const protectWorkspaceBranches = Effect.fnUntraced(function* (thread: {
             readonly branch: string | null;
             readonly workspace?:
@@ -7401,8 +7430,10 @@ const make = Effect.gen(function* () {
               if (isSummary) {
                 matchedSummaryBinding = true;
               }
-              const protectLaunch = binding.launchBranch !== null;
-              const protectSummary = isSummary && thread.branch !== null;
+              const protectLaunch =
+                binding.launchBranch !== null && candidateBranches.has(binding.launchBranch);
+              const protectSummary =
+                isSummary && thread.branch !== null && candidateBranches.has(thread.branch);
               if (!protectLaunch && !protectSummary) continue;
               const commonDir = yield* resolveCommonDir(resource.identity.commonDir);
               if (protectLaunch) protect(commonDir, binding.launchBranch);
@@ -7412,35 +7443,160 @@ const make = Effect.gen(function* () {
           });
           for (const thread of liveThreads) {
             const matchedPrimary = yield* protectWorkspaceBranches(thread);
-            if (!matchedPrimary && thread.branch !== null) {
+            if (!matchedPrimary && thread.branch !== null && candidateBranches.has(thread.branch)) {
               const root = projectRootById.get(thread.projectId);
               if (root !== undefined) protect(yield* resolveCommonDir(root), thread.branch);
             }
           }
-          const liveRows = yield* sql<{ payload_json: string; liveWorkspaceRoot: string }>`
-            SELECT t.payload_json, p.workspace_root AS "liveWorkspaceRoot"
+          const liveThreadIds = new Set<string>(liveThreads.map((thread) => thread.id));
+          const liveThreadBranches = yield* sql<{
+            commonDir: string | null;
+            branch: string | null;
+          }>`
+            WITH candidate_branches(branch) AS MATERIALIZED (
+              SELECT value FROM json_each(${candidateBranchesJson})
+            )
+            SELECT DISTINCT json_extract(r.value, '$.identity.commonDir') AS "commonDir",
+              CASE
+                WHEN source.kind = 'launch' THEN json_extract(b.value, '$.launchBranch')
+                ELSE json_extract(t.payload_json, '$.branch')
+              END AS branch
+            FROM orchestration_v2_projection_threads t
+            JOIN projection_projects p ON p.project_id = t.project_id
+            CROSS JOIN (SELECT 'launch' AS kind UNION ALL SELECT 'summary') AS source
+            JOIN json_each(
+              CASE
+                WHEN json_valid(t.payload_json)
+                  AND json_type(t.payload_json, '$.workspace') = 'object'
+                  THEN t.payload_json
+                ELSE '{}'
+              END,
+              '$.workspace.bindings'
+            ) AS b
+            JOIN json_each(
+              CASE
+                WHEN json_valid(t.payload_json)
+                  AND json_type(t.payload_json, '$.workspace') = 'object'
+                  THEN t.payload_json
+                ELSE '{}'
+              END,
+              '$.workspace.resources'
+            ) AS r ON json_extract(r.value, '$.id') = json_extract(b.value, '$.resourceId')
+            WHERE t.deleted_at IS NULL
+              AND json_valid(t.payload_json)
+              AND json_type(t.payload_json, '$.workspace') = 'object'
+              AND json_type(t.payload_json, '$.workspace.bindings') = 'array'
+              AND json_type(t.payload_json, '$.workspace.resources') = 'array'
+              AND json_extract(r.value, '$.identity.commonDir') IS NOT NULL
+              AND (
+                (
+                  source.kind = 'launch'
+                  AND json_extract(b.value, '$.launchBranch') IS NOT NULL
+                  AND json_extract(b.value, '$.launchBranch') IN (
+                    SELECT branch FROM candidate_branches
+                  )
+                )
+                OR (
+                  source.kind = 'summary'
+                  AND json_extract(t.payload_json, '$.branch') IS NOT NULL
+                  AND json_extract(t.payload_json, '$.branch') IN (
+                    SELECT branch FROM candidate_branches
+                  )
+                  AND (
+                    (
+                      CASE
+                        WHEN json_type(t.payload_json, '$.workspace.bindings') = 'array'
+                          THEN json_array_length(t.payload_json, '$.workspace.bindings')
+                        ELSE 0
+                      END
+                    ) = 1
+                    OR (
+                      (
+                        json_type(t.payload_json, '$.workspace.containerPath') IS NULL
+                        OR json_type(t.payload_json, '$.workspace.containerPath') = 'null'
+                      )
+                      AND json_type(t.payload_json, '$.workspace.primaryRootId') = 'text'
+                      AND json_extract(b.value, '$.rootId') = json_extract(
+                        t.payload_json,
+                        '$.workspace.primaryRootId'
+                      )
+                    )
+                  )
+                )
+              )
+          `.pipe(NodeSqliteClient.readOnly);
+          const liveRootBranches = yield* sql<{
+            commonDir: string | null;
+            branch: string | null;
+          }>`
+            WITH candidate_branches(branch) AS MATERIALIZED (
+              SELECT value FROM json_each(${candidateBranchesJson})
+            )
+            SELECT DISTINCT p.workspace_root AS "commonDir",
+              json_extract(t.payload_json, '$.branch') AS branch
             FROM orchestration_v2_projection_threads t
             JOIN projection_projects p ON p.project_id = t.project_id
             WHERE t.deleted_at IS NULL
+              AND json_valid(t.payload_json)
+              AND json_extract(t.payload_json, '$.branch') IS NOT NULL
+              AND json_extract(t.payload_json, '$.branch') IN (
+                SELECT branch FROM candidate_branches
+              )
+              AND (
+                json_type(t.payload_json, '$.workspace') IS NULL
+                OR (
+                  json_type(t.payload_json, '$.workspace') = 'object'
+                  AND json_type(t.payload_json, '$.workspace.bindings') = 'array'
+                  AND json_type(t.payload_json, '$.workspace.resources') = 'array'
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM json_each(
+                      CASE
+                        WHEN json_type(t.payload_json, '$.workspace.bindings') = 'array'
+                          THEN t.payload_json
+                        ELSE '{}'
+                      END,
+                      '$.workspace.bindings'
+                    ) AS b
+                    JOIN json_each(
+                      CASE
+                        WHEN json_type(t.payload_json, '$.workspace.resources') = 'array'
+                          THEN t.payload_json
+                        ELSE '{}'
+                      END,
+                      '$.workspace.resources'
+                    ) AS r ON json_extract(r.value, '$.id') = json_extract(b.value, '$.resourceId')
+                    WHERE (
+                      (
+                        CASE
+                          WHEN json_type(t.payload_json, '$.workspace.bindings') = 'array'
+                            THEN json_array_length(t.payload_json, '$.workspace.bindings')
+                          ELSE 0
+                        END
+                      ) = 1
+                      OR (
+                        (
+                          json_type(t.payload_json, '$.workspace.containerPath') IS NULL
+                          OR json_type(t.payload_json, '$.workspace.containerPath') = 'null'
+                        )
+                        AND json_type(t.payload_json, '$.workspace.primaryRootId') = 'text'
+                        AND json_extract(b.value, '$.rootId') = json_extract(
+                          t.payload_json,
+                          '$.workspace.primaryRootId'
+                        )
+                      )
+                    )
+                  )
+                )
+              )
           `.pipe(NodeSqliteClient.readOnly);
-          const liveThreadIds = new Set<string>(liveThreads.map((thread) => thread.id));
-          for (const row of liveRows) {
-            if (typeof row.payload_json !== "string") continue;
-            const decoded = yield* decodeBranchProtectionThread(row.payload_json).pipe(
-              Effect.option,
-            );
-            if (Option.isNone(decoded)) continue;
-            const thread = decoded.value;
-            liveThreadIds.add(thread.id);
-            const matchedPrimary = yield* protectWorkspaceBranches(thread);
-            if (!matchedPrimary && thread.branch !== null) {
-              protect(yield* resolveCommonDir(row.liveWorkspaceRoot), thread.branch);
-            }
-          }
           const liveRevisionBranches = yield* sql<{
             commonDir: string | null;
             branch: string | null;
           }>`
+            WITH candidate_branches(branch) AS MATERIALIZED (
+              SELECT value FROM json_each(${candidateBranchesJson})
+            )
             SELECT DISTINCT json_extract(r.value, '$.identity.commonDir') AS "commonDir",
               json_extract(b.value, '$.launchBranch') AS branch
             FROM orchestration_v2_projection_workspace_revisions w,
@@ -7456,16 +7612,17 @@ const make = Effect.gen(function* () {
             )
               AND json_extract(r.value, '$.identity.commonDir') IS NOT NULL
               AND json_extract(b.value, '$.launchBranch') IS NOT NULL
+              AND json_extract(b.value, '$.launchBranch') IN (
+                SELECT branch FROM candidate_branches
+              )
           `.pipe(NodeSqliteClient.readOnly);
-          for (const row of liveRevisionBranches) {
-            if (row.commonDir && row.branch) {
-              protect(yield* resolveCommonDir(row.commonDir), row.branch);
-            }
-          }
           const livePrepBranches = yield* sql<{
             commonDir: string | null;
             branch: string | null;
           }>`
+            WITH candidate_branches(branch) AS MATERIALIZED (
+              SELECT value FROM json_each(${candidateBranchesJson})
+            )
             SELECT DISTINCT json_extract(r.value, '$.source.identity.commonDir') AS "commonDir",
               json_extract(r.value, '$.branch') AS branch
             FROM workspace_preparations w, json_each(w.payload_json, '$.resources') r
@@ -7475,35 +7632,50 @@ const make = Effect.gen(function* () {
             )
               AND json_extract(r.value, '$.source.identity.commonDir') IS NOT NULL
               AND json_extract(r.value, '$.branch') IS NOT NULL
+              AND json_extract(r.value, '$.branch') IN (SELECT branch FROM candidate_branches)
           `.pipe(NodeSqliteClient.readOnly);
-          for (const row of livePrepBranches) {
-            if (row.commonDir && row.branch) {
-              protect(yield* resolveCommonDir(row.commonDir), row.branch);
-            }
-          }
-          if (liveThreadIds.size > 0) {
-            const liveThreadIdsJson = yield* encodeThreadIdsJson([...liveThreadIds]);
-            const liveSnapshots = yield* sql<{ payloadJson: string }>`
-              SELECT w.payload_json AS "payloadJson"
-              FROM (
-                SELECT DISTINCT st.group_id
-                FROM json_each(${liveThreadIdsJson}) ids
-                JOIN managed_worktree_snapshot_threads st ON st.thread_id = ids.value
-              ) AS matched
-              JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id
-            `.pipe(NodeSqliteClient.readOnly);
-            for (const row of liveSnapshots) {
-              if (typeof row.payloadJson !== "string") continue;
-              const decoded = yield* decodeCleanupSnapshot(row.payloadJson).pipe(Effect.option);
-              if (Option.isNone(decoded)) continue;
-              if (!decoded.value.threads.some((member) => liveThreadIds.has(member.id))) continue;
-              for (const resource of decoded.value.resources) {
-                if (resource.identity?.commonDir && resource.branch) {
-                  protect(yield* resolveCommonDir(resource.identity.commonDir), resource.branch);
-                }
-              }
-            }
-          }
+          const shellLiveThreadIdsJson = yield* encodeThreadIdsJson([...liveThreadIds]);
+          const liveSnapshotBranches = yield* sql<{
+            commonDir: string | null;
+            branch: string | null;
+          }>`
+            WITH candidate_branches(branch) AS MATERIALIZED (
+              SELECT value FROM json_each(${candidateBranchesJson})
+            ),
+            live_ids(thread_id) AS MATERIALIZED (
+              SELECT value AS thread_id FROM json_each(${shellLiveThreadIdsJson})
+              UNION
+              SELECT thread_id
+              FROM orchestration_v2_projection_threads
+                INDEXED BY orchestration_v2_projection_threads_project_settled_idx
+              WHERE deleted_at IS NULL
+            )
+            SELECT DISTINCT json_extract(r.value, '$.identity.commonDir') AS "commonDir",
+              json_extract(r.value, '$.branch') AS branch
+            FROM live_ids ids
+            CROSS JOIN managed_worktree_snapshot_threads st ON st.thread_id = ids.thread_id
+            JOIN managed_worktree_snapshots w ON w.group_id = st.group_id,
+              json_each(
+                CASE WHEN json_valid(w.payload_json) THEN w.payload_json ELSE '{}' END,
+                '$.resources'
+              ) AS r
+            WHERE json_valid(w.payload_json)
+              AND json_extract(r.value, '$.identity.commonDir') IS NOT NULL
+              AND json_extract(r.value, '$.branch') IS NOT NULL
+              AND json_extract(r.value, '$.branch') IN (SELECT branch FROM candidate_branches)
+              AND EXISTS (
+                SELECT 1 FROM json_each(
+                  CASE WHEN json_valid(w.payload_json) THEN w.payload_json ELSE '{}' END,
+                  '$.threads'
+                ) AS member
+                WHERE json_extract(member.value, '$.id') IN (SELECT thread_id FROM live_ids)
+              )
+          `.pipe(NodeSqliteClient.readOnly);
+          yield* protectSqlRows(liveThreadBranches);
+          yield* protectSqlRows(liveRootBranches);
+          yield* protectSqlRows(liveRevisionBranches);
+          yield* protectSqlRows(livePrepBranches);
+          yield* protectSqlRows(liveSnapshotBranches);
           return protectedSet;
         },
       );
@@ -7749,24 +7921,33 @@ const make = Effect.gen(function* () {
 
       // Clean `managed_worktree_snapshots` and `refs/t3/worktree-cleanup/*` once every member thread is deleted.
       const snapshotRows = yield* sql<{ groupId: string; payloadJson: string }>`
-        SELECT group_id AS "groupId", payload_json AS "payloadJson"
-        FROM managed_worktree_snapshots
+        SELECT w.group_id AS "groupId", w.payload_json AS "payloadJson"
+        FROM (
+          SELECT st.group_id
+          FROM orchestration_v2_projection_threads t
+            INDEXED BY orchestration_v2_projection_threads_deleted_idx
+          CROSS JOIN managed_worktree_snapshot_threads st ON st.thread_id = t.thread_id
+          WHERE t.deleted_at IS NOT NULL
+          GROUP BY st.group_id
+          HAVING NOT EXISTS (
+            SELECT 1
+            FROM managed_worktree_snapshot_threads other
+            LEFT JOIN orchestration_v2_projection_threads member
+              ON member.thread_id = other.thread_id
+            WHERE other.group_id = st.group_id
+              AND (member.thread_id IS NULL OR member.deleted_at IS NULL)
+          )
+        ) AS matched
+        JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id
       `.pipe(NodeSqliteClient.readOnly);
       if (snapshotRows.length > 0) {
-        const threadStateRows = yield* sql<{ threadId: string; deleted: number }>`
-          SELECT thread_id AS "threadId", 0 AS deleted
-          FROM orchestration_v2_projection_threads
-            INDEXED BY orchestration_v2_projection_threads_project_settled_idx
-          WHERE deleted_at IS NULL
-          UNION ALL
-          SELECT thread_id, 1
+        const threadStateRows = yield* sql<{ threadId: string }>`
+          SELECT thread_id AS "threadId"
           FROM orchestration_v2_projection_threads
             INDEXED BY orchestration_v2_projection_threads_deleted_idx
           WHERE deleted_at IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
-        const deletedThreadIds = new Set(
-          threadStateRows.filter((row) => row.deleted === 1).map((row) => row.threadId),
-        );
+        const deletedThreadIds = new Set(threadStateRows.map((row) => row.threadId));
         const busyRows = yield* sql<{ threadId: string }>`
           SELECT thread_id AS "threadId" FROM orchestration_v2_effect_outbox
           WHERE status NOT IN ('succeeded', 'cancelled')

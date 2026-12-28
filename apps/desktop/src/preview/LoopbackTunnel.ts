@@ -38,6 +38,8 @@ const ACCESS_TIMEOUT = "15 seconds";
 const PROBE_TIMEOUT = "3 seconds";
 const MAX_FORWARD_CONNECTIONS = 64;
 const CONNECT_TIMEOUT = "10 seconds";
+// A cold remote probe spends about a second on access and two on dialing before PROBE_TIMEOUT.
+const SHARES_LOOPBACK_TIMEOUT = "8 seconds";
 const OWNER_LOOKUP_TIMEOUT = "5 seconds";
 const EPHEMERAL_BIND_ATTEMPTS = 8;
 // Whether an environment shares this machine's loopback changes slowly. Each miss costs a
@@ -494,7 +496,11 @@ const make = Effect.gen(function* () {
         const pull = yield* Socket.readerBytes(socket);
         const writer = yield* socket.writer;
         // "No acceptable methods": the only refusal a client gets before its request.
-        if (!(yield* isOwnConnection())) return yield* writer.write(Uint8Array.of(5, 0xff));
+        if (!(yield* isOwnConnection())) {
+          // Consume the client's greeting first, or closing resets away the refusal reply.
+          yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.ignore);
+          return yield* writer.write(Uint8Array.of(5, 0xff));
+        }
         const request = yield* readSocksRequest(pull, writer);
         if (request === undefined) return;
         if ("refusal" in request) return yield* writer.write(socksReply(request.refusal));
@@ -569,7 +575,7 @@ const make = Effect.gen(function* () {
         return yield* probeLoopback(environmentId, tunnelUrl);
       }).pipe(
         Effect.timeoutOrElse({
-          duration: "2 seconds",
+          duration: SHARES_LOOPBACK_TIMEOUT,
           orElse: () => Effect.fail(new LoopbackTunnelUnavailableError({ environmentId })),
         }),
       ),
