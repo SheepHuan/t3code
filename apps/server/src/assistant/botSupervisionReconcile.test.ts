@@ -7,18 +7,21 @@ import {
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadShell,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import {
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
+  pullRequestWatchTaskId,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
 import {
   MAX_PERSISTED_FAILED_RUN_WAKE_KEYS,
   PR_FAULT_MAX_ESCALATIONS,
+  backgroundWorkHoldsMilestoneCompletion,
   decodeSupervisionReconcileState,
   encodeSupervisionReconcileState,
   evaluatePrFaultAction,
@@ -26,10 +29,14 @@ import {
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
   isExplicitlyUnwatchedPullRequest,
+  isHandedBackOpenPullRequest,
+  isPostUnwatchConflictCandidate,
   isPullRequestFaultResolved,
+  isPullRequestWatchAwaitingWork,
   isSettledThreadShell,
   isThreadActivelyRunning,
   mergeUnresolvedFaultDimensions,
+  openNonDraftPullRequests,
   pullRequestFaultFingerprint,
   type PersistedPrFaultEntry,
 } from "./botSupervisionReconcile.ts";
@@ -49,7 +56,14 @@ function makeLink(
     readonly reviewDecision?: "changes-requested" | "approved" | "missing" | null;
     readonly watch?: boolean;
     readonly watchUntil?: "merged";
+    readonly checksPending?: boolean;
+    readonly watchAutoMerge?: boolean;
+    readonly awaitingBaseline?: "all" | "checks";
+    readonly awaitingApproval?: ReadonlyArray<string>;
+    readonly watchPassed?: boolean;
     readonly endedWatch?: boolean;
+    readonly endedWatchConflict?: boolean;
+    readonly endedWatchPassed?: boolean;
     readonly headSha?: string | null;
     readonly snapshotNull?: boolean;
     readonly number?: number;
@@ -59,13 +73,27 @@ function makeLink(
     startedAt: NOW_ISO,
     headSha: overrides.headSha ?? null,
     failedChecks: [],
-    passed: false,
+    passed: overrides.watchPassed ?? false,
     passedChecks: [],
     remarksThrough: NOW_ISO,
     remarkIds: [],
     conflicting: false,
     wakes: NonNegativeInt.make(0),
     ...(overrides.watchUntil === undefined ? {} : { until: overrides.watchUntil }),
+    ...(overrides.checksPending === undefined ? {} : { checksPending: overrides.checksPending }),
+    ...(overrides.awaitingBaseline === undefined
+      ? {}
+      : { awaitingBaseline: overrides.awaitingBaseline }),
+    ...(overrides.awaitingApproval === undefined
+      ? {}
+      : {
+          awaitingApproval: overrides.awaitingApproval.map((entry) =>
+            TrimmedNonEmptyString.make(entry),
+          ),
+        }),
+    ...(overrides.watchAutoMerge === true
+      ? { autoMerge: { settleOnMerge: true as const, armedAt: NOW_ISO } }
+      : {}),
   };
   const number = overrides.number ?? 1;
   const checksState =
@@ -119,6 +147,8 @@ function makeLink(
           endedWatch: {
             ...watch,
             headSha: overrides.headSha ?? null,
+            passed: overrides.endedWatchPassed ?? watch.passed,
+            conflicting: overrides.endedWatchConflict ?? false,
           },
         }
       : {}),
@@ -916,6 +946,304 @@ describe("failedRunWakeKeys state persistence", () => {
     assert.isTrue(decoded._tag === "Some");
     if (decoded._tag === "Some") {
       assert.deepEqual(decoded.value.failedRunWakeKeys, expected);
+    }
+  });
+});
+
+describe("isPullRequestWatchAwaitingWork", () => {
+  it("treats only watches whose checks are pending or whose PR needs agent action as awaiting work", () => {
+    assert.isFalse(isPullRequestWatchAwaitingWork(makeLink()));
+    assert.isFalse(isPullRequestWatchAwaitingWork(makeLink({ watch: true, endedWatch: true })));
+    assert.isFalse(
+      isPullRequestWatchAwaitingWork(makeLink({ source: "stack-dismissed", watch: true })),
+    );
+    assert.isFalse(
+      isPullRequestWatchAwaitingWork(
+        makeLink({ watch: true, watchUntil: "merged", checksPending: false }),
+      ),
+    );
+    assert.isTrue(isPullRequestWatchAwaitingWork(makeLink({ watch: true })));
+    assert.isTrue(isPullRequestWatchAwaitingWork(makeLink({ watch: true, checksPending: true })));
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({ watch: true, watchUntil: "merged", checksPending: false, watchAutoMerge: true }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({ watch: true, watchUntil: "merged", checksPending: false, state: "merged" }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          checksState: "failing",
+        }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          mergeability: "conflicting",
+        }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          reviewDecision: "changes-requested",
+        }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          awaitingBaseline: "checks",
+        }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          checksState: "pending",
+        }),
+      ),
+    );
+    assert.isTrue(
+      isPullRequestWatchAwaitingWork(
+        makeLink({
+          watch: true,
+          watchUntil: "merged",
+          checksPending: false,
+          awaitingApproval: ["Review bot"],
+        }),
+      ),
+    );
+  });
+});
+
+describe("backgroundWorkHoldsMilestoneCompletion", () => {
+  const prMonitorTask = (
+    link: ThreadPullRequestLink,
+    awaited = true,
+  ): OrchestrationV2PendingBackgroundTask => ({
+    kind: "monitor",
+    taskId: pullRequestWatchTaskId(link),
+    description: "Watching pull request #1",
+    ...(awaited ? { awaited: true as const } : {}),
+  });
+
+  it("does not hold for a settled-green until-merged PR watch", () => {
+    const link = makeLink({ watch: true, watchUntil: "merged", checksPending: false });
+    assert.isFalse(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({ pullRequests: [link], pendingBackgroundTasks: [prMonitorTask(link)] }),
+      ),
+    );
+  });
+
+  it("holds while checks are pending or the watched PR has a fault", () => {
+    const pending = makeLink({ watch: true, watchUntil: "merged" });
+    assert.isTrue(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({ pullRequests: [pending], pendingBackgroundTasks: [prMonitorTask(pending)] }),
+      ),
+    );
+    const failing = makeLink({
+      watch: true,
+      watchUntil: "merged",
+      checksPending: false,
+      checksState: "failing",
+    });
+    assert.isTrue(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({ pullRequests: [failing], pendingBackgroundTasks: [prMonitorTask(failing)] }),
+      ),
+    );
+  });
+
+  it("falls back to task-level hold rules when the watch task has no matching link", () => {
+    const link = makeLink({ watch: true, watchUntil: "merged", checksPending: false });
+    const orphanTask = prMonitorTask(link);
+    assert.isTrue(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({ pullRequests: [], pendingBackgroundTasks: [orphanTask] }),
+      ),
+    );
+    assert.isFalse(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({
+          pullRequests: [],
+          pendingBackgroundTasks: [prMonitorTask(link, false)],
+        }),
+      ),
+    );
+  });
+
+  it("keeps non-PR-watch background task rules unchanged", () => {
+    assert.isFalse(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({
+          pendingBackgroundTasks: [
+            { kind: "monitor", taskId: "task:monitor", description: "Dev server" },
+            { kind: "command", taskId: "task:command", description: "Build" },
+          ],
+        }),
+      ),
+    );
+    assert.isTrue(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({
+          pendingBackgroundTasks: [
+            { kind: "monitor", taskId: "task:await", description: "Wait", awaited: true },
+          ],
+        }),
+      ),
+    );
+    assert.isTrue(
+      backgroundWorkHoldsMilestoneCompletion(
+        asShell({
+          pendingBackgroundTasks: [
+            { kind: "subagent", taskId: "task:subagent", description: "Research" },
+          ],
+        }),
+      ),
+    );
+    assert.isFalse(backgroundWorkHoldsMilestoneCompletion(asShell({})));
+  });
+});
+
+describe("openNonDraftPullRequests", () => {
+  it("keeps visible open non-draft links only", () => {
+    const open = makeLink({ number: 1 });
+    const links = [
+      open,
+      makeLink({ number: 2, isDraft: true }),
+      makeLink({ number: 3, state: "merged" }),
+      makeLink({ number: 4, state: "closed" }),
+      makeLink({ number: 5, source: "stack-dismissed" }),
+      makeLink({ number: 6, snapshotNull: true }),
+    ];
+    assert.deepEqual(openNonDraftPullRequests(links), [open]);
+  });
+});
+
+describe("isHandedBackOpenPullRequest", () => {
+  it("requires a cleared explicitly-ended watch with passing checks", () => {
+    assert.isTrue(
+      isHandedBackOpenPullRequest(makeLink({ checksState: "passing", endedWatch: true })),
+    );
+    assert.isTrue(
+      isHandedBackOpenPullRequest(
+        makeLink({ checksState: "missing", endedWatch: true, endedWatchPassed: true }),
+      ),
+    );
+    for (const link of [
+      makeLink({ checksState: "passing" }),
+      makeLink({ checksState: "passing", watch: true, endedWatch: true }),
+      makeLink({ checksState: "passing", endedWatch: true, isDraft: true }),
+      makeLink({ state: "merged", endedWatch: true }),
+      makeLink({ state: "closed", endedWatch: true }),
+      makeLink({ checksState: "passing", endedWatch: true, source: "stack-dismissed" }),
+      makeLink({ checksState: "failing", endedWatch: true, endedWatchPassed: true }),
+      makeLink({ checksState: "passing", endedWatch: true, mergeability: "conflicting" }),
+      makeLink({ checksState: "passing", endedWatch: true, reviewDecision: "changes-requested" }),
+      makeLink({ checksState: "missing", endedWatch: true }),
+      makeLink({ checksState: "passing", endedWatch: true, snapshotNull: true }),
+    ]) {
+      assert.isFalse(isHandedBackOpenPullRequest(link));
+    }
+  });
+});
+
+describe("isPostUnwatchConflictCandidate", () => {
+  const conflictingPr = {
+    state: "open" as const,
+    isDraft: false,
+    mergeability: "conflicting" as const,
+  };
+  const endedClean = makeLink({ endedWatch: true });
+
+  it("reclaims an open PR that regressed to conflicting after a clean unwatch", () => {
+    assert.isTrue(
+      isPostUnwatchConflictCandidate({
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [],
+      }),
+    );
+  });
+
+  it("rejects non-open, draft, non-conflicting, watched, dismissed, and bot-unwatched candidates", () => {
+    for (const input of [
+      {
+        pr: { ...conflictingPr, state: "merged" as const },
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [],
+      },
+      {
+        pr: { ...conflictingPr, isDraft: true },
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [],
+      },
+      {
+        pr: { ...conflictingPr, mergeability: "mergeable" as const },
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean, makeLink({ watch: true })],
+        botThreadLinks: [],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [makeLink({ watch: true })],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean, makeLink({ source: "stack-dismissed" })],
+        botThreadLinks: [],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [makeLink({ source: "stack-dismissed" })],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [endedClean],
+        botThreadLinks: [makeLink({ endedWatch: true })],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [makeLink({ endedWatch: true, endedWatchConflict: true })],
+        botThreadLinks: [],
+      },
+      { pr: conflictingPr, activeThreadLinks: [], botThreadLinks: [] },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [makeLink({})],
+        botThreadLinks: [],
+      },
+    ]) {
+      assert.isFalse(isPostUnwatchConflictCandidate(input));
     }
   });
 });
