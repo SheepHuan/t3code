@@ -1,15 +1,29 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   MessageId,
   type AssistantCitation,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useGT, useMessages } from "gt-react";
+import {
+  use,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
+import type { ResolveLinkTargetInput } from "~/browser/browserLinkTarget";
+import { useOpenLink } from "~/browser/useOpenLink";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
   captureAssistantTextSelection,
+  captureSelectedLinkRange,
+  resolveSelectedLinkUrl,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -24,6 +38,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 
 export function AssistantSelectionToolbar({
@@ -33,6 +48,7 @@ export function AssistantSelectionToolbar({
   onCite,
   getShortcutContext,
   onAskInSideChat,
+  onOpenLink,
 }: {
   viewport: HTMLElement | null;
   isWorking: boolean;
@@ -41,14 +57,16 @@ export function AssistantSelectionToolbar({
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
   onAskInSideChat?: (citation: AssistantCitation) => boolean;
+  onOpenLink?: (url: string, event: ResolveLinkTargetInput["event"]) => void;
 }) {
   const [selection, setSelection] = useState<{
-    citation: AssistantCitation;
+    citation: AssistantCitation | null;
+    linkUrl: string | null;
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
       "bounds" | "selection" | "anchorLeft"
     >;
-    sourceAnchor: AssistantCitationSourceAnchor;
+    sourceAnchor: AssistantCitationSourceAnchor | null;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -58,6 +76,9 @@ export function AssistantSelectionToolbar({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const view = useOwnerWindow();
   const portalContainer = usePortalContainer();
+  const gt = useGT();
+  const messages = useMessages();
+  const openLink = useOpenLink(threadRef);
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     const toolbar = toolbarRef.current;
     if (!toolbar || event.isComposing || event.defaultPrevented) return;
@@ -127,32 +148,36 @@ export function AssistantSelectionToolbar({
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
-      if (!captured || !messageId) {
+      const capturedCitation = captured && messageId ? { captured, messageId } : null;
+      const capturedLink =
+        capturedCitation === null ? captureSelectedLinkRange(viewport, nativeSelection) : null;
+      const range = capturedCitation?.captured.range ?? capturedLink?.range ?? null;
+      if (range === null) {
         clear();
         return;
       }
-      const rect = captured.range.getBoundingClientRect();
+      const rect = range.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
       if (!isSelectionRectVisible(rect, [viewportRect])) {
         clear();
         return;
       }
       // A selection can cross blocks with different clipping ancestors.
-      const common = captured.range.commonAncestorContainer;
+      const common = range.commonAncestorContainer;
       const walker = view.document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
       let node = common.nodeType === Node.TEXT_NODE ? common : walker.nextNode();
       let visible = false;
       for (; node && !visible; node = walker.nextNode()) {
-        if (!captured.range.intersectsNode(node)) continue;
+        if (!range.intersectsNode(node)) continue;
         if (node.parentElement && getComputedStyle(node.parentElement).userSelect === "none")
           continue;
         const fragment = view.document.createRange();
         fragment.selectNodeContents(node);
-        if (node === captured.range.startContainer) {
-          fragment.setStart(node, captured.range.startOffset);
+        if (node === range.startContainer) {
+          fragment.setStart(node, range.startOffset);
         }
-        if (node === captured.range.endContainer) {
-          fragment.setEnd(node, captured.range.endOffset);
+        if (node === range.endContainer) {
+          fragment.setEnd(node, range.endOffset);
         }
         if (!fragment.toString().trim()) continue;
         const lines = Array.from(fragment.getClientRects());
@@ -164,21 +189,38 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      setSelection({
-        sourceAnchor: { source: captured.source, range: captured.range, viewport },
-        citation: {
+      if (capturedCitation) {
+        const citation: AssistantCitation = {
           version: 1,
           ...threadRef,
-          messageId: MessageId.make(messageId),
-          ...captured.selector,
-        },
-        placement: {
-          bounds: viewportRect,
-          selection: rect,
-          // The message's own edge, so every selection in it shows the actions in one column.
-          anchorLeft: captured.source.getBoundingClientRect().left,
-        },
-      });
+          messageId: MessageId.make(capturedCitation.messageId),
+          ...capturedCitation.captured.selector,
+        };
+        setSelection({
+          sourceAnchor: { source: capturedCitation.captured.source, range, viewport },
+          citation,
+          linkUrl: resolveSelectedLinkUrl(citation.text, range),
+          placement: {
+            bounds: viewportRect,
+            selection: rect,
+            // The message's own edge, so every selection in it shows the actions in one column.
+            anchorLeft: capturedCitation.captured.source.getBoundingClientRect().left,
+          },
+        });
+        return;
+      }
+      if (capturedLink) {
+        setSelection({
+          sourceAnchor: null,
+          citation: null,
+          linkUrl: capturedLink.url,
+          placement: {
+            bounds: viewportRect,
+            selection: rect,
+            anchorLeft: rect.left,
+          },
+        });
+      }
     };
     const actions = observeSelectionActions({
       element: viewport,
@@ -201,30 +243,69 @@ export function AssistantSelectionToolbar({
   }, [hiddenThread, threadRef, view, viewport]);
 
   if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong =
+    selection.citation !== null &&
+    selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
   const cite = () => {
-    if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
+    if (
+      tooLong ||
+      !selection.citation ||
+      !selection.sourceAnchor ||
+      !onCite?.(selection.citation, selection.sourceAnchor)
+    ) {
+      return false;
+    }
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
+    if (tooLong || !selection.citation || !onAskInSideChat?.(selection.citation)) return;
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  if (!onCite && !onAskInSideChat) return null;
+  const openInBrowser = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (!selection.linkUrl) return;
+    const url = selection.linkUrl;
+    const clickEvent = {
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      button: event.button,
+    };
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+    if (onOpenLink) {
+      onOpenLink(url, clickEvent);
+      return;
+    }
+    void openLink(url, { event: clickEvent }).catch((cause: unknown) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Unable to open in browser`,
+          description: thrownErrorMessage(cause, messages) ?? gt`An error occurred.`,
+        }),
+      );
+    });
+  };
+  const canCite = Boolean(onCite && selection.citation && selection.sourceAnchor);
+  const canAskInSideChat = Boolean(onAskInSideChat && selection.citation);
+  const canOpenInBrowser = Boolean(selection.linkUrl);
+  if (!canCite && !canAskInSideChat && !canOpenInBrowser) return null;
   return createPortal(
     <AssistantSelectionMenu
       ref={toolbarRef}
       citeButtonRef={citeButtonRef}
       tooLong={tooLong}
-      onCite={onCite && cite}
-      onAskInSideChat={onAskInSideChat && askInSideChat}
+      onCite={canCite ? cite : undefined}
+      onAskInSideChat={canAskInSideChat ? askInSideChat : undefined}
+      onOpenInBrowser={canOpenInBrowser ? openInBrowser : undefined}
       dismiss={dismiss}
     />,
     portalContainer ?? document.body,

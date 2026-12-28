@@ -10,6 +10,7 @@ import {
   parseAssistantCitationHref,
 } from "@t3tools/shared/assistantCitations";
 
+import { extractSelectedWebUrl, parseStandaloneWebUrl } from "../browser/webUrl";
 import {
   type AssistantTextSelector,
   captureAssistantTextSelection,
@@ -340,5 +341,37 @@ describe("findAssistantCitationText", () => {
         selector(quote, { prefix: "Example:\n", suffix: "\nDone." }),
       ),
     ).toEqual({ start: 9, end: 30 });
+  });
+});
+
+describe("web URL parsing for inline code and selections", () => {
+  it.each([
+    [
+      "http://127.0.0.1:7603/pair#token=RGTPL8VJ334B",
+      "http://127.0.0.1:7603/pair#token=RGTPL8VJ334B",
+    ],
+    ["  https://example.com/docs?a=1  ", "https://example.com/docs?a=1"],
+    ["http://[::1]:7603/pair", "http://[::1]:7603/pair"],
+    ["curl http://127.0.0.1:7603", null],
+    ["https://api.example.com/users/{id}", null],
+    ["http://<host>:<port>", null],
+    ["https://...", null],
+    ["javascript:alert(1)", null],
+    ["file:///etc/passwd", null],
+  ] as const)("parseStandaloneWebUrl(%j) -> %j", (input, expected) => {
+    expect(parseStandaloneWebUrl(input)).toBe(expected);
+  });
+
+  it.each([
+    ["`http://127.0.0.1:7603/pair#token=ABC`.", "http://127.0.0.1:7603/pair#token=ABC"],
+    ["（https://example.com/docs）", "https://example.com/docs"],
+    ["https://example.com/foo.)", "https://example.com/foo"],
+    ["https://en.wikipedia.org/wiki/Foo_(bar)).", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+    ["(https://en.wikipedia.org/wiki/Foo_(bar))", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+    ["http://127.0.0.1:15643）", "http://127.0.0.1:15643/"],
+    ["Visit https://example.com today", null],
+    ["（后端 http://127.0.0.1:15643）", null],
+  ] as const)("extractSelectedWebUrl(%j) -> %j", (input, expected) => {
+    expect(extractSelectedWebUrl(input)).toBe(expected);
   });
 });

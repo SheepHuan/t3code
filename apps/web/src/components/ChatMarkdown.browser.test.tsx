@@ -792,6 +792,43 @@ describe("ChatMarkdown inline code selection", () => {
     });
     expect(window.getSelection()?.toString().trim()).toBe(paragraph.textContent?.trim());
   });
+
+  it("renders an open icon for inline-code URLs without breaking selection or copy", async () => {
+    setup();
+    const url = "http://127.0.0.1:7603/pair#token=RGTPL8VJ334B";
+    await using screen = await renderText(
+      `Direct open \`${url}\` after.\n\nNot URLs: \`curl http://localhost:3000\` \`https://api.example.com/{id}\` \`https://...\``,
+    );
+
+    const openLinks = screen.container.querySelectorAll<HTMLAnchorElement>(
+      "code[data-inline-code] a[data-inline-code-open]",
+    );
+    expect(openLinks).toHaveLength(1);
+    expect(openLinks[0]?.getAttribute("href")).toBe(url);
+
+    const paragraph = screen.container.querySelector("p")!;
+    const code = screen.container.querySelector("code[data-inline-code]")!;
+    const codeTextNode = code.firstChild!;
+    const codeRange = document.createRange();
+    codeRange.setStart(codeTextNode, 0);
+    codeRange.setEnd(codeTextNode, 4);
+    const codeWordBox = codeRange.getBoundingClientRect();
+    const paragraphBox = paragraph.getBoundingClientRect();
+    await userEvent.dblClick(paragraph, {
+      position: {
+        x: codeWordBox.left - paragraphBox.left + codeWordBox.width / 2,
+        y: codeWordBox.top - paragraphBox.top + codeWordBox.height / 2,
+      },
+    });
+    expect(window.getSelection()?.toString()).toBe(url);
+
+    window.getSelection()?.removeAllRanges();
+    await userEvent.tripleClick(paragraph, { position: { x: 5, y: 5 } });
+    expect(window.getSelection()?.toString().trim()).toBe(`Direct open ${url} after.`);
+    const payload = chatMarkdownClipboardPayload(window.getSelection()!);
+    expect(payload?.text).toBe(`Direct open \`${url}\` after.`);
+    expect(payload?.html).not.toContain("data-inline-code-open");
+  });
 });
 
 describe("ChatMarkdown copy", () => {

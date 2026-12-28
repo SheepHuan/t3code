@@ -220,6 +220,79 @@ describe("HtmlRenderDocument", () => {
     );
   });
 
+  it("opens a selected URL from a fullscreen preview dialog and closes the dialog", async () => {
+    links.openLink.mockClear();
+    const selectedUrl = "http://127.0.0.1:7603/pair#token=RGTPL8VJ334B";
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><p id="url">${selectedUrl}</p></body></html>`,
+    );
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onClose = vi.fn();
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+    await using _screen = await render(
+      <HtmlRenderDialog
+        src={src}
+        htmlRender={{ attachmentId: "report", title: "Report", height: 240 }}
+        threadRef={threadRef}
+        onClose={onClose}
+      />,
+    );
+
+    const urlNode = page
+      .frameLocator(page.getByRole("dialog").getByTitle("Report"))
+      .getByText(selectedUrl);
+    await urlNode.click({ clickCount: 3 });
+
+    const openButton = page.getByRole("button", { name: "Open in browser" });
+    await expect.element(openButton).toBeVisible();
+    await openButton.click();
+
+    expect(links.openLink).toHaveBeenCalledWith(
+      selectedUrl,
+      expect.objectContaining({
+        event: expect.objectContaining({ metaKey: false, ctrlKey: false }),
+      }),
+    );
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("anchors the selection menu inside BrowserDocumentFrame for htmlRender previews", async () => {
+    const selectedUrl = "http://127.0.0.1:7603/docs";
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0"><p>${selectedUrl}</p></body></html>`,
+    );
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+    await using screen = await render(
+      <div className="flex h-[320px] w-[420px] flex-col">
+        <div className="h-12 shrink-0">Subheader</div>
+        <BrowserDocumentFrame
+          src={src}
+          title="Attachment"
+          pdf={false}
+          htmlRender
+          threadRef={threadRef}
+        />
+      </div>,
+    );
+
+    const frame = screen.getByTitle("Attachment");
+    await page.frameLocator(frame).getByText(selectedUrl).click({ clickCount: 3 });
+
+    const menu = screen.getByRole("toolbar", { name: "Selection actions" });
+    await expect.element(menu).toBeVisible();
+    const frameBox = frame.element().getBoundingClientRect();
+    const menuBox = menu.element().getBoundingClientRect();
+    expect(menuBox.top).toBeGreaterThanOrEqual(frameBox.top);
+    expect(menuBox.left).toBeGreaterThanOrEqual(frameBox.left);
+  });
+
   it("forwards Ctrl+Shift+] typed as } on a Japanese keyboard", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><p>Loading</p><script>
