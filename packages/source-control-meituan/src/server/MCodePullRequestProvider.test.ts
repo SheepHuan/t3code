@@ -413,6 +413,70 @@ describe("Meituan pull requests", () => {
     }),
   );
 
+  it.effect(
+    "reuses the changed file count while commit ids and diff stats are unchanged and re-reads on change",
+    () =>
+      Effect.gen(function* () {
+        let diffCalls = 0;
+        let currentPr = pullRequest;
+        let diffStdout = "src/one.ts\nsrc/two.ts\n";
+        const provider = yield* Provider.make.pipe(
+          Effect.provide(
+            layerFor((input) => {
+              if (input.args.includes("view")) {
+                const number = Number(input.args[input.args.indexOf("view") + 1]);
+                const pr =
+                  number === 23
+                    ? { ...pullRequest, id: 23, additions: 0, deletions: 0 }
+                    : currentPr;
+                return Effect.succeed(TestHost.processOutput(JSON.stringify(pr)));
+              }
+              if (input.args[0] === "auth")
+                return Effect.succeed(
+                  TestHost.processOutput(
+                    "Logged in to http://git.sankuai.com as reviewer (via CLI)",
+                  ),
+                );
+              if (input.args.includes("diff")) {
+                diffCalls += 1;
+                return Effect.succeed(TestHost.processOutput(diffStdout));
+              }
+              return Effect.succeed(
+                TestHost.processOutput(JSON.stringify({ statusChecks: [], mergeChecks: [] })),
+              );
+            }),
+          ),
+        );
+
+        expect((yield* provider.getChangeRequest(repositoryRef)).changedFiles).toBe(2);
+        expect(diffCalls).toBe(1);
+
+        // A local invalidation clears the CLI read cache but not the commit-keyed file count.
+        yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
+        expect((yield* provider.getChangeRequest(repositoryRef)).changedFiles).toBe(2);
+        expect(diffCalls).toBe(1);
+
+        // A new head commit invalidates the cached count and re-runs the diff.
+        currentPr = {
+          ...pullRequest,
+          fromRef: { ...pullRequest.fromRef, commitId: "c".repeat(40) },
+        };
+        diffStdout = "src/one.ts\nsrc/two.ts\nsrc/three.ts\n";
+        yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
+        expect((yield* provider.getChangeRequest(repositoryRef)).changedFiles).toBe(3);
+        expect(diffCalls).toBe(2);
+
+        // A new PR whose diff is still 0/0/0 is not cached, so the next read checks again.
+        const newPrRef = { ...repositoryRef, number: 23 };
+        diffStdout = "";
+        expect((yield* provider.getChangeRequest(newPrRef)).changedFiles).toBe(0);
+        expect(diffCalls).toBe(3);
+        yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
+        expect((yield* provider.getChangeRequest(newPrRef)).changedFiles).toBe(0);
+        expect(diffCalls).toBe(4);
+      }),
+  );
+
   it.effect.each([
     { stdout: "not json", message: "invalid JSON" },
     {
