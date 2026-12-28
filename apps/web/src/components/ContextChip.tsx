@@ -28,6 +28,7 @@ const contextChipVariants = cva(
         skill: "[--context-chip-accent:var(--context-chip-skill)]",
         model: "[--context-chip-accent:var(--context-chip-model)]",
         thread: "[--context-chip-accent:var(--context-chip-thread)]",
+        bot: "[--context-chip-accent:var(--context-chip-bot)] gap-1 rounded-md bg-(--context-chip-ink)/9 px-1.5 py-px ring-1 ring-inset ring-(--context-chip-ink)/18 transition-colors [button&,a&,[data-popup-open]&]:hover:bg-(--context-chip-ink)/14 [&_[data-slot=context-chip-label]]:no-underline [&_img]:block [&_img]:size-[1em] [&_img]:shrink-0 [&_img]:self-center",
         environment: "[--context-chip-accent:var(--context-chip-environment)]",
         citation: "[--context-chip-accent:var(--context-chip-citation)]",
         // PDF red reads as the invalid state, so only the icon carries it.

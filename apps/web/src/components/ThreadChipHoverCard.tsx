@@ -5,8 +5,9 @@ import { useGT } from "gt-react";
 
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useQuietThreadShell, type useProject } from "~/state/entities";
-import { useEnvironmentProviders } from "~/state/environments";
+import { useEnvironment, useEnvironmentProviders } from "~/state/environments";
 import { textDirection } from "~/textDirection";
+import { BotPetIcon } from "./bot/BotPetIcon";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
 import { ProjectFavicon } from "./ProjectFavicon";
@@ -21,10 +22,12 @@ export function ThreadChipHoverCard(props: {
   threadRef: ScopedThreadRef;
   title: string;
   project: ChipProject | null;
+  isBot?: boolean;
   unreadable: boolean;
 }) {
   const gt = useGT();
   const shell = useQuietThreadShell(props.threadRef);
+  const botEnvironment = useEnvironment(props.isBot ? props.threadRef.environmentId : null);
   const providers = useEnvironmentProviders();
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(
     shell?.environmentId ?? null,
@@ -43,11 +46,12 @@ export function ThreadChipHoverCard(props: {
   const modelLabel = model
     ? getTriggerDisplayModelName(model, provider?.driver)
     : shell?.modelSelection.model.trim();
+  const botEnvironmentLabel = botEnvironment?.label.trim() || null;
   return (
     <ThreadHoverCard
       title={props.title}
       footer={
-        supportsMultiplePullRequests && shell && shell.pullRequests.length > 0 ? (
+        !props.isBot && supportsMultiplePullRequests && shell && shell.pullRequests.length > 0 ? (
           <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
             <ThreadPullRequestsMiniList
               environmentId={shell.environmentId}
@@ -58,7 +62,28 @@ export function ThreadChipHoverCard(props: {
         ) : null
       }
     >
-      {props.project ? (
+      {props.isBot ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <BotPetIcon
+            environmentId={props.threadRef.environmentId}
+            hideCornerCue
+            iconClassName="size-3 shrink-0"
+          />
+          <div className="flex min-w-0 items-center gap-1.5 text-foreground/75">
+            <span className="shrink-0">{gt`Bot`}</span>
+            {botEnvironmentLabel ? (
+              <>
+                <span aria-hidden className="text-muted-foreground/50">
+                  ·
+                </span>
+                <span data-privacy="project" className="min-w-0 truncate">
+                  {botEnvironmentLabel}
+                </span>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : props.project ? (
         <div className="flex min-w-0 items-center gap-2">
           <ProjectFavicon project={props.project} className="size-3 shrink-0" />
           <div
@@ -70,7 +95,7 @@ export function ThreadChipHoverCard(props: {
           </div>
         </div>
       ) : null}
-      {shell?.branch ? (
+      {!props.isBot && shell?.branch ? (
         <div className="flex min-w-0 items-center gap-2">
           <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
           <MiddleTruncate

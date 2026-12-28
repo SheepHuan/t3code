@@ -1,8 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_BOT_NAME,
+  effectiveBotName,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadContextRecord,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
@@ -13,12 +22,44 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { readThreadShell, useProject } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
+import { BotPetIcon } from "./bot/BotPetIcon";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadChipHoverCard } from "./ThreadChipHoverCard";
 import { ThreadHoverCardPopup } from "./ThreadHoverCard";
 import { Tooltip, TooltipTrigger } from "./ui/tooltip";
+
+interface BotChipIdentity {
+  readonly botEnabled: boolean;
+  readonly botThreadId: ThreadId | null;
+  readonly botName: string;
+}
+
+/** Per-environment Bot identity for thread chips; avoids re-rendering on unrelated settings. */
+export const botChipIdentityAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): BotChipIdentity | null => {
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    if (settings === null) return null;
+    const next: BotChipIdentity = {
+      botEnabled: settings.botEnabled,
+      botThreadId: settings.botThreadId,
+      botName: effectiveBotName(settings.botName),
+    };
+    const previous = Option.getOrNull(get.self<BotChipIdentity | null>());
+    return previous !== null &&
+      previous.botEnabled === next.botEnabled &&
+      previous.botThreadId === next.botThreadId &&
+      previous.botName === next.botName
+      ? previous
+      : next;
+  }).pipe(Atom.withLabel(`web-bot-chip-identity:${environmentId}`)),
+);
+
+export function isBotChipThread(threadId: ThreadId, identity: BotChipIdentity | null): boolean {
+  return identity?.botThreadId === threadId || threadId.startsWith("bot:");
+}
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.title.trim();
@@ -34,11 +75,13 @@ export function ThreadContextChip(props: {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
   const threadRef = { environmentId, threadId };
+  const botIdentity = useAtomValue(botChipIdentityAtom(environmentId));
+  const isBot = isBotChipThread(threadId, botIdentity);
   const shellAtom = environmentThreadShells.quietThreadShellAtom(threadRef);
   const shellTitle = useAtomValue(shellAtom, selectShellTitle);
   const shellProjectId = useAtomValue(shellAtom, selectShellProjectId);
   const lookup = useEnvironmentQuery(
-    shellTitle === null && props.projectId === undefined
+    !isBot && shellTitle === null && props.projectId === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId,
           input: { threadIds: [threadId] },
@@ -47,47 +90,58 @@ export function ThreadContextChip(props: {
   );
   const metadata = lookup.data?.[threadId];
   const projectId = shellProjectId ?? props.projectId ?? metadata?.projectId;
-  const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
-  const title = shellTitle || metadata?.title.trim() || props.record.title;
+  const project = useProject(
+    !isBot && projectId ? scopeProjectRef(environmentId, projectId) : null,
+  );
+  const title = isBot
+    ? (botIdentity?.botName ?? (props.record.title.trim() || DEFAULT_BOT_NAME))
+    : shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const linkRender =
+    isBot && botIdentity?.botEnabled === true ? (
+      <Link to="/bot" search={{ env: environmentId }} draggable={false} />
+    ) : (
+      <Link
+        to="/$environmentId/$threadId"
+        params={{ environmentId, threadId }}
+        onClick={(event) => {
+          const shell = readThreadShell(threadRef);
+          if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          // A side chat opens as a tab beside its parent, not as its own page.
+          event.preventDefault();
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              resolveThreadOpenRoute(threadRef, shell, view !== window),
+            ),
+          });
+        }}
+        draggable={false}
+      />
+    );
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <ContextChip
-            kind="thread"
+            kind={isBot ? "bot" : "thread"}
             {...(props.unreadable ? { state: "invalid" as const } : {})}
-            render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId }}
-                onClick={(event) => {
-                  const shell = readThreadShell(threadRef);
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  // A side chat opens as a tab beside its parent, not as its own page.
-                  event.preventDefault();
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      resolveThreadOpenRoute(threadRef, shell, view !== window),
-                    ),
-                  });
-                }}
-                draggable={false}
-              />
-            }
-            aria-label={gt`Thread, ${{ title }}`}
+            render={linkRender}
+            aria-label={isBot ? gt`Bot, ${{ title }}` : gt`Thread, ${{ title }}`}
+            data-bot-mention-chip={isBot ? "true" : undefined}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"
           >
-            {project ? (
+            {isBot ? (
+              <BotPetIcon environmentId={environmentId} hideCornerCue iconClassName="size-[1em]" />
+            ) : project ? (
               <ProjectFavicon project={project} className="size-[1em] self-center" />
             ) : (
               <MessagesSquareIcon />
             )}
-            <ContextChipLabel data-privacy="title" dir={textDirection(title)}>
+            <ContextChipLabel data-privacy={isBot ? undefined : "title"} dir={textDirection(title)}>
               {title}
             </ContextChipLabel>
           </ContextChip>
@@ -97,7 +151,8 @@ export function ThreadContextChip(props: {
         <ThreadChipHoverCard
           threadRef={threadRef}
           title={title}
-          project={project}
+          project={isBot ? null : project}
+          isBot={isBot}
           unreadable={props.unreadable === true}
         />
       </ThreadHoverCardPopup>

@@ -84,6 +84,7 @@ function BotComposerBadgeActive(props: {
   return (
     <div
       data-bot-anchor="composer_pet"
+      data-bot-composer-pet="true"
       className={cn(
         "pointer-events-none absolute bottom-[calc(100%-3px)] z-20 flex items-end gap-1.5",
         props.hasLeadingShoulder ? "right-28" : "right-4",

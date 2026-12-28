@@ -196,6 +196,7 @@ describe("Bot ambient entry anchors", () => {
     );
 
     await expect.element(screen.getByTestId("bot-composer-badge")).toBeVisible();
+    expect(screen.container.querySelector('[data-bot-composer-pet="true"]')).not.toBeNull();
     expect(mockState.allDataCalls).toBe(1);
     expect(screen.container.querySelector('[data-testid="bot-topbar-capsule"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="bot-corner-pet"]')).toBeNull();

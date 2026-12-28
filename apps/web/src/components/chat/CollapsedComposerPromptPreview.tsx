@@ -1,5 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { findUserInvocableProviderSkill } from "@t3tools/client-runtime/providerSkills";
-import type { ServerProviderSkill } from "@t3tools/contracts";
+import type { ServerProviderSkill, ThreadContextRecord } from "@t3tools/contracts";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { fileDisplayName } from "@t3tools/shared/path";
@@ -17,12 +18,14 @@ import type { ReactElement } from "react";
 
 import { splitPromptIntoComposerSegments } from "~/composer-editor-mentions";
 import { composerFileNeedsReattach } from "~/composerDraftStore";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import type {
   ComposerDraftContextRecord,
   ComposerDraftContextRecords,
 } from "../composerContextPresentation";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
+import { botChipIdentityAtom, isBotChipThread } from "../ThreadContextChip";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { SkillChipIcon } from "./SkillInlineText";
@@ -42,6 +45,28 @@ const CONTEXT_REFERENCE_ICONS: Record<
   thread: () => <MessagesSquareIcon />,
   environment: () => <MonitorIcon />,
 };
+
+function CollapsedThreadContextChip(props: { record: ThreadContextRecord; fallbackLabel: string }) {
+  const botIdentity = useAtomValue(botChipIdentityAtom(props.record.environmentId));
+  const isBot = isBotChipThread(props.record.threadId, botIdentity);
+  return (
+    <ContextChipShell
+      kind={isBot ? "bot" : "thread"}
+      icon={
+        isBot ? (
+          <BotPetIcon
+            environmentId={props.record.environmentId}
+            hideCornerCue
+            iconClassName="size-[1em]"
+          />
+        ) : (
+          <MessagesSquareIcon />
+        )
+      }
+      label={isBot ? (botIdentity?.botName ?? props.fallbackLabel) : props.fallbackLabel}
+    />
+  );
+}
 
 // Mirrors the editor's chip: only a draft record of the same kind resolves a reference.
 function resolvedContextRecord(
@@ -101,6 +126,15 @@ export function CollapsedComposerPromptPreview(props: {
         );
       case "context-reference": {
         const entry = resolvedContextRecord(props.contextRecords, segment.kind, segment.contextId);
+        if (entry?.kind === "thread") {
+          return (
+            <CollapsedThreadContextChip
+              key={key}
+              record={entry.record}
+              fallbackLabel={segment.label}
+            />
+          );
+        }
         return entry ? (
           <ContextChipShell
             key={key}

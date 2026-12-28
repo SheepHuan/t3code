@@ -6168,6 +6168,7 @@
   "4f4ef19ac038646d": "Image copying is unavailable in this browser.",
   "4f53d02f0c3fe305": "Scope confirmed",
   "4f55be1fe16f685e": "On another machine, so this machine's agent can't read it. Remove it or switch back to send.",
+  "60a64825a336564f": ["Bot, ", ["title"]],
   "4f612bf1873cfdc6": "Retrying…",
   "4f62bdd48ed8f5bd": ["You don't have ", ["repository"]],
   "4f66e4567e415898": ["Actions for ", ["command"]],

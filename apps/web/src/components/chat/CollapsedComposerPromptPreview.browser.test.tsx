@@ -2,12 +2,14 @@ import "~/index.css";
 
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { expect, it } from "vite-plus/test";
 
 import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import {
   environmentContextRecord,
   environmentContextReference,
+  threadContextReference,
 } from "~/lib/composerContextRecords";
 import { composerContextRecordsFromDraft } from "../composerContextPresentation";
 import { render } from "../../../test/render";
@@ -77,4 +79,33 @@ it("shows quotes, file mentions, context references and skills as chips", async 
   );
   // The row is one tap target that expands the composer, so chips stay inert.
   expect(container.querySelector("button, a, [tabindex]")).toBeNull();
+});
+
+it("renders a Bot thread reference with the Bot pet icon", async () => {
+  const botRecord = threadContextRecord(
+    {
+      environmentId: EnvironmentId.make("environment:test"),
+      threadId: ThreadId.make("bot:main"),
+    },
+    "哈基米",
+  );
+  const botRef = formatInlineContextReference(threadContextReference(botRecord));
+
+  await using screen = await render(
+    <CollapsedComposerPromptPreview
+      prompt={`${botRef} check CI`}
+      skills={[]}
+      contextRecords={composerContextRecordsFromDraft({
+        terminalContexts: [],
+        threadContexts: [botRecord],
+      })}
+      theme="light"
+    />,
+    { router: false },
+  );
+
+  const chip = screen.container.querySelector('[data-slot="context-chip"]');
+  expect(chip?.textContent).toBe("哈基米");
+  expect(chip?.querySelector("[data-bot-pet-style]")).not.toBeNull();
+  expect(screen.container.querySelector("button, a, [tabindex]")).toBeNull();
 });

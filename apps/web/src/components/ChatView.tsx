@@ -5149,8 +5149,15 @@ export default function ChatView(props: ChatViewProps) {
                   {isDraftHeroState ? (
                     <div className="absolute inset-x-0 bottom-full">
                       <div
-                        // The dictation level pill floats in the same spot, so the headline steps up for it.
-                        className="pb-4 group-has-data-[composer-shoulder-tab]/composer-stack:pb-0 group-has-data-[chat-composer-dictation-pill]/composer-stack:pb-14"
+                        // The dictation level pill and perched Bot pet float in the same spot, so the headline steps up for them.
+                        className={cn(
+                          "[--draft-hero-pb:1rem] [--draft-hero-pet-pb:0px]",
+                          "group-has-data-[composer-shoulder-tab]/composer-stack:[--draft-hero-pb:0px]",
+                          "group-has-data-[bot-composer-pet]/composer-stack:[--draft-hero-pet-pb:2rem]",
+                          "group-has-data-[chat-composer-dictation-pill]/composer-stack:[--draft-hero-dictation-pb:3.5rem]",
+                          "[--draft-hero-effective-pb:var(--draft-hero-dictation-pb,calc(var(--draft-hero-pb)+var(--draft-hero-pet-pb)))]",
+                          "pb-(--draft-hero-effective-pb)",
+                        )}
                         style={
                           forceExpandedMobileComposer
                             ? { viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME }
