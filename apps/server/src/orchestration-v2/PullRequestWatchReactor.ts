@@ -53,6 +53,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1240,10 +1241,17 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       );
       yield* sendHeld;
     },
-    (effect) =>
-      passes.withPermit(
-        pullRequests.withSharedProjectReads ? pullRequests.withSharedProjectReads(effect) : effect,
-      ),
+    (effect) => {
+      const background = effect.pipe(
+        Effect.provideService(VcsProcess.Background, true),
+        Effect.provideService(VcsProcess.BackgroundGitWork, true),
+      );
+      return passes.withPermit(
+        pullRequests.withSharedProjectReads
+          ? pullRequests.withSharedProjectReads(background)
+          : background,
+      );
+    },
   );
 
   const sweep = pass(undefined).pipe(

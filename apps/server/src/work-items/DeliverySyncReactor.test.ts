@@ -44,6 +44,8 @@ import * as PlusRelease from "./PlusReleaseService.ts";
 import * as DeliveryCommitVerification from "./DeliveryCommitVerificationService.ts";
 import * as DeliverySync from "./DeliverySyncReactor.ts";
 import * as Settings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { resolveDeliveryWorkItemStatus } from "./deliveryDecision.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 const encodeItemJson = Schema.encodeEffect(Schema.fromJsonString(WorkItem));
@@ -759,6 +761,75 @@ it.effect("allows manual delivery refresh before the rest of a slow backlog", ()
       expect(reads.slice(0, 3)).toEqual(["1", "2", "5"]);
     }).pipe(Effect.provide(test.layer));
   }).pipe(Effect.scoped),
+);
+
+it.effect("advances an idle slot to the next due item while a slow item is still in flight", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    const reads: string[] = [];
+    const test = backlog((id) =>
+      Effect.gen(function* () {
+        reads.push(id);
+        yield* Queue.offer(started, id);
+        if (id === "1") yield* Deferred.await(release);
+        if (id === "2")
+          return yield* new RequirementIssueError({ operation: "read", reason: "unavailable" });
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      yield* TestClock.adjust("0 seconds");
+      yield* test.seed;
+      const drain = yield* sync.drain().pipe(Effect.forkChild);
+      expect(yield* Queue.take(started)).toBe("1");
+      expect(yield* Queue.take(started)).toBe("2");
+      // Item 2 fails fast, so its slot picks up item 3 before slow item 1 is released.
+      expect(yield* Queue.take(started)).toBe("3");
+      expect(reads).toContain("3");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(drain);
+      expect(reads.slice(0, 3)).toEqual(["1", "2", "3"]);
+    }).pipe(Effect.provide(test.layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "runs periodic drains in background process lanes while manual refresh stays foreground",
+  () =>
+    Effect.gen(function* () {
+      const flags = yield* Queue.unbounded<{
+        readonly background: boolean;
+        readonly backgroundGit: boolean;
+      }>();
+      const test = backlog(() =>
+        Effect.gen(function* () {
+          yield* Queue.offer(flags, {
+            background: yield* VcsProcess.Background,
+            backgroundGit: yield* GitVcsDriver.BackgroundGitWork,
+          });
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* sync.drain();
+        yield* TestClock.adjust("0 seconds");
+        yield* test.seed;
+        yield* TestClock.adjust("1 minute");
+        for (let index = 0; index < 5; index++) {
+          expect(yield* Queue.take(flags)).toEqual({
+            background: true,
+            backgroundGit: true,
+          });
+        }
+        yield* sync.refresh(WorkItemId.make("1"));
+        expect(yield* Queue.take(flags)).toEqual({
+          background: false,
+          backgroundGit: false,
+        });
+      }).pipe(Effect.provide(test.layer));
+    }).pipe(Effect.scoped),
 );
 
 it.effect("keeps backoff for failures beyond a drain's time budget", () =>

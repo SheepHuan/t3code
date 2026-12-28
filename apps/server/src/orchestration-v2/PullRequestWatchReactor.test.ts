@@ -43,6 +43,7 @@ import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -2982,5 +2983,52 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* reactor.sweep;
         assert.strictEqual(detailReads, 3);
       }),
+  );
+
+  it.effect("uses background process lanes on sweeps and host-change reads", () =>
+    Effect.gen(function* () {
+      const { threadId, key } = yield* createWatchedThread("background-lanes");
+      const projectId = ProjectId.make(`${threadId}-project`);
+      const flags = yield* Queue.unbounded<{
+        readonly background: boolean;
+        readonly backgroundGit: boolean;
+      }>();
+      const events = yield* Queue.unbounded<void>();
+      const following = yield* Deferred.make<void>();
+      let fingerprints = 0;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.gen(function* () {
+                  yield* Queue.offer(flags, {
+                    background: yield* VcsProcess.Background,
+                    backgroundGit: yield* VcsProcess.BackgroundGitWork,
+                  });
+                  return watchedPullRequestDetail({
+                    projectId,
+                    number: key.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  });
+                }),
+              watchFingerprint: () =>
+                Effect.sync(() => ({ status: String(++fingerprints), remarks: "" })),
+              changes: () =>
+                Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
+                  Stream.concat(Stream.fromQueue(events)),
+                ),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.start();
+      yield* Deferred.await(following);
+      assert.deepEqual(yield* Queue.take(flags), { background: true, backgroundGit: true });
+      yield* Queue.offer(events, undefined);
+      assert.deepEqual(yield* Queue.take(flags), { background: true, backgroundGit: true });
+    }),
   );
 });

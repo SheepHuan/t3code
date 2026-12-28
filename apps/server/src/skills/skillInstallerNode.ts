@@ -52,8 +52,8 @@ export const makeSkillInstallerNode = Effect.gen(function* () {
     if (direct) {
       const option = direct[1];
       const options = !option ? [] : platform === "darwin" ? option.split(/[ \t]+/u) : [option];
-      return { node, command: node, args: [...options, script, ...args], env };
+      return { node, nodeBin, command: node, args: [...options, script, ...args], env };
     }
-    return { node, command: path.resolve(executable), args, env };
+    return { node, nodeBin, command: path.resolve(executable), args, env };
   });
 });
