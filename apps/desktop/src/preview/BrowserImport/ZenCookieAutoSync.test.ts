@@ -20,6 +20,7 @@ import * as NodeSqlite from "node:sqlite";
 import { vi } from "vite-plus/test";
 
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
+import * as BrowserSession from "../BrowserSession.ts";
 import * as ZenCookieAutoSync from "./ZenCookieAutoSync.ts";
 
 const mapping: ZenCookieAutoSyncMapping = {
@@ -2004,6 +2005,114 @@ describe("ZenCookieAutoSync", () => {
                 [".github.com", "logged_in", "no"],
                 ["other.test", "independent", "keep-me"],
               ]);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "scopes syncBeforeNavigate and noteActivity to the matching partition mapping without copying or waking unrelated mappings",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenTwoProfileFixture();
+        const defaultSession = cookieSession();
+        const workSession = cookieSession();
+        const defaultScope = BrowserSession.resolvePartitionScope("env-a", undefined).scope;
+        const workScope = BrowserSession.resolvePartitionScope("env-a", "work").scope;
+        const workMapping: ZenCookieAutoSyncMapping = {
+          ...mapping,
+          sourceProfileDirectory: "Profiles/zen.work",
+          targetProfileId: "work",
+        };
+        let now = 0;
+        const copiedProfiles: Array<string> = [];
+        const pendingBackgroundSyncs: Array<() => void> = [];
+        const nextBackgroundSync = () =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                pendingBackgroundSyncs.push(resolve);
+              }),
+          );
+        yield* withService(
+          {
+            home: fixture.home,
+            session: defaultSession.session,
+            getSession: (scope) =>
+              Effect.succeed(scope === workScope ? workSession.session : defaultSession.session),
+            policy: allow(),
+            debounceMs: 20,
+            nowMs: () => now,
+            onCopyFile: (fromPath) => {
+              if (fromPath.endsWith("cookies.sqlite")) {
+                copiedProfiles.push(fromPath.includes("zen.work") ? "work" : "default");
+              }
+            },
+            onBackgroundSyncComplete: () => {
+              pendingBackgroundSyncs.shift()?.();
+            },
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env-a",
+                environmentIds: ["env-a"],
+                enabled: true,
+                mappings: [mapping, workMapping],
+              });
+              assert.deepEqual(copiedProfiles.toSorted(), ["default", "work"]);
+              copiedProfiles.length = 0;
+
+              const defaultDatabase = `${fixture.home}/Library/Application Support/zen/Profiles/zen.default/cookies.sqlite`;
+              const workDatabase = `${fixture.home}/Library/Application Support/zen/Profiles/zen.work/cookies.sqlite`;
+              yield* insertCookies(defaultDatabase, [{ name: "default_nav", value: "v1" }]);
+              yield* insertCookies(workDatabase, [{ name: "work_nav", value: "v1" }]);
+
+              yield* service.syncBeforeNavigate(defaultScope, "env-a");
+              assert.deepEqual(copiedProfiles, ["default"]);
+              assert.include(
+                defaultSession.written.map((cookie) => cookie.name),
+                "default_nav",
+              );
+              assert.notInclude(
+                workSession.written.map((cookie) => cookie.name),
+                "work_nav",
+              );
+
+              // After both mappings go idle, activity on the default partition catches up only default.
+              copiedProfiles.length = 0;
+              now = 6 * 60_000;
+              const defaultIdleSkip = nextBackgroundSync();
+              const workIdleSkip = nextBackgroundSync();
+              yield* insertCookies(defaultDatabase, [{ name: "default_idle", value: "v2" }]);
+              yield* insertCookies(workDatabase, [{ name: "work_idle", value: "v2" }]);
+              yield* defaultIdleSkip;
+              yield* workIdleSkip;
+              assert.deepEqual(copiedProfiles, []);
+
+              const defaultResumed = nextBackgroundSync();
+              yield* service.noteActivity(defaultScope);
+              yield* defaultResumed;
+              assert.deepEqual(copiedProfiles, ["default"]);
+              assert.include(
+                defaultSession.written.map((cookie) => cookie.name),
+                "default_idle",
+              );
+              assert.notInclude(
+                workSession.written.map((cookie) => cookie.name),
+                "work_idle",
+              );
+
+              // Later activity on the work partition catches up work independently.
+              copiedProfiles.length = 0;
+              const workResumed = nextBackgroundSync();
+              yield* service.noteActivity(workScope);
+              yield* workResumed;
+              assert.deepEqual(copiedProfiles, ["work"]);
+              assert.include(
+                workSession.written.map((cookie) => cookie.name),
+                "work_idle",
+              );
             }),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
