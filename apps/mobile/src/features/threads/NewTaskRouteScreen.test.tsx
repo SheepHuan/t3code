@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { EnvironmentId, IsoDateTime, ProjectId, TagId, WorkspaceRootId } from "@t3tools/contracts";
+import { EMPTY_REPOSITORY_USAGE } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   deriveMergedTagRegistry,
   type MergedTagRegistry,
@@ -171,6 +172,7 @@ vi.mock("../../lib/useProjectPresentation", () => ({
 vi.mock("../connection/environmentStatusText", () => ({ runtimeConnectionErrorText: () => null }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => harness.projects ?? [regular, scratch],
+  useRepositoryUsage: () => EMPTY_REPOSITORY_USAGE,
   useServerConfigs: () =>
     harness.serverConfigs ??
     new Map(

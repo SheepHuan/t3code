@@ -1,5 +1,7 @@
 import {
   type EnvironmentId,
+  isListedThreadLineage,
+  isOlderSettledThreadShell,
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
@@ -8,10 +10,12 @@ import {
 } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
 
-import type { EnvironmentProject } from "./models.ts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import type { OlderSettled } from "./olderSettledThreads.ts";
 import { resolveRepositoryDisplayName, SCRATCH_PROJECT_TITLE } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { type MergedTagRegistry, resolveActiveCanonicalTagIds } from "./tags.ts";
+import { resolveThreadActivityTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 export type PickerProject = Pick<
   EnvironmentProject,
@@ -34,6 +38,53 @@ export interface PickerRepositoryEntry<TProject extends PickerProject = PickerPr
   readonly disabledReason: string | null;
 }
 
+export interface RepositoryUsageStat {
+  readonly count: number;
+  readonly lastUsedAtMs: number;
+}
+
+export interface RepositoryUsageLookup {
+  /** Usage aggregated per physical single-repo project (`${environmentId}\0${projectId}`). */
+  readonly byProjectKey: ReadonlyMap<string, RepositoryUsageStat>;
+  /** Usage aggregated across all environments per canonical `repositoryKey`. */
+  readonly byRepositoryKey: ReadonlyMap<string, RepositoryUsageStat>;
+}
+
+export const EMPTY_REPOSITORY_USAGE: RepositoryUsageLookup = Object.freeze({
+  byProjectKey: new Map<string, RepositoryUsageStat>(),
+  byRepositoryKey: new Map<string, RepositoryUsageStat>(),
+});
+
+const EMPTY_USAGE_STAT: RepositoryUsageStat = Object.freeze({ count: 0, lastUsedAtMs: 0 });
+
+export type RepositoryUsageThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "projectId" | "updatedAt" | "createdAt"
+> &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      | "archivedAt"
+      | "deletedAt"
+      | "lineage"
+      | "latestUserMessageAt"
+      | "latestRun"
+      | "workspaceConfiguration"
+    >
+  > & {
+    readonly workspace?:
+      | {
+          readonly bindings?: ReadonlyArray<{ readonly sourcePathAtBind: string }> | undefined;
+        }
+      | undefined;
+    readonly source?:
+      | Pick<
+          EnvironmentThreadShell["source"],
+          "lineage" | "delegatedFrom" | "settledOverride" | "settledAt"
+        >
+      | undefined;
+  };
+
 export interface PickerRepositoriesInput<TProject extends PickerProject = PickerProject> {
   readonly projects: ReadonlyArray<TProject>;
   readonly tagRegistry: Pick<
@@ -47,11 +98,274 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
   readonly showAllRepositories?: boolean;
   readonly selectedKeys?: ReadonlyArray<string>;
   readonly searchQuery?: string;
+  readonly repositoryUsage?: RepositoryUsageLookup;
   readonly resolveMessage?: M;
 }
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
+
+function sameUsageStatMap(
+  left: ReadonlyMap<string, RepositoryUsageStat>,
+  right: ReadonlyMap<string, RepositoryUsageStat>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [key, leftStat] of left) {
+    const rightStat = right.get(key);
+    if (
+      rightStat === undefined ||
+      leftStat.count !== rightStat.count ||
+      leftStat.lastUsedAtMs !== rightStat.lastUsedAtMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function sameRepositoryUsageLookup(
+  previous: RepositoryUsageLookup,
+  next: RepositoryUsageLookup,
+): boolean {
+  return (
+    previous === next ||
+    (sameUsageStatMap(previous.byProjectKey, next.byProjectKey) &&
+      sameUsageStatMap(previous.byRepositoryKey, next.byRepositoryKey))
+  );
+}
+
+export function compareRepositoryUsageStats(
+  left: RepositoryUsageStat | undefined,
+  right: RepositoryUsageStat | undefined,
+): number {
+  const leftCount = left?.count ?? 0;
+  const rightCount = right?.count ?? 0;
+  if (leftCount !== rightCount) return rightCount - leftCount;
+  const leftLastUsed = left?.lastUsedAtMs ?? 0;
+  const rightLastUsed = right?.lastUsedAtMs ?? 0;
+  if (leftLastUsed !== rightLastUsed) return rightLastUsed - leftLastUsed;
+  return 0;
+}
+
+export function resolveScopedProjectUsage(
+  projects: ReadonlyArray<Pick<PickerProject, "environmentId" | "id">>,
+  usage: RepositoryUsageLookup | undefined,
+): RepositoryUsageStat {
+  if (usage === undefined || usage.byProjectKey.size === 0) return EMPTY_USAGE_STAT;
+  let count = 0;
+  let lastUsedAtMs = 0;
+  for (const project of projects) {
+    const stat = usage.byProjectKey.get(`${project.environmentId}\0${project.id}`);
+    if (stat === undefined) continue;
+    count += stat.count;
+    if (stat.lastUsedAtMs > lastUsedAtMs) {
+      lastUsedAtMs = stat.lastUsedAtMs;
+    }
+  }
+  return count === 0 && lastUsedAtMs === 0 ? EMPTY_USAGE_STAT : { count, lastUsedAtMs };
+}
+
+function resolveUsageThreadTimestampMs(thread: RepositoryUsageThread): number {
+  const activity = resolveThreadActivityTimestamp({
+    latestUserMessageAt: thread.latestUserMessageAt ?? null,
+    latestRun: thread.latestRun ?? null,
+    updatedAt: thread.updatedAt,
+  });
+  return toSortableTimestamp(activity ?? undefined) ?? toSortableTimestamp(thread.createdAt) ?? 0;
+}
+
+/**
+ * Aggregates repository usage counts and latest activity across loaded listed threads and
+ * unloaded older settled counts, crediting each constituent repository of multi-root workspaces.
+ */
+export function deriveRepositoryUsageStats<
+  TProject extends PickerProject = PickerProject,
+  TThread extends RepositoryUsageThread = RepositoryUsageThread,
+>(input: {
+  readonly projects: ReadonlyArray<TProject>;
+  readonly threads: ReadonlyArray<TThread>;
+  readonly olderSettledByEnvironment?: ReadonlyMap<EnvironmentId, OlderSettled | null>;
+  readonly excludeThread?: (thread: TThread) => boolean;
+}): RepositoryUsageLookup {
+  const projectByScopedKey = new Map<string, TProject>();
+  for (const project of input.projects) {
+    projectByScopedKey.set(`${project.environmentId}\0${project.id}`, project);
+  }
+  const singleRepoLookup = buildProjectRepositoryLookup(input.projects);
+
+  const byProjectKey = new Map<string, { count: number; lastUsedAtMs: number }>();
+  const byRepositoryKey = new Map<string, { count: number; lastUsedAtMs: number }>();
+
+  const creditTargets = (
+    targets: ReadonlyArray<{ readonly projectKey: string | null; readonly repositoryKey: string }>,
+    delta: number,
+    timestampMs: number,
+  ) => {
+    if (delta <= 0 || targets.length === 0) return;
+    const seenProjectKeys = new Set<string>();
+    const seenRepositoryKeys = new Set<string>();
+    for (const target of targets) {
+      if (target.projectKey !== null && !seenProjectKeys.has(target.projectKey)) {
+        seenProjectKeys.add(target.projectKey);
+        const existing = byProjectKey.get(target.projectKey);
+        if (existing === undefined) {
+          byProjectKey.set(target.projectKey, { count: delta, lastUsedAtMs: timestampMs });
+        } else {
+          existing.count += delta;
+          if (timestampMs > existing.lastUsedAtMs) existing.lastUsedAtMs = timestampMs;
+        }
+      }
+      if (!seenRepositoryKeys.has(target.repositoryKey)) {
+        seenRepositoryKeys.add(target.repositoryKey);
+        const existing = byRepositoryKey.get(target.repositoryKey);
+        if (existing === undefined) {
+          byRepositoryKey.set(target.repositoryKey, { count: delta, lastUsedAtMs: timestampMs });
+        } else {
+          existing.count += delta;
+          if (timestampMs > existing.lastUsedAtMs) existing.lastUsedAtMs = timestampMs;
+        }
+      }
+    }
+  };
+
+  const resolvePathTarget = (
+    environmentId: EnvironmentId,
+    path: string,
+    ownerProject: TProject | undefined,
+  ): { readonly projectKey: string | null; readonly repositoryKey: string } => {
+    const normalizedPath = normalizeProjectPathForComparison(path);
+    const matchingSingle = singleRepoLookup.get(`${environmentId}:${normalizedPath}`);
+    if (matchingSingle !== undefined) {
+      return {
+        projectKey: `${matchingSingle.environmentId}\0${matchingSingle.id}`,
+        repositoryKey: resolveRepositoryKey(matchingSingle),
+      };
+    }
+    if (
+      ownerProject !== undefined &&
+      ownerProject.repositoryIdentity != null &&
+      !isMultiRootProject(ownerProject) &&
+      normalizedPath === normalizeProjectPathForComparison(ownerProject.workspaceRoot)
+    ) {
+      return {
+        projectKey: `${ownerProject.environmentId}\0${ownerProject.id}`,
+        repositoryKey: resolveRepositoryKey(ownerProject),
+      };
+    }
+    return {
+      projectKey: null,
+      repositoryKey: resolveContractRepositoryKey({
+        environmentId,
+        workspaceRoot: path,
+        repositoryIdentity: null,
+      }),
+    };
+  };
+
+  const resolveProjectTargets = (
+    project: TProject,
+  ): Array<{ readonly projectKey: string | null; readonly repositoryKey: string }> => {
+    if (isScratchLikeProject(project)) return [];
+    const targets: Array<{ readonly projectKey: string | null; readonly repositoryKey: string }> =
+      [];
+    const roots = project.workspaceConfig?.roots;
+    if (roots !== undefined && roots.length > 0) {
+      for (const root of roots) {
+        if (root.defaultSelected === false) continue;
+        targets.push(resolvePathTarget(project.environmentId, root.sourcePath, project));
+      }
+    } else {
+      targets.push({
+        projectKey: `${project.environmentId}\0${project.id}`,
+        repositoryKey: resolveRepositoryKey(project),
+      });
+    }
+    if (project.trackedFolders !== undefined) {
+      for (const folder of project.trackedFolders) {
+        targets.push(resolvePathTarget(project.environmentId, folder.path, project));
+      }
+    }
+    return targets;
+  };
+
+  const loadedOlderSettledByScopedProjectKey = new Map<string, number>();
+
+  for (const thread of input.threads) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    const scopedProjectKey = `${thread.environmentId}\0${thread.projectId}`;
+    const older = input.olderSettledByEnvironment?.get(thread.environmentId) ?? null;
+    if (
+      older !== null &&
+      thread.source !== undefined &&
+      isOlderSettledThreadShell(thread.source, older.beforeMs)
+    ) {
+      loadedOlderSettledByScopedProjectKey.set(
+        scopedProjectKey,
+        (loadedOlderSettledByScopedProjectKey.get(scopedProjectKey) ?? 0) + 1,
+      );
+    }
+    if (thread.lineage !== undefined && !isListedThreadLineage(thread.lineage)) continue;
+    if (input.excludeThread?.(thread)) continue;
+
+    const project = projectByScopedKey.get(scopedProjectKey);
+    const targets: Array<{ readonly projectKey: string | null; readonly repositoryKey: string }> =
+      [];
+    const bindings = thread.workspace?.bindings;
+    if (bindings !== undefined && bindings.length > 0) {
+      for (const binding of bindings) {
+        targets.push(resolvePathTarget(thread.environmentId, binding.sourcePathAtBind, project));
+      }
+    } else if (
+      thread.workspaceConfiguration?.roots !== undefined &&
+      thread.workspaceConfiguration.roots.length > 0
+    ) {
+      for (const root of thread.workspaceConfiguration.roots) {
+        if (root.defaultSelected === false) continue;
+        targets.push(resolvePathTarget(thread.environmentId, root.sourcePath, project));
+      }
+    } else if (project !== undefined && !isScratchLikeProject(project)) {
+      const roots = project.workspaceConfig?.roots;
+      if (roots !== undefined && roots.length > 0) {
+        for (const root of roots) {
+          if (root.defaultSelected === false) continue;
+          targets.push(resolvePathTarget(project.environmentId, root.sourcePath, project));
+        }
+      } else {
+        targets.push({
+          projectKey: `${project.environmentId}\0${project.id}`,
+          repositoryKey: resolveRepositoryKey(project),
+        });
+      }
+    }
+    if (project !== undefined && !isScratchLikeProject(project) && project.trackedFolders) {
+      for (const folder of project.trackedFolders) {
+        targets.push(resolvePathTarget(project.environmentId, folder.path, project));
+      }
+    }
+    creditTargets(targets, 1, resolveUsageThreadTimestampMs(thread));
+  }
+
+  if (input.olderSettledByEnvironment !== undefined) {
+    for (const [environmentId, older] of input.olderSettledByEnvironment) {
+      if (older === null) continue;
+      for (const [projectId, serverCount] of older.counts) {
+        const scopedProjectKey = `${environmentId}\0${projectId}`;
+        const loadedOlder = loadedOlderSettledByScopedProjectKey.get(scopedProjectKey) ?? 0;
+        const unloaded = Math.max(0, serverCount - loadedOlder);
+        if (unloaded === 0) continue;
+        const project = projectByScopedKey.get(scopedProjectKey);
+        if (project === undefined || isScratchLikeProject(project)) continue;
+        creditTargets(resolveProjectTargets(project), unloaded, 0);
+      }
+    }
+  }
+
+  if (byProjectKey.size === 0 && byRepositoryKey.size === 0) {
+    return EMPTY_REPOSITORY_USAGE;
+  }
+  return { byProjectKey, byRepositoryKey };
+}
 
 /**
  * Matches a search query against repository texts and tag names:
@@ -443,6 +757,8 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   const rankedEntries: Array<{
     readonly entry: PickerRepositoryEntry<TProject>;
     readonly searchRank: 0 | 1;
+    readonly scopedUsage: RepositoryUsageStat;
+    readonly repoUsage: RepositoryUsageStat;
   }> = [];
   for (const entry of rawEntries) {
     const selected = selectedKeySet.has(entry.key);
@@ -491,8 +807,14 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
         )
       : null;
 
+    const scopedUsage = resolveScopedProjectUsage(entry.members, input.repositoryUsage);
+    const repoUsage =
+      input.repositoryUsage?.byRepositoryKey.get(entry.repositoryKey) ?? EMPTY_USAGE_STAT;
+
     rankedEntries.push({
       searchRank,
+      scopedUsage,
+      repoUsage,
       entry: {
         key: entry.key,
         repositoryKey: entry.repositoryKey,
@@ -518,6 +840,10 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
         right.entry.availableEnvironmentIds.includes(preferredEnvironmentId);
       if (leftHasPreferred !== rightHasPreferred) return leftHasPreferred ? -1 : 1;
     }
+    const byScopedUsage = compareRepositoryUsageStats(left.scopedUsage, right.scopedUsage);
+    if (byScopedUsage !== 0) return byScopedUsage;
+    const byRepoUsage = compareRepositoryUsageStats(left.repoUsage, right.repoUsage);
+    if (byRepoUsage !== 0) return byRepoUsage;
     const byName = compareStrings(
       left.entry.displayName.toLowerCase(),
       right.entry.displayName.toLowerCase(),
@@ -554,6 +880,7 @@ export function deriveTagBoundRepositories<TProject extends PickerProject = Pick
   >;
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly preferredEnvironmentId?: EnvironmentId | null;
+  readonly repositoryUsage?: RepositoryUsageLookup;
 }): TagBoundRepositoryOption[] {
   const canonicalTagId = resolveCanonicalTagId(input.tagId, input.tagRegistry.tagsById);
   if (canonicalTagId === null) return [];
@@ -568,6 +895,7 @@ export function deriveTagBoundRepositories<TProject extends PickerProject = Pick
     preferredEnvironmentId: input.preferredEnvironmentId ?? null,
     tagFilter: canonicalTagId,
     showAllRepositories: false,
+    ...(input.repositoryUsage === undefined ? {} : { repositoryUsage: input.repositoryUsage }),
   });
 
   const byRepoKey = new Map<
@@ -611,6 +939,11 @@ export function deriveTagBoundRepositories<TProject extends PickerProject = Pick
       availableEnvironmentIds: Array.from(item.envIds),
     }))
     .sort((left, right) => {
+      const byUsage = compareRepositoryUsageStats(
+        input.repositoryUsage?.byRepositoryKey.get(left.repositoryKey),
+        input.repositoryUsage?.byRepositoryKey.get(right.repositoryKey),
+      );
+      if (byUsage !== 0) return byUsage;
       const byName = compareStrings(
         left.displayName.toLowerCase(),
         right.displayName.toLowerCase(),

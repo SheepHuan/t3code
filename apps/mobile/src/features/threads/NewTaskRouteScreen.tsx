@@ -28,10 +28,13 @@ import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-reque
 import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
 import {
   buildProjectRepositoryLookup,
+  compareRepositoryUsageStats,
   isMultiRootProject,
   matchRepositoryOrTagSearch,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
+  resolveScopedProjectUsage,
+  type RepositoryUsageStat,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   getTagsForRepositoryKeys,
@@ -67,7 +70,12 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProjectLabel } from "../../components/ProjectLabel";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
-import { useProjects, useServerConfigs, waitForProject } from "../../state/entities";
+import {
+  useProjects,
+  useRepositoryUsage,
+  useServerConfigs,
+  waitForProject,
+} from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
@@ -340,42 +348,70 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     );
   };
   const projectRepositoryLookup = buildProjectRepositoryLookup(projects);
+  const repositoryUsage = useRepositoryUsage();
+  const resolveRepoKeysUsage = (repoKeys: ReadonlyArray<string>): RepositoryUsageStat => {
+    let count = 0;
+    let lastUsedAtMs = 0;
+    for (const key of repoKeys) {
+      const stat = repositoryUsage.byRepositoryKey.get(key);
+      if (stat === undefined) continue;
+      count += stat.count;
+      if (stat.lastUsedAtMs > lastUsedAtMs) lastUsedAtMs = stat.lastUsedAtMs;
+    }
+    return { count, lastUsedAtMs };
+  };
   const selectionTargetByScopeKey = new Map<string, EnvironmentProject>();
   const scopeTagsByKey = new Map<string, readonly TagEntity[]>();
-  const unfilteredListScopes = pickableProjectGroups(projectScopes).flatMap((scope) => {
-    const eligibleProjects = scope.projects.filter(
-      (project) =>
-        isPickableProjectMember(project) &&
-        !isScratchProject(
-          project,
-          serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
-        ) &&
-        (lockedEnvironmentId === null || project.environmentId === lockedEnvironmentId),
-    );
-    if (eligibleProjects.length === 0) return [];
-    const representative = eligibleProjects.includes(scope.representative)
-      ? scope.representative
-      : eligibleProjects[0]!;
-    if (isMultiRootProject(representative)) return [];
-    const normalizedScope = { ...scope, projects: eligibleProjects, representative };
-    const baseSelectionTarget = getProjectScopeSelectionTarget(
-      normalizedScope,
-      lockedEnvironmentId ?? selectedEnvironmentId,
-      connectedEnvironmentIds,
-    );
-    const selectionTarget =
-      lockedEnvironmentId !== null
-        ? baseSelectionTarget
-        : selectProjectWithProvider(
-            baseSelectionTarget,
-            normalizedScope.projects,
-            hasReadyProvider,
-          );
-    selectionTargetByScopeKey.set(scope.key, selectionTarget);
-    const repoKeys = resolveProjectRepositoryKeys(selectionTarget, projectRepositoryLookup);
-    scopeTagsByKey.set(scope.key, getTagsForRepositoryKeys(tagRegistry, repoKeys));
-    return [normalizedScope];
-  });
+  const scopeRepoKeysByKey = new Map<string, ReadonlyArray<string>>();
+  const unfilteredListScopes = pickableProjectGroups(projectScopes)
+    .flatMap((scope) => {
+      const eligibleProjects = scope.projects.filter(
+        (project) =>
+          isPickableProjectMember(project) &&
+          !isScratchProject(
+            project,
+            serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+          ) &&
+          (lockedEnvironmentId === null || project.environmentId === lockedEnvironmentId),
+      );
+      if (eligibleProjects.length === 0) return [];
+      const representative = eligibleProjects.includes(scope.representative)
+        ? scope.representative
+        : eligibleProjects[0]!;
+      if (isMultiRootProject(representative)) return [];
+      const normalizedScope = { ...scope, projects: eligibleProjects, representative };
+      const baseSelectionTarget = getProjectScopeSelectionTarget(
+        normalizedScope,
+        lockedEnvironmentId ?? selectedEnvironmentId,
+        connectedEnvironmentIds,
+      );
+      const selectionTarget =
+        lockedEnvironmentId !== null
+          ? baseSelectionTarget
+          : selectProjectWithProvider(
+              baseSelectionTarget,
+              normalizedScope.projects,
+              hasReadyProvider,
+            );
+      selectionTargetByScopeKey.set(scope.key, selectionTarget);
+      const repoKeys = resolveProjectRepositoryKeys(selectionTarget, projectRepositoryLookup);
+      scopeRepoKeysByKey.set(scope.key, repoKeys);
+      scopeTagsByKey.set(scope.key, getTagsForRepositoryKeys(tagRegistry, repoKeys));
+      return [normalizedScope];
+    })
+    .map((scope, index) => ({
+      scope,
+      index,
+      scopedUsage: resolveScopedProjectUsage(scope.projects, repositoryUsage),
+      repoUsage: resolveRepoKeysUsage(scopeRepoKeysByKey.get(scope.key) ?? []),
+    }))
+    .sort(
+      (left, right) =>
+        compareRepositoryUsageStats(left.scopedUsage, right.scopedUsage) ||
+        compareRepositoryUsageStats(left.repoUsage, right.repoUsage) ||
+        left.index - right.index,
+    )
+    .map(({ scope }) => scope);
   const tagUsageCountById = new Map<TagId, number>();
   for (const tags of scopeTagsByKey.values()) {
     for (const tag of tags) {
@@ -456,6 +492,21 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         permittedEnvironments,
         serverConfigs,
       })
+        .map((project, index) => ({
+          project,
+          index,
+          scopedUsage: resolveScopedProjectUsage([project], repositoryUsage),
+          repoUsage: resolveRepoKeysUsage(
+            resolveProjectRepositoryKeys(project, projectRepositoryLookup),
+          ),
+        }))
+        .sort(
+          (left, right) =>
+            compareRepositoryUsageStats(left.scopedUsage, right.scopedUsage) ||
+            compareRepositoryUsageStats(left.repoUsage, right.repoUsage) ||
+            left.index - right.index,
+        )
+        .map(({ project }) => project)
     : [];
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   // The server can commit before the app receives either the response or the updated project list.

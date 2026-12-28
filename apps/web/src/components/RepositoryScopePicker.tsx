@@ -7,6 +7,7 @@ import {
   resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
   type PickerRepositoryEntry,
+  type RepositoryUsageLookup,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
@@ -39,7 +40,12 @@ import { filterNonBotProjects } from "../lib/bot";
 import { projectIconSwatchClassName } from "../projectIconColors";
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { useEnvironmentMachines, useEnvironments } from "../state/environments";
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
+import {
+  useProjects,
+  useQuietThreadShells,
+  useRepositoryUsage,
+  useServerConfigs,
+} from "../state/entities";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useEnvironmentsWithScope } from "../state/session";
@@ -87,6 +93,7 @@ export interface RepositoryScopePickerProps {
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly currentEnvironmentId?: EnvironmentId | null;
   readonly projects?: ReadonlyArray<EnvironmentProject>;
+  readonly repositoryUsage?: RepositoryUsageLookup;
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly environmentMachinesById?: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly tagRegistry?: MergedTagRegistry;
@@ -146,6 +153,7 @@ export function RepositoryScopePicker({
   excludedEnvironmentIds,
   currentEnvironmentId: currentEnvironmentIdProp,
   projects: projectsProp,
+  repositoryUsage: repositoryUsageProp,
   environmentLabelsById: environmentLabelsProp,
   environmentMachinesById: environmentMachinesProp,
   tagRegistry: tagRegistryProp,
@@ -158,6 +166,8 @@ export function RepositoryScopePicker({
   const contextProjects = useProjects();
   const contextThreads = useQuietThreadShells();
   const contextServerConfigs = useServerConfigs();
+  const contextRepositoryUsage = useRepositoryUsage(open && repositoryUsageProp === undefined);
+  const repositoryUsage = repositoryUsageProp ?? contextRepositoryUsage;
   const { environments } = useEnvironments();
   const operableEnvironmentIds = useEnvironmentsWithScope(
     environments,
@@ -354,6 +364,7 @@ export function RepositoryScopePicker({
     tagFilter: null,
     showAllRepositories: true,
     selectedKeys,
+    repositoryUsage,
     resolveMessage: m,
   });
 
@@ -368,6 +379,7 @@ export function RepositoryScopePicker({
     showAllRepositories,
     selectedKeys,
     searchQuery,
+    repositoryUsage,
     resolveMessage: m,
   });
 

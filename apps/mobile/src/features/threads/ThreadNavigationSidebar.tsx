@@ -37,7 +37,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useProjects } from "../../state/entities";
+import { useProjects, useRepositoryUsage } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import {
   searchThreadShellsAtom,
@@ -396,6 +396,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
   const [pickerLaunch, setPickerLaunch] = useState<TagPickerLaunchState | null>(null);
   const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
+  const tagEditRepositoryUsage = useRepositoryUsage(editingTag !== null);
   const pickerEnvironments = environments.map((env) => ({
     environmentId: env.environmentId,
     label: env.label,
@@ -1032,6 +1033,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             tagRegistry,
             environmentLabelsById,
             preferredEnvironmentId: options.selectedEnvironmentId,
+            repositoryUsage: tagEditRepositoryUsage,
           })}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}

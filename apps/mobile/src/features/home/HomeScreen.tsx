@@ -65,6 +65,7 @@ import {
   useThreadList,
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
+import { useRepositoryUsage } from "../../state/entities";
 import { useMergedTagRegistry, tagEnvironment } from "../../state/tags";
 import { deriveTagBoundRepositories } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
@@ -530,6 +531,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
   const [pickerLaunch, setPickerLaunch] = useState<TagPickerLaunchState | null>(null);
   const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
+  const tagEditRepositoryUsage = useRepositoryUsage(editingTag !== null);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -1272,6 +1274,7 @@ export function HomeScreen(props: HomeScreenProps) {
             tagRegistry,
             environmentLabelsById,
             preferredEnvironmentId: props.selectedEnvironmentId,
+            repositoryUsage: tagEditRepositoryUsage,
           })}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
