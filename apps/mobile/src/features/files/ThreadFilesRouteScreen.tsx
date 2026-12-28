@@ -20,9 +20,14 @@ import {
   EnvironmentId,
   ProjectReadFileError,
   type ProjectReadFileResult,
+  resolveWorkspaceCwd,
   type WorkspaceFileResource,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  resolveWorkspaceFileTarget,
+  workspaceRepositoryLabel,
+} from "@t3tools/client-runtime/workspace-file-target";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { FILE_COMMENT_SECTION_TITLE } from "@t3tools/shared/reviewCommentFormat";
@@ -410,12 +415,33 @@ function useThreadFilesWorkspace(params: {
     readonly title?: string;
     readonly workspaceRoot?: string;
   } | null;
+  const rawRelativePath = normalizeRoutePath(params.path);
+  const workspace = routeCwd === null ? selectedThread?.workspace : undefined;
+  const baseWorkspaceRoot =
+    (workspace ? resolveWorkspaceCwd(workspace) : undefined) ??
+    selectedThreadCwd ??
+    project?.workspaceRoot ??
+    undefined;
+  const target =
+    workspace && rawRelativePath !== null && rawRelativePath.length > 0
+      ? resolveWorkspaceFileTarget({
+          workspace,
+          workspaceRoot: baseWorkspaceRoot,
+          requestedPath: rawRelativePath,
+        })
+      : null;
+  const matchedTarget = target?.matchedRepository ? target : null;
+  const resolvedProjectName =
+    routeProjectName ??
+    (workspace && workspace.resources.length > 1 && matchedTarget?.repository
+      ? workspaceRepositoryLabel(workspace, matchedTarget.repository)
+      : (project?.title ?? "Files"));
 
   return {
-    cwd: routeCwd ?? selectedThreadCwd ?? project?.workspaceRoot ?? null,
+    cwd: routeCwd ?? matchedTarget?.cwd ?? selectedThreadCwd ?? project?.workspaceRoot ?? null,
     environmentId,
-    projectName: routeProjectName ?? project?.title ?? "Files",
-    relativePath: normalizeRoutePath(params.path),
+    projectName: resolvedProjectName,
+    relativePath: matchedTarget ? (matchedTarget.relativePath ?? "") : rawRelativePath,
     selectedThread,
     threadId,
   };

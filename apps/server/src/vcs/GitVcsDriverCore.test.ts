@@ -1037,8 +1037,16 @@ it.effect("resolves a branch's base once while its refs and branch config are un
             )
           : delegate.spawn(command);
       });
+      const spanNames: Array<string> = [];
+      const recordSpans = Tracer.make({
+        span: (options) => {
+          spanNames.push(options.name);
+          return new Tracer.NativeSpan(options);
+        },
+      });
       const driver = yield* makeGitVcsDriverCore().pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.withTracer(recordSpans),
       );
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
@@ -1047,19 +1055,22 @@ it.effect("resolves a branch's base once while its refs and branch config are un
       yield* git(cwd, ["add", "."]);
       yield* git(cwd, ["commit", "-m", "feature"]);
       const lookups = () => {
-        const count = spawnedArgs.filter((args) =>
-          args.includes("branch.feature/x.t3-merge-base-ref"),
-        ).length;
+        const count = spanNames.filter((name) => name === "resolveBaseBranchForNoUpstream").length;
+        spanNames.length = 0;
         spawnedArgs.length = 0;
         return count;
       };
+      const configGetLookups = () =>
+        spawnedArgs.filter((args) => args.includes("branch.feature/x.t3-merge-base-ref")).length;
       spawnedArgs.length = 0;
+      spanNames.length = 0;
 
       // One thread switch: two local status reads and the two diff preview passes.
       yield* driver.statusDetailsLocal(cwd);
       yield* driver.statusDetailsLocal(cwd);
       const tracked = yield* driver.getReviewDiffPreview({ cwd, trackedOnly: true });
       assert.isDefined(tracked.completionToken);
+      assert.equal(configGetLookups(), 0);
       assert.equal(lookups(), 1);
       // The complete pass adds only the untracked listing to the tracked pass it follows.
       const complete = yield* driver.getReviewDiffPreview({
@@ -1132,9 +1143,211 @@ it.effect("resolves a branch's base once while its refs and branch config are un
       lookups();
       yield* driver.getReviewDiffPreview({ cwd });
       yield* driver.getReviewDiffPreview({ cwd });
+      assert.equal(configGetLookups(), 0);
       assert.equal(lookups(), 1);
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "reuses pre-read git config for base branch resolution while preserving Git semantics and fallbacks",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spanNames: Array<string> = [];
+        const configGetArgs: Array<ReadonlyArray<string>> = [];
+        const recordSpans = Tracer.make({
+          span: (options) => {
+            spanNames.push(options.name);
+            return new Tracer.NativeSpan(options);
+          },
+        });
+        let configListMode: "normal" | "replacement-char" | "missing-nul" = "normal";
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("config") &&
+              command.args.includes("--get")
+            ) {
+              configGetArgs.push(command.args.map(String));
+            }
+            const handle = yield* delegate.spawn(command);
+            const isConfigList =
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("config") &&
+              command.args.includes("--list") &&
+              command.args.includes("-z");
+            if (!isConfigList || configListMode === "normal") return handle;
+            const mode = configListMode;
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              stdout: handle.stdout.pipe(
+                Stream.decodeText(),
+                Stream.runCollect,
+                Effect.map((chunks) => {
+                  const text = chunks.join("");
+                  return mode === "replacement-char"
+                    ? `${text}\ufffd\0`
+                    : text.endsWith("\0")
+                      ? text.slice(0, -1)
+                      : text;
+                }),
+                Stream.fromEffect,
+                Stream.encodeText,
+              ),
+            });
+          }),
+        );
+        const makeDriver = () =>
+          makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.withTracer(recordSpans),
+          );
+        const drainConfigValueSpans = () => {
+          const spanCount = spanNames.filter(
+            (name) => name === "GitVcsDriver.readConfigValue",
+          ).length;
+          const spawnCount = configGetArgs.length;
+          spanNames.length = 0;
+          configGetArgs.length = 0;
+          assert.equal(spanCount, spawnCount);
+          return spanCount;
+        };
+
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* git(cwd, ["branch", "first"]);
+        yield* git(cwd, ["branch", "second"]);
+        yield* git(cwd, ["branch", "wrong-case"]);
+        yield* git(cwd, ["branch", "legacy"]);
+        yield* writeTextFile(cwd, "base-override.txt", "override\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "second base"]);
+        yield* git(cwd, ["branch", "-f", "second"]);
+        yield* git(cwd, ["reset", "--hard", "main"]);
+        const branch = "feature/V1.2";
+        yield* git(cwd, ["checkout", "-b", branch]);
+        yield* writeTextFile(cwd, "feature.txt", "feature\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "feature commit"]);
+
+        // Section/variable names are case-insensitive; branch subsections are case-sensitive and may contain dots.
+        const fs = yield* FileSystem.FileSystem;
+        const gitConfigPath = `${cwd}/.git/config`;
+        const originalConfig = yield* fs.readFileString(gitConfigPath);
+        yield* fs.writeFileString(
+          gitConfigPath,
+          `${originalConfig}
+[BRANCH "${branch}"]
+\tT3-Merge-Base-Ref = refs/heads/first
+\tt3-merge-base-ref = refs/heads/second
+[branch "feature/v1.2"]
+\tt3-merge-base-ref = refs/heads/wrong-case
+\tt3-merge-base = wrong-case
+`,
+        );
+
+        const driver = yield* makeDriver();
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const localStatus = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.equal(localStatus.branchChanges?.baseRef, "refs/heads/second");
+        assert.equal(drainConfigValueSpans(), 0);
+
+        // Last-value-wins with an empty override clears t3-merge-base so gh-merge-base takes over.
+        yield* fs.writeFileString(
+          gitConfigPath,
+          `${originalConfig}
+[BRANCH "${branch}"]
+\tT3-Merge-Base = wrong-case
+\tt3-merge-base =
+\tGH-Merge-Base = legacy
+[branch "feature/v1.2"]
+\tgh-merge-base = wrong-case
+`,
+        );
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const legacyStatus = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.equal(legacyStatus.branchChanges?.baseRef, "legacy");
+        assert.equal(drainConfigValueSpans(), 0);
+
+        // Corrupted or incomplete config --list -z output falls back to readConfigValue.
+        yield* git(cwd, ["config", `branch.${branch}.t3-merge-base-ref`, "refs/heads/second"]);
+        configListMode = "replacement-char";
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const replacementFallback = yield* driver.statusDetailsLocal(cwd, {
+          includeBranchChanges: true,
+        });
+        assert.equal(replacementFallback.branchChanges?.baseRef, "refs/heads/second");
+        assert.isAbove(drainConfigValueSpans(), 0);
+
+        yield* git(cwd, ["config", `branch.${branch}.t3-merge-base-ref`, "refs/heads/first"]);
+        configListMode = "missing-nul";
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const missingNulFallback = yield* driver.statusDetailsLocal(cwd, {
+          includeBranchChanges: true,
+        });
+        assert.equal(missingNulFallback.branchChanges?.baseRef, "refs/heads/first");
+        assert.isAbove(drainConfigValueSpans(), 0);
+        configListMode = "normal";
+
+        // readStatusPoll reuses config --list -z when GIT_CONFIG is unset, and falls back when set.
+        yield* fs.writeFileString(
+          gitConfigPath,
+          `${originalConfig}
+[branch "${branch}"]
+\tt3-merge-base = main
+`,
+        );
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const pollReused = yield* driver
+          .readStatusPoll(cwd, branch, false)
+          .pipe(Effect.withTracer(recordSpans));
+        assert.isNotNull(pollReused);
+        assert.equal(pollReused!.details.aheadCount, 1);
+        assert.equal(drainConfigValueSpans(), 0);
+
+        const overrideDir = yield* makeTmpDir();
+        const overrideConfig = `${overrideDir}/override.gitconfig`;
+        yield* writeTextFile(
+          overrideDir,
+          "override.gitconfig",
+          `[branch "${branch}"]\n\tt3-merge-base-ref = refs/heads/${branch}\n`,
+        );
+        const hostEnv = yield* HostProcess.Environment;
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const pollWithOverride = yield* driver.readStatusPoll(cwd, branch, false).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...hostEnv,
+            GIT_CONFIG: overrideConfig,
+          }),
+          Effect.withTracer(recordSpans),
+        );
+        assert.isNotNull(pollWithOverride);
+        assert.equal(pollWithOverride!.details.aheadCount, 0);
+        assert.isAbove(drainConfigValueSpans(), 0);
+
+        spanNames.length = 0;
+        configGetArgs.length = 0;
+        const pollWithEmptyGitConfig = yield* driver.readStatusPoll(cwd, branch, false).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...hostEnv,
+            GIT_CONFIG: "",
+          }),
+          Effect.withTracer(recordSpans),
+        );
+        assert.isNotNull(pollWithEmptyGitConfig);
+        assert.isAbove(drainConfigValueSpans(), 0);
+      }),
+    ).pipe(Effect.provide(layerTest)),
 );
 
 describe("pullCurrentBranch", () => {
@@ -1376,6 +1589,90 @@ describe("pullCurrentBranch", () => {
         assert.equal(defaultStatus.behindCount, 1);
         assert.equal(statusFetchCalls, 1);
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "does not block status fetch completion on background remote HEAD refresh and still applies updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { cwd, remote, updater, initialBranch } = yield* cloneBehindRemote;
+          yield* git(updater, ["push", "origin", "HEAD:develop"]);
+          yield* git(remote, ["--git-dir=.", "symbolic-ref", "HEAD", "refs/heads/develop"]);
+          yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const remoteHeadStarted = yield* Deferred.make<void>();
+          const releaseRemoteHead = yield* Deferred.make<void>();
+          const remoteHeadDone = yield* Deferred.make<void>();
+          let lsRemoteCalls = 0;
+
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("ls-remote") &&
+                command.args.includes("--symref")
+              ) {
+                lsRemoteCalls += 1;
+                yield* Deferred.succeed(remoteHeadStarted, undefined);
+                yield* Deferred.await(releaseRemoteHead);
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              if (
+                options.name === "GitVcsDriver.refreshRemoteHead" &&
+                (options.parent._tag !== "Some" ||
+                  options.parent.value._tag !== "Span" ||
+                  options.parent.value.name !== "GitVcsDriver.refreshRemoteHead")
+              ) {
+                const end = span.end.bind(span);
+                span.end = (endTime, exit) => {
+                  end(endTime, exit);
+                  Deferred.doneUnsafe(remoteHeadDone, Effect.void);
+                };
+              }
+              return span;
+            },
+          });
+
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+
+          yield* Effect.gen(function* () {
+            // `statusDetailsRemote` must finish with the fetched refs even while `ls-remote --symref` is blocked.
+            const firstStatus = yield* driver
+              .statusDetailsRemote(cwd)
+              .pipe(
+                Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+                Effect.withTracer(tracer),
+              );
+            assert.equal(firstStatus.behindCount, 1);
+            yield* Deferred.await(remoteHeadStarted);
+            assert.equal(lsRemoteCalls, 1);
+
+            yield* Deferred.succeed(releaseRemoteHead, undefined);
+            yield* Deferred.await(remoteHeadDone);
+            assert.equal(yield* driver.resolveDefaultBranchName(cwd, "origin"), "develop");
+
+            // Subsequent status fetches within the 6h interval must not fork duplicate HEAD probes.
+            yield* TestClock.adjust("31 seconds");
+            yield* driver
+              .statusDetailsRemote(cwd)
+              .pipe(
+                Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+                Effect.withTracer(tracer),
+              );
+            assert.equal(lsRemoteCalls, 1);
+          }).pipe(Effect.ensuring(Deferred.succeed(releaseRemoteHead, undefined)));
+        }),
+      ).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
@@ -3070,6 +3367,7 @@ it.effect.each([
 
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       const networkCommands: Array<ChildProcess.StandardCommand> = [];
+      const backgroundRemoteHead = yield* Deferred.make<void>();
       const spawner = ChildProcessSpawner.make((command) => {
         if (ChildProcess.isStandardCommand(command)) {
           if (command.args.includes("--show-scope")) {
@@ -3085,6 +3383,7 @@ it.effect.each([
           }
           if (command.args.includes("ls-remote")) {
             networkCommands.push(command);
+            Deferred.doneUnsafe(backgroundRemoteHead, Effect.void);
             return Effect.succeed(makeSuccessfulHandle(""));
           }
           if (command.args.includes("fetch")) {
@@ -3100,6 +3399,9 @@ it.effect.each([
       const hostEnv = yield* HostProcess.Environment;
       yield* Effect.gen(function* () {
         yield* driver.statusDetailsRemote(cwd);
+        if (scenario.expected !== null) {
+          yield* Deferred.await(backgroundRemoteHead);
+        }
         yield* driver.fetchRemote({ cwd, remoteName: "origin" });
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
@@ -3596,8 +3898,42 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         expectedReason: "remote_unreachable" as const,
       },
       {
+        label: "HTTPS LibreSSL handshake failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to example.com:443",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl 35 TLS handshake failure",
+        stderr:
+          "error: RPC failed; curl 35 TLS connect error: error:0A000410:SSL routines::sslv3 alert handshake failure",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl 92 HTTP/2 stream interruption",
+        stderr: "error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS HTTP 503 response",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 503",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS proxy CONNECT aborted",
+        stderr: "fatal: unable to access 'https://example.com/repo.git/': Proxy CONNECT aborted",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
         label: "remote hook spoofed curl timeout",
         stderr: "remote: error: RPC failed; curl 28 Operation timed out",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS HTTP 401 refusal",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 401",
         expectedReason: undefined,
       },
       {

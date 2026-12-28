@@ -393,7 +393,8 @@ export function codexProviderTurnTokenUsage(
     updatedAt,
   };
 }
-const CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS = 50;
+const CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS = 100;
+const CODEX_REASONING_DELTA_FLUSH_INTERVAL_MS = 200;
 // Plan flushes store three copies; use the client's assistant-text cadence.
 const CODEX_PLAN_DELTA_FLUSH_INTERVAL_MS = 400;
 const CodexBackgroundTerminalTerminateResponse = Schema.Struct({
@@ -5646,7 +5647,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           { turnId: string; nativeItemId: string; stream: "summary" | "content"; index: number }
         >();
         const reasoningDeltas = yield* makeProviderTextDeltaCoalescer({
-          flushIntervalMs: CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS,
+          flushIntervalMs: CODEX_REASONING_DELTA_FLUSH_INTERVAL_MS,
           emit:
             /* Provider events include streaming deltas; avoid a span for each update. */
             Effect.fnUntraced(function* (update) {

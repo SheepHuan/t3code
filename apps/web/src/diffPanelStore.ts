@@ -1,4 +1,13 @@
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import {
+  findLatestTurnChangingFile,
+  type ThreadCheckpointSummary,
+} from "@t3tools/client-runtime/state/thread-checkpoints";
+import {
+  resolveWorkspaceFileTarget,
+  resolveWorkspaceHostFilePath,
+  type WorkspaceFileTargetWorkspace,
+} from "@t3tools/client-runtime/workspace-file-target";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -370,7 +379,7 @@ export function resolveThreadWorkspaceRepository(
   );
 }
 
-export function resolveWorkspaceRepositoryIdForPath(
+function resolveWorkspaceRepositoryIdForPath(
   workspace:
     | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath" | "resources">
     | null
@@ -385,6 +394,65 @@ export function resolveWorkspaceRepositoryIdForPath(
     : undefined;
   if (matched) return matched.id;
   return resolveWorkspaceSummaryBinding(workspace)?.resourceId ?? workspace.resources[0]?.id;
+}
+
+export function resolveMarkdownOpenInDiffTarget<
+  Summary extends Pick<ThreadCheckpointSummary, "runId" | "files" | "filesTotal" | "repositories">,
+>(input: {
+  readonly summaries: ReadonlyArray<Summary>;
+  readonly workspace: WorkspaceFileTargetWorkspace | null | undefined;
+  readonly workspaceRoot: string;
+  readonly linkPath: string;
+}): {
+  readonly summary: Summary;
+  readonly path: string;
+  readonly resourceId: ExecutionResourceId | undefined;
+} | null {
+  const { summaries, workspace, workspaceRoot, linkPath } = input;
+  if (workspace) {
+    const fileTarget = resolveWorkspaceFileTarget({
+      workspace,
+      workspaceRoot,
+      requestedPath: linkPath,
+    });
+    if (fileTarget.matchedRepository && fileTarget.repository && fileTarget.relativePath !== null) {
+      const targetResourceId = fileTarget.repository.id;
+      const scopedSummaries = summaries.map((summary) => ({
+        ...summary,
+        original: summary,
+        files: summary.files.filter(
+          (file) => file.resourceId === undefined || file.resourceId === targetResourceId,
+        ),
+      }));
+      const foundInRepo = findLatestTurnChangingFile(scopedSummaries, fileTarget.relativePath);
+      if (foundInRepo !== null) {
+        return {
+          summary: foundInRepo.summary.original,
+          path: foundInRepo.path,
+          resourceId: targetResourceId,
+        };
+      }
+    }
+  }
+  const found = findLatestTurnChangingFile(summaries, linkPath);
+  if (found === null) return null;
+  const fileResourceIds = new Set(
+    found.summary.files.flatMap((file) =>
+      file.path === found.path && file.resourceId !== undefined ? [file.resourceId] : [],
+    ),
+  );
+  const resourceId =
+    fileResourceIds.size === 1
+      ? [...fileResourceIds][0]
+      : resolveWorkspaceRepositoryIdForPath(
+          workspace,
+          resolveWorkspaceHostFilePath({
+            workspace,
+            workspaceRoot,
+            requestedPath: found.path,
+          }) ?? workspaceRoot,
+        );
+  return { summary: found.summary, path: found.path, resourceId };
 }
 
 function repositoryDiffKey(ref: ScopedThreadRef, resourceId?: ExecutionResourceId): string {

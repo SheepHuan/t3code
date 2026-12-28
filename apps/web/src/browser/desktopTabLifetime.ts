@@ -1,5 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { DesktopPreviewTabDefaults, ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { previewBridge } from "~/components/preview/previewBridge";
@@ -94,6 +94,10 @@ export interface AcquiredDesktopTab {
 export function acquireDesktopTab(
   tabId: string,
   serverTab?: { readonly threadId: string; readonly tabId: string },
+  partition?: {
+    readonly environmentId: DesktopPreviewTabDefaults["environmentId"];
+    readonly profileId?: DesktopPreviewTabDefaults["profileId"];
+  },
 ): AcquiredDesktopTab {
   const current =
     leases.get(tabId) ??
@@ -105,6 +109,10 @@ export function acquireDesktopTab(
         previewBridge?.createTab(tabId, {
           ...browserDefaultTabState(await resolveBrowserDefaults()),
           ...(serverTab === undefined ? {} : { serverTab }),
+          ...(partition?.environmentId === undefined
+            ? {}
+            : { environmentId: partition.environmentId }),
+          ...(partition?.profileId === undefined ? {} : { profileId: partition.profileId }),
         }),
       ),
     } satisfies DesktopTabLease);

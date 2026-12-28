@@ -273,7 +273,8 @@ const sendPromptWhenIdle = Effect.fnUntraced(function* <A>(
  * Emit first chunks and segment-close events immediately; coalesce later chunks into full-text snapshots.
  * This avoids quadratic output; scheduled flushes can run late under host load.
  */
-const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "50 millis";
+const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "100 millis";
+const ACP_REASONING_FLUSH_INTERVAL: Duration.Input = "200 millis";
 // Subagent messages are stored as finished, so they skip the server's paragraph
 // throttle and every snapshot is persisted. Match that throttle's 400 ms cadence.
 const ACP_SUBAGENT_TEXT_FLUSH_INTERVAL: Duration.Input = "400 millis";
@@ -5151,7 +5152,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (segment.dirty) return;
           segment.dirty = true;
           yield* emitTextSegment(context, kind, false, segment).pipe(
-            Effect.delay(ACP_TEXT_FLUSH_INTERVAL),
+            Effect.delay(
+              kind === "reasoning" ? ACP_REASONING_FLUSH_INTERVAL : ACP_TEXT_FLUSH_INTERVAL,
+            ),
             Effect.forkIn(sessionScope),
           );
         });

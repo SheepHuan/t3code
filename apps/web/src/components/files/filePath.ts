@@ -1,5 +1,11 @@
 import type { ProjectEntry } from "@t3tools/contracts";
-import { isWindowsAbsolutePath, isHostPath } from "@t3tools/shared/path";
+import { isHostPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
+export {
+  joinHostPath,
+  qualifyWorkspaceFilePath,
+  resolveWorkspaceFileTarget,
+  workspaceRepositoryLabel,
+} from "@t3tools/client-runtime/workspace-file-target";
 
 export interface FileBreadcrumb {
   label: string;
@@ -58,13 +64,6 @@ export function retainedBreadcrumbTrail(trail: string | undefined, path: string)
 export function trailChildOf(folder: string, trail: string): string | null {
   const index = trailCrumbIndex(trail, folder);
   return index < 0 ? null : (fileBreadcrumbs("", trail)[index + 1]?.label ?? null);
-}
-
-export function joinHostPath(folder: string, relativePath: string): string {
-  const separator = isWindowsAbsolutePath(folder) ? "\\" : "/";
-  const root = separator === "/" ? folder : folder.replaceAll("/", separator);
-  const base = root.endsWith(separator) ? root : `${root}${separator}`;
-  return base + relativePath.split("/").join(separator);
 }
 
 export function fileBreadcrumbChildren(

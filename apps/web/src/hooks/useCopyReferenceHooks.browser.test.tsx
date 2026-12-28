@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ExecutionResourceId,
+  RepositoryStoreId,
   RunId,
   SourceControlProviderKind,
   ThreadId,
@@ -956,4 +957,112 @@ it("keeps guest file and diff copy targets isolated from host workspace roots an
   await expect
     .element(screen.getByLabelText("copy target"))
     .toHaveTextContent(`thread:${guestDiffTarget!.value}`);
+});
+
+it("resolves alias-prefixed multi-repo file tabs to the owning checkout path when copying reference", async () => {
+  resetStores();
+  const environmentId = EnvironmentId.make("env-1");
+  const threadRef: ScopedThreadRef = {
+    environmentId,
+    threadId: ThreadId.make("multi-repo-thread"),
+  };
+  const backendId = ExecutionResourceId.make("res-backend");
+  const frontendId = ExecutionResourceId.make("res-frontend");
+  const sessionContainer = "/state/workspaces/sessions/session-1";
+  const shell = {
+    workspace: {
+      containerPath: sessionContainer,
+      resources: [
+        {
+          id: backendId,
+          storeId: RepositoryStoreId.make("store-backend"),
+          name: "beidou-dcim",
+          checkoutRoot: "/repos/beidou-dcim",
+          identity: {
+            checkoutRoot: "/repos/beidou-dcim",
+            gitDir: "/repos/beidou-dcim/.git",
+            commonDir: "/repos/beidou-dcim/.git",
+            gitDirIdentity: "git-backend",
+            commonDirIdentity: "common-backend",
+          },
+          ownership: "borrowed" as const,
+          generation: 1,
+        },
+        {
+          id: frontendId,
+          storeId: RepositoryStoreId.make("store-frontend"),
+          name: "power-dcim-static",
+          checkoutRoot: "/repos/power-dcim-static",
+          identity: {
+            checkoutRoot: "/repos/power-dcim-static",
+            gitDir: "/repos/power-dcim-static/.git",
+            commonDir: "/repos/power-dcim-static/.git",
+            gitDirIdentity: "git-frontend",
+            commonDirIdentity: "common-frontend",
+          },
+          ownership: "borrowed" as const,
+          generation: 1,
+        },
+      ],
+      bindings: [
+        {
+          rootId: WorkspaceRootId.make("root-backend"),
+          alias: "beidou-dcim",
+          description: "",
+          accessIntent: "write" as const,
+          resourceId: backendId,
+          relativeSubpath: "",
+          sourcePathAtBind: "/repos/beidou-dcim",
+          executionPath: "/repos/beidou-dcim",
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+        {
+          rootId: WorkspaceRootId.make("root-frontend"),
+          alias: "power-dcim-static",
+          description: "",
+          accessIntent: "write" as const,
+          resourceId: frontendId,
+          relativeSubpath: "",
+          sourcePathAtBind: "/repos/power-dcim-static",
+          executionPath: "/repos/power-dcim-static",
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+      ],
+    },
+  };
+  const shellAtom = Atom.make(shell as never);
+  using _quietShell = patchProperty(
+    environmentThreadShells,
+    "quietThreadShellAtom",
+    () => shellAtom,
+  );
+  using _threadShell = patchProperty(environmentThreadShells, "threadShellAtom", () => shellAtom);
+
+  useRightPanelStore
+    .getState()
+    .openFile(threadRef, "power-dcim-static/src/views/monitor/cabinet/index.vue");
+  const input = {
+    panelRef: threadRef,
+    workspaceRoot: sessionContainer,
+    thread: { threadRef, title: "Multi repo" },
+  };
+  const expectedPath = "/repos/power-dcim-static/src/views/monitor/cabinet/index.vue";
+  expect(
+    readActiveCopyReferenceTarget(input, {
+      registry: fakeRegistry([[shellAtom, shell]]),
+    }),
+  ).toMatchObject({ kind: "file", value: expectedPath });
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <CopyTargetOutput {...input} />
+    </AppAtomRegistryProvider>,
+  );
+  await expect
+    .element(screen.getByLabelText("copy target"))
+    .toHaveTextContent(`file:${expectedPath}`);
 });

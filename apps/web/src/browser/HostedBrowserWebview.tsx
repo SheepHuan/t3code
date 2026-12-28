@@ -137,6 +137,7 @@ export function HostedBrowserWebview(props: {
     const lease = acquireDesktopTab(
       runtimeTabId,
       serverDriven ? { threadId: threadRef.threadId, tabId } : undefined,
+      { environmentId: threadRef.environmentId, profileId },
     );
     tabLeaseRef.current = lease;
     // Wait for createTab (including opt-in cookie sync) before mounting the guest with initialSrc.
@@ -149,7 +150,15 @@ export function HostedBrowserWebview(props: {
       if (tabLeaseRef.current === lease) tabLeaseRef.current = null;
       lease.release();
     };
-  }, [clientSettingsHydrated, runtimeTabId, serverDriven, tabId, threadRef.threadId]);
+  }, [
+    clientSettingsHydrated,
+    profileId,
+    runtimeTabId,
+    serverDriven,
+    tabId,
+    threadRef.environmentId,
+    threadRef.threadId,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the server color scheme to the desktop preview tab through the desktop bridge
   useEffect(() => {

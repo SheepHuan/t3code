@@ -49,6 +49,27 @@ export function resolvePartitionScope(
   };
 }
 
+export function environmentIdFromPartitionScope(
+  scope: string,
+  namespace: BrowserSessionPartitionNamespace | undefined,
+): string | undefined {
+  if (namespace === undefined) return scope;
+  try {
+    const parsed: unknown = JSON.parse(scope);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 // Electron's clipboard API uses clipboard-sanitized-write and checks both permission handlers.
 const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   "clipboard-sanitized-write",

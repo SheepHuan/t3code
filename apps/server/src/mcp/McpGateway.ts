@@ -286,9 +286,10 @@ const make = Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     for (const [threadId, { stdio }] of yield* Ref.get(bindings)) {
       if (!stdio.size) continue;
-      const thread = yield* projections
-        .getThreadShell(threadId)
-        .pipe(Effect.orElseSucceed(() => undefined));
+      const thread = yield* projections.findThread(threadId).pipe(
+        Effect.map((found) => (found === null || found.deletedAt !== null ? null : found)),
+        Effect.orElseSucceed(() => undefined),
+      );
       if (thread === undefined) {
         // Stop current work. Each new request checks the projection again.
         for (const route of stdio.values()) yield* route.reset;

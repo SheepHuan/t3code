@@ -242,6 +242,7 @@ const managerLayer = (
   platform: NodeJS.Platform = "darwin",
   artifacts?: { readonly directory: string; readonly fileSystem: FileSystem.FileSystem },
   cookieAutoSync?: ZenCookieAutoSync.ZenCookieAutoSync["Service"],
+  browserSessionOverride?: BrowserSession.BrowserSession["Service"],
 ) =>
   PreviewManager.layer.pipe(
     Layer.provideMerge(
@@ -257,7 +258,11 @@ const managerLayer = (
         ? Layer.empty
         : Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, cookieAutoSync),
     ),
-    Layer.provideMerge(layerBrowserSession),
+    Layer.provideMerge(
+      browserSessionOverride === undefined
+        ? layerBrowserSession
+        : Layer.succeed(BrowserSession.BrowserSession, browserSessionOverride),
+    ),
     Layer.provideMerge(
       Layer.mock(ElectronDialog.ElectronDialog)({
         showMessageBoxSync: (options) => Effect.sync(() => showMessageBoxSync(options)),
@@ -924,6 +929,25 @@ describe("PreviewManager", () => {
         yield* Fiber.join(leaving);
 
         expect(navigatedAfterStop).toEqual([true]);
+      }),
+    ),
+  );
+
+  effectIt.effect("treats page navigation on an unmounted preview webview as a no-op", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        yield* manager.createTab("tab_pending_webview");
+        yield* manager.refresh("tab_pending_webview");
+        yield* manager.hardReload("tab_pending_webview");
+        yield* manager.goBack("tab_pending_webview");
+        yield* manager.goForward("tab_pending_webview");
+        yield* manager.stopLoading("tab_pending_webview");
+
+        const missing = yield* Effect.flip(manager.refresh("tab_missing")).pipe(Effect.orDie);
+        expect(missing).toMatchObject({
+          _tag: "PreviewTabNotFoundError",
+          tabId: "tab_missing",
+        });
       }),
     ),
   );
@@ -3798,6 +3822,285 @@ describe("PreviewManager", () => {
             title: "",
           });
         }).pipe(Effect.scoped, Effect.provide(managerLayer("darwin", undefined, cookieAutoSync)));
+      }),
+  );
+
+  effectIt.effect(
+    "scopes navigation, activity, and CDP cookie sync to each tab's session partition and skips incognito tabs",
+    () =>
+      Effect.gen(function* () {
+        const events: Array<string> = [];
+        const sessionA = { id: "session-a", on: vi.fn() } as unknown as Electron.Session;
+        const sessionB = { id: "session-b", on: vi.fn() } as unknown as Electron.Session;
+        const sessionIncognito = {
+          id: "session-incognito",
+          on: vi.fn(),
+        } as unknown as Electron.Session;
+        const scopeA = BrowserSession.resolvePartitionScope("env-a", undefined);
+        const scopeB = BrowserSession.resolvePartitionScope("env-b", "work");
+        const scopeIncognito = BrowserSession.resolvePartitionScope("env-a", "incognito");
+        const sessionByScope = new Map<string, Electron.Session>([
+          [scopeA.scope, sessionA],
+          [scopeB.scope, sessionB],
+          [scopeIncognito.scope, sessionIncognito],
+        ]);
+        const browserSession = BrowserSession.BrowserSession.of({
+          getPartition: (scope = "shared") => Effect.succeed(`persist:${scope}`),
+          isPartition: (partition) => partition.startsWith("persist:"),
+          getSession: (scope = "shared") => Effect.succeed(sessionByScope.get(scope) ?? sessionA),
+          clearCookies: () => Effect.void,
+          cookiesCleared: () => Effect.void,
+          clearCache: () => Effect.void,
+        });
+        const cookieAutoSync = ZenCookieAutoSync.ZenCookieAutoSync.of({
+          configure: () => Effect.void,
+          syncNow: () =>
+            Effect.succeed({
+              imported: 0,
+              totalSynced: 0,
+              skipped: 0,
+              syncedAt: "2026-12-28T00:00:00.000Z",
+            }),
+          syncBeforeNavigate: (scopeKey, environmentId) =>
+            Effect.sync(() => {
+              events.push(`sync:${scopeKey ?? "*"}:${environmentId ?? "*"}`);
+            }),
+          noteActivity: (scopeKey) =>
+            Effect.sync(() => {
+              events.push(`activity:${scopeKey ?? "*"}`);
+            }),
+          invalidateCookies: () => Effect.void,
+          getStatus: Effect.succeed({
+            enabled: true,
+            syncing: false,
+            lastSyncedAt: null,
+            lastImported: 0,
+            totalSynced: 0,
+            lastError: null,
+          }),
+        });
+
+        const makeGuest = (id: number, session: Electron.Session, url: string) => {
+          const preview = makeFaviconWebContents({ id, url });
+          let humanInput: ((input: unknown) => void) | undefined;
+          const ipc = preview.webContents["ipc"] as {
+            on: (
+              channel: string,
+              callback: (event: Electron.IpcMainEvent, input: unknown) => void,
+            ) => unknown;
+          };
+          ipc.on = (channel, callback) => {
+            if (channel === "preview:human-input") {
+              humanInput = (input) => callback({} as Electron.IpcMainEvent, input);
+            }
+            return ipc;
+          };
+          Object.assign(preview.webContents, {
+            session,
+            getUserAgent: () => "Electron",
+            isDevToolsOpened: () => false,
+            isFocused: () => true,
+            navigationHistory: {
+              canGoBack: () => true,
+              canGoForward: () => true,
+              goBack: vi.fn(),
+              goForward: vi.fn(),
+            },
+            reload: vi.fn(),
+            reloadIgnoringCache: vi.fn(),
+            debugger: {
+              isAttached: () => false,
+              attach: vi.fn(),
+              detach: vi.fn(),
+              sendCommand: vi.fn(async () => ({})),
+              on: vi.fn(),
+              off: vi.fn(),
+            },
+          });
+          return {
+            preview,
+            triggerHumanInput: () => humanInput?.({ kind: "key", key: "a", code: "KeyA" }),
+          };
+        };
+
+        yield* Effect.gen(function* () {
+          const manager = yield* PreviewManager.PreviewManager;
+          const host = yield* DesktopBrowserHost.DesktopBrowserHost;
+          const hostLines = yield* Queue.unbounded<string>();
+          yield* host.events.pipe(
+            Stream.runForEach((line) => Queue.offer(hostLines, new TextDecoder().decode(line))),
+            Effect.forkScoped,
+          );
+          const takeEvent = (
+            predicate: (event: Record<string, unknown>) => boolean,
+          ): Effect.Effect<Record<string, unknown>> =>
+            Queue.take(hostLines).pipe(
+              Effect.map((line) => JSON.parse(line) as Record<string, unknown>),
+              Effect.filterOrElse(predicate, () => takeEvent(predicate)),
+            );
+
+          yield* manager.getBrowserSession(scopeA.scope, scopeA.persistent, scopeA.namespace);
+          yield* manager.getBrowserSession(scopeB.scope, scopeB.persistent, scopeB.namespace);
+          yield* manager.getBrowserSession(
+            scopeIncognito.scope,
+            scopeIncognito.persistent,
+            scopeIncognito.namespace,
+          );
+
+          const guestA = makeGuest(101, sessionA, "https://a.example/");
+          const guestIncognito = makeGuest(102, sessionIncognito, "https://incognito.example/");
+          const guests = new Map<number, Electron.WebContents>([
+            [101, guestA.preview.webContents as unknown as Electron.WebContents],
+            [102, guestIncognito.preview.webContents as unknown as Electron.WebContents],
+          ]);
+          fromId.mockImplementation((id?: number) =>
+            id === undefined ? null : (guests.get(id) ?? null),
+          );
+
+          const serverTabA = { threadId: "thread-a", tabId: "server-tab-a" };
+          const serverTabC = { threadId: "thread-c", tabId: "server-tab-c" };
+          events.length = 0;
+          yield* manager.createTab("tab_a", {
+            serverTab: serverTabA,
+            environmentId: "env-a" as never,
+          });
+          yield* manager.createTab("tab_b", {
+            environmentId: "env-b" as never,
+            profileId: "work" as never,
+          });
+          yield* manager.createTab("tab_c", {
+            serverTab: serverTabC,
+            environmentId: "env-a" as never,
+            profileId: "incognito" as never,
+          });
+          expect(events).toEqual([`sync:${scopeA.scope}:env-a`, `sync:${scopeB.scope}:env-b`]);
+
+          yield* manager.registerWebview("tab_a", 101);
+          yield* takeEvent(
+            (event) => event["type"] === "attached" && event["tabId"] === "server-tab-a",
+          );
+          yield* manager.registerWebview("tab_c", 102);
+          yield* takeEvent(
+            (event) => event["type"] === "attached" && event["tabId"] === "server-tab-c",
+          );
+          events.length = 0;
+
+          // Tab A actions must strictly target scopeA and never touch scopeB.
+          yield* manager.setShown("tab_a", true);
+          guestA.preview.listeners.get("did-start-navigation")!({
+            isMainFrame: true,
+            isSameDocument: false,
+          } as never);
+          guestA.triggerHumanInput();
+          yield* Effect.yieldNow;
+          yield* manager.navigate("tab_a", "https://a.example/next");
+          yield* manager.goBack("tab_a");
+          yield* manager.goForward("tab_a");
+          yield* manager.refresh("tab_a");
+          yield* manager.hardReload("tab_a");
+          yield* manager.reloadWebContents(guestA.preview.webContents as never);
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabA,
+              message: JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: {} }),
+            }),
+          );
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabA,
+              message: JSON.stringify({
+                id: 2,
+                method: "Target.attachToTarget",
+                params: { targetId: "GUEST" },
+              }),
+            }),
+          );
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabA,
+              message: JSON.stringify({
+                id: 3,
+                method: "Page.navigate",
+                params: { url: "https://a.example/cdp" },
+                sessionId: "t3-preview-page",
+              }),
+            }),
+          );
+          yield* takeEvent(
+            (event) =>
+              event["type"] === "cdp" &&
+              event["tabId"] === "server-tab-a" &&
+              (JSON.parse(event["message"] as string) as { id?: number }).id === 3,
+          );
+
+          expect(events).toEqual([
+            `activity:${scopeA.scope}`,
+            `activity:${scopeA.scope}`,
+            `activity:${scopeA.scope}`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+            `sync:${scopeA.scope}:env-a`,
+          ]);
+
+          // Incognito tab C actions must trigger no cookie sync or activity renewal.
+          events.length = 0;
+          yield* manager.setShown("tab_c", true);
+          guestIncognito.preview.listeners.get("did-start-navigation")!({
+            isMainFrame: true,
+            isSameDocument: false,
+          } as never);
+          guestIncognito.triggerHumanInput();
+          yield* manager.navigate("tab_c", "https://incognito.example/next");
+          yield* manager.refresh("tab_c");
+          yield* manager.reloadWebContents(guestIncognito.preview.webContents as never);
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabC,
+              message: JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: {} }),
+            }),
+          );
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabC,
+              message: JSON.stringify({
+                id: 2,
+                method: "Target.attachToTarget",
+                params: { targetId: "GUEST" },
+              }),
+            }),
+          );
+          yield* host.handleCommandLine(
+            JSON.stringify({
+              type: "cdp",
+              ...serverTabC,
+              message: JSON.stringify({
+                id: 3,
+                method: "Page.navigate",
+                params: { url: "https://incognito.example/cdp" },
+                sessionId: "t3-preview-page",
+              }),
+            }),
+          );
+          yield* takeEvent(
+            (event) =>
+              event["type"] === "cdp" &&
+              event["tabId"] === "server-tab-c" &&
+              (JSON.parse(event["message"] as string) as { id?: number }).id === 3,
+          );
+          expect(events).toEqual([]);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(managerLayer("darwin", undefined, cookieAutoSync, browserSession)),
+        );
       }),
   );
 });

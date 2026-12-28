@@ -194,12 +194,26 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const workItems = yield* Effect.serviceOption(WorkItems.WorkItemService);
 
   const settings = yield* serverSettings.getSettings;
-  const snapshot = yield* threads.getShellSnapshot({ location: "active" });
-
   const excludedSet = new Set<ThreadId>(settings.botExcludedThreadIds);
   const watchedSet = new Set<ThreadId>(settings.botWatchedThreadIds);
 
-  const supervisedThreads = snapshot.threads
+  let shellThreads: ReadonlyArray<OrchestrationV2ThreadShell>;
+  if (settings.botGlobalSupervision) {
+    shellThreads = (yield* threads.getShellSnapshot({ location: "active" })).threads;
+  } else {
+    const neededIds = new Set<ThreadId>();
+    for (const id of watchedSet) {
+      if (!excludedSet.has(id)) neededIds.add(id);
+    }
+    if (settings.botThreadId !== null) neededIds.add(settings.botThreadId);
+    shellThreads =
+      neededIds.size === 0
+        ? []
+        : (yield* threads.getShellSnapshot({ location: "active", threadIds: [...neededIds] }))
+            .threads;
+  }
+
+  const supervisedThreads = shellThreads
     .filter(
       (shell) =>
         shell.deletedAt === null &&
@@ -219,7 +233,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const botShell =
     settings.botThreadId === null
       ? undefined
-      : snapshot.threads.find((shell) => shell.id === settings.botThreadId);
+      : shellThreads.find((shell) => shell.id === settings.botThreadId);
   let botWorkspaceDir = botShell?.worktreePath ?? null;
   if (botWorkspaceDir === null) {
     const scratchRoot = Option.isSome(managedFolders)

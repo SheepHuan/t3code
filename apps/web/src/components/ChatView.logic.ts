@@ -63,8 +63,10 @@ import {
   type ResponseContextRecord,
   type ThreadId,
   type ThreadLinkedPullRequest,
+  type ThreadWorkspaceRevision,
   type RunId,
   type WorktreeSetupSnapshot,
+  resolveWorkspaceSummaryBinding,
 } from "@t3tools/contracts";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import * as DateTime from "effect/DateTime";
@@ -1099,6 +1101,41 @@ export function recallCheckoutIsRepo(
   return cwd === null
     ? undefined
     : sessionCheckoutIsRepo.get(checkoutIsRepoKey(environmentId, cwd));
+}
+
+export function resolveThreadGitStatusCwd(input: {
+  readonly boundWorkspace:
+    | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath" | "resources">
+    | undefined;
+  readonly gitCwd: string | null;
+}): string | null {
+  if (input.boundWorkspace === undefined) return input.gitCwd;
+  const summaryBinding = resolveWorkspaceSummaryBinding(input.boundWorkspace);
+  return (
+    input.boundWorkspace.resources.find((resource) => resource.id === summaryBinding?.resourceId)
+      ?.checkoutRoot ?? null
+  );
+}
+
+export function resolveThreadDiffAvailability(input: {
+  readonly isGitRepo: boolean;
+  readonly hasBoundWorkspaceRepositories: boolean;
+  readonly trackedFolderCount: number;
+  readonly turnDiffSummaries: ReadonlyArray<Pick<TurnDiffSummary, "repositories">>;
+}): boolean {
+  return (
+    input.isGitRepo ||
+    input.hasBoundWorkspaceRepositories ||
+    input.trackedFolderCount > 0 ||
+    input.turnDiffSummaries.some((summary) => summary.repositories !== undefined)
+  );
+}
+
+export function resolveProactiveDiffIsGitRepo(input: {
+  readonly hasBoundWorkspaceRepositories: boolean;
+  readonly liveIsGitRepo: boolean | undefined;
+}): boolean | undefined {
+  return input.hasBoundWorkspaceRepositories ? true : input.liveIsGitRepo;
 }
 
 // Imported history lacks a session until its first prompt; resolve its instance before locking the driver.

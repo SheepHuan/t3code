@@ -653,6 +653,7 @@ const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
 const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function* (
   artifactDirectory: string,
   pictureInPicturePreloadPath: string,
+  sessionCookieScopes: WeakMap<Electron.Session, DesktopBrowserHost.CookieSyncScope>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
@@ -667,14 +668,28 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   // Optional: the service is absent in builds and tests without cookie import. Capture it here
   // rather than depending on an ambient runtime context at each navigation.
   const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
-  const syncCookiesBeforeNavigation = Option.match(cookieAutoSync, {
-    onNone: () => Effect.void,
-    onSome: (service) => service.syncBeforeNavigate(),
-  });
-  const noteCookieSyncActivity = Option.match(cookieAutoSync, {
-    onNone: () => Effect.void,
-    onSome: (service) => service.noteActivity(),
-  });
+  const getCookieSyncScope = (session: Electron.Session | undefined) =>
+    session === undefined ? undefined : sessionCookieScopes.get(session);
+  const syncCookiesBeforeNavigation = (session?: Electron.Session) =>
+    Option.match(cookieAutoSync, {
+      onNone: () => Effect.void,
+      onSome: (service) => {
+        const cookieScope = getCookieSyncScope(session);
+        if (cookieScope === undefined) return service.syncBeforeNavigate();
+        if (!cookieScope.persistent) return Effect.void;
+        return service.syncBeforeNavigate(cookieScope.scopeKey, cookieScope.environmentId);
+      },
+    });
+  const noteCookieSyncActivity = (session?: Electron.Session) =>
+    Option.match(cookieAutoSync, {
+      onNone: () => Effect.void,
+      onSome: (service) => {
+        const cookieScope = getCookieSyncScope(session);
+        if (cookieScope === undefined) return service.noteActivity();
+        if (!cookieScope.persistent) return Effect.void;
+        return service.noteActivity(cookieScope.scopeKey);
+      },
+    });
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -1129,6 +1144,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     return wc;
   });
 
+  const resolveLiveWebContents = Effect.fnUntraced(function* (tabId: string) {
+    const tabs = yield* SynchronizedRef.get(tabsRef);
+    const tab = tabs.get(tabId);
+    if (!tab) {
+      return yield* new PreviewTabNotFoundError({ tabId });
+    }
+    if (tab.webContentsId == null) return null;
+    const wc = webContents.fromId(tab.webContentsId);
+    return !wc || wc.isDestroyed() ? null : wc;
+  });
+
   const resolveArtifactPath = (artifactPath: string) =>
     attempt({ operation: "resolveArtifactPath", artifactPath }, () => {
       const resolvedPath = path.resolve(artifactPath);
@@ -1435,7 +1461,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (event.isMainFrame) leavingGuests.delete(wc.id);
       if (event.isMainFrame && !event.isSameDocument) {
         cancelFaviconCapture();
-        runFork(noteCookieSyncActivity);
+        if (!wc.isDestroyed()) runFork(noteCookieSyncActivity(wc.session));
       }
     };
     // Electron drops a blocked unload unless this prevents the default before it returns, so the
@@ -1660,7 +1686,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       attributes: routineSpan,
     })(function* (rawSignal?: unknown) {
       if (!listening) return;
-      yield* noteCookieSyncActivity;
+      if (!wc.isDestroyed()) yield* noteCookieSyncActivity(wc.session);
       humanInputDeadline = (yield* currentMillis) + 750;
       if (!humanInputWorker) {
         humanInputWorker = true;
@@ -1733,7 +1759,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const history = wc.navigationHistory;
       if (!(button === "back" ? history.canGoBack() : history.canGoForward())) return;
       runFork(
-        syncCookiesBeforeNavigation.pipe(
+        syncCookiesBeforeNavigation(wc.session).pipe(
           Effect.andThen(
             attempt({ operation: "mouseNavigate", tabId, webContentsId: wc.id }, () => {
               if (!listening || wc.isDestroyed()) return;
@@ -1845,7 +1871,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         event.preventDefault();
         runFork(
           leaveBusyPage(wc).pipe(
-            Effect.andThen(syncCookiesBeforeNavigation),
+            Effect.andThen(
+              Effect.suspend(() =>
+                wc.isDestroyed() ? Effect.void : syncCookiesBeforeNavigation(wc.session),
+              ),
+            ),
             Effect.andThen(
               attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => {
                 if (!listening || wc.isDestroyed()) return;
@@ -2040,7 +2070,21 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* emit(tabId, result.state);
     // Sync inside the lifecycle lock after populating tabsRef so racing navigate/closeTab calls see the tab defaults.
     if (result.created) {
-      yield* syncCookiesBeforeNavigation;
+      if (defaults?.environmentId !== undefined) {
+        const partitionScope = BrowserSession.resolvePartitionScope(
+          defaults.environmentId,
+          defaults.profileId,
+        );
+        if (partitionScope.persistent) {
+          yield* Option.match(cookieAutoSync, {
+            onNone: () => Effect.void,
+            onSome: (service) =>
+              service.syncBeforeNavigate(partitionScope.scope, defaults.environmentId),
+          });
+        }
+      } else {
+        yield* syncCookiesBeforeNavigation();
+      }
     }
     return result.state;
   });
@@ -2274,7 +2318,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ) {
       // The guest attached after the first navigation started; refresh the opt-in cookie sync
       // before its pending page reads sign-in state. Best-effort, exactly like `navigate`.
-      yield* syncCookiesBeforeNavigation;
+      if (!wc.isDestroyed()) yield* syncCookiesBeforeNavigation(wc.session);
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
           wc.loadURL(pendingUrl),
@@ -2460,7 +2504,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     browserHost.personTookPage(wc);
     // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
     // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
-    yield* syncCookiesBeforeNavigation;
+    if (!wc.isDestroyed()) yield* syncCookiesBeforeNavigation(wc.session);
+    if (wc.isDestroyed()) return;
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),
@@ -2511,10 +2556,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       readonly canLeave?: (wc: Electron.WebContents) => boolean;
     },
   ) {
-    const wc = yield* requireWebContents(tabId);
+    const wc = yield* resolveLiveWebContents(tabId);
+    if (!wc) return;
     if (options?.canLeave && !options.canLeave(wc)) return;
     yield* leaveBusyPage(wc);
-    if (options?.syncCookies) yield* syncCookiesBeforeNavigation;
+    if (wc.isDestroyed() || (options?.canLeave && !options.canLeave(wc))) return;
+    if (options?.syncCookies) yield* syncCookiesBeforeNavigation(wc.session);
     if (wc.isDestroyed() || (options?.canLeave && !options.canLeave(wc))) return;
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => {
       leavingGuests.add(wc.id);
@@ -2540,7 +2587,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   ) {
     if (wc.isDestroyed()) return;
     yield* leaveBusyPage(wc);
-    yield* syncCookiesBeforeNavigation;
+    if (wc.isDestroyed()) return;
+    yield* syncCookiesBeforeNavigation(wc.session);
     if (wc.isDestroyed()) return;
     const isManagedGuest = (yield* Ref.get(attachedRef)).has(wc.id);
     yield* attempt({ operation: "contextMenu.reload", webContentsId: wc.id }, () => {
@@ -2549,7 +2597,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       wc.reload();
     }).pipe(Effect.ignore);
   });
-  const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
+  const stopLoading = Effect.fn("PreviewManager.stopLoading")(function* (tabId: string) {
+    const wc = yield* resolveLiveWebContents(tabId);
+    if (!wc) return;
+    yield* attempt({ operation: "stopLoading", tabId, webContentsId: wc.id }, () => wc.stop());
+  });
   const hardReload = (tabId: string) =>
     leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache(), { syncCookies: true });
   const findInPage = (
@@ -2894,14 +2946,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const control = yield* ensureControlSession(wc);
       if (beforeAttach.serverTab) yield* listenToBrowserHost;
       const afterAttach = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
-      if (afterAttach?.webContentsId !== wc.id) {
+      if (afterAttach?.webContentsId !== wc.id || wc.isDestroyed()) {
         yield* detachControlSession(wc.id);
         return;
       }
       if (afterAttach.serverTab) {
+        const cookieSyncScope = getCookieSyncScope(wc.session);
         browserHost.attach(afterAttach.serverTab, {
           webContents: wc,
           debugger: control.debugger,
+          ...(cookieSyncScope === undefined ? {} : { cookieSyncScope }),
           cookiesCleared: () =>
             runPromise(
               browserSession.cookiesCleared(wc.session).pipe(
@@ -2993,7 +3047,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
     if (tab?.serverTab) browserHost.setShown(tab.serverTab, shown);
     if (shown) {
-      yield* noteCookieSyncActivity;
+      if (tab?.webContentsId != null) {
+        const wc = webContents.fromId(tab.webContentsId);
+        if (wc && !wc.isDestroyed()) yield* noteCookieSyncActivity(wc.session);
+      }
       return;
     }
     yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
@@ -4552,9 +4609,11 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     });
   };
 
+  const sessionCookieScopes = new WeakMap<Electron.Session, DesktopBrowserHost.CookieSyncScope>();
   const operations = yield* makeNativeOperations(
     environment.browserArtifactsDir,
     environment.path.join(environment.dirname, "preview-pip-preload.cjs"),
+    sessionCookieScopes,
   );
 
   return PreviewManager.of({
@@ -4569,6 +4628,14 @@ export const make = Effect.gen(function* PreviewManagerMake() {
               (cause) => new PreviewOperationError({ operation: "getBrowserSession", cause }),
             ),
           );
+        if (scope !== undefined) {
+          const environmentId = BrowserSession.environmentIdFromPartitionScope(scope, namespace);
+          sessionCookieScopes.set(session, {
+            scopeKey: scope,
+            ...(environmentId === undefined ? {} : { environmentId }),
+            persistent: persistent ?? true,
+          });
+        }
         placeServerDownloads(session);
         passkeys.installSessionHandlers(session);
         return session;

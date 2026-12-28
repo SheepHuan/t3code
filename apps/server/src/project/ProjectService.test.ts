@@ -1284,10 +1284,22 @@ it.effect(
   "explains why archived legacy tasks block changing the primary repository directory",
   () =>
     Effect.gen(function* () {
-      const service = yield* ProjectService.make;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const realProjections = yield* ProjectionStore.ProjectionStoreV2;
+      const snapshotOptions: Array<ProjectionStore.ShellSnapshotOptions | undefined> = [];
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...realProjections,
+          getShellSnapshot: (options) => {
+            snapshotOptions.push(options);
+            return realProjections.getShellSnapshot(options);
+          },
+        }),
+      );
+      const projections = realProjections;
       const projectId = ProjectId.make("project:legacy-root");
+      const otherProjectId = ProjectId.make("project:other-legacy-root");
       const threadId = ThreadId.make("thread:legacy-root");
+      const activeThreadId = ThreadId.make("thread:legacy-root-active");
       const providerInstanceId = ProviderInstanceId.make("codex");
       const now = DateTime.makeUnsafe("2026-10-30T00:00:00.000Z");
       yield* service.create({
@@ -1296,35 +1308,47 @@ it.effect(
         title: "Legacy",
         workspaceRoot: "/work/original",
       });
-      yield* projections.apply({
-        id: EventId.make("event:legacy-root:thread"),
-        type: "thread.created",
-        threadId,
+      yield* service.create({
+        commandId: CommandId.make("command:other-legacy-root:create"),
+        projectId: otherProjectId,
+        title: "Other",
+        workspaceRoot: "/work/other",
+      });
+      const makeLegacyThread = (
+        id: ThreadId,
+        targetProjectId: ProjectId,
+        title: string,
+        archivedAt: DateTime.Utc | null,
+      ) => ({
+        id: EventId.make(`event:${id}`),
+        type: "thread.created" as const,
+        threadId: id,
         occurredAt: now,
         payload: {
-          createdBy: "user",
-          creationSource: "web",
-          id: threadId,
-          projectId,
-          title: "Archived legacy task",
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id,
+          projectId: targetProjectId,
+          title,
           providerInstanceId,
           modelSelection: { instanceId: providerInstanceId, model: "test-model" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
           branch: null,
           worktreePath: null,
           activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
           forkedFrom: null,
           createdAt: now,
           updatedAt: now,
-          archivedAt: now,
+          archivedAt,
           settledOverride: null,
           settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
       });
+      yield* projections.apply(makeLegacyThread(threadId, projectId, "Archived legacy task", now));
       const failure = yield* service
         .update({
           commandId: CommandId.make("command:legacy-root:move"),
@@ -1348,6 +1372,21 @@ it.effect(
       assert.instanceOf(failure, ProjectService.ProjectWorkspaceRootChangeBlockedError);
       assert.include(failure.message, "including archived tasks");
       assert.include(failure.message, "Create a new project");
+      assert.deepEqual(snapshotOptions, [{ projectId }]);
+
+      yield* projections.apply(
+        makeLegacyThread(activeThreadId, otherProjectId, "Active legacy task", null),
+      );
+      const otherFailure = yield* service
+        .update({
+          commandId: CommandId.make("command:other-legacy-root:move"),
+          projectId: otherProjectId,
+          workspaceRoot: "/work/other-moved",
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(otherFailure, ProjectService.ProjectWorkspaceRootChangeBlockedError);
+      assert.deepEqual(snapshotOptions, [{ projectId }, { projectId: otherProjectId }]);
+
       const project = Option.getOrThrow(yield* service.getById(projectId));
       assert.equal(project.workspaceRoot, "/work/original");
       assert.isUndefined(project.workspaceConfig);

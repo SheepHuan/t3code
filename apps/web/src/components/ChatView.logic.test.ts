@@ -24,7 +24,11 @@ import {
   deriveThreadPendingBackgroundTasks,
   hasThreadStartCheckpoint,
   snapshotComposerSend,
+  resolveProactiveDiffIsGitRepo,
   resolveProactiveSubagentsOfferRevision,
+  resolveProactiveTurnDiffAction,
+  resolveThreadDiffAvailability,
+  resolveThreadGitStatusCwd,
 } from "./ChatView.logic";
 import {
   deriveProactiveSubagentsKey,
@@ -42,19 +46,23 @@ import {
   ContextHandoffId,
   CommandId,
   EnvironmentId,
+  ExecutionResourceId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  RepositoryStoreId,
   ThreadId,
   RunId,
   ChatAttachmentId,
   ComposerContextId,
   TrimmedNonEmptyString,
   TurnItemId,
+  WorkspaceRootId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
+  type ThreadWorkspaceRevision,
 } from "@t3tools/contracts";
 import { formatInlineContextReference } from "../lib/composerContextReferences";
 import * as Option from "effect/Option";
@@ -1641,5 +1649,141 @@ describe("canRunEmbeddedShellCommandInHost", () => {
         threadWorkspaceRoot: null,
       }),
     ).toBe(false);
+  });
+});
+
+describe("multi-repo workspace git status and diff availability", () => {
+  const makeResource = (id: string, name: string, checkoutRoot: string) => ({
+    id: ExecutionResourceId.make(id),
+    storeId: RepositoryStoreId.make(`store-${id}`),
+    name,
+    checkoutRoot,
+    identity: {
+      checkoutRoot,
+      gitDir: `${checkoutRoot}/.git`,
+      commonDir: `/repos/${name}/.git`,
+      gitDirIdentity: `git-${id}`,
+      commonDirIdentity: `common-${id}`,
+    },
+    ownership: "managed" as const,
+    generation: 1,
+  });
+
+  const makeBinding = (
+    rootId: string,
+    alias: string,
+    resourceId: string,
+    executionPath: string,
+  ) => ({
+    rootId: WorkspaceRootId.make(rootId),
+    alias,
+    description: "",
+    accessIntent: "write" as const,
+    resourceId: ExecutionResourceId.make(resourceId),
+    relativeSubpath: "",
+    sourcePathAtBind: `/repos/${alias}`,
+    executionPath,
+    launchBaseRef: null,
+    launchBaseCommit: null,
+    launchBranch: null,
+  });
+
+  const neutralMultiRepoWorkspace: Pick<
+    ThreadWorkspaceRevision,
+    "bindings" | "primaryRootId" | "containerPath" | "resources"
+  > = {
+    containerPath: "/worktrees/workspace-1",
+    resources: [
+      makeResource("res-1", "beidou-netflow", "/worktrees/workspace-1/beidou-netflow"),
+      makeResource("res-2", "netflow-operation", "/worktrees/workspace-1/netflow-operation"),
+    ],
+    bindings: [
+      makeBinding("root-1", "beidou-netflow", "res-1", "/worktrees/workspace-1/beidou-netflow"),
+      makeBinding(
+        "root-2",
+        "netflow-operation",
+        "res-2",
+        "/worktrees/workspace-1/netflow-operation",
+      ),
+    ],
+  };
+
+  it("skips querying single-checkout git status on neutral multi-repo containers", () => {
+    expect(
+      resolveThreadGitStatusCwd({
+        boundWorkspace: neutralMultiRepoWorkspace,
+        gitCwd: "/worktrees/workspace-1",
+      }),
+    ).toBeNull();
+
+    const singleRepoWorkspace = {
+      containerPath: null,
+      resources: [neutralMultiRepoWorkspace.resources[0]!],
+      bindings: [neutralMultiRepoWorkspace.bindings[0]!],
+    };
+    expect(
+      resolveThreadGitStatusCwd({
+        boundWorkspace: singleRepoWorkspace,
+        gitCwd: "/worktrees/workspace-1/beidou-netflow",
+      }),
+    ).toBe("/worktrees/workspace-1/beidou-netflow");
+
+    expect(
+      resolveThreadGitStatusCwd({
+        boundWorkspace: {
+          ...neutralMultiRepoWorkspace,
+          containerPath: null,
+          primaryRootId: WorkspaceRootId.make("root-2"),
+        },
+        gitCwd: "/worktrees/workspace-1/netflow-operation",
+      }),
+    ).toBe("/worktrees/workspace-1/netflow-operation");
+
+    expect(
+      resolveThreadGitStatusCwd({
+        boundWorkspace: undefined,
+        gitCwd: "/repos/plain",
+      }),
+    ).toBe("/repos/plain");
+  });
+
+  it("keeps diff and proactive turn diff enabled for neutral multi-repo workspaces", () => {
+    expect(
+      resolveThreadDiffAvailability({
+        isGitRepo: false,
+        hasBoundWorkspaceRepositories: true,
+        trackedFolderCount: 0,
+        turnDiffSummaries: [],
+      }),
+    ).toBe(true);
+    expect(
+      resolveThreadDiffAvailability({
+        isGitRepo: false,
+        hasBoundWorkspaceRepositories: false,
+        trackedFolderCount: 0,
+        turnDiffSummaries: [],
+      }),
+    ).toBe(false);
+
+    const proactiveIsGitRepo = resolveProactiveDiffIsGitRepo({
+      hasBoundWorkspaceRepositories: true,
+      liveIsGitRepo: false,
+    });
+    expect(proactiveIsGitRepo).toBe(true);
+    expect(
+      resolveProactiveTurnDiffAction({
+        isGitRepo: proactiveIsGitRepo,
+        checkpoint: {
+          status: "ready",
+          files: [{ path: "src/app.ts", kind: "modified", additions: 145, deletions: 2 }],
+        },
+      }),
+    ).toBe("open");
+    expect(
+      resolveProactiveDiffIsGitRepo({
+        hasBoundWorkspaceRepositories: false,
+        liveIsGitRepo: undefined,
+      }),
+    ).toBeUndefined();
   });
 });

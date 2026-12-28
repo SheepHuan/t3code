@@ -1026,6 +1026,32 @@ it.effect(
 );
 
 it.effect(
+  "keeps the MCM not-found backoff after a manual refresh so drain does not probe immediately",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm("not-found");
+
+      const refreshed = yield* sync.refresh(item.id);
+      expect(refreshed.item.delivery?.syncError).toBeTruthy();
+      expect(test.mcmReads()).toBe(1);
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
   "retries a disabled MCM integration after the normal backoff instead of parking that version",
   () => {
     const test = setup("meituan", 2);
@@ -1098,6 +1124,43 @@ it.effect(
       expect(test.mcmReads()).toBe(4);
 
       // Explicit refresh clears the parked backoff; a repaired plan converges again.
+      test.recoverMcm();
+      test.publish(2);
+      yield* sync.refresh(test.item().id);
+      expect(test.mcmReads()).toBe(5);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect.each(["not-found", "forbidden"] as const)(
+  "keeps a parked version parked when a manual refresh still fails with %s",
+  (reason) => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm(reason);
+
+      yield* sync.drain();
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(3);
+
+      const manual = yield* Effect.result(sync.refresh(item.id));
+      expect(test.mcmReads()).toBe(4);
+      expect(manual._tag).toBe(reason === "not-found" ? "Success" : "Failure");
+
+      yield* TestClock.adjust("1 hour");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(4);
+
       test.recoverMcm();
       test.publish(2);
       yield* sync.refresh(test.item().id);

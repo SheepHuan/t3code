@@ -1,9 +1,10 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type {
-  EditorId,
-  ProjectId,
-  ResolvedKeybindingsConfig,
-  ScopedThreadRef,
+import {
+  resolveWorkspaceCwd,
+  type EditorId,
+  type ProjectId,
+  type ResolvedKeybindingsConfig,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T } from "gt-react";
 import { PanelRightIcon } from "lucide-react";
@@ -31,6 +32,11 @@ import {
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { FileLinkOpenerContext } from "./fileLinkOpener";
+import {
+  qualifyWorkspaceFilePath,
+  resolveWorkspaceFileTarget,
+  workspaceRepositoryLabel,
+} from "./filePath";
 
 const FilePreviewPanel = lazyPanel(() => import("./FilePreviewPanel"));
 
@@ -173,7 +179,9 @@ export function FilePreviewDialogHost(props: {
     file?.sourceThreadRef !== undefined && scopedThreadKey(file.sourceThreadRef) !== threadKey
       ? file.sourceThreadRef
       : null;
-  const externalSourceShell = useQuietThreadShell(externalSourceRef);
+  const effectiveThreadRef = externalSourceRef ?? threadRef;
+  const effectiveThreadShell = useQuietThreadShell(effectiveThreadRef);
+  const externalSourceShell = externalSourceRef ? effectiveThreadShell : null;
   const projects = useProjects();
   const serverConfigs = useServerConfigs();
   const externalProject = externalSourceRef
@@ -183,9 +191,12 @@ export function FilePreviewDialogHost(props: {
           entry.id === externalSourceShell?.projectId,
       )
     : undefined;
-  const effectiveThreadRef = externalSourceRef ?? threadRef;
+  const effectiveWorkspace = effectiveThreadShell?.workspace;
   const effectiveWorkspaceRoot = externalSourceRef
-    ? (externalSourceShell?.worktreePath ??
+    ? ((externalSourceShell?.workspace
+        ? resolveWorkspaceCwd(externalSourceShell.workspace)
+        : undefined) ??
+      externalSourceShell?.worktreePath ??
       externalSourceShell?.projectWorkspaceRoot ??
       externalProject?.workspaceRoot)
     : workspaceRoot;
@@ -194,8 +205,26 @@ export function FilePreviewDialogHost(props: {
   const effectiveAvailableEditors = externalSourceRef
     ? (serverConfigs.get(externalSourceRef.environmentId)?.availableEditors ?? [])
     : props.availableEditors;
-  const open =
-    file !== null && effectiveWorkspaceRoot !== undefined && effectiveProjectName !== null;
+  const fileTarget = resolveWorkspaceFileTarget({
+    workspace: effectiveWorkspace,
+    workspaceRoot: effectiveWorkspaceRoot,
+    requestedPath: file?.relativePath ?? null,
+  });
+  const dialogCwd = fileTarget.matchedRepository
+    ? (fileTarget.cwd ?? effectiveWorkspaceRoot)
+    : effectiveWorkspaceRoot;
+  const dialogRelativePath = fileTarget.matchedRepository
+    ? fileTarget.relativePath
+    : (file?.relativePath ?? null);
+  const dialogProjectName =
+    effectiveWorkspace &&
+    effectiveWorkspace.resources.length > 1 &&
+    fileTarget.matchedRepository &&
+    fileTarget.repository
+      ? workspaceRepositoryLabel(effectiveWorkspace, fileTarget.repository)
+      : effectiveProjectName;
+  const dialogPathBase = fileTarget.matchedRepository ? dialogCwd : undefined;
+  const open = file !== null && dialogCwd !== undefined && dialogProjectName !== null;
   const doc = useOwnerWindow().document;
   const [opener, setOpener] = useState(() => readOpener(doc));
   const [wasOpen, setWasOpen] = useState(open);
@@ -263,26 +292,46 @@ export function FilePreviewDialogHost(props: {
                 <FilePreviewPanel
                   dialog
                   environmentId={effectiveThreadRef.environmentId}
-                  cwd={effectiveWorkspaceRoot}
-                  projectName={effectiveProjectName}
+                  cwd={dialogCwd}
+                  projectName={dialogProjectName}
                   projectId={effectiveProjectId}
                   threadRef={effectiveThreadRef}
                   composerDraftTarget={externalSourceRef ?? props.composerDraftTarget}
                   keybindings={props.keybindings}
                   availableEditors={effectiveAvailableEditors}
                   openInShortcutEnabled
-                  relativePath={file.relativePath}
+                  relativePath={dialogRelativePath}
                   revealLine={file.line ?? null}
                   revealRequestId={file.revealRequestId}
                   onSettleReveal={(relativePath, revealRequestId) =>
-                    settleDialogFileReveal(threadKey, relativePath, revealRequestId)
+                    settleDialogFileReveal(
+                      threadKey,
+                      relativePath === dialogRelativePath ? file.relativePath : relativePath,
+                      revealRequestId,
+                    )
                   }
                   onOpenFile={(path) =>
-                    openFileLinkFromChat(threadRef, path, undefined, externalSourceRef ?? undefined)
+                    openFileLinkFromChat(
+                      threadRef,
+                      qualifyWorkspaceFilePath(dialogPathBase, path),
+                      undefined,
+                      externalSourceRef ?? undefined,
+                    )
                   }
-                  onNavigateFolder={(path) => openPanelFile(path || ".")}
+                  onNavigateFolder={(path) =>
+                    openPanelFile(
+                      dialogPathBase ? qualifyWorkspaceFilePath(dialogPathBase, path) : path || ".",
+                    )
+                  }
                   folderTrail={undefined}
-                  onPendingChange={props.onPendingChange}
+                  onPendingChange={(filePath, pending) =>
+                    props.onPendingChange(
+                      filePath === dialogRelativePath
+                        ? file.relativePath
+                        : qualifyWorkspaceFilePath(dialogPathBase, filePath),
+                      pending,
+                    )
+                  }
                   selectedFilePending={props.pendingSurfaceIds.has(
                     externalSourceRef
                       ? `file:${encodeURIComponent(scopedThreadKey(externalSourceRef))}:${file.relativePath}`
