@@ -5,6 +5,7 @@ import {
   PairingPendingSurface,
   PairingRouteSurface,
 } from "../components/auth/PairingRouteSurface";
+import { navigateAfterPairing } from "../components/auth/PairingRouteSurface.logic";
 
 export const Route = createFileRoute("/pair")({
   beforeLoad: async ({ context }) => {
@@ -46,10 +47,7 @@ function PairRouteView() {
     <PairingRouteSurface
       auth={authGateState.auth}
       onAuthenticated={() => {
-        // Recreate the connection so WebSocket and cached scopes use the new pairing cookie.
-        router.history.replace("/");
-        router.history.flush();
-        window.location.reload();
+        navigateAfterPairing(router.history.createHref("/"));
       }}
       {...(authGateState.errorMessage ? { initialErrorMessage: authGateState.errorMessage } : {})}
     />

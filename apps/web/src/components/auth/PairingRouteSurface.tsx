@@ -3,7 +3,7 @@ import type { AuthSessionState } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
-import React, { startTransition, useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { connectPairing } from "../../connection/onboarding";
 import {
@@ -47,8 +47,14 @@ export function PairingRouteSurface({
   const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const autoSubmitAttemptedRef = useRef(false);
+  const submittingRef = useRef(false);
 
   const submitCredential = async (nextCredential: string) => {
+    if (submittingRef.current) {
+      return;
+    }
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     setErrorMessage("");
 
@@ -57,16 +63,14 @@ export function PairingRouteSurface({
       (error) => errorMessageFromUnknown(error, messages),
     );
 
-    setIsSubmitting(false);
-
     if (submitError) {
+      submittingRef.current = false;
+      setIsSubmitting(false);
       setErrorMessage(submitError);
       return;
     }
 
-    startTransition(() => {
-      onAuthenticated();
-    });
+    onAuthenticated();
   };
 
   const handleSubmit = async (event?: React.SubmitEvent<HTMLFormElement>) => {
