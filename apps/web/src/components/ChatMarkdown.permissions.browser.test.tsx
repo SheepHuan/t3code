@@ -13,6 +13,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { useRightPanelStore } from "../rightPanelStore";
+import { previewEnvironment } from "../state/preview";
 import { threadEnvironment } from "../state/threads";
 
 vi.mock(import("../hooks/useUiTranslation"), async () => {
@@ -24,6 +25,7 @@ const state = vi.hoisted(() => ({
   allowed: true,
   listeners: new Set<() => void>(),
   openEditor: vi.fn(),
+  openPreview: vi.fn(),
   link: vi.fn(),
   unlink: vi.fn(),
   search: vi.fn(),
@@ -46,7 +48,9 @@ vi.mock(import("../state/use-atom-command"), async (original) => ({
       ? state.link
       : command === threadEnvironment.unlinkPullRequest
         ? state.unlink
-        : state.openEditor) as never,
+        : command === previewEnvironment.open
+          ? state.openPreview
+          : state.openEditor) as never,
 }));
 vi.mock(import("../state/session"), async (original) => {
   const { useSyncExternalStore } = await import("react");
@@ -165,6 +169,7 @@ function setup() {
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.openPreview.mockReset().mockResolvedValue(AsyncResult.success({ tabId: "tab-1" }));
   state.link.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.unlink.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.search.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
@@ -381,4 +386,39 @@ it("opens a remote environment's localhost link in the system browser through a 
     expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
   );
   expect(state.openExternal).not.toHaveBeenCalledWith("http://localhost:3000/docs?x=1#top");
+});
+
+it("opens inline-code URLs in the integrated browser by default and system browser on modified click", async () => {
+  using _setup = setup();
+  const originalCapabilities = serverConfig.environment.capabilities;
+  serverConfig.environment.capabilities = { serverBrowser: true };
+  const stopNavigation = (event: Event) => event.preventDefault();
+  window.addEventListener("click", stopNavigation);
+  try {
+    await using screen = await renderMarkdown("`http://localhost:3000/docs?x=1#top`");
+    const openLink = screen.container.querySelector<HTMLAnchorElement>(
+      "code[data-inline-code] a[data-inline-code-open]",
+    )!;
+    expect(openLink).toBeTruthy();
+
+    await userEvent.click(openLink);
+    await vi.waitFor(() =>
+      expect(state.openPreview).toHaveBeenCalledWith({
+        environmentId: threadRef.environmentId,
+        input: expect.objectContaining({
+          threadId: threadRef.threadId,
+          url: "http://localhost:3000/docs?x=1#top",
+        }),
+      }),
+    );
+    expect(state.openExternal).not.toHaveBeenCalled();
+
+    await userEvent.click(openLink, { modifiers: ["ControlOrMeta"] });
+    await vi.waitFor(() =>
+      expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
+    );
+  } finally {
+    serverConfig.environment.capabilities = originalCapabilities;
+    window.removeEventListener("click", stopNavigation);
+  }
 });

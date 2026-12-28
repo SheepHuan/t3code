@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { MessagesSquareIcon, QuoteIcon } from "lucide-react";
+import { GlobeIcon, MessagesSquareIcon, QuoteIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { use, type ComponentPropsWithRef, type MouseEventHandler, type Ref } from "react";
 import { HiddenThreadContext } from "./backgroundThread";
@@ -13,12 +13,14 @@ export function AssistantSelectionMenu({
   tooLong,
   onCite,
   onAskInSideChat,
+  onOpenInBrowser,
   dismiss,
 }: Pick<ComponentPropsWithRef<"div">, "ref" | "className" | "onBlur" | "onKeyUp"> & {
   citeButtonRef?: Ref<HTMLButtonElement>;
   tooLong: boolean;
   onCite: MouseEventHandler<HTMLButtonElement> | undefined;
   onAskInSideChat: (() => void) | undefined;
+  onOpenInBrowser?: MouseEventHandler<HTMLButtonElement> | undefined;
   dismiss: () => void;
 }) {
   const hiddenThread = use(HiddenThreadContext);
@@ -68,6 +70,23 @@ export function AssistantSelectionMenu({
         >
           <MessagesSquareIcon aria-hidden="true" />
           {gt`Ask in side chat`}
+        </Button>
+      ) : null}
+      {onOpenInBrowser ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={onOpenInBrowser}
+          onAuxClick={(event) => {
+            if (event.button === 1) {
+              event.preventDefault();
+              onOpenInBrowser(event);
+            }
+          }}
+        >
+          <GlobeIcon aria-hidden="true" />
+          {gt`Open in browser`}
         </Button>
       ) : null}
     </div>

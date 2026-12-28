@@ -16,6 +16,7 @@ const SANITIZED_HTML_SELECTOR = [
   "svg",
   '[aria-hidden="true"]',
   "[data-footnote-backref]",
+  "[data-inline-code-open]",
   MARKDOWN_CHROME_SELECTOR,
 ].join(", ");
 
@@ -38,6 +39,7 @@ function isSkippedElement(element: Element, inTableCell = false): boolean {
   if (element.tagName === "INPUT" && (!inTableCell || element.getAttribute("type") !== "checkbox"))
     return true;
   if (SKIPPED_TAGS.has(element.tagName) || element.localName === "svg") return true;
+  if (element.hasAttribute("data-inline-code-open")) return true;
   if (element.getAttribute("aria-hidden") === "true") return true;
   return SKIPPED_CLASS_NAMES.some((className) => element.classList.contains(className));
 }

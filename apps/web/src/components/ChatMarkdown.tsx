@@ -30,6 +30,7 @@ import {
   encodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
 import {
+  ArrowUpRightIcon,
   Code2Icon,
   EyeIcon,
   FileSpreadsheetIcon,
@@ -219,6 +220,7 @@ import {
   isBrowserSettingsReadError,
 } from "../browser/openFileInPreview";
 import { resolveLinkTarget } from "../browser/browserLinkTarget";
+import { parseStandaloneWebUrl } from "../browser/webUrl";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
@@ -1363,8 +1365,22 @@ const CITATION_ENDS_BLOCK = new RegExp(
 
 // Native word selection stops at spaces, dots and hyphens, so a double-click takes the whole snippet.
 function selectInlineCode(event: ReactMouseEvent<HTMLElement>) {
-  const code = (event.target as Element).closest("code[data-inline-code]");
-  if (code) event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(code);
+  const target = event.target as Element;
+  if (target.closest("[data-inline-code-open]")) return;
+  const code = target.closest("code[data-inline-code]");
+  if (!code) return;
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  if (!selection) return;
+  const openAction = code.querySelector("[data-inline-code-open]");
+  if (!openAction) {
+    selection.selectAllChildren(code);
+    return;
+  }
+  const range = event.currentTarget.ownerDocument.createRange();
+  range.selectNodeContents(code);
+  range.setEndBefore(openAction);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
@@ -1389,12 +1405,20 @@ function MarkdownCode({
   className,
   ...props
 }: ComponentProps<"code"> & { node?: HastElement | undefined }) {
+  const gt = useGT();
+  const t = useUiTranslation();
+  const inMarkdownLink = use(MarkdownLinkContext);
   const {
+    canOperatePreview,
     cwd,
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
+    linkTargetPreference,
+    openExternalLink,
+    openExternalLinkInPreview,
+    threadRef,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (node?.properties?.dataInlineCode != null) {
@@ -1412,6 +1436,110 @@ function MarkdownCode({
         fileLinkMeta,
         `\`${codeText}\``,
         inlineCodeFilePathCandidate(codeText) ?? codeText.trim(),
+      );
+    }
+    const inlineCodeUrl = inMarkdownLink ? null : parseStandaloneWebUrl(codeText);
+    if (inlineCodeUrl !== null) {
+      const canOpenInPreview =
+        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      const trailingChar = Array.from(codeText).at(-1) ?? "";
+      const leadingText = trailingChar ? codeText.slice(0, -trailingChar.length) : codeText;
+      return (
+        <code {...props} className={className}>
+          {leadingText}
+          <span className="whitespace-nowrap">
+            {trailingChar}
+            <SharedTooltipTrigger
+              render={
+                <a
+                  href={inlineCodeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-inline-code-open=""
+                  aria-label={gt`Open in browser`}
+                  className="ms-1 inline-block cursor-pointer rounded-xs px-0.5 opacity-60 transition-opacity hover:bg-foreground/10 hover:opacity-100 focus-visible:bg-foreground/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    if (
+                      resolveLinkTarget({
+                        url: inlineCodeUrl,
+                        event,
+                        preference: linkTargetPreference,
+                        canOpenInApp: canOpenInPreview,
+                      }) !== "app"
+                    ) {
+                      if ((isElectron && event.altKey) || loopbackWebPort(inlineCodeUrl) !== null) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void openExternalLink(inlineCodeUrl);
+                      }
+                      return;
+                    }
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void openExternalLinkInPreview(inlineCodeUrl).then((result) => {
+                      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+                      reportMarkdownActionFailure(
+                        { operation: "open-link-in-preview", target: inlineCodeUrl },
+                        result.cause,
+                      );
+                      if (isBrowserSettingsReadError(squashAtomCommandFailure(result))) return;
+                      void openExternalLink(inlineCodeUrl);
+                    });
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button !== 1 || loopbackWebPort(inlineCodeUrl) === null) return;
+                    event.preventDefault();
+                    void openExternalLink(inlineCodeUrl);
+                  }}
+                  onKeyDown={(event) => openContextMenuFromKeyboard(event)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const api = readLocalApi();
+                    if (!api) return;
+                    const source = contextMenuSourceOf(event);
+                    void showExternalLinkContextMenu({
+                      t,
+                      href: inlineCodeUrl,
+                      canOpenInPreview,
+                      position: { x: event.clientX, y: event.clientY },
+                      showContextMenu: (items, position) =>
+                        api.contextMenu.show(items, position, source),
+                      openInPreview: async (target) => {
+                        const result = await openExternalLinkInPreview(target);
+                        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                          reportMarkdownActionFailure(
+                            { operation: "open-link-in-preview", target },
+                            result.cause,
+                          );
+                        }
+                      },
+                      openExternal: (target) => openExternalLink(target),
+                      copyLink: (target) =>
+                        writeTextToClipboard(target, {
+                          target: "link",
+                          unavailableMessage: msg(
+                            "Clipboard API is unavailable while copying link.",
+                          ),
+                          failureMessage: msg("Failed to copy link to the clipboard."),
+                        }),
+                      reportFailure: (operation, cause) => {
+                        reportMarkdownActionFailure({ operation, target: inlineCodeUrl }, cause);
+                      },
+                    });
+                  }}
+                />
+              }
+              label={gt`Open in browser`}
+            >
+              <ArrowUpRightIcon
+                aria-hidden="true"
+                className="inline size-[1em] [vertical-align:-0.125em]"
+              />
+            </SharedTooltipTrigger>
+          </span>
+        </code>
       );
     }
   }
@@ -2466,7 +2594,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           return (
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=
-            null
+              null || parseStandaloneWebUrl(codeText) !== null
           );
         }
         case "p":

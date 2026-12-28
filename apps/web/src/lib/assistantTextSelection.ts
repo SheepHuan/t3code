@@ -1,5 +1,7 @@
 import { type AssistantCitation } from "@t3tools/contracts";
 
+import { extractSelectedWebUrl } from "../browser/webUrl";
+import { resolveExternalWebLinkHref } from "../components/chat/externalLinkContextMenu";
 import { MARKDOWN_CHROME_SELECTOR, mathWrapperOf } from "../markdown-clipboard";
 
 export {
@@ -39,7 +41,7 @@ export function findAssistantCitationSourceAnchor(
 }
 
 const CONTROL_SELECTOR = "button, input, textarea, select, [role=button], [contenteditable]";
-const EXCLUDED_SELECTOR = `${CONTROL_SELECTOR}, ${MARKDOWN_CHROME_SELECTOR}, [hidden], [aria-hidden=true], script, style, template, noscript, svg`;
+const EXCLUDED_SELECTOR = `${CONTROL_SELECTOR}, ${MARKDOWN_CHROME_SELECTOR}, [data-inline-code-open], [hidden], [aria-hidden=true], script, style, template, noscript, svg`;
 const BLOCK_SELECTOR =
   "address, article, aside, blockquote, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, td, th, tr, ul";
 
@@ -170,6 +172,36 @@ export function captureAssistantTextSelection(
   if (rawStart === null) return null;
   const selector = createAssistantTextSelector(stream.text, rawStart, rawEnd);
   return selector === null ? null : { source, selector, range };
+}
+
+function anchorElementOf(node: Node): HTMLAnchorElement | null {
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  return element?.closest<HTMLAnchorElement>("a[href]") ?? null;
+}
+
+export function resolveSelectedLinkUrl(text: string, range: Range): string | null {
+  const direct = extractSelectedWebUrl(text);
+  if (direct !== null) return direct;
+  const startAnchor = anchorElementOf(range.startContainer);
+  if (startAnchor === null) return null;
+  if (startAnchor !== anchorElementOf(range.endContainer)) return null;
+  return resolveExternalWebLinkHref(startAnchor.getAttribute("href"));
+}
+
+export function captureSelectedLinkRange(
+  viewport: HTMLElement,
+  selection: Selection | null,
+): { range: Range; url: string } | null {
+  if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  const first = selectedTextBoundary(range, range.commonAncestorContainer, false);
+  const last = selectedTextBoundary(range, range.commonAncestorContainer, true);
+  if (first === null || last === null) return null;
+  range.setStart(first, first === range.startContainer ? range.startOffset : 0);
+  range.setEnd(last, last === range.endContainer ? range.endOffset : last.length);
+  if (!isUsableRange(viewport, range)) return null;
+  const url = resolveSelectedLinkUrl(range.toString(), range);
+  return url === null ? null : { range, url };
 }
 
 /** How much of a response a reply carries: enough to recognise it, not to resend it. */

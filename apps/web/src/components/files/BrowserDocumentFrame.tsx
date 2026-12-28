@@ -39,6 +39,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import {
   lazy,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   Suspense,
   useContext,
@@ -54,6 +55,7 @@ import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 import type { PdfViewState } from "./PdfViewer";
 
 import { useOpenLink } from "~/browser/useOpenLink";
+import { extractSelectedWebUrl } from "~/browser/webUrl";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
@@ -391,6 +393,7 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
   const tooLong = selection && selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const selectedLinkUrl = selection ? extractSelectedWebUrl(selection.text) : null;
   const menuRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
   const pendingCite = useRef<{
@@ -525,7 +528,7 @@ export function HtmlRenderDocument(props: {
       return;
     }
     const active = frame.ownerDocument.activeElement;
-    if (props.onCite || props.onAskInSideChat) {
+    if (props.onCite || props.onAskInSideChat || props.threadRef) {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
         if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
@@ -612,7 +615,7 @@ export function HtmlRenderDocument(props: {
         className={cn("border-0 scheme-light", reveal, props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
-      {(props.onCite || props.onAskInSideChat) && selection ? (
+      {(props.onCite || props.onAskInSideChat || selectedLinkUrl) && selection ? (
         <AssistantSelectionMenu
           ref={(menu) => {
             menuRef.current = menu;
@@ -671,6 +674,23 @@ export function HtmlRenderDocument(props: {
           tooLong={!!tooLong}
           onCite={selectionAction(props.onCite)}
           onAskInSideChat={selectionAction(props.onAskInSideChat)}
+          onOpenInBrowser={
+            selectedLinkUrl
+              ? (event: ReactMouseEvent<HTMLButtonElement>) => {
+                  const clickEvent = {
+                    metaKey: event.metaKey,
+                    ctrlKey: event.ctrlKey,
+                    shiftKey: event.shiftKey,
+                    altKey: event.altKey,
+                    button: event.button,
+                  };
+                  setSelection(null);
+                  void openLink(selectedLinkUrl, { event: clickEvent }).catch((cause: unknown) =>
+                    console.error(cause),
+                  );
+                }
+              : undefined
+          }
           dismiss={() => setSelection(null)}
         />
       ) : null}
