@@ -3614,9 +3614,30 @@ export const layerAssetsCreateUrlWsRpc = (currentSession: EnvironmentAuth.Authen
               resource: input.resource,
             });
           }
+          let workspaceRoot = thread.thread.worktreePath ?? project.value.workspaceRoot;
+          if (
+            thread.thread.workspace !== undefined &&
+            (input.resource._tag === "workspace-file" || input.resource._tag === "media-file") &&
+            path.isAbsolute(input.resource.path)
+          ) {
+            const candidatePath = path.resolve(input.resource.path);
+            let matchedRoot: string | undefined;
+            for (const resource of thread.thread.workspace.resources) {
+              const resolvedRoot = path.resolve(resource.checkoutRoot);
+              if (
+                KnownWorkspaces.isWithinRoot(path, candidatePath, resolvedRoot) &&
+                (matchedRoot === undefined || resolvedRoot.length > matchedRoot.length)
+              ) {
+                matchedRoot = resource.checkoutRoot;
+              }
+            }
+            if (matchedRoot !== undefined) {
+              workspaceRoot = matchedRoot;
+            }
+          }
           return yield* issueSessionAsset({
             resource: input.resource,
-            workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+            workspaceRoot,
           });
         });
 

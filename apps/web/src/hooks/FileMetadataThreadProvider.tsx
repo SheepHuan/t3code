@@ -5,6 +5,7 @@ import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { Atom } from "effect/reactivity";
 import { createContext, useEffect, useRef, type ReactNode } from "react";
 
+import { readThreadShell } from "../state/entities";
 import { projectEnvironment } from "../state/projects";
 import { useAtomCommand } from "../state/use-atom-command";
 
@@ -53,10 +54,22 @@ export function FileMetadataThreadProvider(props: {
         isRepositoryCheckpointScope(scope) ? [[scope.id, scope.cwd] as const] : [],
       ),
     );
+    const repositoryCwdByResourceId = new Map(
+      readThreadShell(threadRef)?.workspace?.resources.map((resource) => [
+        resource.id,
+        resource.checkoutRoot,
+      ]),
+    );
     const paths = new Set<string>();
     const add = (checkpoint: OrchestrationV2ThreadProjection["checkpoints"][number]) => {
       const root = repositoryCwdByScope.get(checkpoint.scopeId) ?? cwd;
-      for (const file of checkpoint.files) paths.add(resolveWorkspaceFilePath(file.path, root));
+      for (const file of checkpoint.files) {
+        const fileRoot =
+          (file.resourceId !== undefined
+            ? repositoryCwdByResourceId.get(file.resourceId)
+            : undefined) ?? root;
+        paths.add(resolveWorkspaceFilePath(file.path, fileRoot));
+      }
     };
     for (const checkpoint of checkpoints) {
       const old = oldById.get(checkpoint.id);

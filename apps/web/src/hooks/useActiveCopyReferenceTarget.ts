@@ -2,10 +2,16 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { issueReferenceCompatible } from "@t3tools/client-runtime/issue-links";
 import {
+  qualifyWorkspaceFilePath,
+  resolveWorkspaceFileTarget,
+  type WorkspaceFileTargetWorkspace,
+} from "@t3tools/client-runtime/workspace-file-target";
+import {
   EnvironmentId,
   type IssueRef,
   IssueTrackerKind,
   ProjectId,
+  resolveWorkspaceCwd,
   type ScopedThreadRef,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -178,41 +184,76 @@ function resolveIssueSurfaceReference(
   };
 }
 
-function resolveCopyWorkspaceRoot(input: {
+function resolveCopySurfaceTarget(input: {
   readonly activeSurface: RightPanelSurface | null;
   readonly diffRepositoryCheckoutRoot: string | undefined;
   readonly diffTargetShell: {
+    readonly workspace?: WorkspaceFileTargetWorkspace | undefined;
     readonly worktreePath?: string | null | undefined;
     readonly projectWorkspaceRoot?: string | null | undefined;
   } | null;
-  readonly fileTargetRef: ScopedThreadRef | null;
   readonly fileTargetShell: {
+    readonly workspace?: WorkspaceFileTargetWorkspace | undefined;
     readonly worktreePath?: string | null | undefined;
     readonly projectWorkspaceRoot?: string | null | undefined;
   } | null;
   readonly hostWorkspaceRoot: string | null | undefined;
-}): string | null | undefined {
+}): {
+  readonly activeSurface: RightPanelSurface | null;
+  readonly workspaceRoot: string | null | undefined;
+} {
   const {
     activeSurface,
     diffRepositoryCheckoutRoot,
     diffTargetShell,
-    fileTargetRef,
     fileTargetShell,
     hostWorkspaceRoot,
   } = input;
   if (activeSurface?.kind === "diff") {
-    if (diffRepositoryCheckoutRoot) return diffRepositoryCheckoutRoot;
+    if (diffRepositoryCheckoutRoot) {
+      return { activeSurface, workspaceRoot: diffRepositoryCheckoutRoot };
+    }
     const isExternalDiff = activeSurface.sourceThreadRef !== undefined;
-    return (
-      diffTargetShell?.worktreePath ??
-      diffTargetShell?.projectWorkspaceRoot ??
-      (isExternalDiff ? null : hostWorkspaceRoot)
-    );
+    return {
+      activeSurface,
+      workspaceRoot:
+        (diffTargetShell?.workspace ? resolveWorkspaceCwd(diffTargetShell.workspace) : undefined) ??
+        diffTargetShell?.worktreePath ??
+        diffTargetShell?.projectWorkspaceRoot ??
+        (isExternalDiff ? null : hostWorkspaceRoot),
+    };
   }
-  if (activeSurface?.kind === "file" && fileTargetRef !== null) {
-    return fileTargetShell?.worktreePath ?? fileTargetShell?.projectWorkspaceRoot ?? null;
+  if (activeSurface?.kind === "file" || activeSurface?.kind === "files") {
+    const isExternalFile =
+      activeSurface.kind === "file" && activeSurface.sourceThreadRef !== undefined;
+    const baseRoot = isExternalFile
+      ? ((fileTargetShell?.workspace
+          ? resolveWorkspaceCwd(fileTargetShell.workspace)
+          : undefined) ??
+        fileTargetShell?.worktreePath ??
+        fileTargetShell?.projectWorkspaceRoot ??
+        null)
+      : (hostWorkspaceRoot ?? null);
+    const target = resolveWorkspaceFileTarget({
+      workspace: fileTargetShell?.workspace,
+      workspaceRoot: baseRoot ?? undefined,
+      requestedPath: activeSurface.kind === "file" ? activeSurface.relativePath : null,
+    });
+    if (activeSurface.kind === "file" && target.matchedRepository && target.cwd) {
+      return {
+        activeSurface: {
+          ...activeSurface,
+          relativePath:
+            target.relativePath === null
+              ? target.cwd
+              : qualifyWorkspaceFilePath(target.cwd, target.relativePath),
+        },
+        workspaceRoot: target.cwd,
+      };
+    }
+    return { activeSurface, workspaceRoot: target.cwd ?? baseRoot };
   }
-  return hostWorkspaceRoot;
+  return { activeSurface, workspaceRoot: hostWorkspaceRoot };
 }
 
 /**
@@ -265,7 +306,11 @@ export function readActiveCopyReferenceTarget(
     ? registry.get(environmentThreadShells.threadShellAtom(diffTargetRef))
     : null;
   const fileTargetRef =
-    activeSurface?.kind === "file" ? (activeSurface.sourceThreadRef ?? null) : null;
+    activeSurface?.kind === "file"
+      ? (activeSurface.sourceThreadRef ?? panelRef)
+      : activeSurface?.kind === "files"
+        ? panelRef
+        : null;
   const fileTargetShell = fileTargetRef
     ? registry.get(environmentThreadShells.threadShellAtom(fileTargetRef))
     : null;
@@ -278,11 +323,10 @@ export function readActiveCopyReferenceTarget(
   const diffSelection = diffTargetRef
     ? selectThreadDiffPanelSelection(diffState, diffTargetRef, diffRepository?.id)
     : null;
-  const copyWorkspaceRoot = resolveCopyWorkspaceRoot({
+  const copySurfaceTarget = resolveCopySurfaceTarget({
     activeSurface,
     diffRepositoryCheckoutRoot: diffRepository?.checkoutRoot,
     diffTargetShell,
-    fileTargetRef,
     fileTargetShell,
     hostWorkspaceRoot: workspaceRoot,
   });
@@ -336,11 +380,11 @@ export function readActiveCopyReferenceTarget(
 
   return resolveActiveReferenceCopyTarget(
     {
-      activeSurface,
+      activeSurface: copySurfaceTarget.activeSurface,
       browserUrl,
       pullRequestUrl,
       issueUrl: openPanelIssueUrl,
-      workspaceRoot: copyWorkspaceRoot,
+      workspaceRoot: copySurfaceTarget.workspaceRoot,
       diffSelection,
       sideThreadTitle,
       panelEnvironmentId,
@@ -440,7 +484,11 @@ export function useActiveCopyReferenceTarget(
   );
   const diffThreadShell = useQuietThreadShell(diffTargetRef);
   const fileTargetRef =
-    activeSurface?.kind === "file" ? (activeSurface.sourceThreadRef ?? null) : null;
+    activeSurface?.kind === "file"
+      ? (activeSurface.sourceThreadRef ?? panelRef)
+      : activeSurface?.kind === "files"
+        ? panelRef
+        : null;
   const fileThreadShell = useQuietThreadShell(fileTargetRef);
   const diffRepository = diffTargetRef
     ? resolveThreadWorkspaceRepository(diffThreadShell?.workspace, selectedRepositoryId)
@@ -448,11 +496,10 @@ export function useActiveCopyReferenceTarget(
   const diffSelection = useDiffPanelStore((state) =>
     diffTargetRef ? selectThreadDiffPanelSelection(state, diffTargetRef, diffRepository?.id) : null,
   );
-  const copyWorkspaceRoot = resolveCopyWorkspaceRoot({
+  const copySurfaceTarget = resolveCopySurfaceTarget({
     activeSurface,
     diffRepositoryCheckoutRoot: diffRepository?.checkoutRoot,
     diffTargetShell: diffThreadShell,
-    fileTargetRef,
     fileTargetShell: fileThreadShell,
     hostWorkspaceRoot: workspaceRoot,
   });
@@ -511,11 +558,11 @@ export function useActiveCopyReferenceTarget(
 
   return resolveActiveReferenceCopyTarget(
     {
-      activeSurface,
+      activeSurface: copySurfaceTarget.activeSurface,
       browserUrl,
       pullRequestUrl: openPanelPullRequestUrl,
       issueUrl: openPanelIssueUrl,
-      workspaceRoot: copyWorkspaceRoot,
+      workspaceRoot: copySurfaceTarget.workspaceRoot,
       diffSelection,
       sideThreadTitle:
         activeSurface?.kind === "diff" && activeSurface.sourceThreadRef !== undefined

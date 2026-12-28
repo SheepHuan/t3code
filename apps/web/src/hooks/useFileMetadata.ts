@@ -1,4 +1,8 @@
 import {
+  resolveWorkspaceHostFilePath,
+  type WorkspaceFileTargetWorkspace,
+} from "@t3tools/client-runtime/workspace-file-target";
+import {
   AuthFilesystemReadScope,
   FILESYSTEM_METADATA_PATH_MAX_LENGTH,
   type EnvironmentId,
@@ -19,6 +23,7 @@ import {
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { useContext } from "react";
 
+import { useQuietThreadShell } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQueryData } from "../state/query";
@@ -30,20 +35,31 @@ export function getFileMetadataQueryAtom(
   cwd?: string,
   threadRef?: ScopedThreadRef | null,
   literal = false,
+  workspace?: WorkspaceFileTargetWorkspace | null,
 ) {
   const uri = /^file:\/\//iu.test(path) ? parseFileUrlHref(path) : null;
   const hostPath = literal ? path : splitFilePathPosition(path).path;
+  const resolvedWorkspaceHostPath =
+    uri === null && !hostPath.startsWith("~/") && workspace
+      ? resolveWorkspaceHostFilePath({
+          workspace,
+          workspaceRoot: cwd,
+          requestedPath: hostPath,
+        })
+      : null;
   const targetPath = normalizeFileMetadataPath(
     uri
       ? safeDecodeURIComponent(uri.path)
-      : hostPath.startsWith("~/") || !cwd
-        ? hostPath
-        : // A POSIX name may end in `:<digits>`; Windows names cannot contain `:`.
-          literal && !isWindowsAbsolutePath(cwd)
-          ? isAbsolutePath(hostPath)
-            ? hostPath
-            : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
-          : resolvePathLinkTarget(hostPath, cwd),
+      : resolvedWorkspaceHostPath !== null
+        ? resolvedWorkspaceHostPath
+        : hostPath.startsWith("~/") || !cwd
+          ? hostPath
+          : // A POSIX name may end in `:<digits>`; Windows names cannot contain `:`.
+            literal && !isWindowsAbsolutePath(cwd)
+            ? isAbsolutePath(hostPath)
+              ? hostPath
+              : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
+            : resolvePathLinkTarget(hostPath, cwd),
   );
   const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");
   return (
@@ -70,11 +86,12 @@ export function useFileMetadata(
 ) {
   const canRead = useEnvironmentScope(environmentId ?? null, AuthFilesystemReadScope);
   const threadRef = useContext(FileMetadataThreadContext);
+  const workspace = useQuietThreadShell(threadRef)?.workspace;
   // Data only: a message can hold dozens of file links, and the full result re-renders each
   // one on every refetch's `waiting` and `timestamp` change.
   return useEnvironmentQueryData(
     environmentId && canRead
-      ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true)
+      ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true, workspace)
       : null,
   );
 }

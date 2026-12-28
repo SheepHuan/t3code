@@ -70,7 +70,13 @@ import {
   resolveThreadErrorBanner,
 } from "./ChatView.logic";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
-import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
+import {
+  recallCheckoutIsRepo,
+  rememberCheckoutIsRepo,
+  resolveProactiveDiffIsGitRepo,
+  resolveThreadDiffAvailability,
+  resolveThreadGitStatusCwd,
+} from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
@@ -2365,9 +2371,8 @@ export default function ChatView(props: ChatViewProps) {
   const summaryBinding = boundWorkspace
     ? resolveWorkspaceSummaryBinding(boundWorkspace)
     : undefined;
-  const gitStatusCwd =
-    boundWorkspace?.resources.find((resource) => resource.id === summaryBinding?.resourceId)
-      ?.checkoutRoot ?? gitCwd;
+  const hasBoundWorkspaceRepositories = (boundWorkspace?.resources.length ?? 0) > 0;
+  const gitStatusCwd = resolveThreadGitStatusCwd({ boundWorkspace, gitCwd });
   const gitStatusAtom =
     gitStatusCwd === null
       ? null
@@ -2476,7 +2481,10 @@ export default function ChatView(props: ChatViewProps) {
     undefined;
   const activeTerminalLaunchContext =
     terminalUiLaunchContext?.threadId === activeThreadId ? terminalUiLaunchContext : null;
-  const liveIsGitRepo = gitStatusQuery.data?.isRepo;
+  const liveIsGitRepo =
+    boundWorkspace !== undefined && summaryBinding === undefined
+      ? false
+      : gitStatusQuery.data?.isRepo;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records live git repo status in the session cache read while the status query is unavailable
   useEffect(() => {
     if (gitStatusCwd !== null && liveIsGitRepo !== undefined) {
@@ -2485,11 +2493,13 @@ export default function ChatView(props: ChatViewProps) {
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
   const knownIsGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
   const isGitRepo = knownIsGitRepo ?? true;
-  // A plain folder holding tracked repositories has turn diffs without being a Git repository.
-  const diffAvailable =
-    isGitRepo ||
-    (activeProject?.trackedFolders?.length ?? 0) > 0 ||
-    turnDiffSummaries.some((summary) => summary.repositories !== undefined);
+  // Bound multi-repo workspaces and tracked-folder projects have diffs even when the container folder is not a Git repository.
+  const diffAvailable = resolveThreadDiffAvailability({
+    isGitRepo,
+    hasBoundWorkspaceRepositories,
+    trackedFolderCount: activeProject?.trackedFolders?.length ?? 0,
+    turnDiffSummaries,
+  });
   const isArchived = activeThread?.archivedAt != null;
   const unarchivePending = unarchivePendingThreadKey === routeThreadKey;
   const handleUnarchiveThread = async () => {
@@ -2902,7 +2912,10 @@ export default function ChatView(props: ChatViewProps) {
     latestRun: activeLatestRun,
     latestRunSettled,
     turnDiffSummaries,
-    isGitRepo: gitStatusQuery.data?.isRepo,
+    isGitRepo: resolveProactiveDiffIsGitRepo({
+      hasBoundWorkspaceRepositories,
+      liveIsGitRepo: gitStatusQuery.data?.isRepo,
+    }),
     linkedPullRequest: linkedThreadPullRequest,
     hasLinkedPullRequestDetail,
     pullRequestsKey: proactivePullRequestsKey,
@@ -5059,7 +5072,7 @@ export default function ChatView(props: ChatViewProps) {
                             true &&
                           activeThread.projectId !== null &&
                           !activeProjectIsScratch &&
-                          isGitRepo
+                          (isGitRepo || hasBoundWorkspaceRepositories)
                             ? {
                                 inWorktree:
                                   activeThread.worktreePath !== null ||
@@ -5677,7 +5690,7 @@ export default function ChatView(props: ChatViewProps) {
                       ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
                       : {})}
                     onComposerFocusRequest={scheduleComposerFocusStable}
-                    {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
+                    {...(diffAvailable ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
                     onRunProjectScript={runProjectScriptStable}
                     onAddProjectScript={saveProjectScriptStable}
                     onUpdateProjectScript={updateProjectScriptStable}

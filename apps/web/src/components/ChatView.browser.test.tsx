@@ -15,16 +15,23 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   botLaneThreadIdFor,
   EnvironmentId,
+  ExecutionResourceId,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
+  RepositoryStoreId,
   RunId,
   ThreadId,
+  WorkspaceRevisionId,
+  WorkspaceRootId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
+  type ProjectReadFileInput,
+  type ThreadWorkspaceRevision,
+  type VcsStatusStreamEvent,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -41,7 +48,9 @@ import appCss from "~/index.css?inline";
 import "~/components/ChatView";
 import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
 import { environmentCatalog } from "~/connection/catalog";
+import { CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY } from "~/components/chat/PanelLayoutControls";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { useDiffPanelStore } from "~/diffPanelStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import {
@@ -1821,4 +1830,189 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi-repo workspaces", async () => {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const containerPath = "/worktrees/workspace-multi";
+  const backendRoot = `${containerPath}/beidou-dcim`;
+  const frontendRoot = `${containerPath}/power-dcim-static`;
+  const backendId = ExecutionResourceId.make("res-backend");
+  const frontendId = ExecutionResourceId.make("res-frontend");
+  const workspace: ThreadWorkspaceRevision = {
+    id: WorkspaceRevisionId.make("rev-multi-1"),
+    projectId: PROJECT_ID,
+    sourceProjectVersion: NonNegativeInt.make(1),
+    previousRevisionId: null,
+    containerPath,
+    mode: "isolated",
+    resources: [
+      {
+        id: backendId,
+        storeId: RepositoryStoreId.make("store-backend"),
+        name: "beidou-dcim",
+        checkoutRoot: backendRoot,
+        identity: {
+          checkoutRoot: backendRoot,
+          gitDir: `${backendRoot}/.git`,
+          commonDir: "/repos/beidou-dcim/.git",
+          gitDirIdentity: "git-backend",
+          commonDirIdentity: "common-backend",
+        },
+        ownership: "managed",
+        generation: 1,
+      },
+      {
+        id: frontendId,
+        storeId: RepositoryStoreId.make("store-frontend"),
+        name: "power-dcim-static",
+        checkoutRoot: frontendRoot,
+        identity: {
+          checkoutRoot: frontendRoot,
+          gitDir: `${frontendRoot}/.git`,
+          commonDir: "/repos/power-dcim-static/.git",
+          gitDirIdentity: "git-frontend",
+          commonDirIdentity: "common-frontend",
+        },
+        ownership: "managed",
+        generation: 1,
+      },
+    ],
+    bindings: [
+      {
+        rootId: WorkspaceRootId.make("root-backend"),
+        alias: "beidou-dcim",
+        description: "",
+        accessIntent: "write",
+        resourceId: backendId,
+        relativeSubpath: "",
+        sourcePathAtBind: "/repos/beidou-dcim",
+        executionPath: backendRoot,
+        launchBaseRef: null,
+        launchBaseCommit: null,
+        launchBranch: "lg/multi",
+      },
+      {
+        rootId: WorkspaceRootId.make("root-frontend"),
+        alias: "power-dcim-static",
+        description: "",
+        accessIntent: "write",
+        resourceId: frontendId,
+        relativeSubpath: "",
+        sourcePathAtBind: "/repos/power-dcim-static",
+        executionPath: frontendRoot,
+        launchBaseRef: null,
+        launchBaseCommit: null,
+        launchBranch: "lg/multi",
+      },
+    ],
+    createdAt: IsoDateTime.make("2026-12-28T00:00:00.000Z"),
+  };
+  const thread = {
+    ...threadWithHistory("thread-multi-repo", 1),
+    branch: null,
+    worktreePath: containerPath,
+    workspace,
+  };
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const readFileInputs: ProjectReadFileInput[] = [];
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _vcsStatus = answerRpc(WS_METHODS.subscribeVcsStatus, (input: { readonly cwd: string }) => {
+    const isBackend = input.cwd === backendRoot;
+    const isRepo = isBackend || input.cwd === frontendRoot;
+    const event: VcsStatusStreamEvent = {
+      _tag: "snapshot",
+      local: {
+        isRepo,
+        hasPrimaryRemote: isRepo,
+        isDefaultRef: false,
+        refName: isRepo ? "lg/multi" : null,
+        hasWorkingTreeChanges: isBackend,
+        workingTree: {
+          files: isBackend ? [{ path: "main.go", insertions: 145, deletions: 2 }] : [],
+          insertions: isBackend ? 145 : 0,
+          deletions: isBackend ? 2 : 0,
+        },
+      },
+      remote: null,
+    };
+    return Stream.concat(Stream.succeed(event), Stream.never);
+  });
+  using _readFile = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) => {
+    readFileInputs.push(input);
+    return Effect.succeed({
+      path: `${input.cwd}/${input.relativePath}`,
+      relativePath: input.relativePath,
+      contents: "<template><div>cabinet</div></template>",
+      byteLength: 37,
+      truncated: false,
+    });
+  });
+
+  const previousPinnedShortcuts = window.localStorage.getItem(
+    CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
+  );
+  window.localStorage.setItem(
+    CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
+    JSON.stringify(["browser", "diff"]),
+  );
+  using _pinnedShortcuts = {
+    [Symbol.dispose]: () => {
+      if (previousPinnedShortcuts === null) {
+        window.localStorage.removeItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
+          previousPinnedShortcuts,
+        );
+      }
+    },
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  const changesButton = page.getByRole("button", { name: /145 additions, 2 deletions/ });
+  await expect.element(changesButton).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: /^Diff\b/ })).toBeEnabled();
+
+  await userEvent.click(changesButton);
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-active-tab='true']")).toHaveTextContent("Diff"),
+  );
+  expect(
+    useDiffPanelStore.getState().selectedRepositoryByThreadKey[scopedThreadKey(threadRef)],
+  ).toBe(backendId);
+
+  act(() =>
+    useRightPanelStore
+      .getState()
+      .openFile(
+        threadRef,
+        "power-dcim-static/src/views/monitor/cabinet/index.vue",
+        undefined,
+        "kept",
+      ),
+  );
+  await vi.waitFor(() =>
+    expect(readFileInputs).toContainEqual(
+      expect.objectContaining({
+        cwd: frontendRoot,
+        relativePath: "src/views/monitor/cabinet/index.vue",
+      }),
+    ),
+  );
+  await expect.element(page.getByRole("combobox", { name: "Repository" })).toHaveValue(frontendId);
 });
