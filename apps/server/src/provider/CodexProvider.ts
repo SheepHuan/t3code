@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
@@ -1156,6 +1157,7 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
   readonly helper: Effect.Success<ReturnType<typeof makeCodexAppServerHelper>>;
   readonly codexSettings: CodexSettings;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly assumeNativeQuota?: boolean;
 }) {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!input.codexSettings.enabled) return undefined;
@@ -1176,17 +1178,24 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
   return yield* input.helper
     .withClient(launch, ({ client }) =>
       Effect.gen(function* () {
-        const [accountResponse, configResponse] = yield* Effect.all(
-          [
-            client.request("account/read", {}),
-            withCodexDiscoveryDeadline(
-              client.request("config/read", { includeLayers: false }),
-              deadlineMs,
-              CODEX_CONFIG_PROBE_TIMEOUT_MS,
-            ).pipe(Effect.orElseSucceed(() => undefined)),
-          ],
-          { concurrency: 2 },
-        );
+        const accountFiber = yield* client
+          .request("account/read", {})
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const configResponse = yield* withCodexDiscoveryDeadline(
+          client.request("config/read", { includeLayers: false }),
+          deadlineMs,
+          CODEX_CONFIG_PROBE_TIMEOUT_MS,
+        ).pipe(Effect.orElseSucceed(() => undefined));
+        // Overlap the slow native quota read with account/read once config confirms a native route.
+        const speculativeRateLimits =
+          input.assumeNativeQuota === true &&
+          configResponse !== undefined &&
+          routesToNativeOpenai(configResponse.config)
+            ? yield* readCodexRateLimits(client, deadlineMs).pipe(
+                Effect.forkChild({ startImmediately: true }),
+              )
+            : undefined;
+        const accountResponse = yield* Fiber.join(accountFiber);
         if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
           return undefined;
         }
@@ -1208,7 +1217,15 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
             ...(baseAuth ? { auth: baseAuth } : {}),
           };
         }
-        const rateLimits = yield* readCodexRateLimits(client, deadlineMs);
+        const prefetched =
+          speculativeRateLimits === undefined
+            ? undefined
+            : yield* Fiber.join(speculativeRateLimits);
+        // A token refreshed during account/read can make the speculative read fail; retry once.
+        const rateLimits =
+          prefetched !== undefined && !("failure" in prefetched)
+            ? prefetched
+            : yield* readCodexRateLimits(client, deadlineMs);
         if ("failure" in rateLimits) {
           return {
             usageLimits: makeUnavailableUsageLimits({

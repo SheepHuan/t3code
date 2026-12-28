@@ -4,7 +4,7 @@ import * as Scope from "effect/Scope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CodexSettings } from "@t3tools/contracts";
+import { CodexSettings, type ServerProviderUsageLimits } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -26,6 +26,7 @@ import {
   makeCodexAppServerHelper,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  probeCodexUsageLimits,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -232,6 +233,234 @@ it.effect.each(["native", "api", "api-empty", "api-error", "api-timeout"] as con
         custom ? "unsupported" : undefined,
       );
     }).pipe(Effect.scoped),
+);
+
+type ProbeFrame = {
+  readonly id: number;
+  readonly method: string;
+  readonly params?: unknown;
+};
+
+type ProbeReply =
+  | { readonly result: unknown }
+  | { readonly error: { readonly code: number; readonly message: string } };
+
+function makeUsageProbeSpawner(handleFrame: (frame: ProbeFrame) => ProbeReply | undefined) {
+  return Effect.gen(function* () {
+    const output = yield* Queue.unbounded<Uint8Array>();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const respond = (id: number, reply: ProbeReply) =>
+      Queue.offer(
+        output,
+        encoder.encode(
+          `${JSON.stringify("error" in reply ? { id, error: reply.error } : { id, result: reply.result })}\n`,
+        ),
+      );
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.never,
+          exitStatus: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.forEach((chunk: Uint8Array) => {
+            const replies: Array<Effect.Effect<void>> = [];
+            for (const line of decoder.decode(chunk).split("\n")) {
+              if (line.trim().length === 0) continue;
+              const frame = JSON.parse(line) as Partial<ProbeFrame>;
+              if (frame.id === undefined || frame.method === undefined) continue;
+              if (frame.method === "initialize") {
+                replies.push(
+                  respond(frame.id, {
+                    result: {
+                      codexHome: "/codex-home",
+                      platformFamily: "unix",
+                      platformOs: "linux",
+                      userAgent: "codex/0.0.0",
+                    },
+                  }),
+                );
+                continue;
+              }
+              const reply = handleFrame({
+                id: frame.id,
+                method: frame.method,
+                params: frame.params,
+              });
+              if (reply !== undefined) replies.push(respond(frame.id, reply));
+            }
+            return Effect.forEach(replies, (reply) => reply, { discard: true });
+          }),
+          stdout: Stream.fromQueue(output),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    return { spawner, respond };
+  });
+}
+
+const nativeRateLimitsResult = {
+  rateLimits: {
+    primary: { usedPercent: 46, windowDurationMins: 10_080, resetsAt: null },
+    secondary: null,
+  },
+};
+
+const probeUsageLimits = (
+  result:
+    | { readonly usageLimits: ServerProviderUsageLimits | undefined }
+    | ServerProviderUsageLimits
+    | undefined,
+): ServerProviderUsageLimits | undefined =>
+  result === undefined ? undefined : "usageLimits" in result ? result.usageLimits : result;
+
+it.effect("probeCodexUsageLimits starts the native quota read before account/read finishes", () =>
+  Effect.gen(function* () {
+    const accountRequested = Deferred.makeUnsafe<number>();
+    const rateLimitsRequested = Deferred.makeUnsafe<void>();
+    let rateLimitsReads = 0;
+    const { spawner, respond } = yield* makeUsageProbeSpawner((frame) => {
+      if (frame.method === "account/read") {
+        Deferred.doneUnsafe(accountRequested, Effect.succeed(frame.id));
+        return undefined;
+      }
+      if (frame.method === "config/read") {
+        return { result: { config: {}, origins: {} } };
+      }
+      if (frame.method === "account/rateLimits/read") {
+        rateLimitsReads += 1;
+        Deferred.doneUnsafe(rateLimitsRequested, Effect.void);
+        return { result: nativeRateLimitsResult };
+      }
+      return { error: { code: -32601, message: "Unsupported request" } };
+    });
+    const providerScope = yield* Scope.make();
+    const helper = yield* makeCodexAppServerHelper().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Scope.provide(providerScope),
+    );
+    const probe = yield* probeCodexUsageLimits({
+      helper,
+      codexSettings: defaultCodexSettings,
+      environment: {},
+      assumeNativeQuota: true,
+    }).pipe(Effect.forkChild);
+    yield* Deferred.await(rateLimitsRequested);
+    const accountId = yield* Deferred.await(accountRequested);
+    yield* respond(accountId, {
+      result: {
+        account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+        requiresOpenaiAuth: true,
+      },
+    });
+    const result = yield* Fiber.join(probe);
+    assert.strictEqual(rateLimitsReads, 1);
+    assert.deepStrictEqual(
+      probeUsageLimits(result)?.windows.map((window) => window.usedPercent),
+      [46],
+    );
+    yield* Scope.close(providerScope, Exit.void);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("probeCodexUsageLimits rejects apiKey and signed-out accounts after speculation", () =>
+  Effect.gen(function* () {
+    const cases = [
+      { account: { type: "apiKey" }, expectedReason: "unsupported" },
+      { account: null, expectedReason: undefined },
+    ] as const;
+    for (const { account, expectedReason } of cases) {
+      const { spawner } = yield* makeUsageProbeSpawner((frame) => {
+        if (frame.method === "account/read") {
+          return {
+            result: {
+              account,
+              requiresOpenaiAuth: true,
+            },
+          };
+        }
+        if (frame.method === "config/read") {
+          return { result: { config: {}, origins: {} } };
+        }
+        if (frame.method === "account/rateLimits/read") {
+          return { result: nativeRateLimitsResult };
+        }
+        return { error: { code: -32601, message: "Unsupported request" } };
+      });
+      const providerScope = yield* Scope.make();
+      const helper = yield* makeCodexAppServerHelper().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Scope.provide(providerScope),
+      );
+      const result = yield* probeCodexUsageLimits({
+        helper,
+        codexSettings: defaultCodexSettings,
+        environment: {},
+        assumeNativeQuota: true,
+      });
+      assert.strictEqual(probeUsageLimits(result)?.unavailable?.reason, expectedReason);
+      yield* Scope.close(providerScope, Exit.void);
+    }
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("probeCodexUsageLimits retries a speculative quota read that fails once", () =>
+  Effect.gen(function* () {
+    const accountRequested = Deferred.makeUnsafe<number>();
+    const firstRateLimitsRequested = Deferred.makeUnsafe<void>();
+    let rateLimitsReads = 0;
+    const { spawner, respond } = yield* makeUsageProbeSpawner((frame) => {
+      if (frame.method === "account/read") {
+        Deferred.doneUnsafe(accountRequested, Effect.succeed(frame.id));
+        return undefined;
+      }
+      if (frame.method === "config/read") {
+        return { result: { config: {}, origins: {} } };
+      }
+      if (frame.method === "account/rateLimits/read") {
+        rateLimitsReads += 1;
+        if (rateLimitsReads === 1) {
+          Deferred.doneUnsafe(firstRateLimitsRequested, Effect.void);
+          return { error: { code: -32000, message: "expired token" } };
+        }
+        return { result: nativeRateLimitsResult };
+      }
+      return { error: { code: -32601, message: "Unsupported request" } };
+    });
+    const providerScope = yield* Scope.make();
+    const helper = yield* makeCodexAppServerHelper().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Scope.provide(providerScope),
+    );
+    const probe = yield* probeCodexUsageLimits({
+      helper,
+      codexSettings: defaultCodexSettings,
+      environment: {},
+      assumeNativeQuota: true,
+    }).pipe(Effect.forkChild);
+    yield* Deferred.await(firstRateLimitsRequested);
+    assert.strictEqual(rateLimitsReads, 1);
+    yield* respond(yield* Deferred.await(accountRequested), {
+      result: {
+        account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+        requiresOpenaiAuth: true,
+      },
+    });
+    const result = yield* Fiber.join(probe);
+    assert.strictEqual(rateLimitsReads, 2);
+    assert.deepStrictEqual(
+      probeUsageLimits(result)?.windows.map((window) => window.usedPercent),
+      [46],
+    );
+    yield* Scope.close(providerScope, Exit.void);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
 );
 
 function makeFakeCodexAppServers(sound = false) {

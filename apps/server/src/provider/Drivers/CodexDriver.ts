@@ -16,6 +16,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Signature from "effect/crypto/Signature";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -65,6 +66,7 @@ import {
   watchDirectoryReplacements,
 } from "../../watchDirectoryReplacements.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
 import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -538,6 +540,7 @@ export const CodexDriver: ProviderDriver<
     });
 
     const previousModels = yield* Ref.make<ReadonlyArray<ServerProviderModel>>([]);
+    const nativeQuota = yield* Ref.make(false);
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
     const checkProvider = modelCatalog.refreshInBackground.pipe(
@@ -592,15 +595,27 @@ export const CodexDriver: ProviderDriver<
     );
     const checkUsageLimits = Effect.gen(function* () {
       if (!effectiveConfig.enabled) return undefined;
+      if (byok) {
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+      }
       const runtime = yield* resolveRuntime;
       // Keep warm probes for local binaries only; managed binaries require a live install lease.
       const helper =
         codexRuntimeSource(config) === "local" ? codexHelper : yield* makeCodexAppServerHelper();
-      return yield* probeCodexUsageLimits({
+      const probe = yield* probeCodexUsageLimits({
         helper,
         codexSettings: runtime.config,
         environment: runtime.environment,
+        assumeNativeQuota: yield* Ref.get(nativeQuota),
       });
+      const usageLimits =
+        probe === undefined ? undefined : "usageLimits" in probe ? probe.usageLimits : probe;
+      yield* Ref.set(
+        nativeQuota,
+        usageLimits !== undefined && usageLimits.unavailable?.reason !== "unsupported",
+      );
+      return probe;
     }).pipe(
       Effect.scoped,
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -624,6 +639,12 @@ export const CodexDriver: ProviderDriver<
       checkProvider: Effect.gen(function* () {
         const checked = login;
         const provider = yield* checkProvider;
+        yield* Ref.set(
+          nativeQuota,
+          !byok &&
+            provider.auth.status === "authenticated" &&
+            provider.usageLimits?.unavailable?.reason !== "unsupported",
+        );
         const { email, workspaceId } = provider.auth;
         // An auth.json rewrite can renew the same login. Only trust a probe from this generation.
         if (checked === login && email && workspaceId) {
