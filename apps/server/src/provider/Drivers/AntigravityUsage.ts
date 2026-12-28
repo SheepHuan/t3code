@@ -26,7 +26,8 @@ import {
   ANTIGRAVITY_CACHE_FILE_NAME,
   antigravityRateModel,
   decodeAntigravityUsageCache,
-  encodeAntigravityUsageCache,
+  encodeAntigravityUsageCacheChunks,
+  isLegacyAntigravityUsageCache,
   makeAntigravityUsageCache,
   readAntigravityUsage,
   readAntigravityUsageFromCache,
@@ -67,8 +68,12 @@ const make = Effect.gen(function* () {
       Effect.flatMap((raw) => decodeCacheFile(raw)),
       Effect.catchCause(() => Effect.succeed(null)),
       Effect.map((document) => {
-        for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
+        const decoded = decodeAntigravityUsageCache(document);
+        for (const [canonical, entry] of decoded) {
           cache.databases.set(canonical, entry);
+        }
+        if (decoded.size > 0 && isLegacyAntigravityUsageCache(document)) {
+          cache.dirty = true;
         }
       }),
     ),
@@ -77,7 +82,7 @@ const make = Effect.gen(function* () {
   const persistNow = Effect.gen(function* () {
     if (!cache.dirty) return;
     cache.dirty = false;
-    yield* Effect.sync(() => encodeAntigravityUsageCache(cache)).pipe(
+    yield* Effect.sync(() => encodeAntigravityUsageCacheChunks(cache)).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: cachePath, contents })),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -254,6 +259,7 @@ const make = Effect.gen(function* () {
       const cachedResult = yield* readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
         Effect.provideService(Path.Path, path),
       );
+      if (cache.dirty) yield* schedulePersist;
       if (cachedResult.files.some((file) => file.records.length > 0)) {
         return buildScanned(dirs, cachedResult, true);
       }
