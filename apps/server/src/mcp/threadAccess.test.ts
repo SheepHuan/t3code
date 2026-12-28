@@ -140,3 +140,64 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
     expect(error.message).not.toContain("t3_environment_links");
   }),
 );
+
+it.effect("reuses the caller shell when reading its own thread", () =>
+  Effect.gen(function* () {
+    const selfId = ThreadId.make("thread:self-read");
+    const otherId = ThreadId.make("thread:other-read");
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    for (const [index, id] of [selfId, otherId].entries()) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:self-read:${index}`),
+        threadId: id,
+        projectId: ProjectId.make("project:thread-access"),
+        title: id,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    const calls: Array<ThreadId> = [];
+    const realThreads = yield* ThreadManagement.ThreadManagementService;
+    const spiedThreads: ThreadManagement.ThreadManagementService["Service"] = {
+      ...realThreads,
+      getThreadShell: (id) => {
+        calls.push(id);
+        return realThreads.getThreadShell(id);
+      },
+    };
+    const selfScope: McpInvocationContext.McpInvocationScope = {
+      ...client,
+      client: undefined,
+      thread: {
+        threadId: selfId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerSessionId: "session:self-read",
+      },
+    };
+    yield* readThread(undefined).pipe(
+      Effect.provideService(ThreadManagement.ThreadManagementService, spiedThreads),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, selfScope),
+    );
+    expect(calls).toEqual([selfId]);
+
+    calls.length = 0;
+    yield* readThread(selfId).pipe(
+      Effect.provideService(ThreadManagement.ThreadManagementService, spiedThreads),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, selfScope),
+    );
+    expect(calls).toEqual([selfId]);
+
+    calls.length = 0;
+    yield* readThread(otherId).pipe(
+      Effect.provideService(ThreadManagement.ThreadManagementService, spiedThreads),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, selfScope),
+    );
+    expect(calls).toEqual([selfId, otherId]);
+  }).pipe(Effect.provide(makeThreadsLayer())),
+);

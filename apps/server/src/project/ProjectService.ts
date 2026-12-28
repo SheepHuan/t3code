@@ -1037,16 +1037,18 @@ export const make = Effect.gen(function* () {
               workspaceRoot: requestedRoot,
             });
       if (workspaceRoot !== previousRoot) {
-        const shell = yield* threadProjections.getShellSnapshot().pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProjectOperationError({
-                operation: "list-threads",
-                projectId: input.projectId,
-                cause,
-              }),
-          ),
-        );
+        const shell = yield* threadProjections
+          .getShellSnapshot({ projectId: input.projectId })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectOperationError({
+                  operation: "list-threads",
+                  projectId: input.projectId,
+                  cause,
+                }),
+            ),
+          );
         if (
           input.expectedMissingWorkspaceRoot === undefined &&
           [...shell.threads, ...shell.archivedThreads].some(

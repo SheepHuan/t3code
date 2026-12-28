@@ -1530,3 +1530,97 @@ it.live(
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.live(
+  "uses findThread instead of getThreadShell and refuses deleted threads in HTTP and policy checks",
+  () =>
+    Effect.gen(function* () {
+      const { route, services, gateway, servers } = yield* setup;
+      yield* route();
+      const realProjections = Context.get(services, ProjectionStore.ProjectionStoreV2);
+      const sink = Context.get(services, EventSink.EventSinkV2);
+      let findThreadCalls = 0;
+      let getThreadShellCalls = 0;
+      const spiedProjections: ProjectionStore.ProjectionStoreV2["Service"] = {
+        ...realProjections,
+        findThread: (id) => {
+          findThreadCalls += 1;
+          return realProjections.findThread(id);
+        },
+        getThreadShell: (id) => {
+          getThreadShellCalls += 1;
+          return realProjections.getThreadShell(id);
+        },
+      };
+      const spiedServices = Context.add(
+        services,
+        ProjectionStore.ProjectionStoreV2,
+        spiedProjections,
+      );
+      let resets = 0;
+      const local = yield* makeStdioRoute(
+        { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
+        () => ({
+          closed: false,
+          send: () => {},
+          close: () => {
+            resets += 1;
+          },
+          initialize: async () => ({}),
+          ask: async () => ({ result: { capabilities: {} } }),
+        }),
+        undefined,
+        () => "stdio-session",
+        Effect.void,
+      );
+      const { handler } = yield* handlerFor(spiedServices, {
+        servers: [...servers, { name: "files", transport: local.transport }],
+      });
+      const routes = yield* gateway.stdio(threadA, "credential-a");
+      assert.isDefined(routes);
+      routes.set("~files", local);
+      yield* Effect.addFinalizer(() => Effect.sync(local.close));
+
+      assert.strictEqual(
+        (yield* call(handler, "/mcp/up/~files", { bearer: "session-a", body: rpc("initialize") }))
+          .status,
+        200,
+      );
+      findThreadCalls = 0;
+      getThreadShellCalls = 0;
+
+      const existing = yield* realProjections.getThread(threadA);
+      const deletedAt = DateTime.makeUnsafe("2026-12-28T00:00:00.000Z");
+      yield* sink.write({
+        commandId: CommandId.make("command:delete:thread-a"),
+        events: [
+          {
+            id: EventId.make("event:delete:thread-a"),
+            type: "thread.deleted",
+            threadId: threadA,
+            occurredAt: deletedAt,
+            payload: { ...existing, deletedAt },
+          },
+        ],
+      });
+
+      assert.strictEqual(
+        (yield* call(handler, "/mcp/up/logs", { bearer: "session-a" })).status,
+        404,
+      );
+      assert.isAbove(findThreadCalls, 0);
+      assert.strictEqual(getThreadShellCalls, 0);
+
+      findThreadCalls = 0;
+      yield* gateway
+        .policyChanged({
+          ...DEFAULT_SERVER_SETTINGS,
+          mcpServers: { files: { enabled: true, transport: local.transport } },
+        })
+        .pipe(Effect.provide(spiedServices));
+      assert.strictEqual(findThreadCalls, 1);
+      assert.strictEqual(getThreadShellCalls, 0);
+      assert.isFalse(routes.has("~files"));
+      assert.isAbove(resets, 0);
+    }).pipe(Effect.scoped),
+);
