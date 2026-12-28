@@ -320,6 +320,33 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+    "reports entry-budget exhaustion before a filesystem error from a prefetched skill",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const root = path.join(input.cwd, ".agents", "skills");
+        const firstDirectory = path.join(root, "a-first");
+        yield* writeSkill(firstDirectory, "---\nname: first\n---\n");
+        for (let index = 0; index < 9_995; index += 1) {
+          yield* fileSystem.writeFileString(path.join(firstDirectory, `asset-${index}`), "");
+        }
+        const secondDirectory = path.join(root, "b-unreadable");
+        const secondSkill = yield* writeSkill(secondDirectory, "---\nname: second\n---\n");
+        yield* fileSystem.writeFileString(path.join(secondDirectory, "asset-1"), "");
+        yield* fileSystem.writeFileString(path.join(secondDirectory, "asset-2"), "");
+        yield* fileSystem.chmod(secondSkill, 0o000);
+        const result = yield* discoverAntigravitySkills(input).pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.reason, "scan-budget-exhausted");
+          assert.equal(result.failure.path, secondDirectory);
+        }
+      }),
+  );
+
   // Root reads any file, and Windows ignores the mode, so neither can make a skill unreadable.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
     "keeps the other skills when a built-in skill cannot be read",

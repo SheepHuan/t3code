@@ -442,7 +442,11 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           const skillFileName = sortedEntries.find(
             ({ name }) => name.toLowerCase() === "skill.md",
           )?.name;
-          if (skillFileName === undefined || !skillFileName.endsWith(".md")) {
+          if (
+            skillFileName === undefined ||
+            !skillFileName.endsWith(".md") ||
+            entries.length > budget.remainingEntries
+          ) {
             return {
               kind: "directory",
               directory: childDirectory,
@@ -452,12 +456,12 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           }
           const skillPath = path.join(childDirectory, skillFileName);
           const byteLimit = Math.min(MAX_SKILL_BYTES, budget.remainingBytes);
-          const read = yield* readSkillFrontmatterWithin(skillPath, byteLimit);
+          const read = yield* readSkillFrontmatterWithin(skillPath, byteLimit).pipe(Effect.result);
           return {
             kind: "directory",
             directory: childDirectory,
             entryCount: entries.length,
-            skill: read === undefined ? null : { path: skillPath, read },
+            skill: { path: skillPath, read },
           } as const;
         });
         for (let offset = 0; offset < children.length; offset += CHILD_SCAN_CONCURRENCY) {
@@ -486,17 +490,17 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
                 path: read.skill.path,
               });
             }
-            budget.remainingBytes -= Math.min(read.skill.read.bytesRead, byteLimit + 1);
-            if ((read.skill.read.frontmatterEnd ?? read.skill.read.bytesRead) > byteLimit) {
+            if (Result.isFailure(read.skill.read)) return yield* read.skill.read.failure;
+            const skillRead = read.skill.read.success;
+            if (skillRead === undefined) continue;
+            budget.remainingBytes -= Math.min(skillRead.bytesRead, byteLimit + 1);
+            if ((skillRead.frontmatterEnd ?? skillRead.bytesRead) > byteLimit) {
               return yield* new AntigravitySkillsProbeError({
                 reason: "scan-budget-exhausted",
                 path: read.skill.path,
               });
             }
-            const skill = parseSkillFrontmatter(
-              read.skill.read.contents,
-              path.basename(read.skill.path),
-            );
+            const skill = parseSkillFrontmatter(skillRead.contents, path.basename(read.skill.path));
             if (!skill || skillsByName.has(skill.name)) continue;
             skillsByName.set(skill.name, {
               ...skill,
