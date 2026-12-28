@@ -499,7 +499,7 @@ export interface AcpOutcomeRetryPolicy {
 
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly ignoreRetryableAttempt?: boolean },
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpApprovalPresentation {
@@ -2206,6 +2206,7 @@ interface ActiveAcpTurn {
   promptUsage: EffectAcpSchema.Usage | undefined;
   promptUsageCount: number;
   backgroundFinalizeGeneration: number;
+  backgroundFinalizeFiber: Fiber.Fiber<void> | undefined;
   unsettledReplyVerifyGeneration: number;
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
@@ -4228,6 +4229,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
         let scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
           Effect.void;
+        const cancelDeferredFinalize = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          context.backgroundFinalizeGeneration += 1;
+          const fiber = context.backgroundFinalizeFiber;
+          context.backgroundFinalizeFiber = undefined;
+          if (fiber !== undefined) {
+            yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
+          }
+        });
         let scheduleUnsettledReplyVerification: (
           context: ActiveAcpTurn,
         ) => Effect.Effect<void> = () => Effect.void;
@@ -4532,7 +4541,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (failHeldTurn) {
                   // Releasing the request hold below would let a sleeping deferred finalize
                   // complete this turn before it is failed, so stale that timer first.
-                  held.backgroundFinalizeGeneration += 1;
+                  yield* cancelDeferredFinalize(held);
                 }
                 yield* clearTerminatedBackgroundWork();
                 if (!failHeldTurn) return;
@@ -7064,6 +7073,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             if (
               context.postSettleToolCallIds.has(tool.toolCallId) &&
+              tool.backgroundCommandTaskId === undefined &&
               (status === "pending" || status === "running" || status === "waiting")
             ) {
               return true;
@@ -7099,7 +7109,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           Effect.fnUntraced(function* (context: ActiveAcpTurn) {
             if (!defersFinalizeForBackgroundWork) return;
             if (!context.promptSettled || context.finalized) return;
-            if (hasDeferredBackgroundWork(context)) return;
+            if (hasDeferredBackgroundWork(context)) {
+              yield* cancelDeferredFinalize(context);
+              return;
+            }
             yield* scheduleDeferredFinalize(context);
           });
 
@@ -7558,6 +7571,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) {
             context.backgroundCommands.set(backgroundCommandTaskId, null);
           }
+          if (backgroundCommandTaskId !== undefined) {
+            context.postSettleToolCallIds.delete(incoming.toolCallId);
+          }
           const completion =
             context.promptSettled && backgroundCommandTaskId !== undefined
               ? (context.backgroundCommands.get(backgroundCommandTaskId) ?? undefined)
@@ -7624,6 +7640,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             projectedStatus === undefined &&
             flavor.isProvisionalSubagentTool?.(toolCall)
           ) {
+            context.postSettleToolCallIds.delete(toolCall.toolCallId);
             yield* rearmDeferredFinalize(context);
             return;
           }
@@ -7746,6 +7763,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             if (followsAgentWorkState) yield* syncNativeChildren(context);
             if (subagentUpdate.suppressNormalTool !== false) {
+              context.postSettleToolCallIds.delete(toolCall.toolCallId);
               yield* rearmDeferredFinalize(context);
               return;
             }
@@ -12421,6 +12439,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
+        const claimTurnFinalize = (
+          context: ActiveAcpTurn,
+          status: "completed" | "interrupted" | "failed" | "cancelled",
+        ) => {
+          const settledStatus = context.interrupted ? "interrupted" : status;
+          context.finalizedStatus = settledStatus;
+          context.finalized = true;
+          return settledStatus;
+        };
+
         const finalizeTurn = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           status: "completed" | "interrupted" | "failed" | "cancelled",
@@ -12429,15 +12457,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             readonly childTurnsContinue?: boolean;
             readonly keepsBackgroundWork?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
+            readonly alreadyClaimed?: boolean;
+            readonly terminalizeForegroundTools?: boolean;
           },
         ): Effect.fn.Return<void> {
-          if (context.finalized) return;
-          const settledStatus = context.interrupted ? "interrupted" : status;
+          if (options?.alreadyClaimed !== true && context.finalized) return;
+          const settledStatus =
+            options?.alreadyClaimed === true
+              ? (context.finalizedStatus ?? (context.interrupted ? "interrupted" : status))
+              : claimTurnFinalize(context, status);
           // Some agents answer the prompt only after the turn settles; a completed turn read it.
           if (settledStatus === "completed") confirmInstructions(context.openingInstructions);
           const threadDisposition = options?.threadDisposition ?? "reusable";
-          context.finalizedStatus = settledStatus;
-          context.finalized = true;
+          yield* cancelDeferredFinalize(context);
           yield* cancelUnsettledReplyVerification(context);
           yield* cancelRunningOutputTokensRetry(context);
           const watchdog = context.inactivityWatchdog;
@@ -12476,6 +12508,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               subagent.wakeTranscript = undefined;
             }
             yield* terminalizeOpenForegroundTools(context);
+          } else if (settledStatus === "failed" && options?.terminalizeForegroundTools === true) {
+            yield* terminalizeOpenForegroundTools(context, "failed");
           } else if (settledStatus === "interrupted" || settledStatus === "cancelled") {
             // Nothing owns a cancelled turn's open tools afterwards, not even the agent's exit.
             yield* terminalizeOpenRunOwnedItems(context, {
@@ -12742,48 +12776,128 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (!defersFinalizeForBackgroundWork) return;
           if (!context.promptSettled || context.finalized || context.interrupted) return;
           if (hasDeferredBackgroundWork(context)) return;
-          context.backgroundFinalizeGeneration += 1;
+          yield* cancelDeferredFinalize(context);
           const generation = context.backgroundFinalizeGeneration;
           const replyOpen = context.replyOpen;
           const openReplyQuietLimit = flavor.openReplyQuietLimit ?? ACP_OPEN_REPLY_QUIET_LIMIT;
           const debounce = replyOpen ? openReplyQuietLimit : ACP_DEFERRED_FINALIZE_DEBOUNCE;
           const failsSilentOpenReply =
             flavor.replyEndsWithUsageUpdate === true && flavor.openReplyQuietLimit !== undefined;
-          yield* Effect.gen(function* () {
-            yield* Effect.sleep(debounce);
-            const stillCurrent = () =>
-              !context.finalized &&
-              !context.interrupted &&
-              context.backgroundFinalizeGeneration === generation &&
-              !hasDeferredBackgroundWork(context);
+          const stillCurrent = () =>
+            !context.finalized &&
+            !context.interrupted &&
+            context.promptSettled &&
+            context.backgroundFinalizeGeneration === generation &&
+            !hasDeferredBackgroundWork(context);
+          context.backgroundFinalizeFiber = yield* Effect.gen(function* () {
+            const debounceMillis = Duration.toMillis(debounce);
+            let remainingMillis = debounceMillis;
+            while (remainingMillis > 0) {
+              const slice = Math.min(remainingMillis, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
+              const sliceStartedAt = yield* Clock.currentTimeMillis;
+              yield* Effect.sleep(Duration.millis(slice));
+              if (!stillCurrent()) return;
+              const now = yield* Clock.currentTimeMillis;
+              if (now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) {
+                remainingMillis = debounceMillis;
+                continue;
+              }
+              remainingMillis -= slice;
+            }
+            const checkPromptOutcome = context.inactivityOutcomeCheck ?? context.turnOutcomeCheck;
+            const recorded =
+              checkPromptOutcome !== undefined && (!replyOpen || failsSilentOpenReply)
+                ? yield* checkPromptOutcome(
+                    { stopReason: "end_turn" },
+                    replyOpen ? { retired: true } : { ignoreRetryableAttempt: true },
+                  ).pipe(
+                    Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                    Effect.catchCause((cause) =>
+                      Effect.logError("failed to check a deferred ACP turn's outcome", {
+                        driver,
+                        cause,
+                      }).pipe(Effect.as(undefined)),
+                    ),
+                  )
+                : undefined;
+            const outcomeFailure =
+              recorded !== undefined && recorded !== "completed" && recorded.blankReply !== true
+                ? recorded
+                : undefined;
             if (!stillCurrent()) return;
             const pendingReply =
-              flavor.hasPendingReply !== undefined && (!replyOpen || failsSilentOpenReply)
-                ? yield* flavor.hasPendingReply(context.nativeThreadId)
+              outcomeFailure === undefined &&
+              flavor.hasPendingReply !== undefined &&
+              (!replyOpen || failsSilentOpenReply)
+                ? yield* flavor.hasPendingReply(context.nativeThreadId).pipe(
+                    Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                    Effect.orElseSucceed(() => false),
+                  )
                 : false;
-            if (!stillCurrent()) return;
-            if (!replyOpen && pendingReply) {
-              context.replyOpen = true;
-              context.steerBoundary?.onReplyResumed?.();
-              yield* scheduleDeferredFinalize(context);
-              return;
-            }
-            if (replyOpen && pendingReply && failsSilentOpenReply) {
-              const minutes = Math.max(1, Math.round(Duration.toMillis(debounce) / 60_000));
-              yield* terminalizeOpenForegroundTools(context, "failed");
-              yield* finalizeTurn(
-                context,
-                "failed",
-                makeProviderFailure({
-                  class: "provider_error",
-                  message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"} while continuing background work. Send a message to continue.`,
-                }),
-              );
-              return;
-            }
-            const status = context.promptSettledStatus ?? "completed";
-            yield* finalizeTurn(context, status);
-          }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+            const finalizeAction = yield* runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                if (!stillCurrent() || (yield* Ref.get(activeTurn)) !== context) return null;
+                if (context.backgroundFinalizeGeneration === generation) {
+                  context.backgroundFinalizeFiber = undefined;
+                }
+                if (outcomeFailure !== undefined) {
+                  claimTurnFinalize(context, "failed");
+                  return {
+                    status: "failed" as const,
+                    failure: outcomeFailure.failure,
+                    threadDisposition: outcomeFailure.threadDisposition,
+                    terminalizeForegroundTools: true,
+                  };
+                }
+                if (!replyOpen && pendingReply) {
+                  context.replyOpen = true;
+                  context.steerBoundary?.onReplyResumed?.();
+                  yield* scheduleDeferredFinalize(context);
+                  return null;
+                }
+                if (replyOpen && pendingReply && failsSilentOpenReply) {
+                  const minutes = Math.max(1, Math.round(debounceMillis / 60_000));
+                  claimTurnFinalize(context, "failed");
+                  return {
+                    status: "failed" as const,
+                    failure: makeProviderFailure({
+                      class: "provider_error",
+                      message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"} while continuing background work. Send a message to continue.`,
+                    }),
+                    threadDisposition: undefined,
+                    terminalizeForegroundTools: true,
+                  };
+                }
+                const status = context.promptSettledStatus ?? "completed";
+                claimTurnFinalize(context, status);
+                return {
+                  status,
+                  failure: undefined,
+                  threadDisposition: undefined,
+                  terminalizeForegroundTools: false,
+                };
+              }),
+            );
+            if (finalizeAction === null) return;
+            yield* finalizeTurn(context, finalizeAction.status, finalizeAction.failure, {
+              alreadyClaimed: true,
+              ...(finalizeAction.terminalizeForegroundTools
+                ? { terminalizeForegroundTools: true }
+                : {}),
+              ...(finalizeAction.threadDisposition === undefined
+                ? {}
+                : { threadDisposition: finalizeAction.threadDisposition }),
+            });
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (context.backgroundFinalizeGeneration === generation) {
+                  context.backgroundFinalizeFiber = undefined;
+                }
+              }),
+            ),
+            Effect.forkIn(sessionScope),
+          );
           yield* options.testHooks?.onDeferredFinalizeScheduled?.(debounce) ?? Effect.void;
         });
 
@@ -13069,26 +13183,136 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const timeoutMillis = Duration.toMillis(hold.timeout);
             const isRunningCommand = (tool: AcpToolCallState) =>
               toolStatus(tool.status) === "running" && hold.isCommand(tool);
+            const isStuckPostSettleTool = (
+              tool: AcpToolCallState & { readonly backgroundCommandTaskId?: string },
+            ) => {
+              if (
+                !context.postSettleToolCallIds.has(tool.toolCallId) ||
+                tool.backgroundCommandTaskId !== undefined ||
+                context.unawaitedToolCallIds.has(tool.toolCallId) ||
+                flavor.isPersistentBackgroundTool?.(tool) === true ||
+                isRunningCommand(tool)
+              ) {
+                return false;
+              }
+              const status = toolStatus(tool.status);
+              return status === "pending" || status === "running" || status === "waiting";
+            };
             let quietSince = yield* Clock.currentTimeMillis;
             // Armed even without a command yet: a pending reply can still start one.
             yield* Effect.gen(function* () {
               while (!context.finalized) {
                 quietSince = Math.max(quietSince, context.lastProgressAt);
-                const now = yield* Clock.currentTimeMillis;
-                const remaining = quietSince + timeoutMillis - now;
+                const sliceStartedAt = yield* Clock.currentTimeMillis;
+                const remaining = quietSince + timeoutMillis - sliceStartedAt;
                 if (remaining > 0) {
-                  yield* Effect.sleep(Duration.millis(remaining));
+                  const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
+                  yield* Effect.sleep(Duration.millis(slice));
+                  const now = yield* Clock.currentTimeMillis;
+                  if (now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) {
+                    quietSince = now;
+                  }
                   continue;
                 }
-                if (
+                if (!context.promptSettled || context.interrupted) {
+                  quietSince = sliceStartedAt;
+                  continue;
+                }
+                const runningCommandOnly =
                   context.tools.values().some(isRunningCommand) &&
-                  !hasDeferredBackgroundWork(context, isRunningCommand)
-                ) {
-                  yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
+                  !hasDeferredBackgroundWork(context, isRunningCommand);
+                const stuckPostSettleToolOnly =
+                  !runningCommandOnly &&
+                  context.tools.values().some(isStuckPostSettleTool) &&
+                  !hasDeferredBackgroundWork(context, isStuckPostSettleTool);
+                if (!runningCommandOnly && !stuckPostSettleToolOnly) {
+                  // Something else still holds the turn; count silence again once it clears.
+                  quietSince = sliceStartedAt;
+                  continue;
+                }
+                const checkPromptOutcome = stuckPostSettleToolOnly
+                  ? (context.inactivityOutcomeCheck ?? context.turnOutcomeCheck)
+                  : undefined;
+                const recorded =
+                  checkPromptOutcome !== undefined
+                    ? yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+                        Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                        Effect.catchCause((cause) =>
+                          Effect.logError("failed to check a post-settle ACP turn's outcome", {
+                            driver,
+                            cause,
+                          }).pipe(Effect.as(undefined)),
+                        ),
+                      )
+                    : undefined;
+                const outcomeFailure =
+                  recorded !== undefined && recorded !== "completed" && recorded.blankReply !== true
+                    ? recorded
+                    : undefined;
+                const action = yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    if (
+                      context.finalized ||
+                      context.interrupted ||
+                      !context.promptSettled ||
+                      (yield* Ref.get(activeTurn)) !== context
+                    ) {
+                      return { _tag: "stop" as const };
+                    }
+                    const now = yield* Clock.currentTimeMillis;
+                    if (Math.max(quietSince, context.lastProgressAt) + timeoutMillis > now) {
+                      return { _tag: "continue" as const };
+                    }
+                    if (
+                      context.tools.values().some(isRunningCommand) &&
+                      !hasDeferredBackgroundWork(context, isRunningCommand)
+                    ) {
+                      const status = context.promptSettledStatus ?? "completed";
+                      claimTurnFinalize(context, status);
+                      return {
+                        _tag: "finalize" as const,
+                        status,
+                        failure: undefined,
+                        threadDisposition: undefined,
+                        terminalizeForegroundTools: false,
+                      };
+                    }
+                    if (
+                      context.tools.values().some(isStuckPostSettleTool) &&
+                      !hasDeferredBackgroundWork(context, isStuckPostSettleTool)
+                    ) {
+                      const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
+                      claimTurnFinalize(context, "failed");
+                      return {
+                        _tag: "finalize" as const,
+                        status: "failed" as const,
+                        failure:
+                          outcomeFailure?.failure ??
+                          makeProviderFailure({
+                            class: "provider_error",
+                            message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"} while a tool was still running. Send a message to continue.`,
+                          }),
+                        threadDisposition: outcomeFailure?.threadDisposition,
+                        terminalizeForegroundTools: true,
+                      };
+                    }
+                    return { _tag: "continue" as const };
+                  }),
+                );
+                if (action._tag === "stop") return;
+                if (action._tag === "finalize") {
+                  yield* finalizeTurn(context, action.status, action.failure, {
+                    alreadyClaimed: true,
+                    ...(action.terminalizeForegroundTools
+                      ? { terminalizeForegroundTools: true }
+                      : {}),
+                    ...(action.threadDisposition === undefined
+                      ? {}
+                      : { threadDisposition: action.threadDisposition }),
+                  });
                   return;
                 }
-                // Something else still holds the turn; count silence again once it clears.
-                quietSince = now;
+                quietSince = yield* Clock.currentTimeMillis;
               }
             }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           },
@@ -14178,6 +14402,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptUsage: undefined,
               promptUsageCount: 0,
               backgroundFinalizeGeneration: 0,
+              backgroundFinalizeFiber: undefined,
               unsettledReplyVerifyGeneration: 0,
               unsettledReplyVerifyFiber: undefined,
               replyOpen: false,
@@ -14328,6 +14553,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }),
                 );
                 return;
+              }
+              if (flavor.watchPromptOutcome !== undefined) {
+                context.turnOutcomeCheck = yield* flavor.watchPromptOutcome(requestedSessionId);
               }
               const drainedWakeCount = yield* takeWakeBuffer.pipe(
                 Effect.tap((drained) =>
@@ -14621,7 +14849,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   context.promptSettled = false;
                   context.promptSettledStatus = null;
                   context.postSettleToolCallIds.clear();
-                  context.backgroundFinalizeGeneration += 1;
+                  yield* cancelDeferredFinalize(context);
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);

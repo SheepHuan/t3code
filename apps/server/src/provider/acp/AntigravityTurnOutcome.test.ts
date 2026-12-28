@@ -230,7 +230,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const turn = (
         steps: ReadonlyArray<readonly [number, Uint8Array]>,
         result: EffectAcpSchema.PromptResponse = { stopReason: "end_turn" },
-        options?: { readonly retired?: boolean },
+        options?: { readonly retired?: boolean; readonly ignoreRetryableAttempt?: boolean },
       ) =>
         Effect.gen(function* () {
           const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
@@ -391,6 +391,55 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
+      // Post-settle debounce ignores in-flight `API error (attempt N)` backoff rows while still
+      // surfacing terminal SQLite `ERROR_MESSAGE` rows immediately.
+      assert.isUndefined(
+        yield* turn(
+          [
+            [USER_INPUT, input],
+            [
+              ERROR_MESSAGE,
+              protobufErrorPayload("API error (attempt 1): stream reading error: unexpected EOF"),
+            ],
+          ],
+          { stopReason: "end_turn" },
+          { ignoreRetryableAttempt: true },
+        ),
+      );
+      assert.deepInclude(
+        (yield* turn(
+          [
+            [USER_INPUT, input],
+            [
+              ERROR_MESSAGE,
+              Buffer.from(
+                "FAILED_PRECONDITION (code 400): The response was blocked by content safety filters.",
+              ),
+            ],
+          ],
+          { stopReason: "end_turn" },
+          { ignoreRetryableAttempt: true },
+        ))?.failure,
+        {
+          class: "provider_error",
+          message: "The response was blocked by content safety filters.",
+          code: "FAILED_PRECONDITION",
+        },
+      );
+      assert.deepInclude(
+        (yield* turn(
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NETWORK_BANNER_EOF_ERROR],
+          ],
+          { stopReason: "end_turn" },
+          { ignoreRetryableAttempt: true },
+        ))?.failure,
+        {
+          class: "transport_error",
+          retryable: true,
+        },
+      );
       // The harness error text leads the payload, but the 16 KiB read cuts off a long Go stack
       // trace after it. The error string must still decode and auto-resume.
       const transport =

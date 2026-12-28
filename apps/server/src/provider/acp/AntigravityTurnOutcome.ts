@@ -38,6 +38,7 @@ const API_ERROR =
 const STATUS_ERROR = /((?<![A-Z_])[A-Z_]+|\d{3}) \(code (\d{3})\): (\P{Cc}+)/u;
 // Go harness transport/stream errors when no HTTP status code was returned.
 const HARNESS_API_ERROR = /API error(?: \(attempt \d+\))?: \P{Cc}+/u;
+const RETRYABLE_ATTEMPT_API_ERROR = /^API error \(attempt \d+\):/u;
 // Concrete transport failures, absent from ordinary stack traces, so they hold even without a
 // decoded harness message.
 const TRANSIENT_TRANSPORT_ERROR =
@@ -462,7 +463,7 @@ const conversationSegments = ["antigravity-acp", "conversations"];
 
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly ignoreRetryableAttempt?: boolean },
 ) => Effect.Effect<ReturnType<typeof turnFailure> | typeof BLANK_REPLY | "completed">;
 
 interface PromptBaseline {
@@ -539,7 +540,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: { readonly retired?: boolean },
+    options?: { readonly retired?: boolean; readonly ignoreRetryableAttempt?: boolean },
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
@@ -561,6 +562,18 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
+    // agy writes retryable `API error (attempt N)` steps during backoff, but terminal errors only
+    // as non-attempt `ERROR_MESSAGE` rows; a short post-settle debounce must only fail on terminal ones.
+    if (options?.ignoreRetryableAttempt === true && step?.type === ERROR_STEP_TYPE) {
+      const attemptText =
+        protobufErrorMessage(step.payload) ??
+        HARNESS_API_ERROR.exec(
+          new TextDecoder().decode(step.payload ?? new Uint8Array()),
+        )?.[0].trim();
+      if (attemptText !== undefined && RETRYABLE_ATTEMPT_API_ERROR.test(attemptText)) {
+        return undefined;
+      }
+    }
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
