@@ -6730,7 +6730,6 @@ const make = Effect.gen(function* () {
   const runStartupReconcile = Effect.fn("BotWatchReactor.runStartupReconcile")(function* (
     scope: Scope.Scope,
   ) {
-    yield* Effect.sleep(STARTUP_RECONCILE_DELAY);
     if (Option.isSome(backgroundPolicy)) {
       const shouldRun = yield* backgroundPolicy.value.shouldRunHostWork.pipe(
         Effect.orElseSucceed(() => false),
@@ -7070,7 +7069,8 @@ const make = Effect.gen(function* () {
         ),
       );
       yield* forkParked(
-        runStartupReconcile(scope).pipe(
+        Effect.sleep(STARTUP_RECONCILE_DELAY).pipe(
+          Effect.andThen(runStartupReconcile(scope)),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt
