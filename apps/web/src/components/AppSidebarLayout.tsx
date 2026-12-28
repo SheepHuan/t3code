@@ -295,14 +295,17 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const { toggleSidebar } = useSidebar();
+  const { isMobile, toggleSidebar } = useSidebar();
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
   const isSidebarVisible = useSidebarVisibility();
+  const showMacosWindowControls = useMacosWindowControlsVisible();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
   const shortcutLabel = shortcutLabelForCommand(keybindings, "sidebar.toggle", {
     context: { usagePageOpen },
   });
+  const showFloatingTrigger =
+    showSidebar && (isMobile || (!isSidebarVisible && showMacosWindowControls));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that toggles the sidebar on its shortcut
   useEffect(() => {
@@ -368,13 +371,13 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       )}
       data-sidebar-control=""
     >
-      {showSidebar ? (
+      {showFloatingTrigger ? (
         <SharedTooltipTrigger
           render={
             <SidebarTrigger
               variant={isSidebarVisible && stageBackdropVariant ? "media-navigation" : "ghost"}
               className={cn(
-                "pointer-events-auto",
+                "pointer-events-auto md:[[data-sidebar-drag-state=expanded]_&]:hidden",
                 isSidebarVisible && stageBackdropVariant && "relative top-auto translate-y-0",
               )}
               aria-label={gt`Toggle main sidebar`}
@@ -431,9 +434,14 @@ export function AppSidebarLayout({
   };
   const isWindowFullscreen = useMacosWindowFullscreen();
   const showMacosWindowControls = useMacosWindowControlsVisible();
-  const windowControlsInsetStyle = (
-    showMacosWindowControls ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET } : {}
-  ) as CSSProperties;
+  const windowControlsInsetStyle = {
+    ...(showMacosWindowControls
+      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
+      : {}),
+    "--workspace-collapsed-titlebar-inset": showMacosWindowControls
+      ? "calc(var(--workspace-titlebar-content-left) - var(--sidebar-width-icon))"
+      : "0px",
+  } as CSSProperties;
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
@@ -457,7 +465,7 @@ export function AppSidebarLayout({
             <SidebarBrandWidthProbe onWidthChange={setBrandWidth} />
             <Sidebar
               side="left"
-              collapsible="offcanvas"
+              collapsible="icon"
               data-app-sidebar=""
               {...sidebarArea}
               role="navigation"

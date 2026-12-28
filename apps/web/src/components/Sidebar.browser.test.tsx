@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import * as shelfHooks from "../state/olderSettledShelf";
 import { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -42,7 +43,7 @@ import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { makeServerConfig } from "../../test/fakeEnvironment";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { makeThreadFixture } from "../test-fixtures";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
@@ -59,6 +60,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
+import { SIDEBAR_SHELF_VISIBILITY_KEY } from "./sidebar/sidebarPreferences";
 import {
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
@@ -114,14 +116,15 @@ vi.mock("../commandPaletteBus", () => ({
 const chromeMock = vi.hoisted(() => ({ renderFooter: false, renderHeader: false }));
 vi.mock("./sidebar/SidebarChrome", async (original) => {
   const actual = await original<typeof import("./sidebar/SidebarChrome")>();
-  const Footer = actual.SidebarChromeFooter;
+  const Rail = actual.SidebarNavigationRail;
   const Header = actual.SidebarChromeHeader;
   return {
     ...actual,
     SidebarChromeHeader: (props: Parameters<typeof Header>[0]) =>
       chromeMock.renderHeader ? <Header {...props} /> : null,
-    SidebarChromeFooter: (props: Parameters<typeof Footer>[0]) =>
-      chromeMock.renderFooter ? <Footer {...props} /> : null,
+    SidebarNavigationRail: (props: Parameters<typeof Rail>[0]) =>
+      chromeMock.renderFooter ? <Rail {...props} /> : null,
+    SidebarChromeNotices: () => null,
   };
 });
 vi.mock("../lib/archivedThreadsState", { spy: true });
@@ -1037,6 +1040,8 @@ it("clears both project and environment scopes from the archived empty state wit
     { ...threadShell(remoteProject.id, 1), environmentId: remoteEnv },
   ]);
   stack.defer(() => {
+    localStorage.removeItem(SIDEBAR_SHELF_VISIBILITY_KEY);
+    localStorage.removeItem("t3code:sidebar:archived-expanded");
     vi.mocked(useArchivedThreadSnapshots).mockRestore();
     vi.mocked(useConnectedEnvironmentIds).mockRestore();
     vi.mocked(useEnvironmentIdentities).mockRestore();
@@ -1049,9 +1054,18 @@ it("clears both project and environment scopes from the archived empty state wit
       <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
     </SidebarProvider>,
   );
-  await screen.getByRole("button", { name: "Archived" }).click();
-  await expect.element(screen.getByText("Searching in api")).toBeVisible();
-  await expect.element(screen.getByText("Environment: Studio")).toBeVisible();
+  // Archived is hidden by default until enabled through the sidebar filter menu.
+  expect(screen.container.querySelector('[data-testid="sidebar-archived-header"]')).toBeNull();
+  await screen.getByRole("button", { name: "Sidebar view options" }).click();
+  await expect.element(page.getByText("Multiple labels")).not.toBeInTheDocument();
+  const archivedFilter = page.getByRole("menuitemcheckbox", { name: /Archived/ });
+  await expect.element(archivedFilter).not.toBeChecked();
+  await archivedFilter.click();
+  await userEvent.keyboard("{Escape}");
+
+  const archivedToggle = screen.getByTestId("sidebar-archived-shelf-toggle");
+  await expect.element(archivedToggle).toBeVisible();
+  await archivedToggle.click();
   await screen.getByRole("button", { name: "Show all archived threads" }).click();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
@@ -1063,10 +1077,130 @@ it("clears both project and environment scopes from the archived empty state wit
       sidebarExcludedEnvironmentIds: [],
     });
   });
-  await expect.element(screen.getByText("Searching in api")).toBeVisible();
   await screen.getByRole("button", { name: "Show all archived threads" }).click();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+});
+
+it("navigates archived search results with keyboard and shows archived errors during search", async () => {
+  using stack = new DisposableStack();
+  const localEnv = EnvironmentId.make("local");
+  const webProject = project("web");
+  const activeThread = { ...threadShell(webProject.id, 0), title: "Alpha active" };
+  const archivedThreadId = ThreadId.make("archived-alpha");
+  const archivedSnapshot = {
+    environmentId: localEnv,
+    snapshot: {
+      schemaVersion: 2,
+      snapshotSequence: 1,
+      projects: [
+        {
+          id: webProject.id,
+          title: webProject.title,
+          workspaceRoot: webProject.workspaceRoot,
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      threads: [
+        {
+          ...makeThreadProjectionFixture().thread,
+          id: archivedThreadId,
+          projectId: webProject.id,
+          title: "Alpha archived",
+          archivedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+          latestRunId: null,
+          activeRunId: null,
+          status: "completed" as const,
+          pendingRuntimeRequest: null,
+          latestVisibleMessage: null,
+          latestUserMessageAt: null,
+          hasActionableProposedPlan: false,
+          itemCount: 0,
+          visibleItemCount: 0,
+        },
+      ],
+    },
+  };
+  let navigatedLocation: string | null = null;
+  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([localEnv]);
+  vi.mocked(useProjects).mockReturnValue([webProject]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([activeThread]);
+  vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+    snapshots: [archivedSnapshot],
+    error: null,
+    isLoading: false,
+    refresh: vi.fn(),
+  });
+  localStorage.setItem(
+    SIDEBAR_SHELF_VISIBILITY_KEY,
+    JSON.stringify({ snoozed: true, settled: true, archived: true }),
+  );
+  stack.defer(() => {
+    localStorage.removeItem(SIDEBAR_SHELF_VISIBILITY_KEY);
+    vi.mocked(useConnectedEnvironmentIds).mockRestore();
+    vi.mocked(useProjects).mockRestore();
+    vi.mocked(useQuietThreadShells).mockRestore();
+    vi.mocked(useArchivedThreadSnapshots).mockRestore();
+  });
+
+  const rootRoute = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const threadRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$environmentId/$threadId",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, threadRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  router.subscribe("onResolved", ({ toLocation }) => {
+    navigatedLocation = toLocation.href;
+  });
+  await router.load();
+
+  await using screen = await render(<RouterProvider router={router} />);
+  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+  const searchInput = screen.getByRole("combobox", { name: "Search threads" });
+  await searchInput.fill("Alpha");
+
+  await expect.element(searchInput).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(searchInput)
+    .toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-0");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect
+    .element(searchInput)
+    .toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-1");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(navigatedLocation).toBe(`/local/${archivedThreadId}`));
+
+  // When archived snapshot loading fails and regular search has zero hits, show the retry alert.
+  vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+    snapshots: [],
+    error: "offline",
+    isLoading: false,
+    refresh: vi.fn(),
+  });
+  await searchInput.fill("NoRegularHit");
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not load archived threads");
+  await expect.element(screen.getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
 describe("sidebar render isolation", () => {

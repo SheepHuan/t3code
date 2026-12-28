@@ -15,6 +15,8 @@ export function SidebarShortcut({
   onIntent,
   current,
   indicator,
+  tooltipSide = "top",
+  variant = "default",
 }: {
   id: string;
   label: string;
@@ -23,6 +25,8 @@ export function SidebarShortcut({
   onIntent?: (() => void) | undefined;
   current?: boolean | undefined;
   indicator?: SidebarShortcutIndicator | undefined;
+  tooltipSide?: "top" | "right" | undefined;
+  variant?: "default" | "rail" | undefined;
 }) {
   const {
     attributes,
@@ -45,6 +49,7 @@ export function SidebarShortcut({
       onPointerEnter={onIntent}
       onFocus={onIntent}
       size="icon"
+      variant={variant}
     >
       {children}
     </SidebarMenuButton>
@@ -57,13 +62,14 @@ export function SidebarShortcut({
       style={{ transform: CSS.Translate.toString(transform), transition }}
     >
       <div className={cn("relative rounded-md", isDragging && "bg-background shadow-sm")}>
-        <SharedTooltipTrigger render={button} label={label} side="top" />
+        <SharedTooltipTrigger render={button} label={label} side={tooltipSide} />
         {indicator ? (
           <span
             aria-hidden="true"
             data-shortcut-indicator={indicator}
             className={cn(
-              "pointer-events-none absolute top-1 end-1 size-2 rounded-full ring-2 ring-sidebar",
+              "pointer-events-none absolute top-1 end-1 size-2 rounded-full ring-2",
+              current ? "ring-sidebar-row-selected" : "ring-sidebar",
               indicator === "warning" ? "bg-warning" : "bg-primary",
             )}
           />

@@ -90,7 +90,7 @@ export function SidebarUpdateCapsule({
   readonly current: ReadonlyArray<UpdateEverythingMachine>;
   readonly local: UpdateRunLocalState;
   readonly icon: ReactNode;
-  readonly popoverSide?: "top" | "bottom";
+  readonly popoverSide?: "top" | "bottom" | "right";
   readonly popoverAlign?: "start" | "end";
   readonly onRestart?: () => Promise<void>;
 }) {

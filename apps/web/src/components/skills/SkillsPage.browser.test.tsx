@@ -27,7 +27,7 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
-import { SidebarChromeFooter } from "../sidebar/SidebarChrome";
+import { SidebarNavigationRail } from "../sidebar/SidebarChrome";
 import { SIDEBAR_PREFERENCES_KEY } from "../sidebar/sidebarPreferences";
 import { SidebarProvider } from "../ui/sidebar";
 import { SkillsPage } from "./SkillsPage";
@@ -349,8 +349,8 @@ it("shows the sidebar skills shortcut with a warning indicator only when conflic
   await using screen = await render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
-        <div className="w-72">
-          <SidebarChromeFooter mergedSkillsRegistry={conflictFixture.registry} />
+        <div className="h-96">
+          <SidebarNavigationRail mergedSkillsRegistry={conflictFixture.registry} />
         </div>
       </SidebarProvider>
     </AppAtomRegistryProvider>,
@@ -365,8 +365,8 @@ it("shows the sidebar skills shortcut with a warning indicator only when conflic
   await screen.rerender(
     <AppAtomRegistryProvider>
       <SidebarProvider>
-        <div className="w-72">
-          <SidebarChromeFooter mergedSkillsRegistry={healthyFixture.registry} />
+        <div className="h-96">
+          <SidebarNavigationRail mergedSkillsRegistry={healthyFixture.registry} />
         </div>
       </SidebarProvider>
     </AppAtomRegistryProvider>,
