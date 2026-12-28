@@ -843,6 +843,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly skipNativeUsage?: boolean;
+  readonly assumeNativeQuota?: boolean;
   readonly startupWorkScope: Scope.Scope;
 }) {
   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -868,8 +869,36 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const versionMatch = initialize.userAgent.match(/\/([^\s]+)/);
   const version = versionMatch ? versionMatch[1] : undefined;
 
-  const accountResponse = yield* client.request("account/read", {});
+  // Optional discovery must finish before the outer timeout can discard the account result.
+  const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
+  const readConfigOnce = withCodexDiscoveryDeadline(
+    client.request("config/read", { includeLayers: false }),
+    deadlineMs,
+    CODEX_CONFIG_PROBE_TIMEOUT_MS,
+  ).pipe(
+    Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
+  );
+  // On later probes the account route is usually still the native one; overlap the slow native
+  // quota read with account/read once config confirms it, instead of paying both serially.
+  const prefetchNativeQuota = !input.skipNativeUsage && input.assumeNativeQuota === true;
+  const prefetchedAccountFiber = prefetchNativeQuota
+    ? yield* client.request("account/read", {}).pipe(Effect.forkChild({ startImmediately: true }))
+    : undefined;
+  const prefetchedConfig = prefetchNativeQuota ? { value: yield* readConfigOnce } : undefined;
+  const speculativeRateLimits =
+    prefetchedConfig?.value !== undefined && routesToNativeOpenai(prefetchedConfig.value.config)
+      ? yield* readCodexRateLimits(client, deadlineMs).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        )
+      : undefined;
+
+  const accountResponse = yield* prefetchedAccountFiber === undefined
+    ? client.request("account/read", {})
+    : Fiber.join(prefetchedAccountFiber);
   if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
+    if (speculativeRateLimits !== undefined) {
+      yield* Fiber.interrupt(speculativeRateLimits);
+    }
     return {
       account: accountResponse,
       version,
@@ -878,17 +907,10 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     } satisfies CodexAppServerProviderSnapshot;
   }
 
-  // Optional discovery must finish before the outer timeout can discard the account result.
-  const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
-  const readConfig = yield* Effect.cached(
-    withCodexDiscoveryDeadline(
-      client.request("config/read", { includeLayers: false }),
-      deadlineMs,
-      CODEX_CONFIG_PROBE_TIMEOUT_MS,
-    ).pipe(
-      Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
-    ),
-  );
+  const readConfig =
+    prefetchedConfig === undefined
+      ? yield* Effect.cached(readConfigOnce)
+      : Effect.succeed(prefetchedConfig.value);
   const [skillsResponse, catalog, configResponse, rateLimits, requirements] = yield* Effect.all(
     [
       withCodexDiscoveryDeadline(opened.listSkills(input.cwd), deadlineMs),
@@ -942,13 +964,26 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       // Usage is an enrichment: a failure or a slow answer degrades to "no
       // usage this probe" rather than costing the account and models.
       readConfig.pipe(
-        Effect.flatMap((config) =>
-          !input.skipNativeUsage &&
-          config !== undefined &&
-          codexRoutesSpendNativeQuota(accountResponse, config.config)
-            ? readCodexRateLimits(client, deadlineMs)
-            : Effect.undefined,
-        ),
+        Effect.flatMap((config) => {
+          if (
+            input.skipNativeUsage ||
+            config === undefined ||
+            !codexRoutesSpendNativeQuota(accountResponse, config.config)
+          ) {
+            return speculativeRateLimits === undefined
+              ? Effect.undefined
+              : Fiber.interrupt(speculativeRateLimits).pipe(Effect.as(undefined));
+          }
+          if (speculativeRateLimits === undefined) {
+            return readCodexRateLimits(client, deadlineMs);
+          }
+          return Fiber.join(speculativeRateLimits).pipe(
+            Effect.filterOrElse(
+              (rateLimits) => !("failure" in rateLimits),
+              () => readCodexRateLimits(client, deadlineMs),
+            ),
+          );
+        }),
       ),
       withCodexDiscoveryDeadline(
         client.request("configRequirements/read", undefined),
@@ -1385,6 +1420,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
+    readonly assumeNativeQuota?: boolean;
     readonly startupWorkScope: Scope.Scope;
   }) => Effect.Effect<
     CodexAppServerProviderSnapshot,
@@ -1398,6 +1434,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   environment?: NodeJS.ProcessEnv,
   managedAuth?: ServerProvider["auth"],
   previousModels: ReadonlyArray<ServerProviderModel> = [],
+  options?: { readonly assumeNativeQuota?: boolean },
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1441,6 +1478,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     cwd: process.cwd(),
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
+    ...(options?.assumeNativeQuota === true && !managedAuth ? { assumeNativeQuota: true } : {}),
     // The provider's scope, not the probe's: it outlives this check and closes on shutdown.
     startupWorkScope: yield* Scope.Scope,
   }).pipe(

@@ -313,6 +313,31 @@ const nativeRateLimitsResult = {
   },
 };
 
+const nativeModelListResult = {
+  data: [
+    {
+      id: "gpt-5.4",
+      model: "gpt-5.4",
+      displayName: "GPT 5.4",
+      hidden: false,
+      isDefault: true,
+      description: "Native",
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Medium" }],
+    },
+  ],
+  nextCursor: null,
+};
+
+const statusTestLayers = Layer.mergeAll(
+  NodeServices.layer,
+  Layer.succeed(HostProcess.Platform, "linux"),
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make(() => Effect.die("unexpected http request")),
+  ),
+);
+
 const probeUsageLimits = (
   result:
     | { readonly usageLimits: ServerProviderUsageLimits | undefined }
@@ -461,6 +486,175 @@ it.effect("probeCodexUsageLimits retries a speculative quota read that fails onc
     );
     yield* Scope.close(providerScope, Exit.void);
   }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect(
+  "checkCodexProviderStatus overlaps the native quota read when assumeNativeQuota is set",
+  () =>
+    Effect.gen(function* () {
+      const accountRequested = Deferred.makeUnsafe<number>();
+      const rateLimitsRequested = Deferred.makeUnsafe<void>();
+      let rateLimitsReads = 0;
+      const { spawner, respond } = yield* makeUsageProbeSpawner((frame) => {
+        if (frame.method === "account/read") {
+          Deferred.doneUnsafe(accountRequested, Effect.succeed(frame.id));
+          return undefined;
+        }
+        if (frame.method === "config/read") {
+          return { result: { config: {}, origins: {} } };
+        }
+        if (frame.method === "account/rateLimits/read") {
+          rateLimitsReads += 1;
+          Deferred.doneUnsafe(rateLimitsRequested, Effect.void);
+          return { result: nativeRateLimitsResult };
+        }
+        if (frame.method === "skills/list") return { result: { data: [] } };
+        if (frame.method === "model/list") return { result: nativeModelListResult };
+        return { error: { code: -32601, message: "Unsupported request" } };
+      });
+      const providerScope = yield* Scope.make();
+      const probe = yield* checkCodexProviderStatus(
+        defaultCodexSettings,
+        undefined,
+        {},
+        undefined,
+        [],
+        { assumeNativeQuota: true },
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(Scope.Scope, providerScope),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(rateLimitsRequested);
+      const accountId = yield* Deferred.await(accountRequested);
+      yield* respond(accountId, {
+        result: {
+          account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+          requiresOpenaiAuth: true,
+        },
+      });
+      yield* TestClock.adjust("5 seconds");
+      const status = yield* Fiber.join(probe);
+      assert.strictEqual(rateLimitsReads, 1);
+      assert.deepStrictEqual(
+        status.usageLimits?.windows.map((window) => window.usedPercent),
+        [46],
+      );
+      yield* Scope.close(providerScope, Exit.void);
+    }).pipe(Effect.provide(statusTestLayers)),
+);
+
+it.effect("checkCodexProviderStatus retries a speculative quota read that fails once", () =>
+  Effect.gen(function* () {
+    const accountRequested = Deferred.makeUnsafe<number>();
+    const firstRateLimitsRequested = Deferred.makeUnsafe<void>();
+    let rateLimitsReads = 0;
+    const { spawner, respond } = yield* makeUsageProbeSpawner((frame) => {
+      if (frame.method === "account/read") {
+        Deferred.doneUnsafe(accountRequested, Effect.succeed(frame.id));
+        return undefined;
+      }
+      if (frame.method === "config/read") {
+        return { result: { config: {}, origins: {} } };
+      }
+      if (frame.method === "account/rateLimits/read") {
+        rateLimitsReads += 1;
+        if (rateLimitsReads === 1) {
+          Deferred.doneUnsafe(firstRateLimitsRequested, Effect.void);
+          return { error: { code: -32000, message: "expired token" } };
+        }
+        return { result: nativeRateLimitsResult };
+      }
+      if (frame.method === "skills/list") return { result: { data: [] } };
+      if (frame.method === "model/list") return { result: nativeModelListResult };
+      return { error: { code: -32601, message: "Unsupported request" } };
+    });
+    const providerScope = yield* Scope.make();
+    const probe = yield* checkCodexProviderStatus(
+      defaultCodexSettings,
+      undefined,
+      {},
+      undefined,
+      [],
+      { assumeNativeQuota: true },
+    ).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(Scope.Scope, providerScope),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(firstRateLimitsRequested);
+    assert.strictEqual(rateLimitsReads, 1);
+    yield* respond(yield* Deferred.await(accountRequested), {
+      result: {
+        account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+        requiresOpenaiAuth: true,
+      },
+    });
+    yield* TestClock.adjust("5 seconds");
+    const status = yield* Fiber.join(probe);
+    assert.strictEqual(rateLimitsReads, 2);
+    assert.deepStrictEqual(
+      status.usageLimits?.windows.map((window) => window.usedPercent),
+      [46],
+    );
+    yield* Scope.close(providerScope, Exit.void);
+  }).pipe(Effect.provide(statusTestLayers)),
+);
+
+it.effect(
+  "checkCodexProviderStatus discards speculative quota reads for signed-out and apiKey accounts",
+  () =>
+    Effect.gen(function* () {
+      const cases = [
+        { account: null, expectedReason: "probeFailed", expectedStatus: "error" },
+        { account: { type: "apiKey" }, expectedReason: "unsupported", expectedStatus: "ready" },
+      ] as const;
+      for (const { account, expectedReason, expectedStatus } of cases) {
+        const accountRequested = Deferred.makeUnsafe<number>();
+        const rateLimitsRequested = Deferred.makeUnsafe<void>();
+        let rateLimitsReads = 0;
+        const { spawner, respond } = yield* makeUsageProbeSpawner((frame) => {
+          if (frame.method === "account/read") {
+            Deferred.doneUnsafe(accountRequested, Effect.succeed(frame.id));
+            return undefined;
+          }
+          if (frame.method === "config/read") {
+            return { result: { config: {}, origins: {} } };
+          }
+          if (frame.method === "account/rateLimits/read") {
+            rateLimitsReads += 1;
+            Deferred.doneUnsafe(rateLimitsRequested, Effect.void);
+            return undefined;
+          }
+          if (frame.method === "skills/list") return { result: { data: [] } };
+          if (frame.method === "model/list") return { result: nativeModelListResult };
+          return { error: { code: -32601, message: "Unsupported request" } };
+        });
+        const providerScope = yield* Scope.make();
+        const probe = yield* checkCodexProviderStatus(
+          defaultCodexSettings,
+          undefined,
+          {},
+          undefined,
+          [],
+          { assumeNativeQuota: true },
+        ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(Scope.Scope, providerScope),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(rateLimitsRequested);
+        const accountId = yield* Deferred.await(accountRequested);
+        yield* respond(accountId, {
+          result: { account, requiresOpenaiAuth: true },
+        });
+        const status = yield* Fiber.join(probe);
+        assert.strictEqual(status.status, expectedStatus);
+        assert.strictEqual(rateLimitsReads, 1);
+        assert.strictEqual(status.usageLimits?.unavailable?.reason, expectedReason);
+        yield* Scope.close(providerScope, Exit.void);
+      }
+    }).pipe(Effect.provide(statusTestLayers)),
 );
 
 function makeFakeCodexAppServers(sound = false) {
