@@ -465,6 +465,142 @@ const readDatabase = Effect.fn("readDatabase")(function* (
   );
 });
 
+function canCompactTogether(left: UsageCandidate, right: UsageCandidate): boolean {
+  return left.modelQuality === 4 || right.modelQuality === 4 || left.modelId === right.modelId;
+}
+
+function mergeCompactedCandidate(target: UsageCandidate, source: UsageCandidate): UsageCandidate {
+  const bestModel =
+    source.modelQuality === target.modelQuality
+      ? target
+      : source.modelQuality > target.modelQuality
+        ? source
+        : target;
+  const bestTime =
+    source.timestampQuality > target.timestampQuality ||
+    (source.timestampQuality === target.timestampQuality &&
+      source.record.timestampMs < target.record.timestampMs)
+      ? source
+      : target;
+  const x = target.record.totals;
+  const y = source.record.totals;
+  let keys = target.keys;
+  if (source.keys.length > 0) {
+    let appended: string[] | undefined;
+    for (const key of source.keys) {
+      if (!target.keys.includes(key) && (appended === undefined || !appended.includes(key))) {
+        appended ??= [...target.keys];
+        appended.push(key);
+      }
+    }
+    if (appended !== undefined) keys = appended;
+  }
+  return {
+    record: {
+      ...target.record,
+      model: bestModel.record.model,
+      timestampMs: bestTime.record.timestampMs,
+      totals: {
+        uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
+        cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
+        cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
+        outputTokens: Math.max(x.outputTokens, y.outputTokens),
+        reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
+      },
+    },
+    modelId: bestModel.modelId,
+    modelQuality: bestModel.modelQuality,
+    keys,
+    timestampQuality: bestTime.timestampQuality,
+  };
+}
+
+// Steps and generations duplicate the same LLM calls within one DB; merge compatible duplicates
+// before caching while keeping incompatible non-concrete modelIds separate for global resolution.
+function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): UsageCandidate[] {
+  if (candidates.length < 2) return [...candidates];
+  const entries: Array<UsageCandidate | undefined> = [];
+  const keyToIndex = new Map<string, number>();
+  const blocked = new Set<number>();
+
+  for (const candidate of candidates) {
+    if (candidate.keys.length === 0) {
+      entries.push(candidate);
+      continue;
+    }
+    let singleIndex: number | undefined;
+    let multiple = false;
+    let hitsBlocked = false;
+    for (const key of candidate.keys) {
+      const existing = keyToIndex.get(key);
+      if (existing === undefined) continue;
+      if (blocked.has(existing)) hitsBlocked = true;
+      if (singleIndex === undefined) singleIndex = existing;
+      else if (singleIndex !== existing) multiple = true;
+    }
+
+    if (singleIndex === undefined) {
+      const index = entries.length;
+      entries.push(candidate);
+      for (const key of candidate.keys) keyToIndex.set(key, index);
+      continue;
+    }
+
+    if (!multiple && !hitsBlocked) {
+      const target = entries[singleIndex]!;
+      if (canCompactTogether(target, candidate)) {
+        entries[singleIndex] = mergeCompactedCandidate(target, candidate);
+        for (const key of candidate.keys) {
+          if (!keyToIndex.has(key)) keyToIndex.set(key, singleIndex);
+        }
+        continue;
+      }
+    }
+
+    const matched = new Set<number>();
+    for (const key of candidate.keys) {
+      const existing = keyToIndex.get(key);
+      if (existing !== undefined) matched.add(existing);
+    }
+
+    if (multiple && !hitsBlocked) {
+      const ordered = [...matched].sort((a, b) => a - b);
+      const earliest = ordered[0]!;
+      let acc = entries[earliest]!;
+      let compatible = true;
+      for (let i = 1; i < ordered.length; i += 1) {
+        const next = entries[ordered[i]!]!;
+        if (!canCompactTogether(acc, next)) {
+          compatible = false;
+          break;
+        }
+        acc = mergeCompactedCandidate(acc, next);
+      }
+      if (compatible && canCompactTogether(acc, candidate)) {
+        entries[earliest] = mergeCompactedCandidate(acc, candidate);
+        for (let i = 1; i < ordered.length; i += 1) {
+          const dead = ordered[i]!;
+          const deadEntry = entries[dead]!;
+          entries[dead] = undefined;
+          for (const key of deadEntry.keys) keyToIndex.set(key, earliest);
+        }
+        for (const key of candidate.keys) keyToIndex.set(key, earliest);
+        continue;
+      }
+    }
+
+    const index = entries.length;
+    entries.push(candidate);
+    blocked.add(index);
+    for (const existing of matched) blocked.add(existing);
+    for (const key of candidate.keys) {
+      if (!keyToIndex.has(key)) keyToIndex.set(key, index);
+    }
+  }
+
+  return entries.filter((entry): entry is UsageCandidate => entry !== undefined);
+}
+
 function usageCandidates(
   sessionId: string,
   generations: ReadonlyArray<{ idx: number; entry: Metadata }>,
@@ -530,7 +666,7 @@ function usageCandidates(
       }
     }
   }
-  return records;
+  return compactDatabaseCandidates(records);
 }
 
 export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatabase>>;
@@ -554,9 +690,17 @@ export interface AntigravityResolvedSnapshot {
   readonly existingDirs: ReadonlySet<string>;
 }
 
+export interface AntigravityProvisionalSnapshot {
+  readonly rootsKey: string;
+  readonly signature: string;
+  readonly files: readonly AntigravityUsageFile[];
+  readonly existingDirs: ReadonlySet<string>;
+}
+
 export interface AntigravityUsageCache {
   readonly databases: Map<string, CachedDatabase>;
   resolved: AntigravityResolvedSnapshot | undefined;
+  provisional: AntigravityProvisionalSnapshot | undefined;
   lastScannedAtMs: number;
   dirty: boolean;
 }
@@ -565,12 +709,14 @@ export interface AntigravityUsageCache {
 export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
   databases: new Map(),
   resolved: undefined,
+  provisional: undefined,
   lastScannedAtMs: 0,
   dirty: false,
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 2 as const;
+const ANTIGRAVITY_CACHE_VERSION = 3 as const;
+const ANTIGRAVITY_LEGACY_CACHE_VERSION = 2 as const;
 
 type SerializedCandidate = readonly [
   timestampMs: number,
@@ -581,7 +727,7 @@ type SerializedCandidate = readonly [
   cacheCreationTokens: number,
   outputTokens: number,
   reasoningTokens: number,
-  dedupeKey: string | null,
+  dedupeKey: string | 0 | null,
   modelId: number,
   modelQuality: number,
   timestampQuality: number,
@@ -595,7 +741,17 @@ interface SerializedDatabaseEntry {
   readonly c?: readonly SerializedCandidate[];
 }
 
-export function encodeAntigravityUsageCache(cache: AntigravityUsageCache): string {
+export function isLegacyAntigravityUsageCache(document: unknown): boolean {
+  return (
+    typeof document === "object" &&
+    document !== null &&
+    (document as { readonly version?: unknown }).version === ANTIGRAVITY_LEGACY_CACHE_VERSION
+  );
+}
+
+export function encodeAntigravityUsageCacheChunks(cache: AntigravityUsageCache): Iterable<string> {
+  // Snapshot map entries synchronously so concurrent scans cannot mutate strings/entries mid-write.
+  const entries = [...cache.databases.entries()];
   const strings: string[] = [];
   const indexes = new Map<string, number>();
   const intern = (value: string) => {
@@ -607,37 +763,61 @@ export function encodeAntigravityUsageCache(cache: AntigravityUsageCache): strin
     }
     return index;
   };
-  const databases: Record<string, SerializedDatabaseEntry> = {};
-  for (const [canonical, entry] of cache.databases) {
-    if (entry.data === null) {
-      databases[canonical] = { f: entry.fingerprint, n: true };
-      continue;
+  for (const [, entry] of entries) {
+    if (entry.data === null) continue;
+    for (const model of entry.data.models.values()) {
+      if (model !== null) intern(model);
     }
-    const models: Array<readonly [number, number | null]> = [];
-    for (const [id, model] of entry.data.models) {
-      models.push([id, model === null ? null : intern(model)]);
+    for (const candidate of entry.data.candidates) {
+      intern(candidate.record.model);
+      intern(candidate.record.sessionId);
     }
-    databases[canonical] = {
-      f: entry.fingerprint,
-      m: models,
-      c: entry.data.candidates.map((candidate) => [
-        candidate.record.timestampMs,
-        intern(candidate.record.model),
-        intern(candidate.record.sessionId),
-        candidate.record.totals.uncachedInputTokens,
-        candidate.record.totals.cachedInputTokens,
-        candidate.record.totals.cacheCreationTokens,
-        candidate.record.totals.outputTokens,
-        candidate.record.totals.reasoningTokens,
-        candidate.record.dedupeKey,
-        candidate.modelId,
-        candidate.modelQuality,
-        candidate.timestampQuality,
-        candidate.keys,
-      ]),
-    };
   }
-  return JSON.stringify({ version: ANTIGRAVITY_CACHE_VERSION, strings, databases });
+  return (function* () {
+    yield `{"version":${ANTIGRAVITY_CACHE_VERSION},"strings":${JSON.stringify(strings)},"databases":{`;
+    let first = true;
+    for (const [canonical, entry] of entries) {
+      const prefix = first ? "" : ",";
+      first = false;
+      if (entry.data === null) {
+        yield `${prefix}${JSON.stringify(canonical)}:${JSON.stringify({ f: entry.fingerprint, n: true })}`;
+        continue;
+      }
+      const models: Array<readonly [number, number | null]> = [];
+      for (const [id, model] of entry.data.models) {
+        models.push([id, model === null ? null : intern(model)]);
+      }
+      const serialized: SerializedDatabaseEntry = {
+        f: entry.fingerprint,
+        m: models,
+        c: entry.data.candidates.map((candidate) => [
+          candidate.record.timestampMs,
+          intern(candidate.record.model),
+          intern(candidate.record.sessionId),
+          candidate.record.totals.uncachedInputTokens,
+          candidate.record.totals.cachedInputTokens,
+          candidate.record.totals.cacheCreationTokens,
+          candidate.record.totals.outputTokens,
+          candidate.record.totals.reasoningTokens,
+          candidate.record.dedupeKey !== null &&
+          candidate.keys.length > 0 &&
+          candidate.record.dedupeKey === candidate.keys[0]
+            ? 0
+            : candidate.record.dedupeKey,
+          candidate.modelId,
+          candidate.modelQuality,
+          candidate.timestampQuality,
+          candidate.keys,
+        ]),
+      };
+      yield `${prefix}${JSON.stringify(canonical)}:${JSON.stringify(serialized)}`;
+    }
+    yield "}}";
+  })();
+}
+
+export function encodeAntigravityUsageCache(cache: AntigravityUsageCache): string {
+  return Array.from(encodeAntigravityUsageCacheChunks(cache)).join("");
 }
 
 const isFiniteNumber = (value: unknown): value is number =>
@@ -652,8 +832,9 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     readonly databases?: unknown;
   };
   const strings = root.strings;
+  const isLegacy = root.version === ANTIGRAVITY_LEGACY_CACHE_VERSION;
   if (
-    root.version !== ANTIGRAVITY_CACHE_VERSION ||
+    (root.version !== ANTIGRAVITY_CACHE_VERSION && !isLegacy) ||
     !Array.isArray(strings) ||
     !strings.every((value): value is string => typeof value === "string") ||
     typeof root.databases !== "object" ||
@@ -703,7 +884,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         cacheCreationTokens,
         outputTokens,
         reasoningTokens,
-        dedupeKey,
+        rawDedupeKey,
         modelId,
         modelQuality,
         timestampQuality,
@@ -713,6 +894,16 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
       const sessionId = stringAt(sessionIndex);
       const isNonNegativeInt = (value: unknown): value is number =>
         typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+      const validKeys =
+        Array.isArray(keys) && keys.every((key): key is string => typeof key === "string");
+      const dedupeKey =
+        rawDedupeKey === 0
+          ? validKeys && keys.length > 0
+            ? keys[0]!
+            : undefined
+          : rawDedupeKey === null || typeof rawDedupeKey === "string"
+            ? rawDedupeKey
+            : undefined;
       if (
         !isFiniteNumber(timestampMs) ||
         model === undefined ||
@@ -722,12 +913,11 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         !isNonNegativeInt(cacheCreationTokens) ||
         !isNonNegativeInt(outputTokens) ||
         !isNonNegativeInt(reasoningTokens) ||
-        (dedupeKey !== null && typeof dedupeKey !== "string") ||
+        dedupeKey === undefined ||
         !isNonNegativeInt(modelId) ||
         !isNonNegativeInt(modelQuality) ||
         !isNonNegativeInt(timestampQuality) ||
-        !Array.isArray(keys) ||
-        !keys.every((key): key is string => typeof key === "string")
+        !validKeys
       ) {
         valid = false;
         break;
@@ -756,9 +946,29 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
       });
     }
     if (!valid) continue;
-    databases.set(canonical, { fingerprint: entry.f, data: { candidates, models } });
+    databases.set(canonical, {
+      fingerprint: entry.f,
+      data: {
+        candidates: isLegacy ? compactDatabaseCandidates(candidates) : candidates,
+        models,
+      },
+    });
   }
   return databases;
+}
+
+interface CandidateGroup {
+  record: UsageRecord;
+  model: string;
+  modelQuality: number;
+  timestampMs: number;
+  timestampQuality: number;
+  totals: UsageRecord["totals"];
+  dirty: boolean;
+  parent: number;
+  size: number;
+  owner: number;
+  fileIndex: number;
 }
 
 const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(function* (
@@ -776,9 +986,7 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
     ({ root, path }) => ({ root, path, records: [] }),
   );
   const identities = new Map<string, number>();
-  const groups: Array<
-    UsageCandidate & { parent: number; size: number; owner: number; fileIndex: number }
-  > = [];
+  const groups: CandidateGroup[] = [];
   const find = (index: number): number => {
     let root = index;
     while (groups[root]!.parent !== root) root = groups[root]!.parent;
@@ -806,39 +1014,29 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
     const bestTime =
       source.timestampQuality > target.timestampQuality ||
       (source.timestampQuality === target.timestampQuality &&
-        source.record.timestampMs < target.record.timestampMs)
+        source.timestampMs < target.timestampMs)
         ? source
         : target;
-    const x = target.record.totals;
-    const y = source.record.totals;
-    target.record = {
-      ...first.record,
-      model: bestModel.record.model,
-      timestampMs: bestTime.record.timestampMs,
-      totals: {
-        uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
-        cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
-        cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
-        outputTokens: Math.max(x.outputTokens, y.outputTokens),
-        reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
-      },
-    };
-    target.timestampQuality = bestTime.timestampQuality;
+    const x = target.totals;
+    const y = source.totals;
+    target.record = first.record;
+    target.model = bestModel.model;
     target.modelQuality = bestModel.modelQuality;
+    target.timestampMs = bestTime.timestampMs;
+    target.timestampQuality = bestTime.timestampQuality;
+    target.totals = {
+      uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
+      cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
+      cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
+      outputTokens: Math.max(x.outputTokens, y.outputTokens),
+      reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
+    };
+    target.dirty = true;
     target.owner = first.owner;
     target.fileIndex = first.fileIndex;
     target.size += source.size;
     source.parent = a;
     return a;
-  };
-  const append = (candidate: UsageCandidate, fileIndex: number) => {
-    const index = groups.length;
-    groups.push({ ...candidate, parent: index, size: 1, owner: index, fileIndex });
-    for (const key of candidate.keys) {
-      const existing = identities.get(key);
-      if (existing !== undefined) merge(index, existing);
-      identities.set(key, index);
-    }
   };
   for (const [fileIndex, { data }] of pending.entries()) {
     for (const [index, candidate] of data.candidates.entries()) {
@@ -850,21 +1048,41 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
         fallback ||
         candidate.record.model ||
         (candidate.modelId > 0 ? `antigravity-model-${candidate.modelId}` : "antigravity-unknown");
-      append(
-        {
-          ...candidate,
-          record: { ...candidate.record, model },
-          modelQuality:
-            candidate.modelQuality === 4 ? 4 : learned ? 3 : fallback ? 2 : candidate.modelQuality,
-        },
+      const modelQuality =
+        candidate.modelQuality === 4 ? 4 : learned ? 3 : fallback ? 2 : candidate.modelQuality;
+      const groupIndex = groups.length;
+      groups.push({
+        record: candidate.record,
+        model,
+        modelQuality,
+        timestampMs: candidate.record.timestampMs,
+        timestampQuality: candidate.timestampQuality,
+        totals: candidate.record.totals,
+        dirty: model !== candidate.record.model,
+        parent: groupIndex,
+        size: 1,
+        owner: groupIndex,
         fileIndex,
-      );
+      });
+      for (const key of candidate.keys) {
+        const existing = identities.get(key);
+        if (existing !== undefined) merge(groupIndex, existing);
+        identities.set(key, groupIndex);
+      }
       if (index % 256 === 255) yield* Effect.yieldNow;
     }
   }
   for (const [index, group] of groups.entries()) {
     if (group.parent === index) {
-      files[group.fileIndex]!.records.push(withRateModel(group.record));
+      const record = group.dirty
+        ? {
+            ...group.record,
+            model: group.model,
+            timestampMs: group.timestampMs,
+            totals: group.totals,
+          }
+        : group.record;
+      files[group.fileIndex]!.records.push(withRateModel(record));
     }
   }
   return files as readonly AntigravityUsageFile[];
@@ -959,6 +1177,7 @@ export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFrom
     }
     return a.length - b.length;
   };
+  const pendingSignatureParts: string[] = [];
   for (const root of roots) {
     // Match readAntigravityUsage's depth-first entry-name walk order so equal-quality dedupe
     // tie-breaks assign the exact same owner model and session as a fresh disk scan.
@@ -978,10 +1197,24 @@ export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFrom
       const entry = cache.databases.get(canonical);
       if (entry?.data !== null && entry?.data !== undefined) {
         pending.push({ root, path: canonical, data: entry.data });
+        pendingSignatureParts.push(`${root}\0${canonical}\0${canonical}\0${entry.fingerprint}`);
       }
     }
   }
+  const signature = pendingSignatureParts.join("\u0002");
+  if (
+    cache.provisional !== undefined &&
+    cache.provisional.rootsKey === rootsKey &&
+    cache.provisional.signature === signature
+  ) {
+    return {
+      files: filterFilesBySinceMs(cache.provisional.files, sinceMs),
+      errors: [] as readonly string[],
+      existingDirs: cache.provisional.existingDirs,
+    };
+  }
   const files = yield* resolveCandidates(pending);
+  cache.provisional = { rootsKey, signature, files, existingDirs };
   return {
     files: filterFilesBySinceMs(files, sinceMs),
     errors: [] as readonly string[],
@@ -1127,6 +1360,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     path: string;
     data: NonNullable<AntigravityDatabaseData>;
   }> = [];
+  const pendingSignatureParts: string[] = [];
 
   for (const item of statted) {
     if (item.fingerprint === null) {
@@ -1167,6 +1401,9 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     }
     if (data !== null) {
       pending.push({ root: item.root, path: item.path, data });
+      pendingSignatureParts.push(
+        `${item.root}\0${item.path}\0${item.canonical}\0${item.fingerprint}`,
+      );
     }
   }
 
@@ -1180,6 +1417,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
 
   if (allCacheHit && cache?.resolved !== undefined && cache.resolved.signature === signature) {
     cache.resolved = { ...cache.resolved, rootsKey, existingDirs };
+    cache.provisional = undefined;
     return {
       files: filterFilesBySinceMs(cache.resolved.files, sinceMs),
       errors: cache.resolved.errors,
@@ -1187,7 +1425,13 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     };
   }
 
-  const allFiles = yield* resolveCandidates(pending);
+  const pendingSignature = pendingSignatureParts.join("\u0002");
+  const allFiles =
+    cache?.provisional !== undefined &&
+    cache.provisional.rootsKey === rootsKey &&
+    cache.provisional.signature === pendingSignature
+      ? cache.provisional.files
+      : yield* resolveCandidates(pending);
   if (cache !== undefined) {
     cache.resolved = {
       rootsKey,
@@ -1196,6 +1440,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       errors: [...errors],
       existingDirs,
     };
+    cache.provisional = undefined;
   }
   return { files: filterFilesBySinceMs(allFiles, sinceMs), errors, existingDirs };
 });

@@ -13,6 +13,8 @@ import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
 import {
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
+  encodeAntigravityUsageCacheChunks,
+  isLegacyAntigravityUsageCache,
   makeAntigravityUsageCache,
   readAntigravityUsage,
   readAntigravityUsageFromCache,
@@ -498,5 +500,168 @@ describe("readAntigravityUsage", () => {
       yield* readAntigravityUsage(dir, 0, cache);
       assert.isFalse(cache.dirty);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "compacts duplicate within-database candidates, upgrades legacy v2 caches, and preserves cross-database model learning",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const stamp = protoNumber(1, 1780000000);
+        const usageA = [
+          ...protoNumber(1, 1532),
+          ...protoNumber(2, 100),
+          ...protoNumber(3, 40),
+          ...protoText(11, "resp-dup"),
+        ];
+        const usageB = [
+          ...protoNumber(1, 1532),
+          ...protoNumber(2, 120),
+          ...protoNumber(3, 40),
+          ...protoText(11, "resp-dup"),
+          ...protoText(12, "resp-dup-alt"),
+        ];
+        // Two candidates sharing a key with distinct non-concrete modelIds stay separate until
+        // another database teaches the concrete name for modelId 9999.
+        const unknownA = [
+          ...protoNumber(1, 1026),
+          ...protoNumber(2, 50),
+          ...protoText(11, "resp-cross"),
+        ];
+        const unknownB = [
+          ...protoNumber(1, 9999),
+          ...protoNumber(2, 50),
+          ...protoText(11, "resp-cross"),
+        ];
+        const sessionPath = path.join(dir, "session.db");
+        yield* seedDatabase(sessionPath, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoBytes(4, usageA),
+                  ...protoText(19, "Gemini 4 Neon"),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              0,
+              new Uint8Array([...protoBytes(9, usageB), ...protoBytes(8, stamp)]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              1,
+              new Uint8Array([...protoBytes(9, unknownA), ...protoBytes(8, stamp)]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2,
+              new Uint8Array([...protoBytes(9, unknownB), ...protoBytes(8, stamp)]),
+            ]);
+          }),
+        );
+        yield* seedDatabase(path.join(dir, "teacher.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoNumber(3, 9999),
+                  ...protoText(19, "Gemini 4 Carbon"),
+                  ...protoBytes(4, [...protoNumber(2, 10), ...protoText(11, "resp-teacher")]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+          }),
+        );
+
+        const cache = makeAntigravityUsageCache();
+        const result = yield* readAntigravityUsage([dir], 0, cache);
+        assert.deepStrictEqual(result.errors, []);
+
+        // Same-DB step+generation duplicates for resp-dup collapse to 1 candidate; incompatible
+        // non-concrete modelIds for resp-cross stay separate so global learned model 9999 wins.
+        const cachedSession = cache.databases.get(sessionPath)?.data;
+        assert.isDefined(cachedSession);
+        assert.strictEqual(cachedSession?.candidates.length, 3);
+        const resolved = records(result);
+        const dupRecord = resolved.find((record) => record.dedupeKey === "antigravity:11:resp-dup");
+        assert.strictEqual(dupRecord?.model, "gemini-4-neon");
+        assert.strictEqual(dupRecord?.totals.uncachedInputTokens, 120);
+        const crossRecord = resolved.find(
+          (record) => record.dedupeKey === "antigravity:11:resp-cross",
+        );
+        assert.strictEqual(crossRecord?.model, "gemini-4-carbon");
+
+        // Chunked encoding matches monolithic encoding and omits redundant dedupeKey strings.
+        const encoded = encodeAntigravityUsageCache(cache);
+        assert.strictEqual(Array.from(encodeAntigravityUsageCacheChunks(cache)).join(""), encoded);
+        const parsed = JSON.parse(encoded) as {
+          readonly version: number;
+          readonly strings: string[];
+          readonly databases: Record<string, { readonly c?: unknown[][] }>;
+        };
+        assert.strictEqual(parsed.version, 3);
+        assert.isFalse(isLegacyAntigravityUsageCache(parsed));
+        assert.strictEqual(parsed.databases[sessionPath]?.c?.[0]?.[8], 0);
+
+        // Legacy v2 cache entries with uncompacted duplicates decode and compact automatically.
+        const legacyDoc = {
+          version: 2,
+          strings: ["gemini-4-neon", "session"],
+          databases: {
+            [sessionPath]: {
+              f: cache.databases.get(sessionPath)!.fingerprint,
+              m: [[1532, 0]],
+              c: [
+                [
+                  1780000000000,
+                  0,
+                  1,
+                  100,
+                  0,
+                  0,
+                  40,
+                  0,
+                  "antigravity:11:resp-dup",
+                  1532,
+                  4,
+                  2,
+                  ["antigravity:11:resp-dup"],
+                ],
+                [
+                  1780000000000,
+                  0,
+                  1,
+                  120,
+                  0,
+                  0,
+                  40,
+                  0,
+                  "antigravity:11:resp-dup",
+                  1532,
+                  4,
+                  2,
+                  ["antigravity:11:resp-dup", "antigravity:12:resp-dup-alt"],
+                ],
+              ],
+            },
+          },
+        };
+        assert.isTrue(isLegacyAntigravityUsageCache(legacyDoc));
+        const upgraded = decodeAntigravityUsageCache(legacyDoc);
+        const upgradedCandidates = upgraded.get(sessionPath)?.data?.candidates ?? [];
+        assert.strictEqual(upgradedCandidates.length, 1);
+        assert.strictEqual(upgradedCandidates[0]?.record.totals.uncachedInputTokens, 120);
+        assert.deepStrictEqual(upgradedCandidates[0]?.keys, [
+          "antigravity:11:resp-dup",
+          "antigravity:12:resp-dup-alt",
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
