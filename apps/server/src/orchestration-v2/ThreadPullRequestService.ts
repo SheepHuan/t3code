@@ -160,6 +160,46 @@ const BACKFILL_THREADS = 64;
 const REPOSITORY_LOOKUP_CONCURRENCY = 4;
 const HANDLED_TERMINAL_RUN_LIMIT = 2_048;
 const KNOWN_THREAD_CHECKOUT_LIMIT = 4_096;
+const OPEN_PR_SWEEP_BASE_INTERVAL_MS = 5 * 60_000;
+const OPEN_PR_SWEEP_MAX_INTERVAL_MS = 15 * 60_000;
+const OPEN_BRANCH_PR_LIMIT = 2_048;
+
+interface OpenBranchPullRequestThreadState {
+  readonly branchPullRequest: ThreadLinkedPullRequest | null;
+  readonly linkedPullRequest: ThreadLinkedPullRequest | null;
+  readonly hasPullRequests: boolean;
+}
+
+interface OpenBranchPullRequestRecord {
+  readonly threads: ReadonlyMap<ThreadId, OpenBranchPullRequestThreadState>;
+  readonly activityAtMs: number;
+  readonly checkedAtMs: number;
+  readonly unchangedSweeps: number;
+  readonly nextRecheckAtMs: number;
+}
+
+function openBranchMatchesGroup(
+  recorded: OpenBranchPullRequestRecord,
+  group: ReadonlyArray<
+    Pick<
+      OrchestrationV2ThreadShell,
+      "id" | "branchPullRequest" | "linkedPullRequest" | "pullRequests"
+    >
+  >,
+  groupActivityAtMs: number,
+): boolean {
+  if (recorded.threads.size !== group.length) return false;
+  if (groupActivityAtMs > recorded.activityAtMs) return false;
+  return group.every((thread) => {
+    const saved = recorded.threads.get(thread.id);
+    return (
+      saved !== undefined &&
+      samePullRequest(thread.branchPullRequest, saved.branchPullRequest) &&
+      samePullRequest(thread.linkedPullRequest, saved.linkedPullRequest) &&
+      (thread.pullRequests ?? []).length > 0 === saved.hasPullRequests
+    );
+  });
+}
 
 interface RefreshRequest {
   readonly threadId: ThreadId | null;
@@ -189,6 +229,17 @@ export const make = Effect.gen(function* () {
     string,
     ReadonlyMap<ThreadId, ThreadLinkedPullRequest | null>
   >();
+  // Already-linked open PRs are steady state for this service, which only syncs branch links:
+  // scheduled sweeps back off 5m -> 10m -> 15m until the group, links, or activity change.
+  const openBranchPullRequests = new Map<string, OpenBranchPullRequestRecord>();
+  const rememberOpenBranchPullRequest = (key: string, record: OpenBranchPullRequestRecord) => {
+    openBranchPullRequests.delete(key);
+    if (openBranchPullRequests.size >= OPEN_BRANCH_PR_LIMIT) {
+      const oldest = openBranchPullRequests.keys().next().value;
+      if (oldest !== undefined) openBranchPullRequests.delete(oldest);
+    }
+    openBranchPullRequests.set(key, record);
+  };
   // Tracks checkout-relevant fields per thread so non-checkout metadata updates (title, visit
   // watermark, idle-compaction no-ops) do not re-trigger PR discovery.
   const knownThreadCheckouts = new Map<ThreadId, string>();
@@ -418,6 +469,21 @@ export const make = Effect.gen(function* () {
           const project = projects.get(first.projectId);
           if (project === undefined) return finishBackfill(group);
           if (scheduled.has(key) && !scheduledLookups.has(key)) return;
+          const groupActivityAtMs = Math.max(
+            ...group.map((thread) => DateTime.toEpochMillis(thread.updatedAt)),
+          );
+          const recordedOpen = openBranchPullRequests.get(key);
+          if (
+            request.threadId === null &&
+            first.branch !== null &&
+            recordedOpen !== undefined &&
+            !group.some((thread) => pendingBackfill.has(thread.id)) &&
+            openBranchMatchesGroup(recordedOpen, group, groupActivityAtMs) &&
+            nowMs >= recordedOpen.checkedAtMs &&
+            nowMs < recordedOpen.nextRecheckAtMs
+          ) {
+            return;
+          }
           const { project: resolvedProject, repository } = yield* Cache.get(
             resolvedProjects,
             project.id,
@@ -441,6 +507,7 @@ export const make = Effect.gen(function* () {
           ) {
             if (first.branch !== null) {
               terminalBranchPullRequests.delete(key);
+              openBranchPullRequests.delete(key);
               noPullRequestRechecks.record(key, nowMs, false);
             }
             return finishBackfill(group);
@@ -550,6 +617,43 @@ export const make = Effect.gen(function* () {
                 detected !== null && !(dropsHistorical && group.every(isHistoricalFor));
               noPullRequestRechecks.record(key, nowMs, hasUsableDetection);
             }
+            if (
+              !planFailed &&
+              updates.length === 0 &&
+              detected !== null &&
+              detected.state === "open" &&
+              group.some((thread) => thread.branchPullRequest != null)
+            ) {
+              const previousOpen = openBranchPullRequests.get(key);
+              const unchangedSweeps =
+                request.threadId === null &&
+                previousOpen !== undefined &&
+                openBranchMatchesGroup(previousOpen, group, groupActivityAtMs)
+                  ? Math.min(previousOpen.unchangedSweeps + 1, 8)
+                  : 0;
+              const intervalMs = Math.min(
+                OPEN_PR_SWEEP_MAX_INTERVAL_MS,
+                OPEN_PR_SWEEP_BASE_INTERVAL_MS * 2 ** unchangedSweeps,
+              );
+              rememberOpenBranchPullRequest(key, {
+                threads: new Map(
+                  group.map((thread) => [
+                    thread.id,
+                    {
+                      branchPullRequest: thread.branchPullRequest ?? null,
+                      linkedPullRequest: thread.linkedPullRequest ?? null,
+                      hasPullRequests: (thread.pullRequests ?? []).length > 0,
+                    },
+                  ]),
+                ),
+                activityAtMs: groupActivityAtMs,
+                checkedAtMs: nowMs,
+                unchangedSweeps,
+                nextRecheckAtMs: nowMs + intervalMs,
+              });
+            } else {
+              openBranchPullRequests.delete(key);
+            }
           }
           if (updates.length === 0) return;
 
@@ -625,7 +729,14 @@ export const make = Effect.gen(function* () {
               Effect.logWarning("thread branch pull request lookup failed", {
                 threadIds: group.map((thread) => thread.id),
                 cause: Cause.pretty(cause),
-              }).pipe(Effect.tap(() => Effect.sync(() => failBackfill(group)))),
+              }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    openBranchPullRequests.delete(key);
+                    failBackfill(group);
+                  }),
+                ),
+              ),
           ),
         ),
       // Batch concurrent branch lookups into one GitHub GraphQL document.
@@ -650,6 +761,9 @@ export const make = Effect.gen(function* () {
       noPullRequestRechecks.retain(groups);
       for (const key of terminalBranchPullRequests.keys()) {
         if (!groups.has(key)) terminalBranchPullRequests.delete(key);
+      }
+      for (const key of openBranchPullRequests.keys()) {
+        if (!groups.has(key)) openBranchPullRequests.delete(key);
       }
     }
   });
