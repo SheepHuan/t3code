@@ -2867,14 +2867,31 @@ describe("merged local branch cleanup", () => {
         expect(protectionPlan).not.toMatch(/\bSCAN st\b/);
         expect(protectionPlan).not.toMatch(/\bSCAN w\b/);
         expect(protectionPlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
-        for (const marker of ["WITH eligible(thread_id)", "GROUP BY st.group_id"]) {
-          const query = snapshotQueries.find((candidate) => candidate.text.includes(marker));
-          expect(query).toBeDefined();
-          const plan = yield* explain(query!);
-          expect(plan).toMatch(/SEARCH w USING .*group_id=\?/);
-          expect(plan).not.toMatch(/\bSCAN w\b/);
-          expect(plan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
-        }
+        const candidateQuery = snapshotQueries.find((query) =>
+          query.text.includes("WITH eligible(thread_id)"),
+        );
+        expect(candidateQuery).toBeDefined();
+        const removalQuery = snapshotQueries.find(
+          (query) =>
+            query.text.includes("INDEXED BY orchestration_v2_projection_threads_deleted_idx") &&
+            query.text.includes("LEFT JOIN orchestration_v2_projection_threads member"),
+        );
+        expect(removalQuery).toBeDefined();
+        expect(removalQuery).not.toBe(candidateQuery);
+        expect(removalQuery).not.toBe(protectionQuery);
+        const candidatePlan = yield* explain(candidateQuery!);
+        expect(candidatePlan).toMatch(/SEARCH w USING .*group_id=\?/);
+        expect(candidatePlan).not.toMatch(/\bSCAN w\b/);
+        expect(candidatePlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
+        const removalPlan = yield* explain(removalQuery!);
+        expect(removalPlan).toContain(
+          "SCAN t USING INDEX orchestration_v2_projection_threads_deleted_idx",
+        );
+        expect(removalPlan).toContain("SEARCH st USING PRIMARY KEY (thread_id=?)");
+        expect(removalPlan).toMatch(/SEARCH w USING .*group_id=\?/);
+        expect(removalPlan).not.toMatch(/\bSCAN st\b/);
+        expect(removalPlan).not.toMatch(/\bSCAN w\b/);
+        expect(removalPlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
         const branch = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
           .stdout;
         expect(branch).toContain("feature");
