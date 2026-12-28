@@ -222,15 +222,18 @@ async function importBrowserCookiesIntoTarget(
   bridge: NonNullable<typeof previewBridge>,
   source: BrowserImportSource,
   environmentId: EnvironmentId,
+  environmentIds: ReadonlyArray<EnvironmentId>,
   input: {
     readonly sourceProfileDirectory: string;
     readonly sourceContainerId: number;
     readonly target: WizardTarget;
   },
 ): Promise<ImportOutcome> {
+  const targetEnvironmentIds = [...new Set([environmentId, ...environmentIds])];
   try {
     const result = await bridge.importBrowserCookies({
       environmentId,
+      environmentIds: targetEnvironmentIds,
       sourceId: source.id,
       sourceProfileDirectory: input.sourceProfileDirectory,
       sourceContainerId: input.sourceContainerId,
@@ -274,9 +277,9 @@ async function importBrowserCookiesIntoTarget(
             persisted.browserProfiles.find((profile) => profile.id === input.target.profileId)
               ?.name ?? source.name;
         } catch (cause) {
-          // Clear the new target's partition on registration failure so imported cookies cannot outlive its
+          // Clear the new target's partitions on registration failure so imported cookies cannot outlive its
           // profile.
-          await clearBrowserProfileData(bridge, [environmentId], input.target.profileId).catch(
+          await clearBrowserProfileData(bridge, targetEnvironmentIds, input.target.profileId).catch(
             () => undefined,
           );
           const reason = isProfileLimitReachedError(cause)
@@ -1468,7 +1471,8 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   const [importSession, setImportSession] = useState<{
     readonly source: BrowserImportSource;
     readonly environmentId: EnvironmentId;
-    readonly environmentName: string;
+    readonly environmentIds: ReadonlyArray<EnvironmentId>;
+    readonly environmentNames: ReadonlyArray<string>;
   } | null>(null);
   const [profilePendingRemoval, setProfilePendingRemoval] = useState<BrowserProfile | null>(null);
   const [profilePendingClear, setProfilePendingClear] = useState<BrowserProfile | null>(null);
@@ -1605,6 +1609,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   const runWizardImport = async (
     source: BrowserImportSource,
     environmentId: EnvironmentId,
+    environmentIds: ReadonlyArray<EnvironmentId>,
     input: {
       readonly sourceProfileDirectory: string;
       readonly sourceContainerId: number;
@@ -1624,12 +1629,16 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
     if (importInFlightRef.current) return { kind: "blocked", reason: "readFailed" };
     importInFlightRef.current = true;
     setImportInFlight(true);
-    return importBrowserCookiesIntoTarget(previewBridge, source, environmentId, input).finally(
-      () => {
-        importInFlightRef.current = false;
-        setImportInFlight(false);
-      },
-    );
+    return importBrowserCookiesIntoTarget(
+      previewBridge,
+      source,
+      environmentId,
+      environmentIds,
+      input,
+    ).finally(() => {
+      importInFlightRef.current = false;
+      setImportInFlight(false);
+    });
   };
 
   const refreshImportSource = async (
@@ -1694,16 +1703,30 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       disabled={!settingsHydrated || primaryEnvironment == null}
                       onClick={() => {
                         if (!settingsHydrated || primaryEnvironment == null) return;
+                        // Snapshot the destination environments when opening the wizard so confirmation matches submission.
+                        const orderedEnvironments = [
+                          primaryEnvironment,
+                          ...environments.filter(
+                            (environment) =>
+                              environment.environmentId !== primaryEnvironment.environmentId,
+                          ),
+                        ];
                         setImportSession({
                           source,
                           environmentId: primaryEnvironment.environmentId,
-                          environmentName: resolveEnvironmentOptionLabel(
-                            {
-                              isPrimary: true,
-                              environmentId: primaryEnvironment.environmentId,
-                              runtimeLabel: primaryEnvironment.label,
-                            },
-                            messages,
+                          environmentIds: orderedEnvironments.map(
+                            (environment) => environment.environmentId,
+                          ),
+                          environmentNames: orderedEnvironments.map((environment) =>
+                            resolveEnvironmentOptionLabel(
+                              {
+                                isPrimary:
+                                  environment.environmentId === primaryEnvironment.environmentId,
+                                environmentId: environment.environmentId,
+                                runtimeLabel: environment.label,
+                              },
+                              messages,
+                            ),
                           ),
                         });
                       }}
@@ -1909,11 +1932,16 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
       {importSession ? (
         <BrowserImportWizard
           source={importSession.source}
-          destinationEnvironmentName={importSession.environmentName}
+          destinationEnvironmentNames={importSession.environmentNames}
           targetProfiles={listedProfiles.map((profile) => ({ id: profile.id, name: profile.name }))}
           canCreateProfile={settingsHydrated && !atProfileLimit}
           onImport={(input) =>
-            runWizardImport(importSession.source, importSession.environmentId, input)
+            runWizardImport(
+              importSession.source,
+              importSession.environmentId,
+              importSession.environmentIds,
+              input,
+            )
           }
           onRefreshSource={() => refreshImportSource(importSession.source.id)}
           onCheckFullDiskAccess={

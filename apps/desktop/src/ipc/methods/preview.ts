@@ -369,7 +369,7 @@ export const getPreviewConfig = DesktopIpc.makeIpcMethod({
       const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
       yield* Option.match(cookieAutoSync, {
         onNone: () => Effect.void,
-        onSome: (service) => service.syncBeforeNavigate(scope),
+        onSome: (service) => service.syncBeforeNavigate(scope, environmentId),
       });
     }
     return {
@@ -452,18 +452,21 @@ export const importBrowserCookies = DesktopIpc.makeIpcMethod({
   result: BrowserImportResult,
   handler: Effect.fn("desktop.ipc.preview.importBrowserCookies")(function* ({
     environmentId,
+    environmentIds,
     ...importInput
   }) {
     const browserImport = yield* BrowserImport.BrowserImport;
-    const { scope, persistent, namespace } = resolvePartitionScope(
-      environmentId,
-      importInput.targetProfileId,
+    const targetEnvironmentIds = [...new Set([environmentId, ...(environmentIds ?? [])])];
+    const [primary, ...additionalTargets] = targetEnvironmentIds.map((targetEnvironmentId) =>
+      resolvePartitionScope(targetEnvironmentId, importInput.targetProfileId),
     );
+    const { scope, persistent, namespace } = primary!;
     return yield* browserImport.importCookies({
       input: importInput,
       scope,
       persistent,
       ...(namespace === undefined ? {} : { namespace }),
+      ...(additionalTargets.length === 0 ? {} : { additionalTargets }),
     });
   }),
 });

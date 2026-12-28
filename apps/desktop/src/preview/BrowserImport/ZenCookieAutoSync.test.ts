@@ -1567,4 +1567,445 @@ describe("ZenCookieAutoSync", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "syncs one source database across multiple environments without duplicate SQLite copies or double-counted totals",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const localSession = cookieSession();
+        const remoteSession = cookieSession();
+        const copiedDatabases: Array<string> = [];
+        yield* withService(
+          {
+            home: fixture.home,
+            session: localSession.session,
+            getSession: (scope) =>
+              Effect.succeed(scope === "env-remote" ? remoteSession.session : localSession.session),
+            getPartition: (scope) => Effect.succeed(`persist:${scope ?? "shared"}`),
+            policy: allow(),
+            onCopyFile: (fromPath) => {
+              if (fromPath.endsWith("cookies.sqlite")) copiedDatabases.push(fromPath);
+            },
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(copiedDatabases, 1);
+              assert.deepEqual(localSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "two",
+              ]);
+              assert.deepEqual(remoteSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "two",
+              ]);
+              const status = yield* service.getStatus;
+              assert.equal(status.lastImported, 2);
+              assert.equal(status.totalSynced, 2);
+
+              // A single-environment configure (e.g. readCookies bootstrap) preserves already configured environments.
+              yield* service.configure({
+                environmentId: "env-local",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(copiedDatabases, 1);
+
+              yield* insertCookies(fixture.database, [{ name: "three", value: "v3" }]);
+              yield* service.syncBeforeNavigate();
+              assert.lengthOf(copiedDatabases, 2);
+              assert.deepEqual(localSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "three",
+                "two",
+              ]);
+              assert.deepEqual(remoteSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "three",
+                "two",
+              ]);
+              assert.equal((yield* service.getStatus).totalSynced, 3);
+
+              // Invalidating only the remote partition re-syncs remote without rewriting local.
+              remoteSession.clearCookies();
+              yield* service.invalidateCookies({ partitions: ["persist:env-remote"] });
+              yield* service.syncBeforeNavigate("env-remote", "env-remote");
+              assert.lengthOf(localSession.written, 3);
+              assert.lengthOf(remoteSession.written, 6);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "registers and syncs a newly opened remote environment on demand via syncBeforeNavigate",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenTwoProfileFixture();
+        const sessions = new Map<string, ReturnType<typeof cookieSession>>();
+        const getOrCreateSession = (scope: string) => {
+          let existing = sessions.get(scope);
+          if (existing === undefined) {
+            existing = cookieSession();
+            sessions.set(scope, existing);
+          }
+          return existing;
+        };
+        const copiedDatabases: Array<string> = [];
+        const workMapping: ZenCookieAutoSyncMapping = {
+          ...mapping,
+          sourceProfileDirectory: "Profiles/zen.work",
+          targetProfileId: "work",
+        };
+        yield* withService(
+          {
+            home: fixture.home,
+            session: getOrCreateSession("env-local").session,
+            getSession: (scope) => Effect.succeed(getOrCreateSession(scope ?? "shared").session),
+            policy: allow(),
+            onCopyFile: (fromPath) => {
+              if (fromPath.endsWith("cookies.sqlite")) copiedDatabases.push(fromPath);
+            },
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local"],
+                enabled: true,
+                mappings: [mapping, workMapping],
+              });
+              assert.lengthOf(getOrCreateSession("env-local").written, 2);
+              assert.lengthOf(getOrCreateSession(JSON.stringify(["env-local", "work"])).written, 1);
+              assert.isUndefined(sessions.get("env-remote"));
+              const copiesAfterConfigure = copiedDatabases.length;
+
+              // Opening only the Default profile on a remote environment registers env-remote while
+              // leaving its Work profile target uninitialized until authoritative configure runs.
+              yield* service.syncBeforeNavigate("env-remote", "env-remote");
+              assert.deepEqual(
+                getOrCreateSession("env-remote")
+                  .written.map((cookie) => cookie.name)
+                  .sort(),
+                ["one", "two"],
+              );
+              assert.lengthOf(getOrCreateSession("env-local").written, 2);
+              const remoteWorkScope = JSON.stringify(["env-remote", "work"]);
+              assert.isUndefined(sessions.get(remoteWorkScope));
+
+              // Authoritative configure for A+B finishes initializing B's Work profile without
+              // re-reading or re-writing A or B's already-initialized Default profile.
+              const copiesBeforeBridge = copiedDatabases.length;
+              assert.isAbove(copiesBeforeBridge, copiesAfterConfigure);
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping, workMapping],
+              });
+              assert.deepEqual(
+                getOrCreateSession(remoteWorkScope).written.map((cookie) => cookie.name),
+                ["three"],
+              );
+              assert.lengthOf(getOrCreateSession("env-local").written, 2);
+              assert.lengthOf(getOrCreateSession("env-remote").written, 2);
+              assert.equal(copiedDatabases.length, copiesBeforeBridge + 1);
+
+              // Repeating the same authoritative configure once all targets are initialized is a no-op.
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping, workMapping],
+              });
+              assert.equal(copiedDatabases.length, copiesBeforeBridge + 1);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves pending debounce watcher updates for surviving environments when catalog membership changes",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const localSession = cookieSession();
+        const remoteSession = cookieSession();
+        const debounceMs = 60_000;
+        const armed = yield* Deferred.make<void>();
+        let armedHandle: ReturnType<typeof setTimeout> | null = null;
+        let armedCallback: (() => void) | null = null;
+        let clearedArmedTimer = false;
+        const realSetTimeout = globalThis.setTimeout;
+        const realClearTimeout = globalThis.clearTimeout;
+        using _setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+          callback: (...args: Array<unknown>) => void,
+          delay?: number,
+          ...args: Array<unknown>
+        ) => {
+          // oxlint-disable-next-line effecttsgo/global-timers -- Spy observes the debounce timer armed by ZenCookieAutoSync.
+          const handle = realSetTimeout(callback, delay, ...args);
+          if (delay === debounceMs && armedHandle === null) {
+            armedHandle = handle;
+            armedCallback = () => callback(...args);
+            Deferred.doneUnsafe(armed, Effect.void);
+          }
+          return handle;
+        }) as typeof setTimeout);
+        using _clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((
+          handle?: ReturnType<typeof setTimeout>,
+        ) => {
+          if (handle !== undefined && handle === armedHandle) clearedArmedTimer = true;
+          return realClearTimeout(handle);
+        }) as typeof clearTimeout);
+
+        yield* withService(
+          {
+            home: fixture.home,
+            session: localSession.session,
+            getSession: (scope) =>
+              Effect.succeed(scope === "env-remote" ? remoteSession.session : localSession.session),
+            policy: allow(),
+            debounceMs,
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.lengthOf(localSession.written, 2);
+
+              // A Zen edit arms the debounce timer before a remote environment joins the catalog.
+              yield* insertCookies(fixture.database, [{ name: "three", value: "v3" }]);
+              yield* Deferred.await(armed);
+
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.isFalse(clearedArmedTimer);
+              assert.deepEqual(remoteSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "three",
+                "two",
+              ]);
+
+              // Firing the preserved debounce timer still delivers the pending update to env-local.
+              const localFlush = localSession.nextFlush();
+              yield* Effect.sync(() => {
+                if (armedHandle !== null) realClearTimeout(armedHandle);
+                armedCallback?.();
+              });
+              yield* Effect.promise(() => localFlush);
+              assert.deepEqual(localSession.written.map((cookie) => cookie.name).sort(), [
+                "one",
+                "three",
+                "two",
+              ]);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (armedHandle !== null) realClearTimeout(armedHandle);
+                }),
+              ),
+            ),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "resumes initial sync when a timed-out bootstrap configure is interrupted before completion",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const fake = cookieSession();
+        const sessionBlocked = yield* Deferred.make<void>();
+        let blockSession = true;
+        yield* withService(
+          {
+            home: fixture.home,
+            session: fake.session,
+            getSession: () =>
+              blockSession
+                ? Deferred.succeed(sessionBlocked, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.succeed(fake.session),
+            policy: allow(),
+          },
+          (service) =>
+            Effect.gen(function* () {
+              const timedOut = yield* service
+                .configure({ environmentId: "env1", enabled: true, mappings: [mapping] })
+                .pipe(Effect.timeoutOption("2 seconds"), Effect.forkChild);
+              yield* Deferred.await(sessionBlocked);
+              yield* TestClock.adjust("2 seconds");
+              yield* Fiber.join(timedOut);
+              assert.lengthOf(fake.written, 0);
+
+              // Reapplying the exact same configuration resumes and finishes the interrupted target.
+              blockSession = false;
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.deepEqual(fake.written.map((cookie) => cookie.name).sort(), ["one", "two"]);
+              assert.equal((yield* service.getStatus).totalSynced, 2);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not overwrite disabled status when configure disables syncing during an in-flight syncNow",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const fake = cookieSession();
+        const sessionEntered = yield* Deferred.make<void>();
+        const releaseSession = yield* Deferred.make<void>();
+        let gateNextSession = false;
+        yield* withService(
+          {
+            home: fixture.home,
+            session: fake.session,
+            getSession: () =>
+              Effect.gen(function* () {
+                if (gateNextSession) {
+                  gateNextSession = false;
+                  yield* Deferred.succeed(sessionEntered, undefined);
+                  yield* Deferred.await(releaseSession);
+                }
+                return fake.session;
+              }),
+            policy: allow(),
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env1",
+                enabled: true,
+                mappings: [mapping],
+              });
+              assert.isTrue((yield* service.getStatus).enabled);
+
+              gateNextSession = true;
+              const manualSync = yield* service.syncNow().pipe(Effect.forkChild);
+              yield* Deferred.await(sessionEntered);
+
+              const disabling = yield* service
+                .configure({ environmentId: "env1", enabled: false, mappings: [] })
+                .pipe(Effect.forkChild);
+              yield* Effect.yieldNow;
+              yield* Deferred.succeed(releaseSession, undefined);
+
+              yield* Fiber.join(disabling);
+              yield* Fiber.join(manualSync);
+
+              const status = yield* service.getStatus;
+              assert.isFalse(status.enabled);
+              assert.isNull(status.lastSyncedAt);
+              assert.equal(status.totalSynced, 0);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retains ownership history across environment removal and re-addition so Zen deletions still expire stale cookies",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-readd-" });
+        const root = `${home}/Library/Application Support/zen`;
+        const profile = `${root}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(profile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${root}/profiles.ini`,
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        const database = `${profile}/cookies.sqlite`;
+        const now = 1_750_000_000_000;
+        yield* writeDatabase(database, [
+          { host: "github.com", name: "user_session", value: "s1" },
+          { host: ".github.com", name: "logged_in", value: "yes" },
+        ]);
+
+        const localSession = cookieSession({ nowMs: () => now });
+        const remoteSession = cookieSession({ nowMs: () => now });
+        yield* withService(
+          {
+            home,
+            session: localSession.session,
+            getSession: (scope) =>
+              Effect.succeed(scope === "env-remote" ? remoteSession.session : localSession.session),
+            policy: allow(),
+            nowMs: () => now,
+          },
+          (service) =>
+            Effect.gen(function* () {
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              // Add an independent login cookie in remote that Zen never owned.
+              yield* Effect.promise(() =>
+                remoteSession.session.cookies.set({
+                  url: "https://other.test/",
+                  name: "independent",
+                  value: "keep-me",
+                  path: "/",
+                  secure: true,
+                  httpOnly: true,
+                  sameSite: "lax",
+                  expirationDate: 1_800_000_000,
+                }),
+              );
+
+              // Remove env-remote from the catalog, sign out in Zen, and sync env-local.
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              yield* Effect.sync(() => {
+                const db = new NodeSqlite.DatabaseSync(database);
+                db.prepare("delete from moz_cookies where name = 'user_session'").run();
+                db.prepare("update moz_cookies set value = 'no' where name = 'logged_in'").run();
+                db.close();
+              });
+              yield* service.syncBeforeNavigate("env-local", "env-local");
+
+              // Re-add env-remote: its retired ownership history lets initialSync expire user_session
+              // while leaving the independent login intact.
+              yield* service.configure({
+                environmentId: "env-local",
+                environmentIds: ["env-local", "env-remote"],
+                enabled: true,
+                mappings: [mapping],
+              });
+              const remoteLive = [...remoteSession.stored.values()]
+                .map((cookie) => [cookie.domain, cookie.name, cookie.value] as const)
+                .toSorted((a, b) => a.join(":").localeCompare(b.join(":")));
+              assert.deepEqual(remoteLive, [
+                [".github.com", "logged_in", "no"],
+                ["other.test", "independent", "keep-me"],
+              ]);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

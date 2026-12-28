@@ -5,7 +5,7 @@ import { useMessages } from "gt-react";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { usePrimarySettings } from "~/hooks/useSettings";
-import { usePrimaryEnvironment } from "~/state/environments";
+import { useEnvironmentIds, usePrimaryEnvironment } from "~/state/environments";
 import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
 
 export const mappingSignature = (mapping: ZenCookieAutoSyncMapping) =>
@@ -36,24 +36,36 @@ export function ZenCookieAutoSyncBridge() {
   const messages = useMessages();
   const settings = usePrimarySettings((current) => current.zenCookieAutoSync);
   const environmentId = usePrimaryEnvironment()?.environmentId ?? null;
+  const catalogEnvironmentIds = useEnvironmentIds();
   const policy = usePrimaryManagedPolicy();
   const denial = managedCapabilityDenial(policy, "browserCookieImport", messages);
 
   const current = settings ?? DEFAULT_ZEN_COOKIE_AUTO_SYNC;
   const enabledForSync = denial === undefined && current.enabled;
-  // `current` is a new object on every server settings update; a primitive key keeps unrelated
-  // updates from restarting the main process watchers and re-importing every cookie.
+  // `current` is a new object on every server settings update; primitive keys keep unrelated
+  // updates or catalog reorderings from restarting the main process watchers.
   const mappingsKey = current.mappings.map(mappingSignature).join("|");
+  const environmentIdsKey =
+    environmentId === null
+      ? ""
+      : JSON.stringify([...new Set([environmentId, ...catalogEnvironmentIds])].toSorted());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the desktop main process, which owns the cookie watchers, in step with this saved setting.
   useEffect(() => {
     if (previewBridge === null || environmentId === null) return;
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `mappingsKey` represents `current.mappings`, so an unrelated settings update does not restart the watchers.
     const mappings = denial === undefined ? current.mappings : [];
+    const parsedEnvironmentIds =
+      environmentIdsKey === "" ? [] : (JSON.parse(environmentIdsKey) as ReadonlyArray<string>);
+    const environmentIds = [
+      environmentId,
+      ...parsedEnvironmentIds.filter((candidate) => candidate !== environmentId),
+    ];
     // Normalize through Promise.resolve so non-thenable bridge stubs still yield a real Promise.
     const request = Promise.resolve(
       previewBridge.configureZenCookieAutoSync({
         environmentId,
+        environmentIds,
         enabled: enabledForSync,
         mappings: [...mappings],
       }),
@@ -65,7 +77,7 @@ export function ZenCookieAutoSyncBridge() {
       if (pendingConfigure !== request) return;
       for (const listener of configureCompletedListeners) listener(request);
     });
-  }, [environmentId, enabledForSync, mappingsKey, denial]);
+  }, [environmentId, environmentIdsKey, enabledForSync, mappingsKey, denial]);
 
   return null;
 }

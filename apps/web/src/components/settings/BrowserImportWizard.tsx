@@ -6,7 +6,7 @@ import { browserImportFailureMessage } from "@t3tools/client-runtime/contract-la
 import type { BROWSER_IMPORT_FAILURE_COPY, BrowserImportSource } from "@t3tools/contracts";
 import { ArrowDownIcon, ArrowRightIcon, CheckIcon, HardDriveIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 import { cn, randomUUID } from "~/lib/utils";
@@ -46,7 +46,7 @@ export type { WizardTarget } from "./browserImportWizard.logic";
 
 interface BrowserImportWizardProps {
   readonly source: BrowserImportSource;
-  readonly destinationEnvironmentName: string;
+  readonly destinationEnvironmentNames: ReadonlyArray<string>;
   readonly targetProfiles: ReadonlyArray<WizardTargetProfile>;
   readonly canCreateProfile: boolean;
   readonly onImport: (input: {
@@ -62,7 +62,7 @@ interface BrowserImportWizardProps {
 
 export function BrowserImportWizard({
   source: initialSource,
-  destinationEnvironmentName,
+  destinationEnvironmentNames,
   targetProfiles,
   canCreateProfile,
   onImport,
@@ -155,7 +155,7 @@ export function BrowserImportWizard({
         ) : step.step === "done" ? (
           <DoneStep
             {...step}
-            destinationEnvironmentName={destinationEnvironmentName}
+            destinationEnvironmentNames={destinationEnvironmentNames}
             onClose={onClose}
           />
         ) : step.step === "blocked" ? (
@@ -171,7 +171,7 @@ export function BrowserImportWizard({
         ) : (
           <ConfigureStep
             source={source}
-            destinationEnvironmentName={destinationEnvironmentName}
+            destinationEnvironmentNames={destinationEnvironmentNames}
             targetProfiles={targetProfiles}
             canCreateProfile={canCreateProfile}
             sourceProfileDirectory={sourceProfileDirectory}
@@ -248,7 +248,7 @@ function cookieResultCount(
 
 type ConfigureStepProps = {
   readonly source: BrowserImportSource;
-  readonly destinationEnvironmentName: string;
+  readonly destinationEnvironmentNames: ReadonlyArray<string>;
   readonly targetProfiles: ReadonlyArray<WizardTargetProfile>;
   readonly canCreateProfile: boolean;
   readonly sourceProfileDirectory: string;
@@ -359,7 +359,7 @@ function FullDiskAccessStep({
 }
 function ConfigureStep({
   source,
-  destinationEnvironmentName,
+  destinationEnvironmentNames,
   targetProfiles,
   canCreateProfile,
   sourceProfileDirectory,
@@ -374,12 +374,20 @@ function ConfigureStep({
 }: ConfigureStepProps) {
   const t = useUiTranslation();
   const gt = useGT();
+  const locale = useLocale();
+  const formattingLocale = useFormattingLocale();
   const selectedProfile = source.profiles.find(
     (profile) => profile.directory === sourceProfileDirectory,
   );
   const containers = selectedProfile?.containers ?? [];
   const showContainers = containers.length > 1;
-  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
+  const formatCount = new Intl.NumberFormat(formattingLocale).format;
+  const destinationList =
+    destinationEnvironmentNames.length > 1
+      ? new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(
+          destinationEnvironmentNames,
+        )
+      : (destinationEnvironmentNames[0] ?? "");
   const targetMissing =
     target.kind === "existing" &&
     !targetProfiles.some((profile) => profile.id === target.profileId);
@@ -396,9 +404,11 @@ function ConfigureStep({
       <DialogHeader>
         <DialogTitle>{t("Import from {browser}", { browser: source.name })}</DialogTitle>
         <DialogDescription>
-          {t("Choose which cookies to import for {environment}.", {
-            environment: destinationEnvironmentName,
-          })}
+          {destinationEnvironmentNames.length > 1
+            ? gt`Choose which cookies to copy into this device's built-in browser partitions for ${{ environments: destinationList }}.`
+            : t("Choose which cookies to import for {environment}.", {
+                environment: destinationList,
+              })}
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
@@ -576,19 +586,51 @@ function DoneStep({
   skipped,
   skippedDomains,
   targetName,
-  destinationEnvironmentName,
+  destinationEnvironmentNames,
   onClose,
 }: {
   readonly imported: number;
   readonly skipped: number;
   readonly skippedDomains: ReadonlyArray<string>;
   readonly targetName: string;
-  readonly destinationEnvironmentName: string;
+  readonly destinationEnvironmentNames: ReadonlyArray<string>;
   readonly onClose: () => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
+  const locale = useLocale();
   const m = useMessages();
-  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
+  const formattingLocale = useFormattingLocale();
+  const formatCount = new Intl.NumberFormat(formattingLocale).format;
+  const isMultiEnvironment = destinationEnvironmentNames.length > 1;
+  const destinationList = isMultiEnvironment
+    ? new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(
+        destinationEnvironmentNames,
+      )
+    : (destinationEnvironmentNames[0] ?? "");
+  const description = isMultiEnvironment
+    ? imported > 0
+      ? skipped > 0
+        ? gt`${plural(
+            { count: skipped },
+            {
+              one: part`Added to ${{ profile: targetName }} in this device's built-in browser partitions for ${{ environments: destinationList }}. ${{ count: skipped }} cookie skipped.`,
+              other: part`Added to ${{ profile: targetName }} in this device's built-in browser partitions for ${{ environments: destinationList }}. ${{ count: skipped }} cookies skipped.`,
+            },
+          )}`
+        : gt`Added to ${{ profile: targetName }} in this device's built-in browser partitions for ${{ environments: destinationList }}.`
+      : skipped > 0
+        ? gt`No cookies were imported into this device's built-in browser partitions for ${{ environments: destinationList }}.`
+        : gt`There were no cookies to import for ${{ environments: destinationList }}.`
+    : imported > 0
+      ? `${t("Added to {profile} for {environment}.", { profile: targetName, environment: destinationList })}${skipped > 0 ? ` ${t("{cookies} skipped.", { cookies: cookieResultCount(skipped, t, formatCount) })}` : ""}`
+      : skipped > 0
+        ? t("No cookies were imported for {environment}.", {
+            environment: destinationList,
+          })
+        : t("There were no cookies to import for {environment}.", {
+            environment: destinationList,
+          });
   return (
     <>
       <DialogHeader>
@@ -599,17 +641,7 @@ function DoneStep({
               ? t("Skipped {cookies}", { cookies: cookieResultCount(skipped, t, formatCount) })
               : t("No cookies found")}
         </DialogTitle>
-        <DialogDescription>
-          {imported > 0
-            ? `${t("Added to {profile} for {environment}.", { profile: targetName, environment: destinationEnvironmentName })}${skipped > 0 ? ` ${t("{cookies} skipped.", { cookies: cookieResultCount(skipped, t, formatCount) })}` : ""}`
-            : skipped > 0
-              ? t("No cookies were imported for {environment}.", {
-                  environment: destinationEnvironmentName,
-                })
-              : t("There were no cookies to import for {environment}.", {
-                  environment: destinationEnvironmentName,
-                })}
-        </DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {skippedDomains.length > 0 ? (
         <DialogPanel>

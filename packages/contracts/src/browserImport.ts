@@ -78,6 +78,7 @@ export type BrowserImportInput = typeof BrowserImportInput.Type;
 
 export const DesktopPreviewImportCookiesInputSchema = Schema.Struct({
   environmentId: TrimmedNonEmptyString,
+  environmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   sourceId: BrowserImportSourceId,
   sourceProfileDirectory: NonBlankString,
   targetProfileId: BrowserProfileId,
@@ -129,6 +130,7 @@ export const DEFAULT_ZEN_COOKIE_AUTO_SYNC: ZenCookieAutoSyncSettings = {
 
 export const ZenCookieAutoSyncConfigureInput = Schema.Struct({
   environmentId: TrimmedNonEmptyString,
+  environmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   enabled: Schema.Boolean,
   mappings: Schema.Array(ZenCookieAutoSyncMapping),
 });
