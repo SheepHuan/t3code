@@ -922,6 +922,46 @@ it.effect("a purge finds pending merge-backs without scanning every context tran
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("prompt-reference reads use the json_valid partial index", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:prompt-ref-plan"), now);
+    yield* writeThread(thread, now);
+    yield* maintenance.pruneEventStore();
+    yield* ingest([itemEvent(thread.id, now, itemSpecs[1], 1, "event:prompt-ref:extra")]);
+    yield* TestClock.adjust("1 day");
+
+    const queries: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const capture: Statement.Transformer = (statement) => {
+      const [query, params] = statement.compile();
+      if (query.includes("AS prompt_sequence") && query.includes("IS NOT NULL")) {
+        queries.push([query, params]);
+      }
+      return Effect.succeed(statement);
+    };
+    yield* maintenance
+      .pruneEventStore()
+      .pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+
+    const [reference] = queries;
+    assert.isDefined(reference);
+    const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${reference![0]}`,
+      reference![1],
+    )).map((row) => row.detail);
+    assert.isTrue(
+      plan.some(
+        (detail) =>
+          detail.includes("USING INDEX idx_orchestration_events_prompt_sequence") ||
+          detail.includes("USING COVERING INDEX idx_orchestration_events_prompt_sequence"),
+      ),
+      `Expected prompt-reference reads to use idx_orchestration_events_prompt_sequence. Plan was ${JSON.stringify(plan)}`,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each([false, true])(
   "the maintenance pass purges threads deleted before purging existed (offline=%s)",
   (offline) =>
@@ -1805,6 +1845,85 @@ it.effect(
         assert.equal(item?.type, "dynamic_tool");
         if (item?.type === "dynamic_tool") {
           assert.include(JSON.stringify(item.output), tag.repeat(100));
+        }
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "small inline screenshots count against the two-image cap before older large screenshots",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+      const initialNow = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:cold-small-images"), initialNow);
+      const imageEvent = (ordinal: number, data: string) =>
+        ({
+          id: EventId.make(`event:cold-small-images:${ordinal}`),
+          type: "turn-item.updated",
+          threadId: thread.id,
+          occurredAt: initialNow,
+          payload: {
+            id: TurnItemId.make(`turn-item:cold-small-images:${ordinal}`),
+            threadId: thread.id,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal,
+            status: "completed",
+            title: `image ${ordinal}`,
+            type: "dynamic_tool",
+            toolName: "t3-code.preview_snapshot",
+            input: {},
+            output: {
+              content: [{ type: "image", mimeType: "image/png", data }],
+            },
+            startedAt: initialNow,
+            completedAt: initialNow,
+            updatedAt: initialNow,
+          },
+        }) satisfies OrchestrationV2DomainEvent;
+
+      yield* sink.write({
+        events: [
+          {
+            ...threadCreated(thread, initialNow),
+            id: EventId.make("event:cold-small-images:created"),
+          },
+          imageEvent(1, "A".repeat(20_000)),
+          imageEvent(2, "B".repeat(20_000)),
+          imageEvent(3, "small-a"),
+          imageEvent(4, "small-b"),
+        ],
+      });
+
+      yield* TestClock.adjust("8 days");
+      const pass = yield* maintenance.pruneEventStore();
+      assert.equal(pass.compactedTurnItemCount, 2);
+
+      const items = (yield* projections.getThreadProjection(thread.id)).turnItems;
+      const byOrdinal = new Map(items.map((item) => [item.ordinal, item]));
+      for (const oldOrdinal of [1, 2]) {
+        const item = byOrdinal.get(oldOrdinal);
+        assert.equal(item?.type, "dynamic_tool");
+        if (item?.type === "dynamic_tool") {
+          assert.include(JSON.stringify(item.output), "image compacted from history");
+        }
+      }
+      for (const [keptOrdinal, data] of [
+        [3, "small-a"],
+        [4, "small-b"],
+      ] as const) {
+        const item = byOrdinal.get(keptOrdinal);
+        assert.equal(item?.type, "dynamic_tool");
+        if (item?.type === "dynamic_tool") {
+          assert.include(JSON.stringify(item.output), data);
         }
       }
     }).pipe(Effect.provide(layerTest)),
@@ -3085,9 +3204,6 @@ it.effect.each(
     yield* writeThread(interrupted, now);
     yield* deleteThread(interrupted, now);
 
-    // Fork migration 171 indexes json_type(payload_json) without json_valid; drop it to simulate
-    // a damaged row already on disk so this test exercises the cleanup queries.
-    yield* sql`DROP INDEX IF EXISTS idx_orchestration_events_prompt_sequence`;
     yield* sql.unsafe(damage);
     yield* TestClock.adjust("1 day");
     assert.isAbove((yield* prune()).deletedEventCount, 0);
