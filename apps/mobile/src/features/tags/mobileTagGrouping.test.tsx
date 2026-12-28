@@ -7,6 +7,10 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  EMPTY_REPOSITORY_USAGE,
+  type RepositoryUsageLookup,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
   deriveMergedTagRegistry,
   type MergedTagRegistry,
   orderTagWriteTargets,
@@ -44,6 +48,7 @@ const nowIso = IsoDateTime.make("2026-12-24T01:00:00.000Z");
 const harness = vi.hoisted(() => ({
   tagRegistry: null as MergedTagRegistry | null,
   projects: [] as EnvironmentProject[],
+  repositoryUsage: undefined as RepositoryUsageLookup | undefined,
   capabilities: {
     repositoryTags: true,
     multiRepositoryWorkspaces: true,
@@ -277,6 +282,7 @@ vi.mock("../settings/components/SettingsSection", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => harness.projects,
+  useRepositoryUsage: () => harness.repositoryUsage ?? EMPTY_REPOSITORY_USAGE,
   waitForProject: (...args: unknown[]) => harness.waitForProject(...args),
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({

@@ -8,6 +8,7 @@ import {
   derivePickerRepositories,
   orderPickerEnvironments,
   type PickerRepositoryEntry,
+  type RepositoryUsageLookup,
   resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -45,7 +46,7 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { waitForProject } from "../../state/entities";
+import { useRepositoryUsage, waitForProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
@@ -119,6 +120,7 @@ export function resolvePickerTargetEnvironmentId(input: {
 
 export function RepositoryScopePickerSheet(props: {
   readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly repositoryUsage?: RepositoryUsageLookup;
   readonly tagRegistry: MergedTagRegistry;
   readonly environments: ReadonlyArray<RepositoryScopePickerEnvironment>;
   readonly initialTagFilter: TagId | null;
@@ -129,6 +131,8 @@ export function RepositoryScopePickerSheet(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const contextRepositoryUsage = useRepositoryUsage(props.repositoryUsage === undefined);
+  const repositoryUsage = props.repositoryUsage ?? contextRepositoryUsage;
   const preferredEnvironmentId = props.initialEnvironmentId ?? null;
   const orderedEnvironments = orderPickerEnvironments(props.environments, preferredEnvironmentId);
   const environmentLabelsById = new Map(
@@ -171,6 +175,7 @@ export function RepositoryScopePickerSheet(props: {
     showAllRepositories: true,
     selectedKeys,
     searchQuery: "",
+    repositoryUsage,
     resolveMessage: m,
   });
 
@@ -184,6 +189,7 @@ export function RepositoryScopePickerSheet(props: {
     showAllRepositories,
     selectedKeys,
     searchQuery,
+    repositoryUsage,
     resolveMessage: m,
   });
 

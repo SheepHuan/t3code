@@ -1,4 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isBotThread } from "@t3tools/client-runtime/bot";
+import {
+  deriveRepositoryUsageStats,
+  EMPTY_REPOSITORY_USAGE,
+  sameRepositoryUsageLookup,
+  type RepositoryUsageLookup,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import { deriveReportedModelSelection } from "@t3tools/client-runtime/state/thread-execution";
 
 import { appAtomRegistry } from "./atom-registry";
@@ -17,7 +24,7 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
+import { quietThreadShellList, type OlderSettled } from "@t3tools/client-runtime/state/threads";
 import {
   guessThreadLinkRef,
   hasThreadLinks,
@@ -39,7 +46,7 @@ import { projectFaviconUrlAtom } from "./assets";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import { environmentThreadDetails, environmentThreadShells, olderSettledThreads } from "./threads";
 
 const EMPTY_PROJECT_ATOM = Atom.make<EnvironmentProject | null>(null).pipe(
   Atom.withLabel("mobile-project:empty"),
@@ -206,6 +213,35 @@ export function waitForProject(
     unsubscribe = appAtomRegistry.subscribe(atom, finish);
     finish(appAtomRegistry.get(atom));
   });
+}
+
+const EMPTY_REPOSITORY_USAGE_ATOM = Atom.make<RepositoryUsageLookup>(EMPTY_REPOSITORY_USAGE).pipe(
+  Atom.withLabel("mobile-repository-usage:empty"),
+);
+
+const repositoryUsageAtom = Atom.make((get): RepositoryUsageLookup => {
+  const projects = get(environmentProjects.projectsAtom);
+  const threads = get(environmentThreadShells.quietThreadShellsAtom);
+  const serverConfigs = get(environmentServerConfigsAtom);
+  const olderSettledByEnvironment = new Map<EnvironmentId, OlderSettled | null>();
+  for (const project of projects) {
+    if (!olderSettledByEnvironment.has(project.environmentId)) {
+      olderSettledByEnvironment.set(
+        project.environmentId,
+        get(olderSettledThreads.olderSettledAtom(project.environmentId)),
+      );
+    }
+  }
+  return deriveRepositoryUsageStats({
+    projects,
+    threads,
+    olderSettledByEnvironment,
+    excludeThread: (thread) => isBotThread(thread, serverConfigs),
+  });
+}).pipe(Atom.withEquality(sameRepositoryUsageLookup), Atom.withLabel("mobile-repository-usage"));
+
+export function useRepositoryUsage(enabled = true): RepositoryUsageLookup {
+  return useAtomValue(enabled ? repositoryUsageAtom : EMPTY_REPOSITORY_USAGE_ATOM);
 }
 
 export function useProjects(): ReadonlyArray<EnvironmentProject> {

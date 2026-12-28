@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveRepositoryDisplayName } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  compareRepositoryUsageStats,
   derivePickerRepositories,
   deriveTagBoundRepositories,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -29,7 +30,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
-import { useProjects } from "../../state/entities";
+import { useProjects, useRepositoryUsage } from "../../state/entities";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
@@ -151,6 +152,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const projects = useProjects();
+  const repositoryUsage = useRepositoryUsage();
   const environmentLabelsById = useSavedEnvironmentLabels();
   const tagRegistry = useMergedTagRegistry();
 
@@ -177,6 +179,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
       environmentLabelsById,
       environmentScope: "all",
       showAllRepositories: true,
+      repositoryUsage,
       resolveMessage: m,
     });
     // Deduplicate same-machine multi-clones because tag bindings are keyed by repositoryKey.
@@ -204,11 +207,21 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
         existing.envNames.add(environmentLabelsById.get(envId) ?? envId);
       }
     }
-    return Array.from(byRepoKey.values()).map((repo) => ({
-      ...repo,
-      envLabel: Array.from(repo.envNames).sort().join(", "),
-    }));
-  }, [environmentLabelsById, m, projects, tagRegistry]);
+    return Array.from(byRepoKey.values())
+      .map((repo) => ({
+        ...repo,
+        envLabel: Array.from(repo.envNames).sort().join(", "),
+      }))
+      .sort(
+        (left, right) =>
+          compareRepositoryUsageStats(
+            repositoryUsage.byRepositoryKey.get(left.repositoryKey),
+            repositoryUsage.byRepositoryKey.get(right.repositoryKey),
+          ) ||
+          left.displayName.toLowerCase().localeCompare(right.displayName.toLowerCase()) ||
+          left.repositoryKey.localeCompare(right.repositoryKey),
+      );
+  }, [environmentLabelsById, m, projects, repositoryUsage, tagRegistry]);
 
   const reportCommandError = (title: string, cause: unknown) => {
     Dialog.alert(title, errorDisplayMessage(cause, m) ?? gt`Something went wrong.`);
@@ -551,6 +564,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
             projects,
             tagRegistry,
             environmentLabelsById,
+            repositoryUsage,
           })}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}

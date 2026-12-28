@@ -1,7 +1,14 @@
 import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
+import { isBotThread } from "@t3tools/client-runtime/bot";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
+import {
+  deriveRepositoryUsageStats,
+  EMPTY_REPOSITORY_USAGE,
+  sameRepositoryUsageLookup,
+  type RepositoryUsageLookup,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -16,6 +23,7 @@ import {
   EMPTY_THREAD_HISTORY_META,
   threadFamilyRead,
   type EnvironmentThreadStatus,
+  type OlderSettled,
   type ThreadHistoryMeta,
 } from "@t3tools/client-runtime/state/threads";
 import {
@@ -44,7 +52,12 @@ import {
   allEnvironmentProjectSnapshotsReadyAtom,
   allEnvironmentShellsBootstrappedAtom,
 } from "./shell";
-import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  olderSettledThreads,
+  threadFamilies,
+} from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
 import { translatableError } from "@t3tools/client-runtime/errors";
 import { hasAnyThreadSubagents } from "@t3tools/client-runtime/state/thread-subagents";
@@ -108,6 +121,35 @@ export function useEnvironmentThreadRefs(
       ? EMPTY_THREAD_REFS_ATOM
       : environmentThreadShells.environmentThreadRefsAtom(environmentId),
   );
+}
+
+const EMPTY_REPOSITORY_USAGE_ATOM = Atom.make<RepositoryUsageLookup>(EMPTY_REPOSITORY_USAGE).pipe(
+  Atom.withLabel("web-repository-usage:empty"),
+);
+
+const repositoryUsageAtom = Atom.make((get): RepositoryUsageLookup => {
+  const projects = get(environmentProjects.projectsAtom);
+  const threads = get(environmentThreadShells.quietThreadShellsAtom);
+  const serverConfigs = get(environmentPresentations.serverConfigsAtom);
+  const olderSettledByEnvironment = new Map<EnvironmentId, OlderSettled | null>();
+  for (const project of projects) {
+    if (!olderSettledByEnvironment.has(project.environmentId)) {
+      olderSettledByEnvironment.set(
+        project.environmentId,
+        get(olderSettledThreads.olderSettledAtom(project.environmentId)),
+      );
+    }
+  }
+  return deriveRepositoryUsageStats({
+    projects,
+    threads,
+    olderSettledByEnvironment,
+    excludeThread: (thread) => isBotThread(thread, serverConfigs),
+  });
+}).pipe(Atom.withEquality(sameRepositoryUsageLookup), Atom.withLabel("web-repository-usage"));
+
+export function useRepositoryUsage(enabled = true): RepositoryUsageLookup {
+  return useAtomValue(enabled ? repositoryUsageAtom : EMPTY_REPOSITORY_USAGE_ATOM);
 }
 
 export function useProjects(): ReadonlyArray<EnvironmentProject> {

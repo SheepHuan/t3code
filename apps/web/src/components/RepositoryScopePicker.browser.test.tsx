@@ -1,6 +1,7 @@
 import "~/index.css";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import { deriveRepositoryUsageStats } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { deriveMergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
   EnvironmentId,
@@ -862,6 +863,68 @@ describe("RepositoryScopePicker", () => {
 
     await searchInput.fill("Bank");
     await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
+    void screen;
+  });
+
+  it("orders repositories by usage frequency by default", async () => {
+    const repoCron = makeProject({
+      id: ProjectId.make("proj-cron"),
+      environmentId: ENV_A,
+      title: "beidou-cron",
+      workspaceRoot: "/work/beidou-cron",
+      canonicalKey: "repo:beidou-cron",
+    });
+    const repoPower = makeProject({
+      id: ProjectId.make("proj-power"),
+      environmentId: ENV_A,
+      title: "power-dcim",
+      workspaceRoot: "/work/power-dcim",
+      canonicalKey: "repo:power-dcim",
+    });
+    const usage = deriveRepositoryUsageStats({
+      projects: [repoCron, REPO_BEIDOU, repoPower],
+      threads: [
+        {
+          environmentId: ENV_A,
+          projectId: repoPower.id,
+          createdAt: "2026-12-24T01:00:00.000Z",
+          updatedAt: "2026-12-24T01:00:00.000Z",
+        },
+        {
+          environmentId: ENV_A,
+          projectId: repoPower.id,
+          createdAt: "2026-12-25T01:00:00.000Z",
+          updatedAt: "2026-12-25T01:00:00.000Z",
+        },
+        {
+          environmentId: ENV_A,
+          projectId: REPO_BEIDOU.id,
+          createdAt: "2026-12-26T01:00:00.000Z",
+          updatedAt: "2026-12-26T01:00:00.000Z",
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, repoCron, REPO_BEIDOU, repoPower]}
+        repositoryUsage={usage}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const rows = page.getByTestId("repository-picker-row").elements();
+    expect(rows.map((el) => el.getAttribute("data-repository-key"))).toEqual([
+      "repo:power-dcim",
+      "repo:beidou-fe",
+      "repo:beidou-cron",
+    ]);
     void screen;
   });
 });

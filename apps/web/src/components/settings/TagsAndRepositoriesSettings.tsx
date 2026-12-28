@@ -1,8 +1,10 @@
 import { resolveRepositoryDisplayName } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  compareRepositoryUsageStats,
   deriveTagBoundRepositories,
   isMultiRootProject,
   isScratchLikeProject,
+  type RepositoryUsageLookup,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
@@ -37,7 +39,12 @@ import { filterNonBotProjects } from "../../lib/bot";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { projectIconSwatchClassName } from "../../projectIconColors";
 import { useEnvironments } from "../../state/environments";
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import {
+  useProjects,
+  useQuietThreadShells,
+  useRepositoryUsage,
+  useServerConfigs,
+} from "../../state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -61,6 +68,7 @@ export interface TagsAndRepositoriesSettingsProps {
   readonly tagRegistry?: MergedTagRegistry;
   readonly actions?: ReturnType<typeof useTagActions>;
   readonly projects?: ReadonlyArray<EnvironmentProject>;
+  readonly repositoryUsage?: RepositoryUsageLookup;
   readonly environments?: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -76,6 +84,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   const contextProjects = useProjects();
   const contextThreads = useQuietThreadShells();
   const contextServerConfigs = useServerConfigs();
+  const contextRepositoryUsage = useRepositoryUsage(props.repositoryUsage === undefined);
   const contextEnvironments = useEnvironments().environments;
 
   const tagRegistry = props.tagRegistry ?? contextTagRegistry;
@@ -83,6 +92,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     props.actions ?? contextActions;
   const projects =
     props.projects ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
+  const repositoryUsage = props.repositoryUsage ?? contextRepositoryUsage;
   const environments = props.environments ?? contextEnvironments;
 
   const [dialogState, setDialogState] = useState<{
@@ -122,7 +132,15 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
       displayName: resolveRepositoryDisplayName(repositoryKey, info.members),
       environmentLabels: [...info.envIds].map((id) => envLabelById.get(id) ?? id),
     }))
-    .sort((left, right) => left.displayName.localeCompare(right.displayName));
+    .sort(
+      (left, right) =>
+        compareRepositoryUsageStats(
+          repositoryUsage.byRepositoryKey.get(left.repositoryKey),
+          repositoryUsage.byRepositoryKey.get(right.repositoryKey),
+        ) ||
+        left.displayName.localeCompare(right.displayName) ||
+        left.repositoryKey.localeCompare(right.repositoryKey),
+    );
 
   const showError = (title: string, error: unknown) => {
     toastManager.add(
@@ -427,6 +445,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                 projects,
                 tagRegistry,
                 environmentLabelsById: envLabelById,
+                repositoryUsage,
               })
             : []
         }

@@ -6,15 +6,18 @@ import {
   SourceControlProviderKind,
   TagId,
   TagName,
+  ThreadId,
   TrimmedNonEmptyString,
   WorkspaceRootId,
   type TagDraftScopeDefault,
   type TagEntity,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   derivePickerRepositories,
+  deriveRepositoryUsageStats,
   deriveTagBoundRepositories,
   isMultiRootProject,
   matchRepositoryOrTagSearch,
@@ -23,7 +26,9 @@ import {
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
   resolveTagQuickStartAction,
+  sameRepositoryUsageLookup,
   type PickerProject,
+  type RepositoryUsageThread,
 } from "./repositoryScopePicker.ts";
 import {
   deriveMergedTagRegistry,
@@ -1106,6 +1111,390 @@ describe("resolveTagQuickStartAction and deriveTagBoundRepositories", () => {
         displayName: "github.com/org/offline-repo",
         availableEnvironmentIds: [],
       },
+    ]);
+  });
+});
+
+describe("repository usage frequency sorting", () => {
+  const tagBeidou = makeTag("tag-beidou", "Beidou", 0);
+  const makeUsageThread = (input: {
+    env: EnvironmentId;
+    id: string;
+    projectId: ProjectId;
+    updatedAt: string;
+    archivedAt?: string | null;
+    subagent?: boolean;
+    olderSettled?: boolean;
+    workspaceBindings?: ReadonlyArray<string>;
+  }): RepositoryUsageThread => {
+    const lineage = input.subagent
+      ? {
+          rootThreadId: ThreadId.make("root"),
+          parentThreadId: ThreadId.make("root"),
+          relationshipToParent: "subagent" as const,
+          sideChat: false,
+          workflowStep: false,
+        }
+      : {
+          rootThreadId: ThreadId.make(input.id),
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+          workflowStep: false,
+        };
+    return {
+      environmentId: input.env,
+      projectId: input.projectId,
+      createdAt: input.updatedAt,
+      updatedAt: input.updatedAt,
+      latestUserMessageAt: input.updatedAt,
+      archivedAt: input.archivedAt ?? null,
+      deletedAt: null,
+      lineage,
+      ...(input.workspaceBindings === undefined
+        ? {}
+        : {
+            workspace: {
+              bindings: input.workspaceBindings.map((sourcePathAtBind) => ({
+                sourcePathAtBind,
+              })),
+            },
+          }),
+      ...(input.olderSettled
+        ? {
+            source: {
+              lineage,
+              settledOverride: "settled" as const,
+              settledAt: DateTime.makeUnsafe(input.updatedAt),
+            },
+          }
+        : {}),
+    };
+  };
+
+  it("sorts repositories by usage count (including multi-root and unloaded older settled threads), then recency, then name", () => {
+    const cron = makeProject({
+      env: envGM3,
+      id: "beidou-cron",
+      title: "beidou-cron-python",
+      root: "/work/beidou-cron-python",
+      canonicalKey: "repo:beidou-cron-python",
+    });
+    const fe = makeProject({
+      env: envGM3,
+      id: "beidou-fe",
+      title: "beidou-fe",
+      root: "/work/beidou-fe",
+      canonicalKey: "repo:beidou-fe",
+    });
+    const api = makeProject({
+      env: envGM3,
+      id: "power-dcim",
+      title: "power-dcim",
+      root: "/work/power-dcim",
+      canonicalKey: "repo:power-dcim",
+    });
+    const unused = makeProject({
+      env: envGM3,
+      id: "aaa-unused",
+      title: "aaa-unused",
+      root: "/work/aaa-unused",
+      canonicalKey: "repo:aaa-unused",
+    });
+    const combo = makeProject({
+      env: envGM3,
+      id: "combo-dcim",
+      title: "DCIM Combo",
+      root: "/work/workspaces/combo-dcim",
+      canonicalKey: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r-fe"),
+            alias: "fe",
+            sourcePath: "/work/beidou-fe",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r-api"),
+            alias: "api",
+            sourcePath: "/work/power-dcim",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+        ],
+      },
+    });
+
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagBeidou],
+        repositoryTags: [cron, fe, api, unused].map((project) => ({
+          repositoryKey: project.repositoryIdentity!.canonicalKey,
+          tagId: tagBeidou.id,
+          updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+          updatedByEnvironmentId: envGM3,
+          deletedAt: null,
+        })),
+      },
+    ]);
+
+    const cutoffIso = "2026-12-10T00:00:00.000Z";
+    const threads: RepositoryUsageThread[] = [
+      // cron: 1 live thread (recent) + 1 subagent (ignored) + 1 archived (ignored) + 1 excluded bot (ignored)
+      makeUsageThread({
+        env: envGM3,
+        id: "t-cron-1",
+        projectId: cron.id,
+        updatedAt: "2026-12-27T10:00:00.000Z",
+      }),
+      makeUsageThread({
+        env: envGM3,
+        id: "t-cron-sub",
+        projectId: cron.id,
+        updatedAt: "2026-12-27T11:00:00.000Z",
+        subagent: true,
+      }),
+      makeUsageThread({
+        env: envGM3,
+        id: "t-cron-arch",
+        projectId: cron.id,
+        updatedAt: "2026-12-27T12:00:00.000Z",
+        archivedAt: "2026-12-27T13:00:00.000Z",
+      }),
+      makeUsageThread({
+        env: envGM3,
+        id: "bot:cron",
+        projectId: cron.id,
+        updatedAt: "2026-12-27T14:00:00.000Z",
+      }),
+      // api: 1 single-repo thread (earlier) + 1 combo workspace thread -> 2 live + 3 unloaded older settled from combo = 5 total
+      makeUsageThread({
+        env: envGM3,
+        id: "t-api-1",
+        projectId: api.id,
+        updatedAt: "2026-12-20T10:00:00.000Z",
+      }),
+      makeUsageThread({
+        env: envGM3,
+        id: "t-combo-1",
+        projectId: combo.id,
+        updatedAt: "2026-12-26T10:00:00.000Z",
+        workspaceBindings: ["/work/beidou-fe", "/work/power-dcim"],
+      }),
+      // Already-loaded older settled thread on combo must not be double-counted with olderSettled.counts.
+      makeUsageThread({
+        env: envGM3,
+        id: "t-combo-old-loaded",
+        projectId: combo.id,
+        updatedAt: "2026-12-01T10:00:00.000Z",
+        olderSettled: true,
+        workspaceBindings: ["/work/beidou-fe", "/work/power-dcim"],
+      }),
+    ];
+
+    const usage = deriveRepositoryUsageStats({
+      projects: [cron, fe, api, unused, combo],
+      threads,
+      olderSettledByEnvironment: new Map([
+        [
+          envGM3,
+          {
+            before: cutoffIso,
+            beforeMs: Date.parse(cutoffIso),
+            // 4 total older settled on combo (1 already loaded above -> 3 unloaded), 0 on others.
+            counts: new Map([[combo.id, 4]]),
+          },
+        ],
+      ]),
+      excludeThread: (thread) =>
+        thread.source === undefined &&
+        thread.projectId === cron.id &&
+        thread.updatedAt === "2026-12-27T14:00:00.000Z",
+    });
+
+    // api: 1 single + 1 combo live + 1 combo loaded older + 3 combo unloaded = 6
+    // fe:  1 combo live + 1 combo loaded older + 3 combo unloaded = 5
+    // cron: 1 live
+    // unused: 0
+    expect(usage.byRepositoryKey.get("repo:power-dcim")?.count).toBe(6);
+    expect(usage.byRepositoryKey.get("repo:beidou-fe")?.count).toBe(5);
+    expect(usage.byRepositoryKey.get("repo:beidou-cron-python")?.count).toBe(1);
+    expect(usage.byRepositoryKey.get("repo:aaa-unused")).toBeUndefined();
+    expect(sameRepositoryUsageLookup(usage, usage)).toBe(true);
+
+    const pickerEntries = derivePickerRepositories({
+      projects: [unused, cron, fe, api, combo],
+      tagRegistry: registry,
+      environmentScope: envGM3,
+      tagFilter: tagBeidou.id,
+      showAllRepositories: false,
+      repositoryUsage: usage,
+    });
+    expect(pickerEntries.map((entry) => entry.displayName)).toEqual([
+      "power-dcim",
+      "beidou-fe",
+      "beidou-cron-python",
+      "aaa-unused",
+    ]);
+
+    const boundRepos = deriveTagBoundRepositories({
+      tagId: tagBeidou.id,
+      projects: [unused, cron, fe, api, combo],
+      tagRegistry: registry,
+      repositoryUsage: usage,
+    });
+    expect(boundRepos.map((repo) => repo.displayName)).toEqual([
+      "power-dcim",
+      "beidou-fe",
+      "beidou-cron-python",
+      "aaa-unused",
+    ]);
+  });
+
+  it("isolates same-machine clones, falls back to cross-environment usage, and preserves searchRank and preferredEnvironmentId tiers", () => {
+    const cloneMain = makeProject({
+      env: envGM5,
+      id: "dup-main",
+      title: "dup",
+      root: "/work/main/dup",
+      canonicalKey: "repo:dup",
+    });
+    const cloneExp = makeProject({
+      env: envGM5,
+      id: "dup-exp",
+      title: "dup",
+      root: "/work/exp/dup",
+      canonicalKey: "repo:dup",
+    });
+    const sharedGM5 = makeProject({
+      env: envGM5,
+      id: "shared-5",
+      title: "shared",
+      root: "/gm5/shared",
+      canonicalKey: "repo:shared",
+    });
+    const sharedGM3 = makeProject({
+      env: envGM3,
+      id: "shared-3",
+      title: "shared",
+      root: "/gm3/shared",
+      canonicalKey: "repo:shared",
+    });
+    const remoteHeavy = makeProject({
+      env: envGM3,
+      id: "remote-heavy",
+      title: "remote-heavy",
+      root: "/gm3/remote-heavy",
+      canonicalKey: "repo:remote-heavy",
+    });
+    const localZero = makeProject({
+      env: envGM5,
+      id: "aaa-local-zero",
+      title: "aaa-local-zero",
+      root: "/gm5/aaa-local-zero",
+      canonicalKey: "repo:aaa-local-zero",
+    });
+    const registry = deriveMergedTagRegistry([]);
+
+    const usage = deriveRepositoryUsageStats({
+      projects: [cloneMain, cloneExp, sharedGM5, sharedGM3, remoteHeavy, localZero],
+      threads: [
+        // dup-main has 2 threads, dup-exp has 0
+        makeUsageThread({
+          env: envGM5,
+          id: "t1",
+          projectId: cloneMain.id,
+          updatedAt: "2026-12-25T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM5,
+          id: "t2",
+          projectId: cloneMain.id,
+          updatedAt: "2026-12-26T00:00:00.000Z",
+        }),
+        // shared has 0 on GM5, 3 on GM3
+        makeUsageThread({
+          env: envGM3,
+          id: "t3",
+          projectId: sharedGM3.id,
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM3,
+          id: "t4",
+          projectId: sharedGM3.id,
+          updatedAt: "2026-12-25T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM3,
+          id: "t5",
+          projectId: sharedGM3.id,
+          updatedAt: "2026-12-26T00:00:00.000Z",
+        }),
+        // remote-heavy has 4 on GM3
+        makeUsageThread({
+          env: envGM3,
+          id: "t6",
+          projectId: remoteHeavy.id,
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM3,
+          id: "t7",
+          projectId: remoteHeavy.id,
+          updatedAt: "2026-12-22T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM3,
+          id: "t8",
+          projectId: remoteHeavy.id,
+          updatedAt: "2026-12-23T00:00:00.000Z",
+        }),
+        makeUsageThread({
+          env: envGM3,
+          id: "t9",
+          projectId: remoteHeavy.id,
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        }),
+      ],
+    });
+
+    // Scoped to GM5: cloneMain (2 local) beats shared (0 local, 3 cross-env) which beats cloneExp (0 local, 2 cross-env) and aaa-local-zero (0).
+    const gm5Entries = derivePickerRepositories({
+      projects: [cloneMain, cloneExp, sharedGM5, sharedGM3, remoteHeavy, localZero],
+      tagRegistry: registry,
+      environmentScope: envGM5,
+      showAllRepositories: true,
+      repositoryUsage: usage,
+    });
+    expect(gm5Entries.map((entry) => entry.disambiguator ?? entry.displayName)).toEqual([
+      "main/dup",
+      "shared",
+      "exp/dup",
+      "aaa-local-zero",
+    ]);
+
+    // In "all" scope with preferredEnvironmentId=GM5: GM5 repos stay above remote-only repos,
+    // and within GM5 repos shared (3 total across members) leads cloneMain (2).
+    const allEntries = derivePickerRepositories({
+      projects: [cloneMain, cloneExp, sharedGM5, sharedGM3, remoteHeavy, localZero],
+      tagRegistry: registry,
+      environmentScope: "all",
+      preferredEnvironmentId: envGM5,
+      showAllRepositories: true,
+      repositoryUsage: usage,
+    });
+    expect(allEntries.map((entry) => entry.disambiguator ?? entry.displayName)).toEqual([
+      "shared",
+      "main/dup",
+      "exp/dup",
+      "aaa-local-zero",
+      "remote-heavy",
     ]);
   });
 });

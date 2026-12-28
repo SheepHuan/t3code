@@ -207,6 +207,7 @@ import {
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
   useProjects,
+  useRepositoryUsage,
   useServerConfigs,
   useQuietThreadShells,
 } from "../state/entities";
@@ -1225,6 +1226,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly open: boolean;
     readonly tag: TagEntity | null;
   }>({ open: false, tag: null });
+  const tagEditRepositoryUsage = useRepositoryUsage(
+    editingTagState.open && editingTagState.tag !== null,
+  );
   const [tagMutationPending, setTagMutationPending] = useState(false);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
@@ -5087,6 +5091,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projects: filterNonBotProjects(allProjects, observedThreads, allServerConfigs),
                 tagRegistry,
                 environmentLabelsById: environmentLabelById,
+                repositoryUsage: tagEditRepositoryUsage,
               })
             : []
         }
