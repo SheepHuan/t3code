@@ -233,3 +233,24 @@ it.for([{ name: "a machine only this environment links to", linkedId: "linked-vm
     expect(panel().surfaces).toHaveLength(1);
   },
 );
+
+it("renders a Bot thread link as a Bot mention chip with the Bot pet icon", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment");
+  const threadId = ThreadId.make("bot:main");
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        link={{ environmentId, threadId }}
+        label="哈基米"
+      />
+    </RegistryContext>,
+  );
+  const chip = screen.getByRole("link", { name: "Bot, 哈基米" });
+  await expect.element(chip).toBeVisible();
+  expect(chip.element().getAttribute("data-bot-mention-chip")).toBe("true");
+  expect(chip.element().querySelector("[data-bot-pet-style]")).not.toBeNull();
+  expect(screen.container.querySelector('[aria-label="Essays project icon"]')).toBeNull();
+});
