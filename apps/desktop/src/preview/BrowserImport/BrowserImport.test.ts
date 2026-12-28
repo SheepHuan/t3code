@@ -205,6 +205,182 @@ describe("BrowserImport.importCookies", () => {
       ),
   );
 
+  it.effect(
+    "writes one cookie read into additional environment partitions without double counting",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-import-multi-" });
+        const zenRoot = `${home}/Library/Application Support/zen`;
+        const zenProfile = `${zenRoot}/Profiles/zen.default`;
+        yield* fileSystem.makeDirectory(zenProfile, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${zenRoot}/profiles.ini`,
+          "[Profile0]\nName=Personal\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+        yield* Effect.sync(() => {
+          using database = new NodeSqlite.DatabaseSync(`${zenProfile}/cookies.sqlite`);
+          database.exec("pragma user_version = 15");
+          database.exec(`
+          create table moz_cookies (
+            host text, name text, value text, path text, expiry integer,
+            isSecure integer, isHttpOnly integer, sameSite integer,
+            originAttributes text not null default ''
+          )
+        `);
+          database
+            .prepare("insert into moz_cookies values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .run("github.com", "user_session", "tok", "/", 1_800_000_000, 1, 1, 1, "");
+        });
+
+        const makeSession = () => {
+          const written: Electron.CookiesSetDetails[] = [];
+          let flushed = false;
+          return {
+            written,
+            flushed: () => flushed,
+            session: {
+              cookies: {
+                set: (cookie: Electron.CookiesSetDetails) => {
+                  written.push(cookie);
+                  return Promise.resolve();
+                },
+                flushStore: () => {
+                  flushed = true;
+                  return Promise.resolve();
+                },
+              },
+            } as unknown as Session,
+          };
+        };
+        const local = makeSession();
+        const remote = makeSession();
+
+        const importer = yield* BrowserImport.BrowserImport.pipe(
+          Effect.provide(
+            BrowserImport.layer.pipe(
+              Layer.provide(
+                Layer.succeed(BrowserSession.BrowserSession, {
+                  getPartition: () => Effect.die("getPartition must not be reached"),
+                  isPartition: () => false,
+                  getSession: (scope) =>
+                    Effect.succeed(scope === "env-remote" ? remote.session : local.session),
+                  clearCookies: () => Effect.die("clearCookies must not be reached"),
+                  cookiesCleared: () => Effect.die("cookiesCleared must not be reached"),
+                  clearCache: () => Effect.die("clearCache must not be reached"),
+                }),
+              ),
+              Layer.provide(DesktopManagedPolicy.layerTest()),
+              Layer.provide(Layer.succeed(HostProcess.Environment, { HOME: home })),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+              Layer.provide(Layer.succeed(HostProcess.ExecutablePath, "/fixture/t3code")),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+
+        const outcome = yield* importer.importCookies({
+          input: decodeDesktopImportInput({
+            environmentId: "env-local",
+            environmentIds: ["env-local", "env-remote"],
+            sourceId: "zen",
+            sourceProfileDirectory: "Profiles/zen.default",
+            targetProfileId: "default",
+          }),
+          scope: "env-local",
+          persistent: true,
+          additionalTargets: [{ scope: "env-remote", persistent: true }],
+        });
+
+        assert.deepEqual(outcome, { imported: 1, skipped: 0, skippedDomains: [] });
+        assert.lengthOf(local.written, 1);
+        assert.lengthOf(remote.written, 1);
+        assert.isTrue(local.flushed());
+        assert.isTrue(remote.flushed());
+
+        // Partial multi-environment write still counts the stored cookie as imported so new profiles
+        // register instead of leaving orphaned credentials, while reporting the failed partition as skipped.
+        const accepting = makeSession();
+        let rejectedFlushed = false;
+        const rejectingSession = {
+          cookies: {
+            set: () => Promise.reject(new Error("rejected")),
+            flushStore: () => {
+              rejectedFlushed = true;
+              return Promise.resolve();
+            },
+          },
+        } as unknown as Session;
+        const makeImporterFor = (getSession: (scope?: string) => Effect.Effect<Session>) =>
+          BrowserImport.BrowserImport.pipe(
+            Effect.provide(
+              BrowserImport.layer.pipe(
+                Layer.provide(
+                  Layer.succeed(BrowserSession.BrowserSession, {
+                    getPartition: () => Effect.die("getPartition must not be reached"),
+                    isPartition: () => false,
+                    getSession,
+                    clearCookies: () => Effect.die("clearCookies must not be reached"),
+                    cookiesCleared: () => Effect.die("cookiesCleared must not be reached"),
+                    clearCache: () => Effect.die("clearCache must not be reached"),
+                  }),
+                ),
+                Layer.provide(DesktopManagedPolicy.layerTest()),
+                Layer.provide(Layer.succeed(HostProcess.Environment, { HOME: home })),
+                Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+                Layer.provide(Layer.succeed(HostProcess.ExecutablePath, "/fixture/t3code")),
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+          );
+
+        const partialImporter = yield* makeImporterFor((scope) =>
+          Effect.succeed(scope === "env-remote" ? rejectingSession : accepting.session),
+        );
+        const partialOutcome = yield* partialImporter.importCookies({
+          input: decodeDesktopImportInput({
+            environmentId: "env-local",
+            environmentIds: ["env-local", "env-remote"],
+            sourceId: "zen",
+            sourceProfileDirectory: "Profiles/zen.default",
+            targetProfileId: "default",
+          }),
+          scope: "env-local",
+          persistent: true,
+          additionalTargets: [{ scope: "env-remote", persistent: true }],
+        });
+        assert.deepEqual(partialOutcome, {
+          imported: 1,
+          skipped: 1,
+          skippedDomains: ["github.com"],
+        });
+        assert.lengthOf(accepting.written, 1);
+        assert.isTrue(accepting.flushed());
+        assert.isFalse(rejectedFlushed);
+
+        // When every target rejects the cookie, nothing is flushed and imported stays 0.
+        const allRejectedImporter = yield* makeImporterFor(() => Effect.succeed(rejectingSession));
+        const allRejected = yield* allRejectedImporter.importCookies({
+          input: decodeDesktopImportInput({
+            environmentId: "env-local",
+            environmentIds: ["env-local", "env-remote"],
+            sourceId: "zen",
+            sourceProfileDirectory: "Profiles/zen.default",
+            targetProfileId: "default",
+          }),
+          scope: "env-local",
+          persistent: true,
+          additionalTargets: [{ scope: "env-remote", persistent: true }],
+        });
+        assert.deepEqual(allRejected, {
+          imported: 0,
+          skipped: 1,
+          skippedDomains: ["github.com"],
+        });
+        assert.isFalse(rejectedFlushed);
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.effect("rejects a source profile the browser never reported", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

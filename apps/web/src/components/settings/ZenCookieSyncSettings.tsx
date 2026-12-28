@@ -18,7 +18,7 @@ import {
   usePrimarySettings,
   useUpdatePrimarySettings,
 } from "~/hooks/useSettings";
-import { usePrimaryEnvironment } from "~/state/environments";
+import { useEnvironmentIds, usePrimaryEnvironment } from "~/state/environments";
 import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { useEnvironmentScope } from "~/state/session";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
@@ -49,6 +49,7 @@ export function ZenCookieSyncSettings() {
   const policy = usePrimaryManagedPolicy();
   const primaryEnvironment = usePrimaryEnvironment();
   const environmentId = primaryEnvironment?.environmentId ?? null;
+  const catalogEnvironmentIds = useEnvironmentIds();
   const timestampFormat = useClientSettings((current) => current.timestampFormat);
   const browserProfiles = useClientSettings((current) => current.browserProfiles);
   const denial = managedCapabilityDenial(policy, "browserCookieImport", messages);
@@ -178,8 +179,10 @@ export function ZenCookieSyncSettings() {
       // A mapping added a moment ago may not have reached the main process through the bridge's
       // effect yet. Push the current configuration first so `Sync now` sees it.
       if (environmentId !== null) {
+        const environmentIds = [...new Set([environmentId, ...catalogEnvironmentIds])];
         await bridge.configureZenCookieAutoSync({
           environmentId,
+          environmentIds,
           enabled: current.enabled && denial === undefined,
           mappings: [...current.mappings],
         });

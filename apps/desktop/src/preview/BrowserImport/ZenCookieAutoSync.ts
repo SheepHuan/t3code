@@ -45,8 +45,10 @@ const WATCHED_FILES: ReadonlySet<string> = new Set([
 ]);
 
 export interface ZenCookieAutoSyncConfigureInput {
-  /** The environment whose browser partitions receive the cookies. */
+  /** The primary environment whose browser partitions receive the cookies. */
   readonly environmentId: string;
+  /** Additional environments sharing this device's browser profiles; merged with `environmentId`. */
+  readonly environmentIds?: ReadonlyArray<string> | undefined;
   readonly enabled: boolean;
   readonly mappings: ReadonlyArray<ZenCookieAutoSyncMapping>;
 }
@@ -67,21 +69,36 @@ interface SyncedCookieRecord {
   readonly cookie: ImportedCookie;
 }
 
-interface ManagedMapping {
+/** Maximum retired environments retained per mapping so re-adding an environment still removes Zen deletions. */
+const MAX_RETIRED_TARGETS = 32;
+
+interface ManagedPartitionTarget {
   readonly environmentId: string;
-  readonly mapping: ZenCookieAutoSyncMapping;
-  resolvedDatabasePath: string | null;
   session: Session | null;
-  watcher: NodeFS.FSWatcher | null;
-  /** macOS reports no directory event for an in-place WAL append, so files are watched too. */
-  readonly fileWatchers: Map<string, NodeFS.FSWatcher>;
-  timer: ReturnType<typeof setTimeout> | null;
   /** `mtime+size` of the database and WAL after the last complete sync; null after a failure. */
   fileFingerprint: string | null;
   /** Tracks a fingerprint that had skipped cookies so permanently rejected cookies retry at most once per file change. */
   skippedFingerprint: string | null;
+  /** False until the first non-failed sync completes for this partition, so interrupted or on-demand setups resume. */
+  initialized: boolean;
   /** Cookie identity to full-property fingerprint and attributes for cookies already written. */
   cookies: Map<string, SyncedCookieRecord>;
+}
+
+interface ManagedMapping {
+  readonly mapping: ZenCookieAutoSyncMapping;
+  /** Per-environment partitions fed by this single source database watcher. */
+  readonly targets: Map<string, ManagedPartitionTarget>;
+  /** Ownership history for retired environments so re-adding an environment still expires cookies deleted in Zen. */
+  readonly retiredTargets: Map<string, Map<string, SyncedCookieRecord>>;
+  /** Cached unique cookie count across active targets; updated only when ownership or membership changes. */
+  syncedCookieCount: number;
+  resolvedDatabasePath: string | null;
+  watcher: NodeFS.FSWatcher | null;
+  watchAttempted: boolean;
+  /** macOS reports no directory event for an in-place WAL append, so files are watched too. */
+  readonly fileWatchers: Map<string, NodeFS.FSWatcher>;
+  timer: ReturnType<typeof setTimeout> | null;
   /** Last configure, navigation, or visible-tab activity time; background watcher syncs go quiet after a long idle. */
   lastActivityAtMs: number;
   /** Set when a background watcher event was skipped while idle so returning to the browser catches up once. */
@@ -89,6 +106,38 @@ interface ManagedMapping {
   readonly semaphore: Semaphore.Semaphore;
   cancelled: boolean;
 }
+
+const createPartitionTarget = (
+  environmentId: string,
+  cookies: Map<string, SyncedCookieRecord> = new Map(),
+): ManagedPartitionTarget => ({
+  environmentId,
+  session: null,
+  fileFingerprint: null,
+  skippedFingerprint: null,
+  initialized: false,
+  cookies,
+});
+
+const sameEnvironmentSet = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((id) => set.has(id));
+};
+
+const deduplicateEnvironmentIds = (
+  environmentIds: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const seen = new Set<string>();
+  const unique: Array<string> = [];
+  for (const candidate of environmentIds) {
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  return unique;
+};
 
 const cookieKey = (cookie: ImportedCookie) =>
   `${cookie.url}\u0000${cookie.domain ?? ""}\u0000${cookie.name}\u0000${cookie.path}`;
@@ -109,12 +158,6 @@ const deduplicateMappings = (
   }
   return unique;
 };
-
-/** A repeat of the active configuration must not tear down and rebuild every watcher. */
-const configureSignature = (input: ZenCookieAutoSyncConfigureInput) =>
-  `${input.environmentId}\u0000${input.enabled ? "1" : "0"}\u0000${input.mappings
-    .map(mappingSignature)
-    .join("\u0001")}`;
 
 const cookieFingerprint = (cookie: ImportedCookie) => JSON.stringify(cookie);
 
@@ -214,7 +257,10 @@ export class ZenCookieAutoSync extends Context.Service<
   {
     readonly configure: (input: ZenCookieAutoSyncConfigureInput) => Effect.Effect<void>;
     readonly syncNow: () => Effect.Effect<ZenCookieAutoSyncNowResult>;
-    readonly syncBeforeNavigate: (scopeKey?: string | undefined) => Effect.Effect<void>;
+    readonly syncBeforeNavigate: (
+      scopeKey?: string | undefined,
+      environmentId?: string | undefined,
+    ) => Effect.Effect<void>;
     readonly noteActivity: (scopeKey?: string | undefined) => Effect.Effect<void>;
     readonly invalidateCookies: (target?: ZenCookieInvalidationTarget) => Effect.Effect<void>;
     readonly getStatus: Effect.Effect<ZenCookieAutoSyncStatus>;
@@ -247,10 +293,10 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
   });
 
   let settings: ZenCookieAutoSyncSettings = DEFAULT_ZEN_COOKIE_AUTO_SYNC;
-  let environmentId: string | null = null;
+  let activeEnvironmentIds: ReadonlyArray<string> = [];
   let mappings: ReadonlyArray<ManagedMapping> = [];
-  let activeSignature: string | null = null;
-  let activeEnvironmentId: string | null = null;
+  const mappingsBySignature = new Map<string, ManagedMapping>();
+  let configGeneration = 0;
   let activeSyncs = 0;
   // Reuse the profile listing for the active configuration; configure and a vanished
   // database path invalidate it so profile edits are still noticed.
@@ -270,38 +316,73 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     lastError: null,
   });
 
-  const totalSyncedCookies = () => mappings.reduce((sum, entry) => sum + entry.cookies.size, 0);
+  const refreshMappingSyncedCount = (entry: ManagedMapping): void => {
+    if (entry.targets.size === 0) {
+      entry.syncedCookieCount = 0;
+      return;
+    }
+    if (entry.targets.size === 1) {
+      const [only] = entry.targets.values();
+      entry.syncedCookieCount = only?.cookies.size ?? 0;
+      return;
+    }
+    const keys = new Set<string>();
+    for (const target of entry.targets.values()) {
+      for (const key of target.cookies.keys()) keys.add(key);
+    }
+    entry.syncedCookieCount = keys.size;
+  };
 
-  const stopAll = () => {
-    for (const entry of mappings) {
-      entry.cancelled = true;
-      entry.session = null;
-      if (entry.watcher !== null) {
-        try {
-          entry.watcher.close();
-        } catch {
-          // The directory may already be gone; closing twice is harmless elsewhere.
-        }
-        entry.watcher = null;
+  const totalSyncedCookies = () =>
+    mappings.reduce((sum, entry) => sum + entry.syncedCookieCount, 0);
+
+  const createOrRestoreTarget = (
+    entry: ManagedMapping,
+    environmentId: string,
+  ): ManagedPartitionTarget => {
+    const retired = entry.retiredTargets.get(environmentId);
+    if (retired !== undefined) entry.retiredTargets.delete(environmentId);
+    return createPartitionTarget(
+      environmentId,
+      retired === undefined ? new Map() : new Map(retired),
+    );
+  };
+
+  const closeMapping = (entry: ManagedMapping): void => {
+    entry.cancelled = true;
+    for (const target of entry.targets.values()) target.session = null;
+    entry.targets.clear();
+    entry.retiredTargets.clear();
+    entry.syncedCookieCount = 0;
+    if (entry.watcher !== null) {
+      try {
+        entry.watcher.close();
+      } catch {
+        // The directory may already be gone; closing twice is harmless elsewhere.
       }
-      for (const watcher of entry.fileWatchers.values()) {
-        try {
-          watcher.close();
-        } catch {
-          // The rotated file may already be gone.
-        }
-      }
-      entry.fileWatchers.clear();
-      if (entry.timer !== null) {
-        clearTimeout(entry.timer);
-        entry.timer = null;
+      entry.watcher = null;
+    }
+    for (const watcher of entry.fileWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // The rotated file may already be gone.
       }
     }
+    entry.fileWatchers.clear();
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  };
+
+  const stopAll = () => {
+    configGeneration += 1;
+    for (const entry of mappings) closeMapping(entry);
     mappings = [];
+    mappingsBySignature.clear();
     settings = DEFAULT_ZEN_COOKIE_AUTO_SYNC;
-    environmentId = null;
-    activeSignature = null;
-    activeEnvironmentId = null;
+    activeEnvironmentIds = [];
     sourceProfilesCache = new Map();
   };
 
@@ -364,9 +445,12 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     return `${main}|${wal}`;
   });
 
-  const sessionFor = Effect.fn("ZenCookieAutoSync.sessionFor")(function* (entry: ManagedMapping) {
+  const sessionFor = Effect.fn("ZenCookieAutoSync.sessionFor")(function* (
+    entry: ManagedMapping,
+    target: ManagedPartitionTarget,
+  ) {
     const partition = BrowserSession.resolvePartitionScope(
-      entry.environmentId,
+      target.environmentId,
       entry.mapping.targetProfileId,
     );
     if (!partition.persistent) return undefined;
@@ -394,6 +478,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
 
   const writeCookies = Effect.fnUntraced(function* (
     entry: ManagedMapping,
+    target: ManagedPartitionTarget,
     cookies: ReadonlyArray<ImportedCookie>,
     reconcileLive = false,
   ) {
@@ -418,7 +503,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       const key = cookieKey(cookie);
       const fingerprint = cookieFingerprint(cookie);
       seenKeys.add(key);
-      const changedInSource = entry.cookies.get(key)?.fingerprint !== fingerprint;
+      const changedInSource = target.cookies.get(key)?.fingerprint !== fingerprint;
       if (changedInSource) {
         changedCount += 1;
         recordAffectedHost(cookie);
@@ -430,7 +515,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       readonly key: string;
       readonly previous: SyncedCookieRecord;
     }> = [];
-    for (const [key, previous] of entry.cookies) {
+    for (const [key, previous] of target.cookies) {
       if (seenKeys.has(key)) continue;
       if (isExpiredCookie(previous.cookie, currentTimeMs)) {
         expiredRemovedKeys.push(key);
@@ -439,47 +524,67 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       }
     }
 
+    const emptyResult = {
+      imported: 0,
+      importedKeys: new Set<string>(),
+      removed: 0,
+      skipped: 0,
+      skippedKeys: new Set<string>(),
+      failed: false,
+    };
     if (
-      (!reconcileLive || entry.cookies.size === 0) &&
+      (!reconcileLive || target.cookies.size === 0) &&
       changedCount === 0 &&
       activeRemovals.length === 0
     ) {
-      for (const key of expiredRemovedKeys) entry.cookies.delete(key);
-      return { imported: 0, removed: 0, skipped: 0, failed: false };
+      if (expiredRemovedKeys.length > 0) {
+        for (const key of expiredRemovedKeys) target.cookies.delete(key);
+        refreshMappingSyncedCount(entry);
+      }
+      return emptyResult;
     }
 
-    const session = yield* sessionFor(entry);
-    if (entry.cancelled) return { imported: 0, removed: 0, skipped: 0, failed: false };
+    const session = yield* sessionFor(entry, target);
+    if (entry.cancelled) return emptyResult;
     if (session === undefined) {
+      const skippedKeys = new Set<string>();
+      for (const item of evaluated) {
+        if (reconcileLive || item.changedInSource) skippedKeys.add(item.key);
+      }
+      if (!reconcileLive) {
+        for (const item of activeRemovals) skippedKeys.add(item.key);
+      }
       return {
         imported: 0,
+        importedKeys: new Set<string>(),
         removed: 0,
-        skipped: reconcileLive ? cookies.length : changedCount + activeRemovals.length,
+        skipped: skippedKeys.size,
+        skippedKeys,
         failed: true,
       };
     }
-    entry.session = session;
+    target.session = session;
 
     const shouldReconcileLive =
-      entry.cookies.size > 0 &&
+      target.cookies.size > 0 &&
       ((reconcileLive && cookies.length > 0) ||
         affectedBareHosts.size > 0 ||
         activeRemovals.length > 0);
     const liveCookies = shouldReconcileLive ? yield* readLiveCookies(session) : undefined;
-    if (entry.cancelled) return { imported: 0, removed: 0, skipped: 0, failed: false };
+    if (entry.cancelled) return emptyResult;
 
     const written = new Map<string, SyncedCookieRecord>();
     const removals: Array<{
       readonly key: string;
       readonly previous: SyncedCookieRecord;
     }> = [];
-    let skipped = 0;
+    const skippedKeys = new Set<string>();
     if (activeRemovals.length > 0) {
       if (liveCookies === undefined) {
         if (typeof session.cookies.get === "function") {
           for (const item of activeRemovals) {
             written.set(item.key, item.previous);
-            skipped += 1;
+            skippedKeys.add(item.key);
           }
         }
       } else {
@@ -524,10 +629,19 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       written.set(item.key, { fingerprint: item.fingerprint, cookie: item.cookie });
     }
 
-    let imported = 0;
+    const importedKeys = new Set<string>();
     let removed = 0;
     for (const item of removals) {
-      if (entry.cancelled) return { imported, removed, skipped, failed: false };
+      if (entry.cancelled) {
+        return {
+          imported: importedKeys.size,
+          importedKeys,
+          removed,
+          skipped: skippedKeys.size,
+          skippedKeys,
+          failed: false,
+        };
+      }
       const ok = yield* Effect.tryPromise({
         try: () =>
           session.cookies.set({
@@ -552,13 +666,22 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       if (ok) {
         removed += 1;
       } else {
-        skipped += 1;
+        skippedKeys.add(item.key);
         written.set(item.key, item.previous);
       }
     }
 
     for (const item of pending) {
-      if (entry.cancelled) return { imported, removed, skipped, failed: false };
+      if (entry.cancelled) {
+        return {
+          imported: importedKeys.size,
+          importedKeys,
+          removed,
+          skipped: skippedKeys.size,
+          skippedKeys,
+          failed: false,
+        };
+      }
       const ok = yield* Effect.tryPromise({
         try: () =>
           session.cookies.set({
@@ -580,54 +703,99 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         Effect.orElseSucceed(() => false),
       );
       if (ok) {
-        imported += 1;
+        importedKeys.add(item.key);
         written.set(item.key, { fingerprint: item.fingerprint, cookie: item.cookie });
       } else {
-        skipped += 1;
+        skippedKeys.add(item.key);
       }
     }
-    if (entry.cancelled) return { imported, removed, skipped, failed: false };
-    entry.cookies = written;
-    if (imported > 0 || removed > 0) {
+    if (entry.cancelled) {
+      return {
+        imported: importedKeys.size,
+        importedKeys,
+        removed,
+        skipped: skippedKeys.size,
+        skippedKeys,
+        failed: false,
+      };
+    }
+    target.cookies = written;
+    refreshMappingSyncedCount(entry);
+    if (importedKeys.size > 0 || removed > 0) {
       yield* Effect.tryPromise({
         try: () => session.cookies.flushStore(),
         catch: (cause) => new ZenCookieWriteError({ cause }),
       }).pipe(Effect.ignore);
     }
-    return { imported, removed, skipped, failed: false };
+    return {
+      imported: importedKeys.size,
+      importedKeys,
+      removed,
+      skipped: skippedKeys.size,
+      skippedKeys,
+      failed: false,
+    };
   });
 
   const syncEntry = Effect.fnUntraced(function* (
     entry: ManagedMapping,
     force: boolean,
     background = false,
+    targetEnvironmentIds?: ReadonlySet<string>,
   ) {
-    if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
+    const emptySync = {
+      imported: 0,
+      skipped: 0,
+      changed: false,
+      countChanged: false,
+      failed: false,
+      cancelled: false,
+      failureCause: undefined as unknown,
+    };
+    if (entry.cancelled) return { ...emptySync, cancelled: true };
     return yield* entry.semaphore.withPermits(1)(
       Effect.gen(function* () {
-        if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
+        if (entry.cancelled) return { ...emptySync, cancelled: true };
         // A watcher-only pass while no preview has navigated recently would keep copying
         // SQLite every time the browser background-writes its WAL. Navigations and explicit
         // syncs still restore the background pass.
         if (background && nowMs() - entry.lastActivityAtMs >= BACKGROUND_SYNC_IDLE_MS) {
           entry.missedWhileIdle = true;
-          return { imported: 0, skipped: 0, changed: false };
+          return emptySync;
         }
         entry.missedWhileIdle = false;
+        const selectedTargets =
+          targetEnvironmentIds === undefined
+            ? [...entry.targets.values()]
+            : [...entry.targets.values()].filter((target) =>
+                targetEnvironmentIds.has(target.environmentId),
+              );
+        if (selectedTargets.length === 0) return emptySync;
         const hadCachedPath = entry.resolvedDatabasePath !== null;
         let database = yield* resolveEntryDatabasePath(entry);
-        if (database === undefined) return { imported: 0, skipped: 0, changed: false };
+        if (database === undefined) {
+          for (const target of selectedTargets) target.initialized = true;
+          return emptySync;
+        }
         let fingerprint = yield* fileFingerprint(database);
         if (fingerprint.startsWith("missing|") && hadCachedPath) {
           entry.resolvedDatabasePath = null;
           sourceProfilesCache.delete(entry.mapping.sourceId);
           database = yield* resolveEntryDatabasePath(entry);
-          if (database === undefined) return { imported: 0, skipped: 0, changed: false };
+          if (database === undefined) {
+            for (const target of selectedTargets) target.initialized = true;
+            return emptySync;
+          }
           fingerprint = yield* fileFingerprint(database);
         }
-        if (!force && fingerprint === entry.fileFingerprint) {
-          return { imported: 0, skipped: 0, changed: false };
+        const staleTargets = force
+          ? selectedTargets
+          : selectedTargets.filter((target) => target.fileFingerprint !== fingerprint);
+        if (staleTargets.length === 0) {
+          for (const target of selectedTargets) target.initialized = true;
+          return emptySync;
         }
+        // Copy and read the source SQLite once, then fan out to every stale environment partition.
         const cookies = yield* readFirefoxCookies(database, {
           userContextId: entry.mapping.sourceContainerId,
         }).pipe(
@@ -640,29 +808,79 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
             }),
           ),
         );
-        if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
-        const result = yield* writeCookies(entry, cookies, force);
-        if (entry.cancelled) return { imported: 0, skipped: 0, changed: false };
-        // Retry a partial write once on the same file fingerprint, then settle until the database changes
-        // so permanently rejected cookies do not re-copy SQLite on every navigation or fs event.
-        if (result.failed) {
-          entry.fileFingerprint = null;
-          entry.skippedFingerprint = null;
-        } else if (result.skipped > 0) {
-          if (entry.skippedFingerprint === fingerprint) {
-            entry.fileFingerprint = fingerprint;
-          } else {
-            entry.fileFingerprint = null;
-            entry.skippedFingerprint = fingerprint;
+        if (entry.cancelled) return { ...emptySync, cancelled: true };
+        const previousCount = entry.syncedCookieCount;
+        const importedKeys = new Set<string>();
+        const skippedKeys = new Set<string>();
+        let changed = false;
+        let failed = false;
+        let failureCause: unknown;
+        for (const target of staleTargets) {
+          if (entry.cancelled) {
+            return {
+              imported: importedKeys.size,
+              skipped: skippedKeys.size,
+              changed,
+              countChanged: entry.syncedCookieCount !== previousCount,
+              failed,
+              cancelled: true,
+              failureCause,
+            };
           }
-        } else {
-          entry.fileFingerprint = fingerprint;
-          entry.skippedFingerprint = null;
+          const writeOutcome = yield* writeCookies(entry, target, cookies, force).pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((cause) => Effect.succeed({ ok: false as const, cause })),
+          );
+          if (entry.cancelled) {
+            return {
+              imported: importedKeys.size,
+              skipped: skippedKeys.size,
+              changed,
+              countChanged: entry.syncedCookieCount !== previousCount,
+              failed,
+              cancelled: true,
+              failureCause,
+            };
+          }
+          if (!writeOutcome.ok) {
+            failed = true;
+            if (failureCause === undefined) failureCause = writeOutcome.cause;
+            target.fileFingerprint = null;
+            target.skippedFingerprint = null;
+            continue;
+          }
+          const result = writeOutcome.result;
+          for (const key of result.importedKeys) importedKeys.add(key);
+          for (const key of result.skippedKeys) skippedKeys.add(key);
+          changed ||= result.imported > 0 || result.removed > 0;
+          // Retry a partial write once on the same file fingerprint, then settle until the database changes
+          // so permanently rejected cookies do not re-copy SQLite on every navigation or fs event.
+          if (result.failed) {
+            failed = true;
+            target.fileFingerprint = null;
+            target.skippedFingerprint = null;
+          } else if (result.skipped > 0) {
+            target.initialized = true;
+            if (target.skippedFingerprint === fingerprint) {
+              target.fileFingerprint = fingerprint;
+            } else {
+              target.fileFingerprint = null;
+              target.skippedFingerprint = fingerprint;
+            }
+          } else {
+            target.initialized = true;
+            target.fileFingerprint = fingerprint;
+            target.skippedFingerprint = null;
+          }
         }
         return {
-          imported: result.imported,
-          skipped: result.skipped,
-          changed: result.imported > 0 || result.removed > 0,
+          imported: importedKeys.size,
+          skipped: skippedKeys.size,
+          changed,
+          countChanged: entry.syncedCookieCount !== previousCount,
+          failed,
+          cancelled: false,
+          failureCause,
         };
       }),
     );
@@ -685,38 +903,71 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     force: boolean,
     record = true,
     background = false,
+    targetEnvironmentIds?: ReadonlySet<string>,
   ) {
-    if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
+    const generation = configGeneration;
+    if (entry.cancelled) {
+      return { imported: 0, skipped: 0, changed: false, failed: false, cancelled: true };
+    }
     // The managed policy is re-read on every sync, so a watcher that fires after an admin denies
     // cookie import must stop the watchers instead of copying more cookies.
     if (!(yield* policyAllowed)) {
-      if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
+      if (entry.cancelled) {
+        return { imported: 0, skipped: 0, changed: false, failed: false, cancelled: true };
+      }
       const disable = Effect.gen(function* () {
         if (entry.cancelled) return;
         stopAll();
         yield* Ref.set(statusRef, disabledStatus());
       });
       yield* background ? configureLock.withPermits(1)(disable) : disable;
-      return { imported: 0, skipped: 0, changed: false, failed: true };
+      return { imported: 0, skipped: 0, changed: false, failed: true, cancelled: false };
     }
-    const outcome = yield* syncEntry(entry, force, background).pipe(
+    const outcome = yield* syncEntry(entry, force, background, targetEnvironmentIds).pipe(
       Effect.map((result) => ({ ok: true as const, result })),
       Effect.catch((cause) => Effect.succeed({ ok: false as const, cause })),
     );
-    if (entry.cancelled) return { imported: 0, skipped: 0, changed: false, failed: false };
+    if (entry.cancelled || (outcome.ok && outcome.result.cancelled)) {
+      return { imported: 0, skipped: 0, changed: false, failed: false, cancelled: true };
+    }
+    const staleConfig = !settings.enabled || configGeneration !== generation;
     if (outcome.ok) {
-      if (record && (outcome.result.changed || force))
+      if (!staleConfig && outcome.result.failureCause !== undefined) {
+        yield* recordFailure(outcome.result.failureCause);
+      }
+      if (outcome.result.failed) {
+        if (record && !staleConfig) {
+          const totalSynced = totalSyncedCookies();
+          yield* Ref.update(statusRef, (status) =>
+            status.totalSynced === totalSynced ? status : { ...status, totalSynced },
+          );
+        }
+        return {
+          imported: outcome.result.imported,
+          skipped: outcome.result.skipped,
+          changed: outcome.result.changed,
+          failed: true,
+          cancelled: staleConfig,
+        };
+      }
+      if (record && !staleConfig && (outcome.result.changed || force)) {
         yield* recordSuccess(outcome.result.imported);
-      else if (record) {
+      } else if (record && !staleConfig && outcome.result.countChanged) {
         const totalSynced = totalSyncedCookies();
         yield* Ref.update(statusRef, (status) =>
           status.totalSynced === totalSynced ? status : { ...status, totalSynced },
         );
       }
-      return { ...outcome.result, failed: false };
+      return {
+        imported: outcome.result.imported,
+        skipped: outcome.result.skipped,
+        changed: outcome.result.changed,
+        failed: false,
+        cancelled: staleConfig,
+      };
     }
-    yield* recordFailure(outcome.cause);
-    return { imported: 0, skipped: 0, changed: false, failed: true };
+    if (!staleConfig) yield* recordFailure(outcome.cause);
+    return { imported: 0, skipped: 0, changed: false, failed: true, cancelled: staleConfig };
   });
 
   const scheduleSync = (entry: ManagedMapping) => {
@@ -780,7 +1031,10 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
 
   const watchEntry = Effect.fnUntraced(function* (entry: ManagedMapping) {
     const database = yield* resolveEntryDatabasePath(entry);
-    if (database === undefined) return;
+    if (database === undefined) {
+      entry.watchAttempted = true;
+      return;
+    }
     const path = yield* Path.Path;
     yield* Effect.sync(() => {
       try {
@@ -808,18 +1062,28 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       } catch {
         // A profile that vanished keeps its mapping; Sync now reports the read failure.
       }
+      entry.watchAttempted = true;
     });
   });
 
   /** Enabling must copy the cookies already there; a watcher alone would wait for the next edit. */
-  const initialSync = Effect.fnUntraced(function* (entries: ReadonlyArray<ManagedMapping>) {
+  const initialSync = Effect.fnUntraced(function* (
+    entries: ReadonlyArray<{
+      readonly entry: ManagedMapping;
+      readonly targetEnvironmentIds: ReadonlySet<string>;
+    }>,
+    generation: number,
+  ) {
     let imported = 0;
     let failed = false;
-    for (const entry of entries) {
-      const result = yield* runEntry(entry, true, false);
+    let cancelled = false;
+    for (const { entry, targetEnvironmentIds } of entries) {
+      const result = yield* runEntry(entry, true, false, false, targetEnvironmentIds);
       imported += result.imported;
       failed ||= result.failed;
+      cancelled ||= result.cancelled;
     }
+    if (cancelled || !settings.enabled || configGeneration !== generation) return;
     if (!failed) yield* recordSuccess(imported);
     else
       yield* Ref.update(statusRef, (status) => ({
@@ -838,83 +1102,168 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
           .persistent,
     );
     if (!(yield* policyAllowed) || !input.enabled || persistentMappings.length === 0) {
+      const existing = [...mappings];
       stopAll();
+      // Serialize teardown against any in-flight write on removed mappings.
+      for (const entry of existing) {
+        yield* entry.semaphore.withPermits(1)(Effect.void);
+      }
       yield* Ref.set(statusRef, disabledStatus());
       return;
     }
     const uniqueMappings = deduplicateMappings(persistentMappings);
-    const signature = configureSignature({ ...input, mappings: uniqueMappings });
-    // The bridge can repeat the active settings after an unrelated update; keep the watchers and
-    // skip a second initial import.
-    if (signature === activeSignature) return;
-    const previousBySignature = new Map(
-      mappings.map(
+    // An explicit environmentIds list comes from the full catalog; omitting it (e.g. from a
+    // single-environment readCookies bootstrap) adds the environment without dropping others.
+    const nextEnvironmentIds =
+      input.environmentIds !== undefined
+        ? deduplicateEnvironmentIds([input.environmentId, ...input.environmentIds])
+        : deduplicateEnvironmentIds([...activeEnvironmentIds, input.environmentId]);
+    if (nextEnvironmentIds.length === 0) {
+      const existing = [...mappings];
+      stopAll();
+      for (const entry of existing) {
+        yield* entry.semaphore.withPermits(1)(Effect.void);
+      }
+      yield* Ref.set(statusRef, disabledStatus());
+      return;
+    }
+
+    const nextMappingSignatures = new Set(uniqueMappings.map(mappingSignature));
+    const nextEnvironmentIdSet = new Set(nextEnvironmentIds);
+    const membershipChanged =
+      !settings.enabled ||
+      !sameEnvironmentSet(activeEnvironmentIds, nextEnvironmentIds) ||
+      mappings.length !== uniqueMappings.length ||
+      mappings.some((entry) => !nextMappingSignatures.has(mappingSignature(entry.mapping)));
+
+    // Only skip when membership matches AND every target finished initial sync (on-demand
+    // registration or an interrupted bootstrap leaves uninitialized targets to finish here).
+    if (
+      !membershipChanged &&
+      mappings.every(
         (entry) =>
-          [
-            mappingSignature(entry.mapping),
-            {
-              session: entry.session,
-              fileFingerprint: entry.fileFingerprint,
-              skippedFingerprint: entry.skippedFingerprint,
-              missedWhileIdle: entry.missedWhileIdle,
-              cookies: new Map(entry.cookies),
-            },
-          ] as const,
-      ),
-    );
-    const environmentChanged = activeEnvironmentId !== input.environmentId;
+          entry.watchAttempted && [...entry.targets.values()].every((target) => target.initialized),
+      )
+    ) {
+      return;
+    }
+
+    // Reconcile removed mappings first, serializing teardown against in-flight writes.
+    let removedAnyMapping = false;
+    for (const [sig, existing] of mappingsBySignature.entries()) {
+      if (nextMappingSignatures.has(sig)) continue;
+      removedAnyMapping = true;
+      existing.cancelled = true;
+      yield* existing.semaphore.withPermits(1)(Effect.sync(() => closeMapping(existing)));
+      mappingsBySignature.delete(sig);
+    }
+    if (removedAnyMapping) configGeneration += 1;
+
+    // Reconcile surviving mappings in place so their watchers, pending debounce timers, and
+    // semaphores survive catalog environment additions/removals intact.
+    const nextMappings: Array<ManagedMapping> = [];
+    for (const mapping of uniqueMappings) {
+      const sig = mappingSignature(mapping);
+      const existing = mappingsBySignature.get(sig);
+      if (existing !== undefined) {
+        yield* existing.semaphore.withPermits(1)(
+          Effect.sync(() => {
+            let targetsChanged = false;
+            for (const [envId, target] of existing.targets) {
+              if (nextEnvironmentIdSet.has(envId)) continue;
+              if (target.cookies.size > 0) {
+                if (
+                  existing.retiredTargets.size >= MAX_RETIRED_TARGETS &&
+                  !existing.retiredTargets.has(envId)
+                ) {
+                  const oldestKey = existing.retiredTargets.keys().next().value;
+                  if (oldestKey !== undefined) existing.retiredTargets.delete(oldestKey);
+                }
+                existing.retiredTargets.set(envId, new Map(target.cookies));
+              }
+              target.session = null;
+              existing.targets.delete(envId);
+              targetsChanged = true;
+            }
+            for (const envId of nextEnvironmentIds) {
+              if (existing.targets.has(envId)) continue;
+              existing.targets.set(envId, createOrRestoreTarget(existing, envId));
+              targetsChanged = true;
+            }
+            if (targetsChanged) {
+              existing.lastActivityAtMs = nowMs();
+              refreshMappingSyncedCount(existing);
+            }
+          }),
+        );
+        nextMappings.push(existing);
+      } else {
+        const semaphore = yield* Semaphore.make(1);
+        const targets = new Map<string, ManagedPartitionTarget>();
+        for (const envId of nextEnvironmentIds) {
+          targets.set(envId, createPartitionTarget(envId));
+        }
+        const created: ManagedMapping = {
+          mapping,
+          targets,
+          retiredTargets: new Map(),
+          syncedCookieCount: 0,
+          resolvedDatabasePath: null,
+          watcher: null,
+          watchAttempted: false,
+          fileWatchers: new Map(),
+          timer: null,
+          lastActivityAtMs: nowMs(),
+          missedWhileIdle: false,
+          semaphore,
+          cancelled: false,
+        };
+        mappingsBySignature.set(sig, created);
+        nextMappings.push(created);
+      }
+    }
+
     const previousStatus = yield* Ref.get(statusRef);
-    stopAll();
-    environmentId = input.environmentId;
-    settings = { enabled: true, mappings: uniqueMappings };
-    mappings = yield* Effect.forEach(uniqueMappings, (mapping) =>
-      Semaphore.make(1).pipe(
-        Effect.map((semaphore): ManagedMapping => {
-          const previous = environmentChanged
-            ? undefined
-            : previousBySignature.get(mappingSignature(mapping));
-          return {
-            environmentId: input.environmentId,
-            mapping,
-            resolvedDatabasePath: null,
-            session: previous?.session ?? null,
-            watcher: null,
-            fileWatchers: new Map(),
-            timer: null,
-            fileFingerprint: previous?.fileFingerprint ?? null,
-            skippedFingerprint: previous?.skippedFingerprint ?? null,
-            cookies: previous === undefined ? new Map() : previous.cookies,
-            lastActivityAtMs: nowMs(),
-            missedWhileIdle: previous?.missedWhileIdle ?? false,
-            semaphore,
-            cancelled: false,
-          };
-        }),
-      ),
+    const hasSurvivingInitializedTarget = nextMappings.some((entry) =>
+      [...entry.targets.values()].some((target) => target.initialized),
     );
-    const hasSurvivingMappings =
-      !environmentChanged &&
-      mappings.some((entry) => previousBySignature.has(mappingSignature(entry.mapping)));
+    settings = { enabled: true, mappings: uniqueMappings };
+    activeEnvironmentIds = nextEnvironmentIds;
+    mappings = nextMappings;
+
     yield* Ref.set(statusRef, {
       enabled: true,
-      syncing: false,
-      lastSyncedAt: hasSurvivingMappings ? previousStatus.lastSyncedAt : null,
-      lastImported: hasSurvivingMappings ? previousStatus.lastImported : 0,
+      syncing: activeSyncs > 0,
+      lastSyncedAt: hasSurvivingInitializedTarget ? previousStatus.lastSyncedAt : null,
+      lastImported: hasSurvivingInitializedTarget ? previousStatus.lastImported : 0,
       totalSynced: totalSyncedCookies(),
       lastError: null,
     });
-    yield* Effect.forEach(mappings, watchEntry, { concurrency: 1 }).pipe(
-      Effect.provide(platformContext),
-    );
-    activeSignature = signature;
-    activeEnvironmentId = input.environmentId;
-    // A newly enabled or changed mapping has no fingerprint or write history, and a new
-    // environment starts with an empty session, so those need one forced pass before the first
-    // file event.
-    const targets = mappings.filter(
-      (entry) => environmentChanged || !previousBySignature.has(mappingSignature(entry.mapping)),
-    );
-    if (targets.length > 0) yield* initialSync(targets).pipe(Effect.provide(platformContext));
+
+    for (const entry of nextMappings) {
+      if (!entry.watchAttempted || entry.watcher === null) {
+        yield* watchEntry(entry).pipe(Effect.provide(platformContext));
+      }
+    }
+
+    // Initialize every target that has not completed initial sync yet (new mappings, added
+    // environments, uninitialized on-demand profiles, or targets interrupted by timeout).
+    const initialTargets: Array<{
+      readonly entry: ManagedMapping;
+      readonly targetEnvironmentIds: ReadonlySet<string>;
+    }> = [];
+    for (const entry of nextMappings) {
+      const uninitialized = new Set<string>();
+      for (const target of entry.targets.values()) {
+        if (!target.initialized) uninitialized.add(target.environmentId);
+      }
+      if (uninitialized.size > 0) {
+        initialTargets.push({ entry, targetEnvironmentIds: uninitialized });
+      }
+    }
+    if (initialTargets.length > 0) {
+      yield* initialSync(initialTargets, configGeneration).pipe(Effect.provide(platformContext));
+    }
   }, configureLock.withPermits(1));
 
   const withSyncingStatus = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -944,26 +1293,88 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         ),
     );
 
-  const snapshotTargets = (scopeKey?: string) =>
+  const snapshotTargets = (scopeKey?: string, environmentId?: string) =>
     configureLock.withPermits(1)(
-      Effect.sync(() => {
-        if (!settings.enabled || mappings.length === 0) return [] as ReadonlyArray<ManagedMapping>;
-        return scopeKey === undefined
-          ? [...mappings]
-          : mappings.filter(
-              (entry) =>
-                environmentId !== null &&
-                BrowserSession.resolvePartitionScope(environmentId, entry.mapping.targetProfileId)
-                  .scope === scopeKey,
-            );
+      Effect.gen(function* () {
+        if (!settings.enabled || mappings.length === 0) {
+          return {
+            generation: configGeneration,
+            targets: [] as ReadonlyArray<{
+              readonly entry: ManagedMapping;
+              readonly targetEnvironmentIds: ReadonlySet<string> | undefined;
+            }>,
+          };
+        }
+        // Register an environment on demand when a preview opens before the catalog bridge pushes it.
+        // Newly added targets stay `initialized: false` until synced, so an authoritative configure
+        // still completes any other profile mappings for the same environment.
+        const trimmedEnvironmentId = environmentId?.trim();
+        if (
+          trimmedEnvironmentId !== undefined &&
+          trimmedEnvironmentId.length > 0 &&
+          !activeEnvironmentIds.includes(trimmedEnvironmentId)
+        ) {
+          activeEnvironmentIds = deduplicateEnvironmentIds([
+            ...activeEnvironmentIds,
+            trimmedEnvironmentId,
+          ]);
+          for (const entry of mappings) {
+            if (
+              BrowserSession.resolvePartitionScope(
+                trimmedEnvironmentId,
+                entry.mapping.targetProfileId,
+              ).persistent
+            ) {
+              yield* entry.semaphore.withPermits(1)(
+                Effect.sync(() => {
+                  if (entry.cancelled || entry.targets.has(trimmedEnvironmentId)) return;
+                  entry.targets.set(
+                    trimmedEnvironmentId,
+                    createOrRestoreTarget(entry, trimmedEnvironmentId),
+                  );
+                  refreshMappingSyncedCount(entry);
+                }),
+              );
+            }
+          }
+        }
+        if (scopeKey === undefined) {
+          return {
+            generation: configGeneration,
+            targets: mappings.map((entry) => ({
+              entry,
+              targetEnvironmentIds: undefined as ReadonlySet<string> | undefined,
+            })),
+          };
+        }
+        const matched: Array<{
+          readonly entry: ManagedMapping;
+          readonly targetEnvironmentIds: ReadonlySet<string>;
+        }> = [];
+        for (const entry of mappings) {
+          const matchingEnvIds = new Set<string>();
+          for (const envId of entry.targets.keys()) {
+            if (
+              BrowserSession.resolvePartitionScope(envId, entry.mapping.targetProfileId).scope ===
+              scopeKey
+            ) {
+              matchingEnvIds.add(envId);
+            }
+          }
+          if (matchingEnvIds.size > 0) {
+            matched.push({ entry, targetEnvironmentIds: matchingEnvIds });
+          }
+        }
+        return { generation: configGeneration, targets: matched };
       }),
     );
 
   const syncBeforeNavigate = Effect.fn("ZenCookieAutoSync.syncBeforeNavigate")(function* (
     scopeKey?: string,
+    environmentId?: string,
   ) {
     yield* Effect.gen(function* () {
-      const targets = yield* snapshotTargets(scopeKey);
+      const { targets } = yield* snapshotTargets(scopeKey, environmentId);
       if (targets.length === 0) return;
       if (!(yield* policyAllowed)) {
         yield* configureLock.withPermits(1)(
@@ -975,12 +1386,17 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         return;
       }
       const activityAt = nowMs();
-      for (const entry of targets) {
+      for (const { entry } of targets) {
         entry.lastActivityAtMs = activityAt;
         entry.missedWhileIdle = false;
       }
       yield* withSyncingStatus(
-        Effect.forEach(targets, (entry) => runEntry(entry, false), { concurrency: 1 }),
+        Effect.forEach(
+          targets,
+          ({ entry, targetEnvironmentIds }) =>
+            runEntry(entry, false, true, false, targetEnvironmentIds),
+          { concurrency: 1 },
+        ),
       );
     }).pipe(Effect.timeoutOption(SYNC_BUDGET), Effect.asVoid);
   });
@@ -993,8 +1409,11 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         if (entry.cancelled) continue;
         if (
           scopeKey !== undefined &&
-          BrowserSession.resolvePartitionScope(entry.environmentId, entry.mapping.targetProfileId)
-            .scope !== scopeKey
+          ![...entry.targets.keys()].some(
+            (envId) =>
+              BrowserSession.resolvePartitionScope(envId, entry.mapping.targetProfileId).scope ===
+              scopeKey,
+          )
         ) {
           continue;
         }
@@ -1014,7 +1433,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     });
 
   const syncNow = Effect.fn("ZenCookieAutoSync.syncNow")(function* () {
-    const targets = yield* snapshotTargets();
+    const { generation, targets } = yield* snapshotTargets();
     if (targets.length === 0)
       return { imported: 0, totalSynced: 0, skipped: 0, syncedAt: nowIso() };
     if (!(yield* policyAllowed)) {
@@ -1027,7 +1446,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
       return { imported: 0, totalSynced: 0, skipped: 0, syncedAt: nowIso() };
     }
     const activityAt = nowMs();
-    for (const entry of targets) {
+    for (const { entry } of targets) {
       entry.lastActivityAtMs = activityAt;
       entry.missedWhileIdle = false;
     }
@@ -1036,13 +1455,18 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
         let imported = 0;
         let skipped = 0;
         let failed = false;
-        for (const entry of targets) {
+        let cancelled = false;
+        for (const { entry } of targets) {
           const result = yield* runEntry(entry, true, false);
           imported += result.imported;
           skipped += result.skipped;
           failed ||= result.failed;
+          cancelled ||= result.cancelled;
         }
         const totalSynced = totalSyncedCookies();
+        if (cancelled || !settings.enabled || configGeneration !== generation) {
+          return { imported, totalSynced, skipped, syncedAt: nowIso() };
+        }
         // One aggregate write: a later mapping that imports nothing must not zero an earlier count,
         // and a failed mapping keeps its recorded error instead of a success clearing it.
         if (!failed) yield* recordSuccess(imported);
@@ -1054,16 +1478,17 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
 
   const matchesInvalidation = Effect.fnUntraced(function* (
     entry: ManagedMapping,
+    partitionTarget: ManagedPartitionTarget,
     target: ZenCookieInvalidationTarget | undefined,
   ) {
     if (target === undefined || (target.partitions === undefined && target.session === undefined)) {
       return true;
     }
-    if (target.session !== undefined && entry.session === target.session) return true;
+    if (target.session !== undefined && partitionTarget.session === target.session) return true;
     if (target.partitions === undefined) return false;
     if (options.getPartition === undefined) return true;
     const scope = BrowserSession.resolvePartitionScope(
-      entry.environmentId,
+      partitionTarget.environmentId,
       entry.mapping.targetProfileId,
     );
     const partition = yield* options
@@ -1076,13 +1501,42 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (options: ZenCookieAu
     target?: ZenCookieInvalidationTarget,
   ) {
     if (mappings.length === 0) return;
+    const clearAll =
+      target === undefined || (target.partitions === undefined && target.session === undefined);
     for (const entry of mappings) {
       yield* entry.semaphore.withPermits(1)(
         Effect.gen(function* () {
-          if (!(yield* matchesInvalidation(entry, target))) return;
-          entry.fileFingerprint = null;
-          entry.skippedFingerprint = null;
-          entry.cookies.clear();
+          let changed = false;
+          for (const partitionTarget of entry.targets.values()) {
+            if (!(yield* matchesInvalidation(entry, partitionTarget, target))) continue;
+            partitionTarget.fileFingerprint = null;
+            partitionTarget.skippedFingerprint = null;
+            if (partitionTarget.cookies.size > 0) {
+              partitionTarget.cookies.clear();
+              changed = true;
+            }
+          }
+          if (clearAll) {
+            entry.retiredTargets.clear();
+          } else if (target.partitions !== undefined) {
+            for (const envId of entry.retiredTargets.keys()) {
+              if (options.getPartition === undefined) {
+                entry.retiredTargets.delete(envId);
+                continue;
+              }
+              const scope = BrowserSession.resolvePartitionScope(
+                envId,
+                entry.mapping.targetProfileId,
+              );
+              const partition = yield* options
+                .getPartition(scope.scope, scope.persistent, scope.namespace)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (partition === undefined || target.partitions.includes(partition)) {
+                entry.retiredTargets.delete(envId);
+              }
+            }
+          }
+          if (changed) refreshMappingSyncedCount(entry);
         }),
       );
     }

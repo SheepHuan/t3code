@@ -1391,9 +1391,9 @@ describe("DesktopBrowserHost", () => {
           synced = input.enabled && input.mappings.length > 0;
         }),
       );
-      const syncBeforeNavigate = vi.fn((scopeKey?: string) =>
+      const syncBeforeNavigate = vi.fn((scopeKey?: string, environmentId?: string) =>
         Effect.sync(() => {
-          order.push(`syncBeforeNavigate:${scopeKey ?? ""}`);
+          order.push(`syncBeforeNavigate:${scopeKey ?? ""}:${environmentId ?? ""}`);
         }),
       );
       const getSession = vi.fn(() =>
@@ -1471,7 +1471,7 @@ describe("DesktopBrowserHost", () => {
       const event = yield* Queue.take(events);
       expect(order).toEqual([
         "configure:env-local:true:1",
-        `syncBeforeNavigate:${JSON.stringify(["env-local", "work"])}`,
+        `syncBeforeNavigate:${JSON.stringify(["env-local", "work"])}:env-local`,
         "cookies.get:true",
       ]);
       expect(event).toEqual({

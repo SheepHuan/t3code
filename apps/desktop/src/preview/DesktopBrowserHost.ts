@@ -1186,14 +1186,16 @@ export const make = Effect.gen(function* () {
           const sync = cookieAutoSync.value;
           const syncStep =
             zenCookieAutoSync === undefined
-              ? sync.syncBeforeNavigate(partitionScope.scope)
+              ? sync.syncBeforeNavigate(partitionScope.scope, environmentId)
               : sync
                   .configure({
                     environmentId,
                     enabled: zenCookieAutoSync.enabled,
                     mappings: zenCookieAutoSync.mappings,
                   })
-                  .pipe(Effect.andThen(sync.syncBeforeNavigate(partitionScope.scope)));
+                  .pipe(
+                    Effect.andThen(sync.syncBeforeNavigate(partitionScope.scope, environmentId)),
+                  );
           yield* syncStep.pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
         }
         const electronSession = yield* service.getSession(

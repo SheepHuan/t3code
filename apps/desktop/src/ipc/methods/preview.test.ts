@@ -126,7 +126,10 @@ describe("preview IPC methods", () => {
   effectIt.effect(
     "syncs opt-in Zen cookies for persistent profiles on getPreviewConfig and skips incognito",
     () => {
-      const syncedScopes: Array<string | undefined> = [];
+      const syncedCalls: Array<{
+        readonly scope: string | undefined;
+        readonly environmentId: string | undefined;
+      }> = [];
       return Effect.scoped(
         Effect.gen(function* () {
           let listener: DesktopIpc.DesktopIpcHandleListener | undefined;
@@ -143,22 +146,27 @@ describe("preview IPC methods", () => {
           );
           yield* ipc.handle(PreviewIpc.getPreviewConfig);
 
-          const callConfig = (profileId?: string) =>
+          const callConfig = (environmentId: string, profileId?: string) =>
             Effect.promise(async () =>
               listener!(
                 { sender: { id: 7 } },
                 {
-                  environmentId: "env-local",
+                  environmentId,
                   ...(profileId === undefined ? {} : { profileId }),
                 },
               ),
             );
 
-          yield* callConfig(undefined);
-          yield* callConfig("work");
-          yield* callConfig(INCOGNITO_BROWSER_PROFILE_ID);
+          yield* callConfig("env-local", undefined);
+          yield* callConfig("env-local", "work");
+          yield* callConfig("env-remote", undefined);
+          yield* callConfig("env-local", INCOGNITO_BROWSER_PROFILE_ID);
 
-          expect(syncedScopes).toEqual(["env-local", JSON.stringify(["env-local", "work"])]);
+          expect(syncedCalls).toEqual([
+            { scope: "env-local", environmentId: "env-local" },
+            { scope: JSON.stringify(["env-local", "work"]), environmentId: "env-local" },
+            { scope: "env-remote", environmentId: "env-remote" },
+          ]);
         }).pipe(
           Effect.provideService(PreviewManager.PreviewManager, {
             getBrowserSession: () => Effect.succeed({} as Electron.Session),
@@ -179,9 +187,9 @@ describe("preview IPC methods", () => {
                 skipped: 0,
                 syncedAt: "2026-12-26T00:00:00.000Z",
               }),
-            syncBeforeNavigate: (scope) =>
+            syncBeforeNavigate: (scope, environmentId) =>
               Effect.sync(() => {
-                syncedScopes.push(scope);
+                syncedCalls.push({ scope, environmentId });
               }),
             noteActivity: () => Effect.void,
             invalidateCookies: () => Effect.void,

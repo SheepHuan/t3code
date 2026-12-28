@@ -17871,6 +17871,50 @@
   "e4881cc289fa945c": "This forgets its pairing, credentials, and cached threads here.",
   "e49538809b0d2537": ["Clone to ", ["machine"]],
   "e4955b221bd7c8ed": "You've reached the profile limit. Choose an existing profile to import into.",
+  "71024f96eb80c293": [
+    "Choose which cookies to copy into this device's built-in browser partitions for ",
+    ["environments"],
+    "."
+  ],
+  "6df3f9966127fbf8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Added to ",
+          ["profile"],
+          " in this device's built-in browser partitions for ",
+          ["environments"],
+          ". ",
+          ["count"],
+          " cookie skipped."
+        ],
+        "other": [
+          "Added to ",
+          ["profile"],
+          " in this device's built-in browser partitions for ",
+          ["environments"],
+          ". ",
+          ["count"],
+          " cookies skipped."
+        ]
+      }
+    ]
+  ],
+  "77ef7099eecd8adf": [
+    "Added to ",
+    ["profile"],
+    " in this device's built-in browser partitions for ",
+    ["environments"],
+    "."
+  ],
+  "da54e0ca35f5f0be": [
+    "No cookies were imported into this device's built-in browser partitions for ",
+    ["environments"],
+    "."
+  ],
+  "bd056b0d39a6bf65": ["There were no cookies to import for ", ["environments"], "."],
   "e49961fa6e1aa29c": ["Remove themes from ", ["collectionLabel"]],
   "e49e4b1059a2797c": "scroll position anchor jump bottom end last message reply start reading",
   "e4a5c813644623b8": "Already linked",

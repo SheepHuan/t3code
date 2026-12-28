@@ -114,6 +114,12 @@ export class BrowserCookieWriteError extends Schema.TaggedError<
   }
 }
 
+export interface BrowserImportTarget {
+  readonly scope: string;
+  readonly persistent: boolean;
+  readonly namespace?: BrowserSession.BrowserSessionPartitionNamespace;
+}
+
 export class BrowserImport extends Context.Service<
   BrowserImport,
   {
@@ -123,6 +129,7 @@ export class BrowserImport extends Context.Service<
       readonly scope: string;
       readonly persistent: boolean;
       readonly namespace?: BrowserSession.BrowserSessionPartitionNamespace;
+      readonly additionalTargets?: ReadonlyArray<BrowserImportTarget>;
     }) => Effect.Effect<BrowserImportResult, BrowserImportFailedError | BrowserImportPolicyError>;
   }
 >()("@t3tools/desktop/preview/BrowserImport/BrowserImport") {}
@@ -158,43 +165,58 @@ const cookieHost = (url: string): string => {
 };
 
 const writeCookies = Effect.fn("BrowserImport.writeCookies")(function* (
-  session: { readonly cookies: Pick<Session["cookies"], "set" | "flushStore"> },
+  sessions: ReadonlyArray<{ readonly cookies: Pick<Session["cookies"], "set" | "flushStore"> }>,
   read: CookieReadResult,
 ) {
   let imported = 0;
   let skipped = read.undecryptable;
   const skippedDomains = new Set(read.undecryptableHosts);
+  const dirtySessions = new Set<{
+    readonly cookies: Pick<Session["cookies"], "set" | "flushStore">;
+  }>();
   for (const cookie of read.cookies) {
-    const written = yield* Effect.tryPromise({
-      try: () =>
-        session.cookies.set({
-          url: cookie.url,
-          name: cookie.name,
-          value: cookie.value,
-          // Electron widens any supplied domain; omit it for host-only cookies.
-          ...(cookie.domain === undefined ? {} : { domain: cookie.domain }),
-          path: cookie.path,
-          secure: cookie.secure,
-          httpOnly: cookie.httpOnly,
-          sameSite: cookie.sameSite,
-          ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
-        }),
-      catch: (cause) =>
-        new BrowserCookieWriteError({ url: cookie.url, cookieName: cookie.name, cause }),
-    }).pipe(
-      Effect.as(true),
-      Effect.tapError((error) => Effect.logDebug(error.message, { cause: error.cause })),
-      Effect.catchTags({ BrowserCookieWriteError: () => Effect.succeed(false) }),
-    );
-    if (written) {
-      imported += 1;
-    } else {
+    let wroteAny = false;
+    let wroteAll = true;
+    for (const session of sessions) {
+      const written = yield* Effect.tryPromise({
+        try: () =>
+          session.cookies.set({
+            url: cookie.url,
+            name: cookie.name,
+            value: cookie.value,
+            // Electron widens any supplied domain; omit it for host-only cookies.
+            ...(cookie.domain === undefined ? {} : { domain: cookie.domain }),
+            path: cookie.path,
+            secure: cookie.secure,
+            httpOnly: cookie.httpOnly,
+            sameSite: cookie.sameSite,
+            ...(cookie.expirationDate === undefined
+              ? {}
+              : { expirationDate: cookie.expirationDate }),
+          }),
+        catch: (cause) =>
+          new BrowserCookieWriteError({ url: cookie.url, cookieName: cookie.name, cause }),
+      }).pipe(
+        Effect.as(true),
+        Effect.tapError((error) => Effect.logDebug(error.message, { cause: error.cause })),
+        Effect.catchTags({ BrowserCookieWriteError: () => Effect.succeed(false) }),
+      );
+      if (written) {
+        wroteAny = true;
+        dirtySessions.add(session);
+      } else {
+        wroteAll = false;
+      }
+    }
+    // Count a cookie as imported once any partition stores it so new profiles are registered instead of orphaned.
+    if (wroteAny) imported += 1;
+    if (!wroteAll) {
       skipped += 1;
       skippedDomains.add(cookieHost(cookie.url));
     }
   }
   // Cookie writes settle in memory; flush to disk before reporting a durable import.
-  if (imported > 0) {
+  for (const session of dirtySessions) {
     yield* Effect.tryPromise({
       try: () => session.cookies.flushStore(),
       catch: (cause) => new BrowserCookieFlushError({ cause }),
@@ -238,6 +260,7 @@ export const make = Effect.gen(function* BrowserImportMake() {
     readonly scope: string;
     readonly persistent: boolean;
     readonly namespace?: BrowserSession.BrowserSessionPartitionNamespace;
+    readonly additionalTargets?: ReadonlyArray<BrowserImportTarget>;
   }) {
     yield* checkBrowserImportPolicy(managedPolicy.read);
     const definition = BROWSER_IMPORT_SOURCES.find(
@@ -341,21 +364,40 @@ export const make = Effect.gen(function* BrowserImportMake() {
       }),
     );
 
-    const session = yield* browserSession
-      .getSession(input.scope, input.persistent, input.namespace)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new BrowserImportFailedError({
-              sourceId: definition.id,
-              reason: "sessionUnavailable",
-              cause,
-            }),
+    const seenTargets = new Set<string>();
+    const targets: Array<BrowserImportTarget> = [];
+    for (const target of [
+      {
+        scope: input.scope,
+        persistent: input.persistent,
+        ...(input.namespace === undefined ? {} : { namespace: input.namespace }),
+      },
+      ...(input.additionalTargets ?? []),
+    ]) {
+      const key = `${target.persistent ? "1" : "0"}\u0000${target.namespace ?? ""}\u0000${target.scope}`;
+      if (seenTargets.has(key)) continue;
+      seenTargets.add(key);
+      targets.push(target);
+    }
+
+    const sessions = yield* Effect.forEach(
+      targets,
+      (target) =>
+        browserSession.getSession(target.scope, target.persistent, target.namespace).pipe(
+          Effect.mapError(
+            (cause) =>
+              new BrowserImportFailedError({
+                sourceId: definition.id,
+                reason: "sessionUnavailable",
+                cause,
+              }),
+          ),
         ),
-      );
+      { concurrency: 1 },
+    );
 
     // Chromium serializes writes; a rejected cookie should not prevent the others.
-    return yield* writeCookies(session, result);
+    return yield* writeCookies(sessions, result);
   });
 
   return BrowserImport.of({ listSources, importCookies });

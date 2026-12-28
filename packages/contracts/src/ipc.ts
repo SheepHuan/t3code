@@ -1601,6 +1601,7 @@ export interface DesktopPreviewBridge {
   listBrowserImportSources: () => Promise<ReadonlyArray<BrowserImportSource>>;
   importBrowserCookies: (input: {
     readonly environmentId: EnvironmentId;
+    readonly environmentIds?: ReadonlyArray<EnvironmentId>;
     readonly sourceId: BrowserImportSourceId;
     readonly sourceProfileDirectory: string;
     readonly targetProfileId: string;

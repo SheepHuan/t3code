@@ -1,3 +1,4 @@
+import "~/index.css";
 import { type BrowserImportSource, type ZenCookieAutoSyncStatus } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -5,6 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 
 import { toastManager } from "../ui/toast";
+import { BrowserImportWizard } from "./BrowserImportWizard";
 import { ZenCookieAutoSyncBridge } from "./ZenCookieAutoSyncBridge";
 import { ZenCookieSyncSettings } from "./ZenCookieSyncSettings";
 
@@ -37,6 +39,7 @@ const sources = (): ReadonlyArray<BrowserImportSource> => [
 
 const state = vi.hoisted(() => ({
   zen: { enabled: false, mappings: [] as ReadonlyArray<unknown> },
+  environmentIds: ["environment-1"] as ReadonlyArray<string>,
   policy: undefined as { readonly limits?: { readonly browserCookieImport?: boolean } } | undefined,
   permitted: true,
   updateSettings: vi.fn(),
@@ -53,6 +56,7 @@ vi.mock(import("~/state/managedPolicy"), async (original) => ({
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironment: (() => ({ environmentId: "environment-1" })) as never,
+  useEnvironmentIds: (() => state.environmentIds) as never,
 }));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
@@ -112,6 +116,7 @@ vi.mock(import("./settingsSearch"), async (original) => ({
 
 const reset = () => {
   state.zen = { enabled: false, mappings: [] };
+  state.environmentIds = ["environment-1"];
   state.policy = undefined;
   state.permitted = true;
   state.updateSettings.mockClear();
@@ -244,6 +249,7 @@ describe("ZenCookieSyncSettings", () => {
     await vi.waitFor(() => expect(state.syncNow).toHaveBeenCalledTimes(1));
     expect(state.configure).toHaveBeenCalledWith({
       environmentId: "environment-1",
+      environmentIds: ["environment-1"],
       enabled: true,
       mappings: [
         {
@@ -568,5 +574,93 @@ describe("ZenCookieSyncSettings", () => {
       ),
     );
     expect(state.listSources).not.toHaveBeenCalled();
+  });
+
+  it("passes all catalog environments to configure on mount and on Sync now", async () => {
+    reset();
+    state.environmentIds = ["environment-1", "environment-remote"];
+    state.zen = {
+      enabled: true,
+      mappings: [
+        {
+          sourceId: "zen",
+          sourceProfileDirectory: "Profiles/zen.default",
+          sourceContainerId: 0,
+          targetProfileId: "profile-work",
+        },
+      ],
+    };
+    await using _screen = await render(
+      <>
+        <ZenCookieSyncSettings />
+        <ZenCookieAutoSyncBridge />
+      </>,
+    );
+
+    await vi.waitFor(() =>
+      expect(state.configure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: "environment-1",
+          environmentIds: ["environment-1", "environment-remote"],
+          enabled: true,
+        }),
+      ),
+    );
+
+    state.configure.mockClear();
+    await userEvent.click(page.getByRole("button", { name: "Sync now" }));
+
+    await vi.waitFor(() => expect(state.syncNow).toHaveBeenCalledTimes(1));
+    expect(state.configure).toHaveBeenCalledWith({
+      environmentId: "environment-1",
+      environmentIds: ["environment-1", "environment-remote"],
+      enabled: true,
+      mappings: [
+        {
+          sourceId: "zen",
+          sourceProfileDirectory: "Profiles/zen.default",
+          sourceContainerId: 0,
+          targetProfileId: "profile-work",
+        },
+      ],
+    });
+  });
+
+  it("shows every destination environment partition in BrowserImportWizard before and after multi-environment import", async () => {
+    reset();
+    const onImport = vi.fn().mockResolvedValue({
+      kind: "imported",
+      imported: 1,
+      skipped: 1,
+      skippedDomains: ["github.com"],
+      targetName: "Default",
+    });
+    await using _screen = await render(
+      <BrowserImportWizard
+        source={sources()[0]!}
+        destinationEnvironmentNames={["此设备", "GM5pro"]}
+        targetProfiles={[{ id: "default", name: "Default" }]}
+        canCreateProfile={false}
+        onImport={onImport}
+        onRefreshSource={vi.fn().mockResolvedValue(undefined)}
+        onOpenFullDiskAccessSettings={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { locale: "zh" },
+    );
+
+    await expect
+      .element(page.getByText("选择要复制到本机 此设备和GM5pro 对应内置浏览器分区的 Cookie。"))
+      .toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Import" }));
+
+    await expect
+      .element(
+        page.getByText(
+          "已添加到本机 此设备和GM5pro 对应的 Default 内置浏览器分区。已跳过 1 个 Cookie。",
+        ),
+      )
+      .toBeVisible();
   });
 });
