@@ -266,6 +266,41 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       }),
   );
 
+  it.effect(
+    "reports a typed budget exhaustion when a batched prefetch overruns the remaining bytes",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        // Eight ~1MB frontmatters consume 8 * 999,424 bytes, leaving 4,608 bytes for later roots.
+        for (let index = 0; index < 8; index += 1) {
+          yield* writeSkill(
+            path.join(input.userHome, ".gemini", "config", "skills", `big-${index}`),
+            `---\nname: big-${index}\ndescription: ${"x".repeat(998_000)}\n---\n${" ".repeat(10_000)}`,
+          );
+        }
+        // Two small skills are prefetched against the batch snapshot and overrun the remaining
+        // bytes; the next root must see a typed budget error instead of a negative stream read.
+        const projectRoot = path.join(input.cwd, ".gemini", "skills");
+        for (const name of ["first", "second"]) {
+          yield* writeSkill(
+            path.join(projectRoot, name),
+            `---\nname: ${name}\n---\n${" ".repeat(4096)}`,
+          );
+        }
+        const overflowPath = yield* writeSkill(
+          path.join(input.userHome, ".gemini", "antigravity-cli", "skills", "overflow"),
+          "---\nname: overflow\n---\n",
+        );
+        const result = yield* discoverAntigravitySkills(input).pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.reason, "scan-budget-exhausted");
+          assert.equal(result.failure.path, overflowPath);
+        }
+      }),
+  );
+
   // Root reads any file, and Windows ignores the mode, so neither can make a skill unreadable.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
     "keeps the other skills when a built-in skill cannot be read",

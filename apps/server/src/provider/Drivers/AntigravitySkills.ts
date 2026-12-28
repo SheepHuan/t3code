@@ -203,6 +203,9 @@ const readSkillFrontmatterWithin = Effect.fn("readAntigravitySkillWithin", {
   AntigravitySkillsProbeError,
   FileSystem.FileSystem
 > {
+  if (byteLimit < 0) {
+    return { contents: "", bytesRead: 0, frontmatterEnd: undefined };
+  }
   const fileSystem = yield* FileSystem.FileSystem;
   const info = yield* readIfPresent(fileSystem.stat(skillPath), skillPath);
   if (info?.type !== "File") return undefined;
@@ -211,7 +214,10 @@ const readSkillFrontmatterWithin = Effect.fn("readAntigravitySkillWithin", {
   let frontmatterEnd: number | undefined;
   const chunks = yield* readIfPresent(
     fileSystem
-      .stream(skillPath, { bytesToRead: byteLimit + 1, chunkSize: SKILL_READ_CHUNK_BYTES })
+      .stream(skillPath, {
+        bytesToRead: Math.max(0, byteLimit + 1),
+        chunkSize: SKILL_READ_CHUNK_BYTES,
+      })
       .pipe(
         Stream.takeUntil((chunk) => (frontmatterEnd = findFrontmatterEnd(chunk)) !== undefined),
         Stream.runCollect,
@@ -474,7 +480,13 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
             budget.remainingEntries -= read.entryCount;
             if (read.skill === null) continue;
             const byteLimit = Math.min(MAX_SKILL_BYTES, budget.remainingBytes);
-            budget.remainingBytes -= read.skill.read.bytesRead;
+            if (byteLimit < 0) {
+              return yield* new AntigravitySkillsProbeError({
+                reason: "scan-budget-exhausted",
+                path: read.skill.path,
+              });
+            }
+            budget.remainingBytes -= Math.min(read.skill.read.bytesRead, byteLimit + 1);
             if ((read.skill.read.frontmatterEnd ?? read.skill.read.bytesRead) > byteLimit) {
               return yield* new AntigravitySkillsProbeError({
                 reason: "scan-budget-exhausted",
