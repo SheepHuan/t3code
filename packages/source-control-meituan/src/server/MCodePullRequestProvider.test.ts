@@ -888,6 +888,46 @@ describe("Meituan pull requests", () => {
       }),
   );
 
+  it.effect("marks remarks as unavailable when activity comes from assignments only", () =>
+    Effect.gen(function* () {
+      const calls: ReadonlyArray<string>[] = [];
+      const provider = yield* Provider.make.pipe(
+        Effect.provide(
+          layerFor((input) => {
+            calls.push(input.args);
+            return Effect.succeed(
+              TestHost.processOutput(
+                JSON.stringify([
+                  {
+                    id: "c1",
+                    author: "reviewer",
+                    text: "Top-level note",
+                    path: "",
+                    line: 0,
+                    state: "OPEN",
+                    createdDate: "2026-10-16 18:36",
+                    source: "human",
+                  },
+                ]),
+              ),
+            );
+          }),
+        ),
+      );
+      const activity = yield* provider.getChangeRequestActivity!(repositoryRef);
+      expect(calls).toEqual([
+        ["pr", "-R", "team/service", "comments", "22", "--state", "all", "--json"],
+      ]);
+      expect(activity).toMatchObject({
+        commentCount: 1,
+        commentsTruncated: true,
+        reviewThreadsTruncated: true,
+        remarksUnavailable: true,
+      });
+      expect(activity.comments).toHaveLength(1);
+    }),
+  );
+
   it.effect("reports hasReviewers and headSha on getChangeRequestSummary", () =>
     Effect.gen(function* () {
       const provider = yield* Provider.make.pipe(
