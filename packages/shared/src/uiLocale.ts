@@ -1031,6 +1031,7 @@ const zhCN: Readonly<Record<string, string>> = {
     "确定解绑微信？将删除本地凭据和待发送消息，已有 T3 任务会继续运行。",
   "Unlink WeChat": "解绑微信",
   Unlink: "解绑",
+  Sending: "发送中",
   Sent: "已发送",
   "Recent deliveries": "最近投递",
   "Delivery unconfirmed": "投递结果未知",

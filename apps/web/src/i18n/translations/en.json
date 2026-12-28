@@ -7886,6 +7886,27 @@
   "667cd62d560b4418": "No supervised threads running",
   "667cfc8bcb7590ba": "Open sign-in page",
   "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
+  "2068fea2df64e6a0": [
+    "Moving ",
+    [
+      "runningCount",
+      "plural",
+      {
+        "one": [["runningCount"], " thread"],
+        "other": [["runningCount"], " threads"]
+      }
+    ],
+    " forward, with ",
+    [
+      "pendingCount",
+      "plural",
+      {
+        "one": [["pendingCount"], " decision"],
+        "other": [["pendingCount"], " decisions"]
+      }
+    ],
+    " waiting for your sign-off."
+  ],
   "668fb6a958fc31ba": "Remove filler words",
   "66900542779613c5": ["\"", ["font"], "\" isn't monospace"],
   "6695b76e97426e7a": "This will move the thread out of your pinned section.",
@@ -9219,6 +9240,25 @@
   "75fbeae8ec601c58": "Versions unavailable",
   "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
   "760d51ddb7f124be": "New mention in this thread",
+  "1ac62e99eb404bf4": [
+    [
+      "runningCount",
+      "plural",
+      {
+        "one": [["runningCount"], " active"],
+        "other": [["runningCount"], " active"]
+      }
+    ],
+    " · ",
+    [
+      "pendingCount",
+      "plural",
+      {
+        "one": [["pendingCount"], " waiting for your call"],
+        "other": [["pendingCount"], " waiting for your call"]
+      }
+    ]
+  ],
   "76182af1ca82e194": "Approved",
   "7622fc5f36567f48": "Ask a side question in a new side chat",
   "7629a52e715e3b44": "Add to review",
@@ -11538,27 +11578,6 @@
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
   "94c6908fba9b107a": "Saved. Restart the server to apply.",
   "94dd8557c6472b2a": "Could not send the app's message.",
-  "94e0e59538e22bcd": [
-    "Moving ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread"],
-        "other": [["count"], " threads"]
-      }
-    ],
-    " forward, with ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision"],
-        "other": [["count"], " decisions"]
-      }
-    ],
-    " waiting for your sign-off."
-  ],
   "94e8ebe792f1028b": "The rendered document is too large to preview.",
   "94edf69eaf5edc87": "All usage on your plan this billing cycle.",
   "94f2458977183992": [
@@ -11740,25 +11759,6 @@
   ],
   "96711870a9128f83": "Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.",
   "9672487a555c8e95": "Cleanup",
-  "9675d761554ebee8": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " active"],
-        "other": [["count"], " active"]
-      }
-    ],
-    " · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " waiting for your call"],
-        "other": [["count"], " waiting for your call"]
-      }
-    ]
-  ],
   "967be4590b4e8cee": "Branch is behind upstream. Pull/rebase before pushing.",
   "967c8b7c2fbbe80f": "bot supervision model lane lightweight fast background remediation",
   "967d2af58c666135": "Respond to a preview browser dialog",

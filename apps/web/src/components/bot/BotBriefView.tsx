@@ -63,7 +63,7 @@ import {
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
-import { applyBotBriefHandoffSelection } from "./botSuperAgent.logic";
+import { applyBotBriefHandoffSelection, formatBotBriefMastheadLead } from "./botSuperAgent.logic";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import {
   useAllEnvironmentsBotData,
@@ -293,48 +293,15 @@ export function BotBriefView({
   const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
   const dateLabel = formatEditorialDate(nowMs, locale);
 
-  const mastheadLead =
-    pendingCount > 0 && runningCount > 0
-      ? gt`Moving ${plural(
-          { count: runningCount },
-          {
-            one: part`${{ count: runningCount }} thread`,
-            other: part`${{ count: runningCount }} threads`,
-          },
-        )} forward, with ${plural(
-          { count: pendingCount },
-          {
-            one: part`${{ count: pendingCount }} decision`,
-            other: part`${{ count: pendingCount }} decisions`,
-          },
-        )} waiting for your sign-off.`
-      : pendingCount > 0
-        ? gt`${plural(
-            { count: pendingCount },
-            {
-              one: part`${{ count: pendingCount }} decision waiting for your sign-off.`,
-              other: part`${{ count: pendingCount }} decisions waiting for your sign-off.`,
-            },
-          )}`
-        : settledSessionCount > 0 && runningCount > 0
-          ? gt`All decisions cleared. ${plural(
-              { count: runningCount },
-              {
-                one: part`${{ count: runningCount }} thread`,
-                other: part`${{ count: runningCount }} threads`,
-              },
-            )} moving quietly in the background.`
-          : runningCount > 0
-            ? gt`Nothing needs your call. ${plural(
-                { count: runningCount },
-                {
-                  one: part`${{ count: runningCount }} thread`,
-                  other: part`${{ count: runningCount }} threads`,
-                },
-              )} moving quietly in the background.`
-            : settledSessionCount > 0
-              ? gt`All decisions cleared. ${{ name: primaryBotName }} is standing by.`
-              : gt`Everything is quiet. ${{ name: primaryBotName }} is standing by.`;
+  const mastheadLead = formatBotBriefMastheadLead(
+    {
+      runningCount,
+      pendingCount,
+      settledSessionCount,
+      botName: primaryBotName,
+    },
+    m,
+  );
 
   const connectedSummary =
     validFilterEnvId !== null && dispatchTarget !== null
