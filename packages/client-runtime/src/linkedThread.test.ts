@@ -419,11 +419,11 @@ describe("connectLinkedEnvironment", () => {
 });
 
 describe("linkedThreadFailure", () => {
-  it("points disabled linked-environment failures to Settings → Connections", () => {
+  it("points disabled linked-environment failures to Settings → Environments", () => {
     expect(linkedThreadFailure(failure("disabled"), { via: "Desk", label: "VM" })).toEqual({
       title: "Linked environments is off on Desk",
       detail:
-        "Turn it on in Desk's Settings → Connections to read threads on the machines it links to.",
+        "Turn it on in Desk's Settings → Environments to read threads on the machines it links to.",
       retryable: false,
     });
   });

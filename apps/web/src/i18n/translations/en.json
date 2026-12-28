@@ -703,11 +703,6 @@
   "0a11016604287688": "Find on page in browser",
   "0a12250d0feedcf4": "speech voice stt advanced native live preview batch after stopping slow lag",
   "0a13f980db0e34e7": "No agent profiles yet.",
-  "0a14bc9c74305cb4": [
-    "Turn it on in ",
-    ["via"],
-    "'s Settings → Connections to read threads on the machines it links to."
-  ],
   "0a1ce7036b8ea149": [
     [
       "status",
@@ -4163,11 +4158,6 @@
   "35b4d9801b414c31": "Loading ledger…",
   "35bce3e0c031e2f9": "Context compaction failed",
   "35bde43752e9bb65": "This instance uses the shared Codex home directly.",
-  "35cbc86f31fe3919": [
-    "Link it again in ",
-    ["via"],
-    "'s Settings → Connections with a new pairing code."
-  ],
   "35ce3381dcf48329": "Marketplace sources",
   "35e215c75ee4d42c": "Follow-ups",
   "35e3215e8ad8e268": ["Issue ", ["key"], ": ", ["title"]],
@@ -4559,11 +4549,6 @@
   ],
   "3a69e037cacc240b": ["Search file contents in ", ["project"]],
   "3a6b49a55f30b585": "This PDF took too long to load. Try again.",
-  "3a6f11d4be6c0bfe": [
-    "Link it again in ",
-    ["via"],
-    "'s Settings → Connections to read its threads from here."
-  ],
   "3a703b6967707a9a": "Unknown IndexedDB write error",
   "3a736de489f995bd": "Cost by type",
   "3a793664fef5b5c4": "Failed to update tag",
@@ -5555,6 +5540,11 @@
   "476fd625ccf17b09": "No environments connected",
   "47707c446d5d4f6b": "Skip for now",
   "47719334d5ef34c0": ["The link from ", ["via"], " to ", ["label"], " expired"],
+  "a88ec22c764fbe16": [
+    "Link it again in ",
+    ["via"],
+    "'s Settings → Environments with a new pairing code."
+  ],
   "47767104cca3319b": "Edit workspace files and save plans to disk.",
   "477d148a74f0ac47": "File change approval",
   "477d4252dc7c3df4": "Folder path",
@@ -9990,6 +9980,11 @@
   "7e4e0b984dd8e00d": "beta tab autocomplete predict next message claude codex ghost text",
   "7e4f44908182a9ec": "Switch Bot machine",
   "7e59fcb08a09e02e": ["Linked environments is off on ", ["via"]],
+  "7cb96b27eec6d0d9": [
+    "Turn it on in ",
+    ["via"],
+    "'s Settings → Environments to read threads on the machines it links to."
+  ],
   "7e735a3b67b2254b": "No model matches your language. Choose a model or change the language in Voice settings.",
   "7e8476e7306acabe": "Let this project run its worktree commands?",
   "7e8a1d4610743a59": "Reset default workspace to default",
@@ -11039,6 +11034,11 @@
   ],
   "8c1ea46356f640a8": "Decrease provider health check interval",
   "8c390d604223f58f": [["via"], " is no longer linked to ", ["label"]],
+  "ea6e63b12c859cd5": [
+    "Link it again in ",
+    ["via"],
+    "'s Settings → Environments to read its threads from here."
+  ],
   "8c4411e98c9b2ba2": ["Paused at ", ["step"]],
   "8c4d63afc3ec27fc": "Running low on disk space",
   "8c5074464155d478": "Workspace APKs",

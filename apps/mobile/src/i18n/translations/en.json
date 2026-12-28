@@ -382,11 +382,6 @@
   "09df30a74c408235": "Skip",
   "0a024541e6199e37": ["Failed to update \"", ["project"], "\""],
   "0a118e17be80ac33": "vibrate",
-  "0a14bc9c74305cb4": [
-    "Turn it on in ",
-    ["via"],
-    "'s Settings → Connections to read threads on the machines it links to."
-  ],
   "0a1afa20632c9117": "Token endpoint",
   "0a1ce7036b8ea149": [
     [
@@ -2677,11 +2672,6 @@
   ],
   "35bce3e0c031e2f9": "Context compaction failed",
   "35caf7a3c7b51ac3": "Resume now",
-  "35cbc86f31fe3919": [
-    "Link it again in ",
-    ["via"],
-    "'s Settings → Connections with a new pairing code."
-  ],
   "35d3aee0a3844ea9": ["Remove ", ["environment"], " from this device"],
   "35ff303c3f0d69f5": "Relay environment connection timed out.",
   "36077fe718aa5cf5": [
@@ -2909,11 +2899,6 @@
   "3a572375d74f0cb9": "automatically pull",
   "3a5a0fec59ad0d3d": "referenced this",
   "3a5b4b9346aff588": "The MCP gateway is off, so you can't sign in here and agents don't use these sign-ins.",
-  "3a6f11d4be6c0bfe": [
-    "Link it again in ",
-    ["via"],
-    "'s Settings → Connections to read its threads from here."
-  ],
   "3a7df0ca9bdb9d71": [
     "Auto-merge pending (",
     [
@@ -3561,6 +3546,11 @@
   "4763a31cc2958f08": "Threads you archive will appear here.",
   "476fd625ccf17b09": "No environments connected",
   "47719334d5ef34c0": ["The link from ", ["via"], " to ", ["label"], " expired"],
+  "a88ec22c764fbe16": [
+    "Link it again in ",
+    ["via"],
+    "'s Settings → Environments with a new pairing code."
+  ],
   "47767104cca3319b": "Edit workspace files and save plans to disk.",
   "477da4673de3dc5d": "Too many context items",
   "47941cb21442b684": [
@@ -6217,6 +6207,11 @@
   "7e412765fa4a470d": "A pasted image exceeds the 10 MB attachment limit.",
   "7e4f44908182a9ec": "Switch Bot machine",
   "7e59fcb08a09e02e": ["Linked environments is off on ", ["via"]],
+  "7cb96b27eec6d0d9": [
+    "Turn it on in ",
+    ["via"],
+    "'s Settings → Environments to read threads on the machines it links to."
+  ],
   "7e5ae6b7615b70f6": "Pinned environments come first in environment pickers.",
   "7e6a42242727cb0a": ["Unsupported file type for '", ["name"], "'."],
   "7e7a4e7ffc8d6526": "Diff too large to display. Tap to load it.",
@@ -6956,6 +6951,11 @@
   ],
   "8c3395dd66ff7d44": "Open on this device",
   "8c390d604223f58f": [["via"], " is no longer linked to ", ["label"]],
+  "ea6e63b12c859cd5": [
+    "Link it again in ",
+    ["via"],
+    "'s Settings → Environments to read its threads from here."
+  ],
   "8c543c73a3b7c3f5": "Remove an MCP server",
   "8c56b3d0091c0616": "current",
   "8c5e9c0debffcc50": "Device stream connection failed. Reconnecting…",
