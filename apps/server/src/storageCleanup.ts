@@ -268,6 +268,8 @@ export class StorageCleanupStartupDelay extends Context.Reference<Duration.Durat
 // A sweep that takes this long defers the next automatic sweep for as long again,
 // capped, so a slow background sweep cannot run back to back at full load.
 const AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS = 5_000;
+// Project-scoped automatic sweeps hit git/fs across the repo even when fast, so enforce a floor.
+const AUTOMATIC_PROJECT_SWEEP_MIN_COOLDOWN_MS = 60_000;
 const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 10 * 60_000;
 /** Millisecond delay for a non-negative monotonic-clock difference (well inside Number's range). */
 const nanosToMillis = (nanos: bigint): number => Number(nanos) / 1_000_000;
@@ -8087,68 +8089,71 @@ const make = Effect.gen(function* () {
         Effect.logWarning("completed workspace preparation cleanup failed", { cause }),
       ),
     );
-    // Prune empty unreferenced managed multi-root project/session neutral containers via rmdir.
-    yield* Effect.gen(function* () {
-      const projectsDir = path.join(config.stateDir, "workspaces", "projects");
-      const sessionsDir = path.join(config.stateDir, "workspaces", "sessions");
-      const [projectEntries, sessionEntries] = yield* Effect.all([
-        fs.readDirectory(projectsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
-        fs.readDirectory(sessionsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
-      ]);
-      if (projectEntries.length === 0 && sessionEntries.length === 0) return;
-      const referencedRoots = new Set<string>();
-      if (projectEntries.length > 0) {
-        const activeProjects = yield* projectStore.listShells();
-        for (const project of activeProjects) {
-          referencedRoots.add(path.resolve(project.workspaceRoot));
-        }
-      }
-      const referencedContainers = new Set<string>();
-      if (sessionEntries.length > 0) {
-        const [threadSnap, prepRows] = yield* Effect.all([
-          sharedThreadSnapshot,
-          sql<{ readonly containerPath: string | null }>`
-            SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
-            FROM workspace_preparations
-            WHERE json_valid(payload_json)
-          `.pipe(
-            NodeSqliteClient.readOnly,
-            Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
-          ),
+    if (projectIds === undefined) {
+      // Prune empty unreferenced managed multi-root project/session neutral containers via rmdir.
+      yield* Effect.gen(function* () {
+        const projectsDir = path.join(config.stateDir, "workspaces", "projects");
+        const sessionsDir = path.join(config.stateDir, "workspaces", "sessions");
+        const [projectEntries, sessionEntries] = yield* Effect.all([
+          fs.readDirectory(projectsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
+          fs.readDirectory(sessionsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
         ]);
-        for (const thread of threadSnap.threads) {
-          if (thread.workspace?.containerPath) {
-            referencedContainers.add(path.resolve(thread.workspace.containerPath));
+        if (projectEntries.length === 0 && sessionEntries.length === 0) return;
+        const referencedRoots = new Set<string>();
+        if (projectEntries.length > 0) {
+          const activeProjects = yield* projectStore.listShells();
+          for (const project of activeProjects) {
+            referencedRoots.add(path.resolve(project.workspaceRoot));
           }
         }
-        for (const row of prepRows) {
-          if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
-            referencedContainers.add(path.resolve(row.containerPath));
-          }
-        }
-      }
-      const recentThresholdMs = now - 60_000;
-      for (const [subDir, names, referenced] of [
-        [projectsDir, projectEntries, referencedRoots] as const,
-        [sessionsDir, sessionEntries, referencedContainers] as const,
-      ]) {
-        for (const name of names) {
-          const fullPath = path.resolve(subDir, name);
-          if (path.dirname(fullPath) !== path.resolve(subDir)) continue;
-          if (referenced.has(fullPath)) continue;
-          const stat = yield* fs.lstat(fullPath).pipe(Effect.orElseSucceed(() => null));
-          // Only remove empty directories older than the creation grace window; never delete files or symlinks.
-          if (stat === null || stat.type !== "Directory") continue;
-          if (Option.isSome(stat.mtime) && stat.mtime.value.getTime() > recentThresholdMs) continue;
-          yield* Effect.promise(() =>
-            NodeFSP.rmdir(fullPath).then(
-              () => undefined,
-              () => undefined,
+        const referencedContainers = new Set<string>();
+        if (sessionEntries.length > 0) {
+          const [threadSnap, prepRows] = yield* Effect.all([
+            sharedThreadSnapshot,
+            sql<{ readonly containerPath: string | null }>`
+              SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
+              FROM workspace_preparations
+              WHERE json_valid(payload_json)
+            `.pipe(
+              NodeSqliteClient.readOnly,
+              Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
             ),
-          );
+          ]);
+          for (const thread of threadSnap.threads) {
+            if (thread.workspace?.containerPath) {
+              referencedContainers.add(path.resolve(thread.workspace.containerPath));
+            }
+          }
+          for (const row of prepRows) {
+            if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
+              referencedContainers.add(path.resolve(row.containerPath));
+            }
+          }
         }
-      }
-    }).pipe(Effect.ignore);
+        const recentThresholdMs = now - 60_000;
+        for (const [subDir, names, referenced] of [
+          [projectsDir, projectEntries, referencedRoots] as const,
+          [sessionsDir, sessionEntries, referencedContainers] as const,
+        ]) {
+          for (const name of names) {
+            const fullPath = path.resolve(subDir, name);
+            if (path.dirname(fullPath) !== path.resolve(subDir)) continue;
+            if (referenced.has(fullPath)) continue;
+            const stat = yield* fs.lstat(fullPath).pipe(Effect.orElseSucceed(() => null));
+            // Only remove empty directories older than the creation grace window; never delete files or symlinks.
+            if (stat === null || stat.type !== "Directory") continue;
+            if (Option.isSome(stat.mtime) && stat.mtime.value.getTime() > recentThresholdMs)
+              continue;
+            yield* Effect.promise(() =>
+              NodeFSP.rmdir(fullPath).then(
+                () => undefined,
+                () => undefined,
+              ),
+            );
+          }
+        }
+      }).pipe(Effect.ignore);
+    }
     const mergedBranches = yield* cleanMergedBranches(
       serverSettings,
       now,
@@ -8281,58 +8286,69 @@ const make = Effect.gen(function* () {
       projectIds,
     );
     sweptDeletions = deletionsAtStart;
-    for (const category of [
-      {
-        kind: "browser-artifacts" as const,
-        root: config.browserArtifactsDir,
-        days: settings.browserArtifactsAfterDays,
-        label: "browser artifacts",
-        singularLabel: "browser artifact",
-      },
-      {
-        kind: "logs" as const,
-        root: config.logsDir,
-        days: settings.logsAfterDays,
-        label: "rotated logs",
-        singularLabel: "rotated log",
-      },
-    ]) {
-      if (category.days === null) continue;
-      const removed = { files: 0, bytes: 0 };
-      yield* cleanFiles(category.root, category.days, now, category.kind === "logs", removed).pipe(
-        Effect.map(({ files, bytes }) =>
-          entries.push({
-            kind: category.kind,
-            outcome: files > 0 ? "removed" : "kept",
-            reason:
-              files === 0
-                ? "No expired files"
-                : `Removed ${files} ${files === 1 ? category.singularLabel : category.label}`,
-            path: null,
-            projectPath: null,
-            threadId: null,
-            threadTitle: null,
-            bytes: files > 0 ? bytes : null,
-            files: files > 0 ? files : null,
-          }),
-        ),
-        Effect.catch((error) =>
-          Effect.gen(function* () {
+    if (projectIds === undefined) {
+      for (const category of [
+        {
+          kind: "browser-artifacts" as const,
+          root: config.browserArtifactsDir,
+          days: settings.browserArtifactsAfterDays,
+          label: "browser artifacts",
+          singularLabel: "browser artifact",
+        },
+        {
+          kind: "logs" as const,
+          root: config.logsDir,
+          days: settings.logsAfterDays,
+          label: "rotated logs",
+          singularLabel: "rotated log",
+        },
+      ]) {
+        if (category.days === null) continue;
+        const removed = { files: 0, bytes: 0 };
+        yield* cleanFiles(
+          category.root,
+          category.days,
+          now,
+          category.kind === "logs",
+          removed,
+        ).pipe(
+          Effect.map(({ files, bytes }) =>
             entries.push({
               kind: category.kind,
-              outcome: "failed",
-              reason: cleanupFailureReason(error),
+              outcome: files > 0 ? "removed" : "kept",
+              reason:
+                files === 0
+                  ? "No expired files"
+                  : `Removed ${files} ${files === 1 ? category.singularLabel : category.label}`,
               path: null,
               projectPath: null,
               threadId: null,
               threadTitle: null,
-              bytes: removed.files > 0 ? removed.bytes : null,
-              files: removed.files > 0 ? removed.files : null,
-            });
-            yield* Effect.logWarning("storage file cleanup failed", { kind: category.kind, error });
-          }),
-        ),
-      );
+              bytes: files > 0 ? bytes : null,
+              files: files > 0 ? files : null,
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              entries.push({
+                kind: category.kind,
+                outcome: "failed",
+                reason: cleanupFailureReason(error),
+                path: null,
+                projectPath: null,
+                threadId: null,
+                threadTitle: null,
+                bytes: removed.files > 0 ? removed.bytes : null,
+                files: removed.files > 0 ? removed.files : null,
+              });
+              yield* Effect.logWarning("storage file cleanup failed", {
+                kind: category.kind,
+                error,
+              });
+            }),
+          ),
+        );
+      }
     }
     const counts = { removed: 0, kept: 0, failed: 0 };
     let bytesFreed = 0;
@@ -8777,10 +8793,18 @@ const make = Effect.gen(function* () {
         );
         const finishedAt = yield* Clock.monotonicTimeNanos;
         const elapsedMs = nanosToMillis(finishedAt - startedAt);
-        if (elapsedMs >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
+        const cooldownMs =
+          pending instanceof Set
+            ? Math.min(
+                AUTOMATIC_SWEEP_MAX_COOLDOWN_MS,
+                Math.max(AUTOMATIC_PROJECT_SWEEP_MIN_COOLDOWN_MS, elapsedMs),
+              )
+            : elapsedMs >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS
+              ? Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs)
+              : 0;
+        if (cooldownMs > 0)
           nextAutomaticSweepAllowedAtNanos =
-            finishedAt +
-            BigInt(Math.round(Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs) * 1_000_000));
+            finishedAt + BigInt(Math.round(cooldownMs * 1_000_000));
         yield* exit.pipe(
           Effect.asVoid,
           Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),
