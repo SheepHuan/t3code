@@ -6322,6 +6322,7 @@ const make = Effect.gen(function* () {
       listWorkspaceProjects({}).pipe(Effect.map(({ supported }) => supported)),
     requireProject,
     readDetail: credentialCached(detail),
+    readChecks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
     viewerOf,
     requestReviewers: Effect.fn("PullRequestService.requestRepositoryReviewers")(function* ({
       project,
