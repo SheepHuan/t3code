@@ -812,6 +812,11 @@ export interface ShellSnapshotOptions {
   readonly threadIds?: ReadonlyArray<ThreadId>;
   /** Excludes subagents and side chats using the active shell index. */
   readonly listedOnly?: boolean;
+  /**
+   * `"worktree-backed"` drops archived threads that have no worktree, workspace, worktree
+   * lineage chain, or live work. Defaults to `"all"`.
+   */
+  readonly archivedScope?: "all" | "worktree-backed";
 }
 
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
@@ -13102,6 +13107,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         threadIds,
         listedOnly = false,
         awarenessOnly = false,
+        archivedScope = "all",
       }: ShellSnapshotOptions & {
         readonly awarenessOnly?: boolean;
       } = {},
@@ -13281,6 +13287,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : location === "archive"
                   ? sql` AND t.archived_at IS NOT NULL`
                   : sql``
+            }${
+              location === undefined && archivedScope === "worktree-backed"
+                ? sql` AND (
+                    t.archived_at IS NULL
+                    OR t.thread_id IN (${liveRunThreadIds} UNION ALL ${runlessWorkThreadIds})
+                    OR t.thread_id IN (
+                      SELECT wt.thread_id
+                      FROM orchestration_v2_projection_threads wt
+                        INDEXED BY orchestration_v2_projection_threads_worktree_lookup_idx
+                      WHERE wt.deleted_at IS NULL
+                        AND CASE WHEN json_valid(wt.payload_json)
+                          THEN json_extract(wt.payload_json, '$.worktreePath') END IS NOT NULL
+                      UNION
+                      SELECT ws.thread_id
+                      FROM orchestration_v2_projection_threads ws
+                        INDEXED BY orchestration_v2_projection_threads_workspace_id_idx
+                      WHERE ws.deleted_at IS NULL
+                        AND CASE WHEN json_valid(ws.payload_json)
+                          THEN json_extract(ws.payload_json, '$.workspace.id') END IS NOT NULL
+                      UNION
+                      SELECT family.thread_id
+                      FROM orchestration_v2_projection_threads family
+                        INDEXED BY orchestration_v2_projection_threads_root_thread_idx
+                      WHERE family.deleted_at IS NULL
+                        AND CASE WHEN json_valid(family.payload_json)
+                          THEN json_extract(family.payload_json, '$.lineage.rootThreadId') END IN (
+                          SELECT CASE WHEN json_valid(backed.payload_json)
+                            THEN json_extract(backed.payload_json, '$.lineage.rootThreadId') END
+                          FROM orchestration_v2_projection_threads backed
+                            INDEXED BY orchestration_v2_projection_threads_worktree_lookup_idx
+                          WHERE backed.deleted_at IS NULL
+                            AND CASE WHEN json_valid(backed.payload_json)
+                              THEN json_extract(backed.payload_json, '$.worktreePath') END IS NOT NULL
+                          UNION
+                          SELECT CASE WHEN json_valid(backed.payload_json)
+                            THEN json_extract(backed.payload_json, '$.lineage.rootThreadId') END
+                          FROM orchestration_v2_projection_threads backed
+                            INDEXED BY orchestration_v2_projection_threads_workspace_id_idx
+                          WHERE backed.deleted_at IS NULL
+                            AND CASE WHEN json_valid(backed.payload_json)
+                              THEN json_extract(backed.payload_json, '$.workspace.id') END IS NOT NULL
+                        )
+                    )
+                  )`
+                : sql``
             }${
               unsettledOnly
                 ? sql` AND ${indexedField("$.settledOverride")} IS NOT 'settled' AND (${indexedField("$.settledAt")} IS NULL OR ${indexedField("$.settledOverride")} = 'active')`

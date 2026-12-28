@@ -53,6 +53,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -2690,21 +2691,11 @@ export const layerServerConfigWsRpc = (options: {
                       fresh: input.fresh,
                     });
                   }
-                  let providers = yield* input.cwd !== undefined && input.instanceId !== undefined
-                    ? providerRegistry.refreshWorkspaceSnapshot({
-                        instanceId: input.instanceId,
-                        cwd: input.cwd,
-                        scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
-                        fresh: input.fresh === true,
-                      })
-                    : input.reloadSecrets === true
-                      ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
-                      : input.instanceId !== undefined
-                        ? providerRegistry.refreshInstance(input.instanceId)
-                        : providerRegistry.refresh();
-                  if (input.refreshModels) {
-                    const instances = yield* providerInstances.listInstances;
-                    const targets = instances.flatMap((instance) =>
+                  const matchingTargets = (
+                    providers: ReadonlyArray<ServerProvider>,
+                    instances: Effect.Success<typeof providerInstances.listInstances>,
+                  ) =>
+                    instances.flatMap((instance) =>
                       instance.refreshModels &&
                       (input.instanceId === undefined ||
                         input.instanceId === instance.instanceId) &&
@@ -2722,20 +2713,73 @@ export const layerServerConfigWsRpc = (options: {
                           ]
                         : [],
                     );
+                  const runModelRefresh = (target: ReturnType<typeof matchingTargets>[number]) =>
+                    target.refreshModels().pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new ProviderSetupError({
+                            instanceId: target.instanceId,
+                            operation: "refresh-models",
+                            detail: error.detail,
+                          }),
+                      ),
+                    );
+                  // Overlap model refreshes of already installed instances with the provider refresh.
+                  let knownProviders: ReadonlyArray<ServerProvider> | undefined;
+                  if (input.refreshModels && input.reloadSecrets !== true) {
+                    knownProviders = yield* providerRegistry.getProviders;
+                  }
+                  const preInstances =
+                    knownProviders === undefined
+                      ? undefined
+                      : yield* providerInstances.listInstances;
+                  const preTargets =
+                    knownProviders === undefined || preInstances === undefined
+                      ? []
+                      : matchingTargets(knownProviders, preInstances);
+                  const refreshProviders = Effect.gen(function* () {
+                    if (input.cwd !== undefined && input.instanceId !== undefined) {
+                      return yield* providerRegistry.refreshWorkspaceSnapshot({
+                        instanceId: input.instanceId,
+                        cwd: input.cwd,
+                        scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
+                        fresh: input.fresh === true,
+                      });
+                    }
+                    return input.reloadSecrets === true
+                      ? yield* providerRegistry.reloadSecretsAndRefresh(input.instanceId)
+                      : input.instanceId !== undefined
+                        ? yield* providerRegistry.refreshInstance(input.instanceId)
+                        : yield* providerRegistry.refresh();
+                  });
+                  const [refreshedProviders, preExits] = yield* Effect.all(
+                    [
+                      refreshProviders,
+                      Effect.forEach(
+                        preTargets,
+                        (target) => runModelRefresh(target).pipe(Effect.exit),
+                        { concurrency: "unbounded" },
+                      ),
+                    ],
+                    { concurrency: "unbounded" },
+                  );
+                  let providers = refreshedProviders;
+                  if (input.refreshModels) {
+                    const instances = preInstances ?? (yield* providerInstances.listInstances);
+                    const targets = matchingTargets(providers, instances);
                     if (targets.length > 0) {
+                      const preExitsById = new Map(
+                        preTargets.map((target, index) => [target.instanceId, preExits[index]!]),
+                      );
                       yield* Effect.forEach(
                         targets,
-                        (target) =>
-                          target.refreshModels().pipe(
-                            Effect.mapError(
-                              (error) =>
-                                new ProviderSetupError({
-                                  instanceId: target.instanceId,
-                                  operation: "refresh-models",
-                                  detail: error.detail,
-                                }),
-                            ),
-                          ),
+                        (target) => {
+                          const preExit = preExitsById.get(target.instanceId);
+                          if (preExit === undefined) return runModelRefresh(target);
+                          return Exit.isFailure(preExit)
+                            ? Effect.failCause(preExit.cause)
+                            : Effect.void;
+                        },
                         { concurrency: "unbounded", discard: true },
                       );
                       const [singleTarget] = targets;

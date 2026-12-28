@@ -2818,6 +2818,7 @@ it.effect(
     Effect.gen(function* () {
       const firstId = ProviderInstanceId.make("codex");
       const secondId = ProviderInstanceId.make("antigravity");
+      const retiredId = ProviderInstanceId.make("retired");
       const makeProvider = (instanceId: ProviderInstanceId, driver: string): ServerProvider => ({
         instanceId,
         driver: ProviderDriverKind.make(driver),
@@ -2834,6 +2835,7 @@ it.effect(
       const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([
         makeProvider(firstId, "codex"),
         makeProvider(secondId, "antigravity"),
+        makeProvider(retiredId, "codex"),
       ]);
       const responses = yield* Queue.unbounded<unknown>();
       const sourcesStarted = yield* Deferred.make<void>();
@@ -2844,6 +2846,7 @@ it.effect(
       const releaseModelsFirst = yield* Deferred.make<void>();
       const modelsSecondStarted = yield* Deferred.make<void>();
       const releaseModelsSecond = yield* Deferred.make<void>();
+      const modelsRetiredStarted = yield* Deferred.make<void>();
 
       const configRpcServices = Layer.mergeAll(
         layerServerConfigRpcServices("refresh-concurrent-test"),
@@ -2880,6 +2883,14 @@ it.effect(
               refreshModels: () =>
                 Deferred.succeed(modelsSecondStarted, undefined).pipe(
                   Effect.andThen(Deferred.await(releaseModelsSecond)),
+                ),
+            }),
+            makeTestProviderInstance({
+              instanceId: retiredId,
+              driverKind: ProviderDriverKind.make("codex"),
+              refreshModels: () =>
+                Deferred.succeed(modelsRetiredStarted, undefined).pipe(
+                  Effect.andThen(Effect.fail({ detail: "instance retired" } as never)),
                 ),
             }),
           ]),
@@ -2925,9 +2936,17 @@ it.effect(
       });
       yield* Deferred.await(sourcesStarted);
       yield* Deferred.await(providersStarted);
-      yield* Deferred.succeed(releaseProviders, undefined);
       yield* Deferred.await(modelsFirstStarted);
       yield* Deferred.await(modelsSecondStarted);
+      yield* Deferred.await(modelsRetiredStarted);
+      // The retired instance becomes uninstalled before the provider refresh returns, so its
+      // early model refresh failure must not fail the request.
+      yield* Ref.update(providersRef, (current) =>
+        current.map((entry) =>
+          entry.instanceId === retiredId ? { ...entry, installed: false } : entry,
+        ),
+      );
+      yield* Deferred.succeed(releaseProviders, undefined);
       yield* Deferred.succeed(releaseModelsFirst, undefined);
       yield* Deferred.succeed(releaseModelsSecond, undefined);
       yield* Deferred.succeed(releaseSources, undefined);
@@ -2940,7 +2959,12 @@ it.effect(
         [
           [firstId, "2026-11-07T00:05:00.000Z"],
           [secondId, "2026-11-07T00:05:00.000Z"],
+          [retiredId, "2026-11-07T00:00:00.000Z"],
         ],
+      );
+      assert.strictEqual(
+        refreshed.providers.find((entry) => entry.instanceId === retiredId)?.installed,
+        false,
       );
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );

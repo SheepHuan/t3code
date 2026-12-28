@@ -1805,4 +1805,110 @@ it.layer(layerTest)("CodexDriver", (it) => {
         expect(snapshot.models.some((model) => model.slug === "deepseek-v4.1-flash")).toBe(true);
       }),
   );
+
+  it.effect("BYOK usage limit refresh reports unsupported without spawning codex app-server", () =>
+    Effect.gen(function* () {
+      let appServerSpawns = 0;
+      const decodeRequest = Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ id: Schema.optionalKey(Schema.Number), method: Schema.String }),
+        ),
+      );
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")) {
+          appServerSpawns += 1;
+          return Effect.gen(function* () {
+            const output = yield* Effect.acquireRelease(
+              Queue.unbounded<Uint8Array>(),
+              Queue.shutdown,
+            );
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(2),
+              exitCode: Effect.never,
+              exitStatus: Effect.never,
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((chunk: Uint8Array) =>
+                Effect.gen(function* () {
+                  const { id, method } = yield* decodeRequest(new TextDecoder().decode(chunk)).pipe(
+                    Effect.orDie,
+                  );
+                  if (id === undefined) return;
+                  const result =
+                    method === "initialize"
+                      ? {
+                          userAgent: "codex/1.0.0",
+                          codexHome: "/home",
+                          platformFamily: "unix",
+                          platformOs: "linux",
+                        }
+                      : method === "account/read"
+                        ? { account: null, requiresOpenaiAuth: false }
+                        : method === "config/read"
+                          ? { config: {}, origins: {} }
+                          : { data: [] };
+                  yield* Queue.offer(
+                    output,
+                    new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`),
+                  );
+                }),
+              ),
+              stdout: Stream.fromQueue(output),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          });
+        }
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.make(new TextEncoder().encode("codex-cli 0.179.0\n")),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("byok-usage-limits"),
+        displayName: "BYOK Usage Limits",
+        enabled: true,
+        environment: [
+          { name: "T3_CODEX_BASE_URL", value: "https://api.test/v1", sensitive: false },
+          { name: "T3_CODEX_API_KEY", value: "fixture-key", sensitive: true },
+        ],
+        config: {
+          ...CodexDriver.defaultConfig(),
+          connectionMode: "byok",
+          runtimeSource: "local",
+          binaryPath: "/selected/codex",
+        },
+      }).pipe(
+        Effect.updateService(ProviderHost.ProviderHost, (host) => ({
+          ...host,
+          awaitServerReady: Effect.never,
+        })),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const snapshot = yield* instance.snapshot.refresh;
+      expect(snapshot.enabled).toBe(true);
+      expect(snapshot.installed).toBe(true);
+      const spawnsAfterRefresh = appServerSpawns;
+      expect(spawnsAfterRefresh).toBeGreaterThan(0);
+      yield* instance.snapshot.refreshUsage!({ fresh: true });
+      const refreshed = yield* instance.snapshot.getSnapshot;
+      expect(appServerSpawns).toBe(spawnsAfterRefresh);
+      expect(refreshed.usageLimits?.unavailable?.reason).toBe("unsupported");
+    }),
+  );
 });

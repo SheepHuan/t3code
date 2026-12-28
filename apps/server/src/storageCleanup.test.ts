@@ -438,6 +438,9 @@ const cleanupFixture = (
     const worktreeListCalls: Array<string> = [];
     const worktreeListMatchPaths: Array<((path: string) => boolean) | undefined> = [];
     let snapshotReads = 0;
+    const snapshotInputs: Array<
+      { readonly location?: string; readonly archivedScope?: string } | undefined
+    > = [];
     let worktreePathReads = 0;
     let onSnapshotRead: Effect.Effect<void> = Effect.void;
     let terminalListener: ((event: TerminalMetadataStreamEvent) => Effect.Effect<void>) | undefined;
@@ -617,9 +620,10 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
-        getShellSnapshot: (input?: { location?: string }) =>
+        getShellSnapshot: (input?: { location?: string; archivedScope?: string }) =>
           Effect.gen(function* () {
             snapshotReads++;
+            snapshotInputs.push(input);
             yield* onSnapshotRead;
             const visible = threads.filter((thread) => thread.deletedAt === null);
             return {
@@ -1032,6 +1036,7 @@ const cleanupFixture = (
       fullStatusCalls: () => fullStatusCalls,
       statusCommands: () => statusCommands,
       snapshotReads: () => snapshotReads,
+      snapshotInputs: () => [...snapshotInputs],
       worktreePathReads: () => worktreePathReads,
       setOnSnapshotRead: (hook: Effect.Effect<void>) => {
         onSnapshotRead = hook;
@@ -2380,6 +2385,9 @@ describe("post-merge local base synchronization", () => {
         yield* Deferred.succeed(resume, undefined);
         yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(queueManual ? 3 : 2);
+        expect(
+          fixture.snapshotInputs().every((input) => input?.archivedScope === "worktree-backed"),
+        ).toBe(true);
         const report = yield* manual === undefined ? fixture.service.runNow : Fiber.join(manual);
         expect(report.trigger).toBe("manual");
         expect(fixture.snapshotReads()).toBe(3);
