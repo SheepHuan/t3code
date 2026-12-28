@@ -2543,6 +2543,181 @@ describe("BotIssueTriageService candidate projects and active threads", () => {
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "backs off quiet automatic sweeps 10m -> 20m -> 30m while keeping manual sweeps immediate",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-quiet-backoff-" });
+        const MINUTE = 60_000;
+        yield* TestClock.setTime(T0);
+        const steady = [entry({ key: "1", createdAt: iso(T0 - HOUR) })];
+        const harness = makeHarness({
+          baseDir,
+          settings: enabledSettings,
+          list: () => listResult(steady),
+        });
+
+        yield* Effect.gen(function* () {
+          const triage = yield* BotIssueTriageService;
+          yield* triage.syncSettings({
+            ...DEFAULT_SERVER_SETTINGS,
+            ...harness.settings,
+          } as ServerSettingsType);
+          // Baseline listing runs once.
+          assert.equal(harness.listCalls.length, 1);
+
+          // First automatic sweep at +5m runs and sets a 10m quiet backoff.
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 2);
+
+          // Skipped at +10m (5m elapsed < 10m backoff).
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 2);
+
+          // Runs at +15m (10m elapsed) and sets a 20m quiet backoff.
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 3);
+
+          // Skipped at +20m, +25m, +30m.
+          for (let step = 0; step < 3; step += 1) {
+            yield* TestClock.adjust(5 * MINUTE);
+            yield* triage.sweepNewIssues({ automatic: true });
+          }
+          assert.equal(harness.listCalls.length, 3);
+
+          // Runs at +35m (20m elapsed) and caps backoff at 30m.
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 4);
+
+          // Skipped for 25m, then runs at +65m (30m elapsed).
+          for (let step = 0; step < 5; step += 1) {
+            yield* TestClock.adjust(5 * MINUTE);
+            yield* triage.sweepNewIssues({ automatic: true });
+          }
+          assert.equal(harness.listCalls.length, 4);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 5);
+
+          // Explicit non-automatic sweep still runs immediately and resets backoff to 5m.
+          yield* triage.sweepNewIssues();
+          assert.equal(harness.listCalls.length, 6);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 7);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "resets quiet automatic sweep backoff on tracker updates, errors, new candidates, project changes, settings sync, and clock rewind",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-backoff-reset-" });
+        const MINUTE = 60_000;
+        yield* TestClock.setTime(T0);
+        const appProject = namedProjectShell("project-app", "App", `${baseDir}/app`);
+        const activeProjects = [appProject];
+        let nextListResponse: IssueListResult = listResult([
+          entry({ key: "1", createdAt: iso(T0 - HOUR), updatedAt: iso(T0 - HOUR) }),
+        ]);
+        const harness = makeHarness({
+          baseDir,
+          settings: enabledSettings,
+          projects: activeProjects,
+          projectsForScope: activeProjects,
+          list: () => nextListResponse,
+        });
+
+        yield* Effect.gen(function* () {
+          const triage = yield* BotIssueTriageService;
+          const settings = {
+            ...DEFAULT_SERVER_SETTINGS,
+            ...harness.settings,
+          } as ServerSettingsType;
+          yield* triage.syncSettings(settings);
+          assert.equal(harness.listCalls.length, 1);
+
+          // Enter 10m backoff at +5m.
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 2);
+
+          // Project scope change breaks backoff immediately on the next 5m tick.
+          activeProjects.push(namedProjectShell("project-web", "Web", `${baseDir}/web`));
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 3);
+
+          // Existing entry updatedAt change resets cadence back to 5m on the next tick.
+          nextListResponse = listResult([
+            entry({ key: "1", createdAt: iso(T0 - HOUR), updatedAt: iso(T0 - 5 * MINUTE) }),
+          ]);
+          yield* TestClock.adjust(10 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 4);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 5);
+
+          // Partial tracker error clears backoff so the next 5m tick retries.
+          nextListResponse = {
+            ...listResult([
+              entry({ key: "1", createdAt: iso(T0 - HOUR), updatedAt: iso(T0 - 5 * MINUTE) }),
+            ]),
+            errors: [
+              {
+                projectId: appProject.id,
+                projectTitle: appProject.title,
+                message: "temporary tracker error",
+              },
+            ],
+          };
+          yield* TestClock.adjust(10 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 6);
+          nextListResponse = listResult([
+            entry({ key: "1", createdAt: iso(T0 - HOUR), updatedAt: iso(T0 - 5 * MINUTE) }),
+          ]);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 7);
+
+          // Finding a new candidate clears backoff so the next 5m tick runs.
+          nextListResponse = listResult([
+            entry({ key: "1", createdAt: iso(T0 - HOUR), updatedAt: iso(T0 - 5 * MINUTE) }),
+            entry({ key: "2", createdAt: iso(T0 + 40 * MINUTE), updatedAt: iso(T0 + 40 * MINUTE) }),
+          ]);
+          yield* TestClock.adjust(10 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 8);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 9);
+
+          // Settings sync clears active backoff.
+          yield* triage.syncSettings(settings);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 10);
+
+          // Clock rewind runs immediately and resets backoff back to the 5m cadence.
+          yield* TestClock.setTime(T0 + 5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 11);
+          yield* TestClock.adjust(5 * MINUTE);
+          yield* triage.sweepNewIssues({ automatic: true });
+          assert.equal(harness.listCalls.length, 12);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("canonicalizeIssueUrl", () => {
