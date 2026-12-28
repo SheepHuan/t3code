@@ -427,4 +427,126 @@ describe("createVcsStatusRevalidationAtomFamily", () => {
     unmount();
     registry.dispose();
   });
+
+  it("skips wake refreshes for checkouts covered by a superseding family and carries cooldown forward", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const connectedAtom = Atom.make(true);
+      const wakes = new Set<() => void>();
+      const subscribeWake = (wake: () => void) => {
+        wakes.add(wake);
+        return () => wakes.delete(wake);
+      };
+      const statusRun = vi.fn(() => Effect.succeed(null));
+      const branchRun = vi.fn(() => Effect.succeed(null));
+      const statusFamily = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run: statusRun },
+        connected: () => connectedAtom,
+        refreshOnConnect: false,
+        subscribeWake,
+        wakeDebounceMs: 0,
+      });
+      const branchFamily = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-branch", run: branchRun },
+        connected: () => connectedAtom,
+        refreshOnConnect: false,
+        subscribeWake,
+        wakeDebounceMs: 0,
+        wakeCooldownMs: 120_000,
+        supersededBy: statusFamily,
+      });
+      const registry = AtomRegistry.make();
+      const wake = () => {
+        for (const listener of wakes) listener();
+      };
+      const unmountStatus = registry.mount(statusFamily({ environmentId, cwd: "/active" }));
+      const unmountBranchActive = registry.mount(branchFamily({ environmentId, cwd: "/active" }));
+      const unmountBranchOther = registry.mount(branchFamily({ environmentId, cwd: "/other" }));
+
+      wake();
+      await vi.runAllTimersAsync();
+      expect(statusRun).toHaveBeenCalledTimes(1);
+      expect(branchRun).toHaveBeenCalledTimes(1);
+      expect(
+        (branchRun.mock.calls as Array<ReadonlyArray<unknown>>).map(
+          (call) => (call[1] as { input: { cwd: string } }).input.cwd,
+        ),
+      ).toEqual(["/other"]);
+
+      // Leaving the active checkout within the cooldown does not immediately re-refresh it.
+      unmountStatus();
+      await vi.advanceTimersByTimeAsync(60_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(branchRun).toHaveBeenCalledTimes(1);
+
+      // Once the cooldown expires, the previously active checkout refreshes normally.
+      await vi.advanceTimersByTimeAsync(60_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(branchRun).toHaveBeenCalledTimes(3);
+
+      unmountBranchActive();
+      unmountBranchOther();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("seeds the wake cooldown on connected mount without suppressing disconnected mounts", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const connectedAtom = Atom.make(true);
+      const wakes = new Set<() => void>();
+      const run = vi.fn(() => Effect.succeed(null));
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-branch", run },
+        connected: () => connectedAtom,
+        refreshOnConnect: false,
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+        wakeCooldownMs: 120_000,
+        seedCooldownOnMount: true,
+      });
+      const registry = AtomRegistry.make();
+      const wake = () => {
+        for (const listener of wakes) listener();
+      };
+
+      const unmountConnected = registry.mount(family({ environmentId, cwd: "/connected" }));
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(1);
+
+      // Mounting while disconnected does not stamp a cooldown before the environment connects.
+      registry.set(connectedAtom, false);
+      const unmountOffline = registry.mount(family({ environmentId, cwd: "/offline" }));
+      registry.set(connectedAtom, true);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(
+        (run.mock.calls as Array<ReadonlyArray<unknown>>).map(
+          (call) => (call[1] as { input: { cwd: string } }).input.cwd,
+        ),
+      ).toEqual(["/connected", "/offline"]);
+
+      unmountConnected();
+      unmountOffline();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -72,8 +72,10 @@ export const vcsBranchRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshOnConnect: false,
   subscribeWake: subscribeDocumentReturn,
   wakeDebounceMs: 250,
-  // Branch refreshes fan out across every visible sidebar row, so coalesce
-  // across a cooldown and cap how many can run at once.
-  wakeCooldownMs: 15_000,
+  // Sidebar rows already hold live server HEAD watchers and the active checkout
+  // refreshes through vcsStatusRevalidation; keep wake polling as a low-frequency fallback.
+  wakeCooldownMs: 120_000,
   wakeMaxConcurrency: 3,
+  supersededBy: vcsStatusRevalidation,
+  seedCooldownOnMount: true,
 });

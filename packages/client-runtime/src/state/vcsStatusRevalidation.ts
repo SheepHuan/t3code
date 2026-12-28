@@ -9,6 +9,10 @@ export interface VcsStatusRevalidationTarget {
   readonly cwd: string;
 }
 
+export type VcsStatusRevalidationAtomFamily = (
+  rawTarget: VcsStatusRevalidationTarget | null,
+) => Atom.Atom<void>;
+
 interface CoordinatorTarget {
   readonly target: VcsStatusRevalidationTarget;
 }
@@ -24,6 +28,11 @@ interface CoordinatorState {
   unsubscribeWake: (() => void) | undefined;
   wakeTimer: ReturnType<typeof setTimeout> | undefined;
 }
+
+const coordinatorsByFamily = new WeakMap<
+  VcsStatusRevalidationAtomFamily,
+  WeakMap<AtomRegistry.AtomRegistry, CoordinatorState>
+>();
 
 const keyOf = (target: VcsStatusRevalidationTarget) =>
   JSON.stringify([target.environmentId, target.cwd]);
@@ -48,18 +57,27 @@ export function createVcsStatusRevalidationAtomFamily<
   readonly wakeDebounceMs?: number;
   readonly wakeCooldownMs?: number;
   readonly wakeMaxConcurrency?: number;
+  /** Skip wake refreshes for checkouts actively managed by a broader revalidation family. */
+  readonly supersededBy?: VcsStatusRevalidationAtomFamily;
+  /** Seed the wake cooldown on a connected mount when the companion stream already fetched fresh data. */
+  readonly seedCooldownOnMount?: boolean;
   readonly onRefreshed?: (result: AtomCommandResult<R, unknown>) => void;
-}) {
+}): VcsStatusRevalidationAtomFamily {
   const wakeDebounceMs = input.wakeDebounceMs ?? 0;
   const wakeCooldownMs = input.wakeCooldownMs ?? 0;
   const wakeMaxConcurrency = input.wakeMaxConcurrency ?? Number.POSITIVE_INFINITY;
   const refreshOnConnect = input.refreshOnConnect ?? true;
+  const seedCooldownOnMount = input.seedCooldownOnMount ?? false;
 
   const isTargetConnected = (
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ): boolean =>
     input.connected === undefined ? true : registry.get(input.connected(environmentId));
+
+  const isTargetSuperseded = (registry: AtomRegistry.AtomRegistry, key: string): boolean =>
+    input.supersededBy !== undefined &&
+    coordinatorsByFamily.get(input.supersededBy)?.get(registry)?.activeTargets.has(key) === true;
 
   const coordinators = new WeakMap<AtomRegistry.AtomRegistry, CoordinatorState>();
 
@@ -128,6 +146,10 @@ export function createVcsStatusRevalidationAtomFamily<
         const entry = state.activeTargets.get(key);
         if (entry === undefined || state.inFlight.has(key)) continue;
         if (!isTargetConnected(registry, entry.target.environmentId)) continue;
+        if (isTargetSuperseded(registry, key)) {
+          state.lastRefreshedAt.set(key, Date.now());
+          continue;
+        }
         const last = state.lastRefreshedAt.get(key);
         if (wakeCooldownMs > 0 && last !== undefined && Date.now() - last < wakeCooldownMs)
           continue;
@@ -151,6 +173,10 @@ export function createVcsStatusRevalidationAtomFamily<
     for (const [key, entry] of state.activeTargets) {
       if (state.inFlight.has(key) || state.pendingWakeKeys.has(key)) continue;
       if (!isTargetConnected(registry, entry.target.environmentId)) continue;
+      if (isTargetSuperseded(registry, key)) {
+        state.lastRefreshedAt.set(key, now);
+        continue;
+      }
       const last = state.lastRefreshedAt.get(key);
       if (wakeCooldownMs > 0 && last !== undefined && now - last < wakeCooldownMs) continue;
       state.pendingWakeKeys.add(key);
@@ -197,9 +223,19 @@ export function createVcsStatusRevalidationAtomFamily<
 
     const registrationAtom = Atom.make((get) => {
       const state = coordinatorFor(get.registry);
+      const wasActive = state.activeTargets.has(key);
       state.activeTargets.set(key, { target });
       if (input.connected !== undefined && !refreshOnConnect) {
         get.mount(input.connected(environmentId));
+      }
+      if (
+        seedCooldownOnMount &&
+        !wasActive &&
+        wakeCooldownMs > 0 &&
+        !refreshOnConnect &&
+        isTargetConnected(get.registry, environmentId)
+      ) {
+        state.lastRefreshedAt.set(key, Date.now());
       }
       ensureWakeSubscription(state, get.registry);
       get.addFinalizer(() => {
@@ -226,8 +262,10 @@ export function createVcsStatusRevalidationAtomFamily<
   });
 
   const idle = Atom.make<void>(undefined).pipe(Atom.withLabel("vcs-status-revalidation:idle"));
-  return (rawTarget: VcsStatusRevalidationTarget | null): Atom.Atom<void> => {
+  const result: VcsStatusRevalidationAtomFamily = (rawTarget) => {
     if (rawTarget === null) return idle;
     return family(keyOf(rawTarget));
   };
+  coordinatorsByFamily.set(result, coordinators);
+  return result;
 }
