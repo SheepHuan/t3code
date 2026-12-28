@@ -3125,27 +3125,98 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: GitRemoteStatusOptions,
   ) {
-    const details =
-      options?.statusDetails ??
-      (yield* gitCore
-        .statusDetailsRemote(cwd, options)
-        .pipe(Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(null))));
+    const readDetails = (opts?: GitRemoteStatusOptions) =>
+      gitCore
+        .statusDetailsRemote(cwd, opts)
+        .pipe(Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(null)));
+    let details: GitVcsDriver.GitRemoteStatusDetails | null;
+    let speculativePr: {
+      readonly branch: string;
+      readonly upstreamRef: string;
+      readonly defaultBranch: string | null;
+      readonly isDefaultBranch: boolean;
+      readonly result: {
+        readonly pr: VcsStatusRemoteResult["pr"];
+        readonly headSha: string | null;
+      };
+    } | null = null;
+    if (options?.statusDetails !== undefined) {
+      details = options.statusDetails;
+    } else if (options?.refreshUpstream !== false) {
+      // Overlap remote git fetch with forge PR lookup when local upstream context is already known.
+      const pre = yield* readDetails({
+        ...options,
+        refreshUpstream: false,
+        includeAheadOfDefault: false,
+        requireUpstreamDivergence: false,
+      });
+      if (pre === null || !pre.isRepo) {
+        return null;
+      }
+      if (pre.branch !== null && pre.hasPrimaryRemote && pre.upstreamRef !== null) {
+        const { branch, upstreamRef, defaultBranch, isDefaultBranch } = pre;
+        // Only overlap when the branch tracks its own published remote branch (not a base branch
+        // like origin/main or local "." upstream), so lookupStatusPr never probes refs/remotes/*
+        // before git fetch finishes.
+        const branchRemote = yield* readConfigValueNullable(cwd, `branch.${branch}.remote`);
+        const remoteName = publishedRemoteName(branchRemote);
+        const branchMerge =
+          remoteName === null
+            ? null
+            : yield* readConfigValueNullable(cwd, `branch.${branch}.merge`);
+        const upstreamHeadBranch =
+          remoteName !== null && branchMerge !== null
+            ? extractBranchNameFromRemoteRef(upstreamRef, { remoteName })
+            : "";
+        if (upstreamHeadBranch === branch) {
+          const [fetchedDetails, prResult] = yield* Effect.zip(
+            readDetails(options),
+            lookupStatusPr(
+              cwd,
+              { branch, upstreamRef, defaultBranch, isDefaultBranch },
+              options?.refreshMissingPullRequest,
+            ),
+            { concurrent: true },
+          );
+          details = fetchedDetails;
+          speculativePr = {
+            branch,
+            upstreamRef,
+            defaultBranch,
+            isDefaultBranch,
+            result: prResult,
+          };
+        } else {
+          details = yield* readDetails(options);
+        }
+      } else {
+        details = yield* readDetails(options);
+      }
+    } else {
+      details = yield* readDetails(options);
+    }
     if (details === null || !details.isRepo) {
       return null;
     }
 
     const { pr, headSha } =
       details.branch !== null && details.hasPrimaryRemote
-        ? yield* lookupStatusPr(
-            cwd,
-            {
-              branch: details.branch,
-              upstreamRef: details.upstreamRef,
-              defaultBranch: details.defaultBranch,
-              isDefaultBranch: details.isDefaultBranch,
-            },
-            options?.refreshMissingPullRequest,
-          )
+        ? speculativePr !== null &&
+          details.branch === speculativePr.branch &&
+          details.upstreamRef === speculativePr.upstreamRef &&
+          details.defaultBranch === speculativePr.defaultBranch &&
+          details.isDefaultBranch === speculativePr.isDefaultBranch
+          ? speculativePr.result
+          : yield* lookupStatusPr(
+              cwd,
+              {
+                branch: details.branch,
+                upstreamRef: details.upstreamRef,
+                defaultBranch: details.defaultBranch,
+                isDefaultBranch: details.isDefaultBranch,
+              },
+              options?.refreshMissingPullRequest,
+            )
         : { pr: null, headSha: null };
     // Squash and rebase merges land new commits, so HEAD never becomes reachable from the base.
     let shippedByMergedPr = false;

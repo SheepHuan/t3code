@@ -50,6 +50,8 @@ const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
 // requested refreshes, watches and a host CLI's merge command still read it at once.
 export const QUIET_AFTER_MS = 30 * 60 * 1_000;
 export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
+// Quiet open pull requests back off 5m -> 10m -> 15m while sweeps keep seeing the same answer.
+const QUIET_OPEN_BACKOFF_MAX_MS = SLOW_SYNC_INTERVAL_MS;
 // A pull request closed this long ago is rarely reopened, so the sweep stops reading it, as it
 // does merged ones. A reader that sees it open, or a requested refresh, still reads it at once.
 const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
@@ -528,7 +530,7 @@ export const make = Effect.gen(function* () {
   let requestedSweepQueued = false;
   const retryStacks = new Set<string>();
   const failedReads = new Map<string, { readonly retryAtMs: number; readonly backoffMs: number }>();
-  // Consecutive unchanged reads for a group with no open change request, driving its backoff.
+  // Consecutive unchanged reads for quiet open or closed groups, driving their backoff.
   const unchangedReads = new Map<string, number>();
   // Group keys the host answered not-found for, or this server cannot read (no CLI, signed out,
   // unsupported host); they are read on the slow cadence until a read succeeds.
@@ -570,7 +572,13 @@ export const make = Effect.gen(function* () {
         const updatedAt = entry.link.snapshot?.updatedAt;
         return updatedAt != null && nowMs - Date.parse(updatedAt) >= QUIET_AFTER_MS;
       });
-      return !quiet || sinceLastMs >= QUIET_SYNC_INTERVAL_MS;
+      if (!quiet) return true;
+      const unchanged = unchangedReads.get(key) ?? 0;
+      const interval = Math.min(
+        QUIET_SYNC_INTERVAL_MS * Math.max(1, unchanged),
+        QUIET_OPEN_BACKOFF_MAX_MS,
+      );
+      return sinceLastMs >= interval;
     }
     // No open change request: a closed group whose sweeps keep returning the same answer backs
     // off from the slow cadence up to an hour instead of asking the host every 15 minutes.
@@ -842,7 +850,12 @@ export const make = Effect.gen(function* () {
           ),
         { discard: true },
       );
-      if (summary.state === "open" || outcome.changed || refreshRequested) {
+      const quietOpen =
+        summary.state === "open" &&
+        summary.mergeability !== "unknown" &&
+        fields.updatedAt != null &&
+        nowMs - Date.parse(fields.updatedAt) >= QUIET_AFTER_MS;
+      if (outcome.changed || refreshRequested || (summary.state === "open" && !quietOpen)) {
         unchangedReads.delete(key);
       } else {
         unchangedReads.set(key, Math.min((unchangedReads.get(key) ?? 0) + 1, 64));

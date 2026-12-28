@@ -2595,4 +2595,67 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(messages, []);
     }),
   );
+
+  it.effect(
+    "skips redundant detail reads for pending checks when fingerprint coversDetail, but still polls action-required",
+    () =>
+      Effect.gen(function* () {
+        const { threadId } = yield* createWatchedThread("covers-detail-pending");
+        const projectId = ProjectId.make(`${threadId}-project`);
+        let detailReads = 0;
+        let status = "OPEN MERGEABLE sha1 IN_PROGRESS:1";
+        let checkStatus: "pending" | "action-required" | "success" = "pending";
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                watchFingerprint: (input) =>
+                  Effect.succeed(
+                    input.projectId === projectId
+                      ? { status, remarks: "0  0  0", coversDetail: true }
+                      : { status: "steady", remarks: "" },
+                  ),
+                detail: (input) =>
+                  Effect.sync(() => {
+                    if (input.projectId === projectId) detailReads += 1;
+                    return {
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      checks:
+                        input.projectId === projectId
+                          ? [{ name: "ci", status: checkStatus, description: null, url: null }]
+                          : [{ name: "ci", status: "success", description: null, url: null }],
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        // Unchanged status with coversDetail skips redundant detail fetches while checks stay pending.
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        // A rollup status change triggers an immediate detail read.
+        status = "OPEN MERGEABLE sha1 ACTION_REQUIRED:1";
+        checkStatus = "action-required";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 2);
+
+        // Approval-gated checks keep polling detail even when fingerprint status stays unchanged.
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 3);
+      }),
+  );
 });

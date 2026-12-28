@@ -1099,10 +1099,23 @@ export function toPullRequestSummary(
 export interface GitHubPullRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  readonly coversDetail?: boolean;
 }
 
 type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
 type StateCounts = ReadonlyArray<{ readonly state: string; readonly count: number }> | null;
+
+const PENDING_ROLLUP_STATES = new Set([
+  "EXPECTED",
+  "IN_PROGRESS",
+  "PENDING",
+  "QUEUED",
+  "REQUESTED",
+  "WAITING",
+]);
+
+const hasPendingRollupState = (counts: StateCounts) =>
+  (counts ?? []).some(({ state, count }) => count > 0 && PENDING_ROLLUP_STATES.has(state));
 
 const newestEdit = (connection: EditedConnection) =>
   (connection?.nodes ?? []).reduce(
@@ -1122,6 +1135,12 @@ export function toPullRequestWatchFingerprint(
   pr: WatchedPullRequest,
 ): GitHubPullRequestWatchFingerprint {
   const contexts = pr.commits.nodes?.[0]?.commit.statusCheckRollup?.contexts;
+  // Only cover detail when rollup already tracks pending checks and mergeability is settled;
+  // workflow runs with no check runs yet still need detail reads to detect cancellation.
+  const coversDetail =
+    pr.mergeable !== "UNKNOWN" &&
+    (hasPendingRollupState(contexts?.checkRunCountsByState ?? null) ||
+      hasPendingRollupState(contexts?.statusContextCountsByState ?? null));
   return {
     status: [
       pr.state,
@@ -1138,6 +1157,7 @@ export function toPullRequestWatchFingerprint(
       newestEdit(pr.reviews),
       pr.reviewThreads.totalCount,
     ].join(" "),
+    coversDetail,
   };
 }
 

@@ -147,6 +147,7 @@ interface LastRead {
   readonly at: number;
   readonly fingerprint: string;
   readonly inFlight: boolean;
+  readonly awaitingApproval: boolean;
   readonly remarksComplete: boolean;
   readonly watches: ReadonlySet<string>;
   readonly status: string | null;
@@ -235,9 +236,12 @@ function planRead(
       (watch.checksAwaitedSince != null &&
         now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
   );
+  const autoMergeArmed = group.targets.some(({ watch }) => watch.autoMerge !== undefined);
   if (fingerprint === null) {
     const read =
       last.inFlight ||
+      last.awaitingApproval ||
+      autoMergeArmed ||
       !last.remarksComplete ||
       last.fingerprint !== group.fingerprint ||
       now - last.at >= QUIET_REREAD_MS;
@@ -252,6 +256,8 @@ function planRead(
       activity ||
       checksDue ||
       last.status !== fingerprint.status ||
+      last.awaitingApproval ||
+      autoMergeArmed ||
       (last.inFlight && fingerprint.coversDetail !== true),
     activity,
   };
@@ -1058,12 +1064,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
-      // GitHub's rollup can miss approval changes until the workflow creates jobs.
       inFlight:
         detail.mergeability === "unknown" ||
-        detail.checks.some((check) => check.status === "pending") ||
-        detail.checks.some((check) => check.status === "action-required" && !check.placeholder) ||
-        targets.some(({ watch }) => watch.autoMerge !== undefined),
+        detail.checks.some((check) => check.status === "pending"),
+      // GitHub's rollup can miss approval changes until the workflow creates jobs.
+      awaitingApproval: detail.checks.some(
+        (check) => check.status === "action-required" && !check.placeholder,
+      ),
       remarksComplete: plan.activity
         ? remarks !== null && !reread
         : (last?.remarksComplete ?? false),
