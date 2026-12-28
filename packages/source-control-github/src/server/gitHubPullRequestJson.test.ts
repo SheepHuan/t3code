@@ -1244,6 +1244,12 @@ describe("pull request watch fingerprints", () => {
     // GitHub's totalCount counts every timeline item, whatever itemTypes asks for.
     const queued = fingerprint({ ...base, timelineItems: 4 });
     expect(queued.status).toBe(before.status);
+    expect(before.coversDetail).toBe(true);
+    expect(fingerprint({ ...base, running: 0 }).coversDetail).toBe(false);
+    expect(
+      toPullRequestWatchFingerprint(decodeWatched({ ...pullRequest(base), mergeable: "UNKNOWN" }))
+        .coversDetail,
+    ).toBe(false);
   });
 });
 
