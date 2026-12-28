@@ -7926,7 +7926,7 @@ const make = Effect.gen(function* () {
           SELECT st.group_id
           FROM orchestration_v2_projection_threads t
             INDEXED BY orchestration_v2_projection_threads_deleted_idx
-          JOIN managed_worktree_snapshot_threads st ON st.thread_id = t.thread_id
+          CROSS JOIN managed_worktree_snapshot_threads st ON st.thread_id = t.thread_id
           WHERE t.deleted_at IS NOT NULL
           GROUP BY st.group_id
           HAVING NOT EXISTS (
