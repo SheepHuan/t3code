@@ -109,6 +109,39 @@ const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`
  * CLI's key, which branches cut before then still carry instead.
  */
 const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
+const parseEffectiveBranchConfig = (
+  stdout: string,
+  branch: string,
+): ReadonlyMap<string, string> | null => {
+  if (stdout.includes("\ufffd") || (stdout.length > 0 && !stdout.endsWith("\0"))) {
+    return null;
+  }
+  const values = new Map<string, string>();
+  for (const row of stdout.split("\0")) {
+    if (row.length === 0) continue;
+    const separator = row.indexOf("\n");
+    const rawKey = separator < 0 ? row : row.slice(0, separator);
+    const firstDot = rawKey.indexOf(".");
+    const lastDot = rawKey.lastIndexOf(".");
+    if (firstDot <= 0 || lastDot <= firstDot) continue;
+    // Git config sections and variable names are case-insensitive; branch subsections are not.
+    if (rawKey.slice(0, firstDot).toLowerCase() !== "branch") continue;
+    if (rawKey.slice(firstDot + 1, lastDot) !== branch) continue;
+    const variable = rawKey.slice(lastDot + 1).toLowerCase();
+    if (variable.length === 0) continue;
+    values.set(variable, separator < 0 ? "" : row.slice(separator + 1));
+  }
+  return values;
+};
+const readParsedBranchConfigValue = (
+  branchConfig: ReadonlyMap<string, string>,
+  variable: string,
+): string | null => {
+  const value = branchConfig.get(variable);
+  if (value === undefined) return null;
+  const trimmed = trimAsciiWhitespace(value);
+  return trimmed.length > 0 ? trimmed : null;
+};
 // Differently named upstreams are bases, not publish targets; pushing HEAD there would write features to shared branches.
 const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamRef: string) =>
   branch === upstreamBranch ||
@@ -4321,8 +4354,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     refName: string,
     options?: { readonly allowRemoteOfCurrent?: boolean },
     trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean },
+    preReadBranchConfig?: ReadonlyMap<string, string> | null,
   ) {
-    const configuredBaseRef = yield* readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`);
+    const branchConfig = preReadBranchConfig ?? null;
+    const configuredBaseRef =
+      branchConfig !== null
+        ? readParsedBranchConfigValue(branchConfig, "t3-merge-base-ref")
+        : yield* readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`);
     if (
       configuredBaseRef?.startsWith("refs/heads/") ||
       configuredBaseRef?.startsWith("refs/remotes/")
@@ -4337,7 +4375,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
     }
 
-    const configuredBaseBranch = (yield* readBranchBase(cwd, refName)) ?? "";
+    const configuredBaseBranch =
+      (branchConfig !== null
+        ? (readParsedBranchConfigValue(branchConfig, "t3-merge-base") ??
+          readParsedBranchConfigValue(branchConfig, "gh-merge-base"))
+        : yield* readBranchBase(cwd, refName)) ?? "";
     const configuredBase = yield* resolveComparisonBaseRef(cwd, configuredBaseBranch);
     if (
       configuredBase !== null &&
@@ -4445,7 +4487,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const sha256Hex = (text: string) =>
     Effect.map(digest.digest(Digest.sha256, new TextEncoder().encode(text)), Hex.encode);
   const readBaseBranchInputsStamp = Effect.fn("GitVcsDriverCore.readBaseBranchInputsStamp")(
-    function* (cwd: string, gitCommonDir: string) {
+    function* (cwd: string, gitCommonDir: string, branchName?: string) {
       const effectiveConfig = yield* executeGit(
         "GitVcsDriver.readBaseBranchInputsStamp",
         cwd,
@@ -4453,6 +4495,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { allowNonZeroExit: true },
       );
       if (effectiveConfig.exitCode !== 0 || effectiveConfig.stdoutTruncated) return null;
+      const branchConfig =
+        branchName === undefined
+          ? null
+          : parseEffectiveBranchConfig(effectiveConfig.stdout, branchName);
       const statToken = (target: string) =>
         fileSystem.stat(target).pipe(
           Effect.map(
@@ -4522,7 +4568,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       // Hashed: names alone reach ~1 MB in busy repositories, and keys behind a stale stamp
       // linger in the cache until its capacity evicts them.
-      return yield* sha256Hex(
+      const stamp = yield* sha256Hex(
         [
           effectiveConfig.stdout,
           packed.hash,
@@ -4531,13 +4577,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...remoteHeadTargets,
         ].join("\0"),
       );
+      return { stamp, branchConfig };
     },
   );
-  const readCurrentBaseBranchInputsStamp = Effect.fnUntraced(function* (cwd: string) {
+  const readCurrentBaseBranchInputsStamp = Effect.fnUntraced(function* (
+    cwd: string,
+    branchName?: string,
+  ) {
     const gitCommonDir = (yield* resolveRepositoryPaths(cwd).pipe(Effect.orElseSucceed(() => null)))
       ?.gitCommonDir;
     if (gitCommonDir === undefined) return null;
-    return yield* readBaseBranchInputsStamp(cwd, gitCommonDir).pipe(
+    return yield* readBaseBranchInputsStamp(cwd, gitCommonDir, branchName).pipe(
       Effect.orElseSucceed(() => null),
     );
   });
@@ -4545,15 +4595,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // stamp's entry behind until capacity evicts it, since TTL only expires a key that is read again.
   const baseBranchCache = yield* Cache.makeWith(
     Effect.fnUntraced(function* (key: BaseBranchCacheKey) {
-      const inputsStamp = yield* readCurrentBaseBranchInputsStamp(key.cwd);
+      const inputs = yield* readCurrentBaseBranchInputsStamp(key.cwd, key.refName);
       const trace = { dependsOnRemoteOfCurrent: false, degraded: false };
       const base = yield* findBaseBranchForNoUpstream(
         key.cwd,
         key.refName,
         { allowRemoteOfCurrent: key.allowRemoteOfCurrent },
         trace,
+        inputs?.branchConfig,
       );
-      return { base, inputsStamp, ...trace };
+      return { base, inputsStamp: inputs?.stamp ?? null, ...trace };
     }),
     {
       capacity: 2_048,
@@ -4574,8 +4625,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const cacheKey = new BaseBranchCacheKey({ ...key, allowRemoteOfCurrent });
       const cached = yield* Cache.getOption(baseBranchCache, cacheKey);
       if (Option.isSome(cached)) {
-        const inputsStamp = yield* readCurrentBaseBranchInputsStamp(cwd);
-        if (inputsStamp !== null && inputsStamp === cached.value.inputsStamp) {
+        const inputs = yield* readCurrentBaseBranchInputsStamp(cwd);
+        if (inputs !== null && inputs.stamp === cached.value.inputsStamp) {
           return cached.value.base;
         }
         yield* Cache.invalidate(baseBranchCache, cacheKey);
@@ -5073,16 +5124,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       } else if (branch !== null && headOid !== null && explicitBase !== null) {
         // Short bases (including ones written by createWorktree) can resolve through
         // another branch's upstream before the default candidates are considered.
+        const hasGitConfigOverride =
+          hostPlatform === "win32"
+            ? Object.entries(env).some(
+                ([key, value]) => key.toUpperCase() === "GIT_CONFIG" && value !== undefined,
+              )
+            : env.GIT_CONFIG !== undefined;
+        const preReadBranchConfig = hasGitConfigOverride
+          ? null
+          : parseEffectiveBranchConfig(config.stdout, branch);
         const trace = { dependsOnRemoteOfCurrent: false, degraded: false };
         const selected = yield* findBaseBranchForNoUpstream(
           cwd,
           branch,
           { allowRemoteOfCurrent: true },
           trace,
+          preReadBranchConfig,
         );
         const remote =
           needsRemoteBase && trace.dependsOnRemoteOfCurrent
-            ? yield* findBaseBranchForNoUpstream(cwd, branch, undefined, trace)
+            ? yield* findBaseBranchForNoUpstream(cwd, branch, undefined, trace, preReadBranchConfig)
             : selected;
         const selectedOid = selected === null ? null : yield* readRefOid(selected.comparisonRef);
         if (trace.degraded || (selected !== null && selectedOid === null)) return null;
