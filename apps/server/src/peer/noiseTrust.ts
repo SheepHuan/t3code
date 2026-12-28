@@ -99,6 +99,7 @@ const posts = new Set([
   "/mcp",
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
+  "/peer/bot-memory/sync",
   "/peer/skills/sync",
   "/peer/bot-pets/sync",
 ]);

@@ -41,28 +41,35 @@ const PEER_BOT_MEMORY_SYNC_RETRY_DELAYS = [
   Duration.seconds(30),
 ] as const;
 
+const extractHttpStatus = (err: object): number | null => {
+  const record = err as {
+    readonly status?: unknown;
+    readonly response?: { readonly status?: unknown } | undefined;
+    readonly reason?: { readonly response?: { readonly status?: unknown } | undefined } | undefined;
+  };
+  if (typeof record.status === "number") return record.status;
+  if (typeof record.response?.status === "number") return record.response.status;
+  if (typeof record.reason?.response?.status === "number") return record.reason.response.status;
+  return null;
+};
+
 const isAuthorizationRejection = (cause: Cause.Cause<unknown>): boolean => {
   const err = Cause.squash(cause);
   if (!Predicate.isObject(err)) return false;
   const tag = (err as { readonly _tag?: unknown })._tag;
-  return tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError";
+  if (tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError") {
+    return true;
+  }
+  const status = extractHttpStatus(err);
+  return status === 401 || status === 403;
 };
 
 const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
   const err = Cause.squash(cause);
   if (!Predicate.isObject(err)) return false;
-  const record = err as {
-    readonly _tag?: unknown;
-    readonly status?: unknown;
-    readonly response?: { readonly status?: unknown } | undefined;
-  };
-  if (record._tag === "EnvironmentHttpNotFoundError") return true;
-  const status =
-    typeof record.status === "number"
-      ? record.status
-      : typeof record.response?.status === "number"
-        ? record.response.status
-        : null;
+  const tag = (err as { readonly _tag?: unknown })._tag;
+  if (tag === "EnvironmentHttpNotFoundError") return true;
+  const status = extractHttpStatus(err);
   return status === 404 || status === 405 || status === 501;
 };
 
