@@ -1533,4 +1533,162 @@ describe("PullRequestSyncReactor", () => {
         }).pipe(Effect.provide(fixture.layer));
       }),
   );
+
+  it.effect(
+    "backs off quiet Meituan pull requests with unknown mergeability while GitHub keeps its cadence",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const kind = SourceControlProviderKind.make("meituan");
+        const meituan = {
+          host: "git.sankuai.com",
+          target: { provider: kind, origin: "https://git.sankuai.com" },
+          url: "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/42/overview",
+        } as const;
+        const fixture = yield* makeHarness({
+          threads: [
+            makeThread("meituan", {
+              pullRequests: [makeLink(42, { mergeability: "unknown" }, meituan)],
+            }),
+            makeThread("github", {
+              pullRequests: [makeLink(43, { mergeability: "unknown" })],
+            }),
+          ],
+          summary: (input) =>
+            Effect.succeed(
+              makeSummary(
+                input,
+                input.number === 42
+                  ? { provider: kind, mergeability: "unknown", url: meituan.url }
+                  : { mergeability: "unknown" },
+              ),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          const reads = (number: number) =>
+            Ref.get(fixture.summaryCalls).pipe(
+              Effect.map((calls) => calls.filter((call) => call.number === number).length),
+            );
+          const expectReads = Effect.fnUntraced(function* (
+            meituanReads: number,
+            githubReads: number,
+          ) {
+            assert.strictEqual(yield* reads(42), meituanReads);
+            assert.strictEqual(yield* reads(43), githubReads);
+          });
+
+          yield* expectReads(1, 1);
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(1, 1);
+
+          // Both read on the five-minute quiet cadence.
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(2, 2);
+
+          // GitHub's transient unknown keeps the five-minute cadence; Meituan backs off to ten.
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(2, 2);
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(2, 3);
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(2, 3);
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(3, 4);
+
+          // Meituan caps at fifteen minutes while GitHub keeps reading every five.
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(3, 4);
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(3, 5);
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(3, 5);
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(3, 6);
+          yield* sweepFor(fixture, reactor, 4);
+          yield* expectReads(3, 6);
+          yield* sweepAgain(fixture, reactor);
+          yield* expectReads(4, 7);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("keeps a snapshot's changedFiles when a Meituan summary omits an unchanged diff", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const kind = SourceControlProviderKind.make("meituan");
+      const meituan = {
+        host: "git.sankuai.com",
+        target: { provider: kind, origin: "https://git.sankuai.com" },
+        url: "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/42/overview",
+      } as const;
+      const diff = yield* Ref.make({
+        headSha: "aaaaaaaaaa",
+        additions: 10,
+        deletions: 2,
+      });
+      const fixture = yield* makeHarness({
+        threads: [
+          makeThread("meituan", {
+            pullRequests: [
+              makeLink(
+                42,
+                {
+                  mergeability: "unknown",
+                  headSha: "aaaaaaaaaa",
+                  additions: 10,
+                  deletions: 2,
+                  changedFiles: 5,
+                },
+                meituan,
+              ),
+            ],
+          }),
+        ],
+        summary: (input) =>
+          Ref.get(diff).pipe(
+            Effect.map((current) =>
+              makeSummary(input, {
+                provider: kind,
+                mergeability: "unknown",
+                url: meituan.url,
+                ...current,
+              }),
+            ),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+        assert.deepStrictEqual(yield* Ref.get(fixture.stackCalls), []);
+
+        // An unchanged read keeps the old changedFiles and still backs off 5m -> 10m.
+        yield* sweepFor(fixture, reactor, 4);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+        assert.deepStrictEqual(yield* Ref.get(fixture.stackCalls), []);
+        yield* sweepFor(fixture, reactor, 9);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+        // A new head clears the stale changedFiles instead of carrying it to the new diff.
+        yield* Ref.set(diff, { headSha: "bbbbbbbbbb", additions: 10, deletions: 2 });
+        yield* sweepFor(fixture, reactor, 14);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 4);
+        const commands = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(commands.length, 1);
+        assert.strictEqual(commands[0]?.snapshot.headSha, "bbbbbbbbbb");
+        assert.strictEqual(commands[0]?.snapshot.changedFiles, undefined);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
 });

@@ -394,21 +394,37 @@ function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
   };
 }
 
-// GitHub briefly returns unknown after base pushes; other hosts may mean a lasting condition.
-function withKnownMergeability(
+function withKnownSnapshotFields(
   previous: ThreadPullRequestSnapshot | null,
   fields: SnapshotFields,
   provider: PullRequestSummary["provider"],
 ): SnapshotFields {
+  let next = fields;
+  // GitHub briefly returns unknown after base pushes; other hosts may mean a lasting condition.
   if (
-    provider !== "github" ||
-    fields.state !== "open" ||
-    fields.mergeability !== "unknown" ||
-    previous?.updatedAt !== fields.updatedAt
-  )
-    return fields;
-  const known = previous?.state === "open" ? previous.mergeability : undefined;
-  return known === undefined || known === "unknown" ? fields : { ...fields, mergeability: known };
+    provider === "github" &&
+    fields.state === "open" &&
+    fields.mergeability === "unknown" &&
+    previous?.updatedAt === fields.updatedAt
+  ) {
+    const known = previous?.state === "open" ? previous.mergeability : undefined;
+    if (known !== undefined && known !== "unknown") next = { ...next, mergeability: known };
+  }
+  // Meituan summaries omit changedFiles while detail reads include it, so the same unchanged
+  // pull request would otherwise oscillate between the two snapshot shapes.
+  if (
+    fields.changedFiles === undefined &&
+    previous !== null &&
+    previous.changedFiles !== undefined &&
+    previous.state === fields.state &&
+    (previous.headSha ?? null) === (fields.headSha ?? null) &&
+    previous.updatedAt === fields.updatedAt &&
+    previous.additions === fields.additions &&
+    previous.deletions === fields.deletions
+  ) {
+    next = { ...next, changedFiles: previous.changedFiles };
+  }
+  return next;
 }
 
 // Rotating ghe.com avatar tokens should not make otherwise identical snapshots differ.
@@ -667,7 +683,7 @@ export const make = Effect.gen(function* () {
       summary: PullRequestSummary,
     ) {
       const { thread, link } = entry;
-      const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
+      const fields = withKnownSnapshotFields(link.snapshot, hostFields, summary.provider);
       const nextStack = fetchedStack === null ? link.stack : fetchedStack.stack;
       const url = hostUrlFor(link, summary);
       let entryChanged = false;
@@ -761,7 +777,7 @@ export const make = Effect.gen(function* () {
             entry.link.snapshot === null ||
             !snapshotFieldsEqual(
               entry.link.snapshot,
-              withKnownMergeability(entry.link.snapshot, fields, summary.provider),
+              withKnownSnapshotFields(entry.link.snapshot, fields, summary.provider),
             ) ||
             (summary.stack !== undefined &&
               (entry.link.stack?.number ?? null) !== (summary.stack?.number ?? null)),
@@ -856,7 +872,9 @@ export const make = Effect.gen(function* () {
       );
       const quietOpen =
         summary.state === "open" &&
-        summary.mergeability !== "unknown" &&
+        // Meituan reports a stable unknown mergeability for open pull requests that are not
+        // mergeable yet, which should still back off while quiet.
+        (summary.provider === "meituan" || summary.mergeability !== "unknown") &&
         fields.updatedAt != null &&
         nowMs - Date.parse(fields.updatedAt) >= QUIET_AFTER_MS;
       if (outcome.changed || refreshRequested || (summary.state === "open" && !quietOpen)) {
