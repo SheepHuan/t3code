@@ -5124,12 +5124,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       } else if (branch !== null && headOid !== null && explicitBase !== null) {
         // Short bases (including ones written by createWorktree) can resolve through
         // another branch's upstream before the default candidates are considered.
-        const hasGitConfigOverride =
-          hostPlatform === "win32"
-            ? Object.entries(env).some(
-                ([key, value]) => key.toUpperCase() === "GIT_CONFIG" && value !== undefined,
-              )
-            : env.GIT_CONFIG !== undefined;
+        const hasGitConfigOverride = env.GIT_CONFIG !== undefined;
         const preReadBranchConfig = hasGitConfigOverride
           ? null
           : parseEffectiveBranchConfig(config.stdout, branch);
