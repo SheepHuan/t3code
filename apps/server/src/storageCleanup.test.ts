@@ -4012,6 +4012,143 @@ describe("merged local branch cleanup", () => {
     },
   );
 
+  it.effect(
+    "treats an unclassified remote probe failure as unavailable without failing every worktree but still fails local broken refs",
+    () => {
+      const spans: Tracer.NativeSpan[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      return runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const baseGit = yield* GitVcsDriver.GitVcsDriver;
+          let failMainBranches = true;
+          const fixture = yield* cleanupFixture(
+            { ...disabledCleanup, worktreeOnMerge: true },
+            { autoDeleteMergedBranches: true },
+          ).pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, {
+              ...baseGit,
+              execute: (input) =>
+                failMainBranches && input.operation === "StorageCleanup.mainBranches"
+                  ? Effect.fail(
+                      new GitCommandError({
+                        operation: input.operation,
+                        command: "git",
+                        cwd: input.cwd,
+                        detail: "Git command exited with a non-zero status.",
+                      }),
+                    )
+                  : baseGit.execute(input),
+            }),
+          );
+          const remote = yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+          yield* fixture.command(remote, ["init", "--bare", "-b", "main"]);
+          yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
+          yield* fixture.command(fixture.repo, ["push", "-u", "origin", "main"]);
+          yield* fixture.command(fixture.repo, ["remote", "set-head", "origin", "main"]);
+
+          const worktreeTwo = `${fixture.config.worktreesDir}/feature-two`;
+          yield* fixture.command(fixture.repo, [
+            "worktree",
+            "add",
+            "-b",
+            "feature-two",
+            worktreeTwo,
+          ]);
+          for (const [index, worktreePath] of [fixture.worktree, worktreeTwo].entries()) {
+            yield* fixture.fs.writeFileString(`${worktreePath}/work-${index}.txt`, "work\n");
+            yield* fixture.command(worktreePath, ["add", "."]);
+            yield* fixture.command(worktreePath, ["commit", "-m", `work ${index}`]);
+          }
+          fixture.setThreads([
+            shell({
+              id: ThreadId.make("thread-1"),
+              projectId: ProjectId.make("project-1"),
+              branch: "feature",
+              worktreePath: fixture.worktree,
+              settledAt: at(-2 * DAY_MS),
+            }),
+            shell({
+              id: ThreadId.make("thread-2"),
+              projectId: ProjectId.make("project-1"),
+              branch: "feature-two",
+              worktreePath: worktreeTwo,
+              settledAt: at(-2 * DAY_MS),
+            }),
+          ]);
+
+          const withBranchCleanup = yield* fixture.service.runNow;
+          expect(fixture.fetchCalls()).toBe(0);
+          expect(withBranchCleanup.counts.failed).toBe(1);
+          expect(withBranchCleanup.entries.filter((entry) => entry.kind === "worktree")).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+            expect.objectContaining({
+              path: worktreeTwo,
+              outcome: "kept",
+              reason: "Remote default branch is unavailable",
+            }),
+          ]);
+          expect(
+            spans.filter(
+              (span) =>
+                span.name === "StorageCleanup.integrationReason" &&
+                span.status._tag === "Ended" &&
+                Exit.isFailure(span.status.exit),
+            ),
+          ).toEqual([]);
+
+          failMainBranches = false;
+          fixture.setSettings({ autoDeleteMergedBranches: false });
+          yield* fixture.command(fixture.repo, ["commit", "--allow-empty", "-m", "remote only"]);
+          yield* fixture.command(fixture.repo, ["push", "origin", "main"]);
+          yield* fixture.command(fixture.repo, ["reset", "--hard", "HEAD~1"]);
+          yield* fixture.command(fixture.repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+          const trackingRef = yield* fixture.fs.readFileString(
+            `${fixture.repo}/.git/refs/remotes/origin/main`,
+          );
+          yield* fixture.fs.writeFileString(
+            `${fixture.repo}/.git/refs/remotes/origin/main 2`,
+            trackingRef,
+          );
+
+          const worktreeOnly = yield* fixture.service.runNow;
+          expect(fixture.fetchCalls()).toBe(1);
+          expect(worktreeOnly.counts.failed).toBe(2);
+          expect(worktreeOnly.entries.filter((entry) => entry.kind === "worktree")).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              outcome: "failed",
+              reason: expect.stringContaining("broken local ref"),
+            }),
+            expect.objectContaining({
+              path: worktreeTwo,
+              outcome: "failed",
+              reason: expect.stringContaining("broken local ref"),
+            }),
+          ]);
+          expect(
+            spans.filter(
+              (span) =>
+                span.name === "StorageCleanup.integrationReason" &&
+                span.status._tag === "Ended" &&
+                Exit.isFailure(span.status.exit),
+            ),
+          ).toHaveLength(2);
+        }).pipe(Effect.withTracer(tracer)),
+      );
+    },
+  );
+
   it.live(
     "skips startSha config and duplicate branch reads when removing an unattached merged branch and uses the linked-worktree fast path for lock checks",
     () =>
