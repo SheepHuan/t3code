@@ -1026,7 +1026,7 @@ it.effect(
 );
 
 it.effect(
-  "keeps the MCM not-found backoff after a manual refresh so drain does not probe immediately",
+  "keeps the MCM forbidden backoff after a manual refresh so drain does not probe immediately",
   () => {
     const test = setup("meituan", 2);
     return Effect.gen(function* () {
@@ -1035,10 +1035,10 @@ it.effect(
       const json = yield* encodeItemJson(item);
       yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
       const sync = yield* DeliverySync.DeliverySyncReactor;
-      test.failMcm("not-found");
+      test.failMcm("forbidden");
 
-      const refreshed = yield* sync.refresh(item.id);
-      expect(refreshed.item.delivery?.syncError).toBeTruthy();
+      const refreshed = yield* Effect.result(sync.refresh(item.id));
+      expect(refreshed._tag).toBe("Failure");
       expect(test.mcmReads()).toBe(1);
 
       yield* sync.drain();
@@ -1134,42 +1134,39 @@ it.effect(
   },
 );
 
-it.effect.each(["not-found", "forbidden"] as const)(
-  "keeps a parked version parked when a manual refresh still fails with %s",
-  (reason) => {
-    const test = setup("meituan", 2);
-    return Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const item = test.item();
-      const json = yield* encodeItemJson(item);
-      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
-      const sync = yield* DeliverySync.DeliverySyncReactor;
-      test.failMcm(reason);
+it.effect("keeps a parked version parked when a manual refresh still fails with forbidden", () => {
+  const test = setup("meituan", 2);
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const item = test.item();
+    const json = yield* encodeItemJson(item);
+    yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    test.failMcm("forbidden");
 
-      yield* sync.drain();
-      yield* TestClock.adjust("60 seconds");
-      yield* sync.drain();
-      yield* TestClock.adjust("2 minutes");
-      yield* sync.drain();
-      expect(test.mcmReads()).toBe(3);
+    yield* sync.drain();
+    yield* TestClock.adjust("60 seconds");
+    yield* sync.drain();
+    yield* TestClock.adjust("2 minutes");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(3);
 
-      const manual = yield* Effect.result(sync.refresh(item.id));
-      expect(test.mcmReads()).toBe(4);
-      expect(manual._tag).toBe(reason === "not-found" ? "Success" : "Failure");
+    const manual = yield* Effect.result(sync.refresh(item.id));
+    expect(test.mcmReads()).toBe(4);
+    expect(manual._tag).toBe("Failure");
 
-      yield* TestClock.adjust("1 hour");
-      yield* sync.drain();
-      expect(test.mcmReads()).toBe(4);
+    yield* TestClock.adjust("1 hour");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(4);
 
-      test.recoverMcm();
-      test.publish(2);
-      yield* sync.refresh(test.item().id);
-      expect(test.mcmReads()).toBe(5);
-      expect(test.closed()).toBe(1);
-      expect(test.item().delivery?.syncError).toBeNull();
-    }).pipe(Effect.provide(test.layer), Effect.scoped);
-  },
-);
+    test.recoverMcm();
+    test.publish(2);
+    yield* sync.refresh(test.item().id);
+    expect(test.mcmReads()).toBe(5);
+    expect(test.closed()).toBe(1);
+    expect(test.item().delivery?.syncError).toBeNull();
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
 
 it.effect("resets the terminal MCM counter when another failure interrupts it", () => {
   const test = setup("meituan", 2);

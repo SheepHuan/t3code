@@ -1610,17 +1610,6 @@ export const layer = Layer.effect(
             );
             if (outcome.kind === "synced") {
               yield* recordSteadyPoll(attempt.item);
-            } else if (outcome.kind === "partial_missing_plans") {
-              const current = yield* items.get(id);
-              if (current.version === attempt.item.version) {
-                yield* recordFailureBackoff(
-                  id,
-                  initial.version,
-                  current.version,
-                  previousBackoff,
-                  outcome.error,
-                );
-              }
             }
           }),
         );
