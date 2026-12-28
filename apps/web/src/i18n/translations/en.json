@@ -2431,6 +2431,7 @@
   "2044b47ca5c69eb8": "Continued in thread",
   "2047a3b7ca77f365": "Could not load relay DPoP proof key.",
   "204f5d35427b2acc": "Choose a photo (PNG, JPEG, or WebP)",
+  "e2238a20a297770d": ["Animated sprite sheet · ", ["size"]],
   "20538d70a2b66a9f": [
     [
       "runtime",
@@ -3898,6 +3899,8 @@
   "32579446d2d58b56": "Show on map",
   "3260726e13a6882b": "Install T3 Code on your phone and sign in to T3 Connect to get push notifications and Live Activities.",
   "3265f726f24d1ffb": "Generating 5 pet states…",
+  "0ad910f869a8a3f1": "Jump preview",
+  "f44ecf4edbe3075f": "Hover to wave, click to jump, or move your cursor around while idle.",
   "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
   "32714b603fb8d007": [
     "Running: ",
@@ -12533,6 +12536,7 @@
   "a0e2f0f6d62630a3": "Theme mix",
   "a0e3354bdf2fe7d5": "Pin",
   "a0e4e4a60d2680ff": [["format"], " · 5 states · ", ["size"]],
+  "b16e533d1ef1a1f7": "Upload a photo or Codex 8×9 / 8×11 sprite sheet PNG/WebP.",
   "a0eb7688cfcce321": "Source control writer model",
   "a0fc44bac27fef26": "Search",
   "a10b8ca3fc83630c": "Could not resolve conflict",
@@ -13987,7 +13991,6 @@
       }
     ]
   ],
-  "b1ff7223fff8fbbb": "Best with a clear centered subject on a simple background.",
   "b2087513c8c98673": "Failed to copy plan to the clipboard.",
   "b20c269e7ad96f42": "An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.",
   "b20f155f055c7bce": "Stacked",

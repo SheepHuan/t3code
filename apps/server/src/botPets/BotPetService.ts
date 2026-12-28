@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  BOT_PET_MAX_PACK_BYTES,
   BOT_PET_MAX_PACKS,
   BOT_PET_PACK_STATES,
   BotPetCatalogSnapshot,
@@ -16,6 +17,7 @@ import {
   type BotPetPackFrames,
   type BotPetPackManifest,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
   type BotPetSyncPayload,
   type BotPetSyncResult,
   type BotPetUpsertInput,
@@ -49,6 +51,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import {
+  type BotPetBlobKey,
   computeBotPetFramesDigest,
   validateBotPetPackFrames,
   type ValidatedBotPetFrames,
@@ -95,6 +98,15 @@ function statesEqual(
   return left.length === right.length && left.every((state, index) => state === right[index]);
 }
 
+function spriteLayoutsEqual(
+  left: BotPetSpriteSheetLayout | undefined,
+  right: BotPetSpriteSheetLayout | undefined,
+): boolean {
+  return (
+    (left?.cols ?? null) === (right?.cols ?? null) && (left?.rows ?? null) === (right?.rows ?? null)
+  );
+}
+
 const decodeCatalogJsonExit = Schema.decodeUnknownExit(
   Schema.fromJsonString(BotPetCatalogSnapshot),
 );
@@ -107,7 +119,14 @@ export interface BotPetSyncDeltaEvent {
 }
 
 function frameExtension(format: BotPetPackFormat): string {
-  return format === "webp" ? "webp" : "svg";
+  return format === "svg" ? "svg" : "webp";
+}
+
+function blobKeysForPack(
+  format: BotPetPackFormat,
+  expectedStates: ReadonlyArray<BotPetPackState>,
+): ReadonlyArray<BotPetBlobKey> {
+  return format === "spritesheet" ? ["idle", "sheet"] : expectedStates;
 }
 
 function toStorageError(message: string, cause?: unknown): BotPetError {
@@ -313,27 +332,30 @@ function readBlobDecodedFramesSync(
   botPetsDir: string,
   digest: BotPetDigest,
   format: BotPetPackFormat,
-  expectedStates: ReadonlyArray<BotPetPackState>,
-): { readonly frames: Map<BotPetPackState, Uint8Array>; readonly totalBytes: number } | null {
+  expectedKeys: ReadonlyArray<BotPetBlobKey>,
+): { readonly frames: Map<BotPetBlobKey, Uint8Array>; readonly totalBytes: number } | null {
   const dir = NodePath.join(botPetsDir, BLOBS_DIR_NAME, digest);
   const ext = frameExtension(format);
-  const frames = new Map<BotPetPackState, Uint8Array>();
+  const frames = new Map<BotPetBlobKey, Uint8Array>();
   let totalBytes = 0;
-  for (const state of expectedStates) {
-    const bytes = readFileGuardedBytes(NodePath.join(dir, `${state}.${ext}`), 256 * 1024);
+  for (const key of expectedKeys) {
+    const bytes = readFileGuardedBytes(NodePath.join(dir, `${key}.${ext}`), BOT_PET_MAX_PACK_BYTES);
     if (bytes === null) return null;
-    frames.set(state, bytes);
+    frames.set(key, bytes);
     totalBytes += bytes.byteLength;
   }
   return { frames, totalBytes };
 }
 
 function blobDirMatchesManifestSync(botPetsDir: string, manifest: BotPetPackManifest): boolean {
+  if (manifest.format === "spritesheet" && manifest.spriteLayout === undefined) {
+    return false;
+  }
   const loaded = readBlobDecodedFramesSync(
     botPetsDir,
     manifest.digest,
     manifest.format,
-    manifest.states,
+    blobKeysForPack(manifest.format, manifest.states),
   );
   if (loaded === null || loaded.totalBytes !== manifest.sizeBytes) return false;
   return computeBotPetFramesDigest(manifest.format, loaded.frames) === manifest.digest;
@@ -343,10 +365,10 @@ function existingBlobDirMatchesFramesSync(
   botPetsDir: string,
   digest: BotPetDigest,
   format: BotPetPackFormat,
-  decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>,
+  decodedFrames: ReadonlyMap<BotPetBlobKey, Uint8Array>,
 ): boolean {
-  const expectedStates = [...decodedFrames.keys()];
-  const loaded = readBlobDecodedFramesSync(botPetsDir, digest, format, expectedStates);
+  const expectedKeys = [...decodedFrames.keys()];
+  const loaded = readBlobDecodedFramesSync(botPetsDir, digest, format, expectedKeys);
   if (loaded === null) return false;
   return computeBotPetFramesDigest(format, loaded.frames) === digest;
 }
@@ -355,7 +377,7 @@ function writeBlobFramesSync(
   botPetsDir: string,
   digest: BotPetDigest,
   format: BotPetPackFormat,
-  decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>,
+  decodedFrames: ReadonlyMap<BotPetBlobKey, Uint8Array>,
 ): void {
   const blobsDir = NodePath.join(botPetsDir, BLOBS_DIR_NAME);
   const targetDir = NodePath.join(blobsDir, digest);
@@ -416,19 +438,24 @@ function readBlobFramesSync(
 ): BotPetPackFrames | null {
   const dir = NodePath.join(botPetsDir, BLOBS_DIR_NAME, digest);
   const ext = frameExtension(format);
-  const encoded = new Map<BotPetPackState, string>();
-  const statesToRead = expectedStates ?? BOT_PET_PACK_STATES;
-  for (const state of statesToRead) {
-    const filePath = NodePath.join(dir, `${state}.${ext}`);
-    const bytes = readFileGuardedBytes(filePath, 256 * 1024);
+  const encoded = new Map<BotPetBlobKey, string>();
+  const keysToRead = blobKeysForPack(format, expectedStates ?? BOT_PET_PACK_STATES);
+  for (const key of keysToRead) {
+    const filePath = NodePath.join(dir, `${key}.${ext}`);
+    const bytes = readFileGuardedBytes(filePath, BOT_PET_MAX_PACK_BYTES);
     if (bytes === null) {
-      if (expectedStates !== undefined) return null;
+      if (expectedStates !== undefined || format === "spritesheet") return null;
       continue;
     }
-    encoded.set(state, Buffer.from(bytes).toString("base64"));
+    encoded.set(key, Buffer.from(bytes).toString("base64"));
   }
   const idle = encoded.get("idle");
   if (idle === undefined) return null;
+  if (format === "spritesheet") {
+    const sheet = encoded.get("sheet");
+    if (sheet === undefined) return null;
+    return { idle, sheet };
+  }
   return {
     idle,
     ...(encoded.has("working") ? { working: encoded.get("working")! } : {}),
@@ -571,6 +598,7 @@ export const publishBotPetPackToDir = Effect.fn("BotPetService.publishToDir")(fu
           existing !== undefined ? bumpIsoAfter(effectiveNowMs, existing.updatedAt) : nowIso,
         deletedAt: null,
         ...(updatedByEnvironmentId !== undefined ? { updatedByEnvironmentId } : {}),
+        ...(validated.spriteLayout !== undefined ? { spriteLayout: validated.spriteLayout } : {}),
       };
 
       yield* Effect.try({
@@ -902,7 +930,8 @@ const make = Effect.gen(function* () {
               if (
                 validated.digest !== incomingPack.manifest.digest ||
                 validated.sizeBytes !== incomingPack.manifest.sizeBytes ||
-                !statesEqual(validated.states, incomingPack.manifest.states)
+                !statesEqual(validated.states, incomingPack.manifest.states) ||
+                !spriteLayoutsEqual(validated.spriteLayout, incomingPack.manifest.spriteLayout)
               ) {
                 return yield* new BotPetError({
                   reason: "invalid",
@@ -927,7 +956,8 @@ const make = Effect.gen(function* () {
               if (
                 inline.format !== candidate.format ||
                 inline.validated.sizeBytes !== candidate.sizeBytes ||
-                !statesEqual(inline.validated.states, candidate.states)
+                !statesEqual(inline.validated.states, candidate.states) ||
+                !spriteLayoutsEqual(inline.validated.spriteLayout, candidate.spriteLayout)
               ) {
                 return yield* new BotPetError({
                   reason: "invalid",

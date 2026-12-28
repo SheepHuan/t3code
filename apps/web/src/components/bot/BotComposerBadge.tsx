@@ -62,7 +62,7 @@ function BotComposerBadgeActive(props: {
   const gt = useGT();
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: props.environmentId });
-  const { hopping, triggerHop } = useBotPetHop();
+  const { hopping, hopNonce, triggerHop } = useBotPetHop();
 
   if (data.activeTarget === null || data.placement !== "composer_pet") {
     return null;
@@ -117,7 +117,11 @@ function BotComposerBadgeActive(props: {
           petStyle={data.effectivePetStyle}
           visualState={data.visualState}
           hideCornerCue={pendingCount > 0}
+          animated
+          interactive
+          jumpNonce={hopNonce}
           iconClassName="size-9"
+          spriteIconClassName="size-[52px]"
         />
         <BotPetCountBadge count={pendingCount} hasDanger={data.aggregated.hasDanger} />
       </button>

@@ -33,6 +33,7 @@ export function BotEmptyWelcome({
   const gt = useGT();
   const m = useMessages();
   const [petted, setPetted] = useState(false);
+  const [jumpNonce, setJumpNonce] = useState(0);
 
   const statusLine = petted
     ? gt`Standing by. I will flag you as soon as anything needs your call.`
@@ -60,7 +61,10 @@ export function BotEmptyWelcome({
       <button
         type="button"
         aria-label={gt`Interact with ${{ name: botName }}`}
-        onClick={() => setPetted((value) => !value)}
+        onClick={() => {
+          setPetted((value) => !value);
+          setJumpNonce((count) => count + 1);
+        }}
         className={cn(
           "inline-flex cursor-pointer items-center justify-center rounded-2xl p-2 text-foreground outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           petted && "-translate-y-0.5 motion-safe:transition-transform",
@@ -69,7 +73,11 @@ export function BotEmptyWelcome({
         <BotPetIcon
           environmentId={environmentId}
           visualState={petted ? "celebrate" : visualState}
+          animated
+          interactive
+          jumpNonce={jumpNonce}
           iconClassName="size-12"
+          spriteIconClassName="size-16"
         />
       </button>
       <div className="flex flex-wrap items-center justify-center gap-2">

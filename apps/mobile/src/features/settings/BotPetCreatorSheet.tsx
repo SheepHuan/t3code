@@ -12,6 +12,7 @@ import {
   customBotPetStyle,
   isValidCustomBotPetId,
   type BotPetPackData,
+  type BotPetPackFormat,
   type BotPetPackState,
   type BotPetStyle,
   type EnvironmentId,
@@ -172,7 +173,7 @@ export type BotPetCreatorSheetProps =
       readonly pet: {
         readonly id: CustomBotPetId;
         readonly name: string;
-        readonly format: "webp" | "svg";
+        readonly format: BotPetPackFormat;
         readonly digest: BotPetPackData["manifest"]["digest"];
         readonly sizeBytes: number;
         readonly updatedAt?: BotPetPackData["manifest"]["updatedAt"] | undefined;
@@ -464,6 +465,7 @@ export function BotPetCreatorSheet(props: BotPetCreatorSheetProps) {
                         <BotPetIcon
                           petStyle={customBotPetStyle(editingPet.id)}
                           visualState={state}
+                          animated
                           size={34}
                           color={themeVariables["--color-icon"]}
                         />

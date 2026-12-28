@@ -1,10 +1,14 @@
 import { slugifyCustomBotPetId } from "@t3tools/client-runtime/state/botPets";
 import {
+  BOT_PET_MAX_FRAME_BYTES,
   BOT_PET_MAX_PACK_BYTES,
+  BOT_PET_MAX_SPRITESHEET_BYTES,
   BOT_PET_PACK_DIMENSION,
+  detectCodexSpriteSheetGrid,
   type BotPetPackFormat,
   type BotPetPackFrames,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
 } from "@t3tools/contracts";
 
 export { slugifyCustomBotPetId as slugifyBotPetId };
@@ -15,6 +19,8 @@ export interface GeneratedWebBotPetPack {
   readonly format: BotPetPackFormat;
   readonly frames: BotPetPackFrames;
   readonly previewDataUrls: Readonly<Record<BotPetPackState, string>>;
+  readonly sheetPreviewUrl?: string | undefined;
+  readonly spriteLayout?: BotPetSpriteSheetLayout | undefined;
   readonly totalBytes: number;
 }
 
@@ -424,17 +430,94 @@ async function tryBuildWebpStickerPackFromSquareCanvas(
   return null;
 }
 
+async function tryBuildSpriteSheetPackFromImage(
+  img: HTMLImageElement,
+  spriteLayout: BotPetSpriteSheetLayout,
+): Promise<GeneratedWebBotPetPack | null> {
+  const srcCellW = Math.floor(img.naturalWidth / spriteLayout.cols);
+  const srcCellH = Math.floor(img.naturalHeight / spriteLayout.rows);
+  if (srcCellW < 32 || srcCellH < 32) return null;
+
+  // Build crisp 128x128 static idle thumbnail from Row 0, Col 0 of the sprite sheet.
+  const cellCanvas = document.createElement("canvas");
+  cellCanvas.width = srcCellW;
+  cellCanvas.height = srcCellH;
+  const cellCtx = cellCanvas.getContext("2d");
+  if (!cellCtx) return null;
+  cellCtx.drawImage(img, 0, 0, srcCellW, srcCellH, 0, 0, srcCellW, srcCellH);
+  const idleSquare = cropSubjectToSquareCanvas(cellCanvas, BOT_PET_PACK_DIMENSION);
+  const idleBytes = await canvasToWebpBytes(idleSquare, 0.9);
+  if (idleBytes === null || idleBytes.byteLength > BOT_PET_MAX_FRAME_BYTES) return null;
+
+  const scaleCandidates = [1, 0.75, 0.5];
+  const qualityCandidates = [0.86, 0.78, 0.68];
+
+  for (const scale of scaleCandidates) {
+    const targetCellW = Math.max(32, Math.floor((srcCellW * scale) / 2) * 2);
+    const targetCellH = Math.max(32, Math.floor((srcCellH * scale) / 2) * 2);
+    const targetW = targetCellW * spriteLayout.cols;
+    const targetH = targetCellH * spriteLayout.rows;
+    if (detectCodexSpriteSheetGrid(targetW, targetH) === null) continue;
+
+    const sheetCanvas = document.createElement("canvas");
+    sheetCanvas.width = targetW;
+    sheetCanvas.height = targetH;
+    const sheetCtx = sheetCanvas.getContext("2d");
+    if (!sheetCtx) return null;
+    sheetCtx.drawImage(img, 0, 0, targetW, targetH);
+
+    for (const quality of qualityCandidates) {
+      const sheetBytes = await canvasToWebpBytes(sheetCanvas, quality);
+      if (sheetBytes === null) return null;
+      const totalBytes = idleBytes.byteLength + sheetBytes.byteLength;
+      if (
+        sheetBytes.byteLength <= BOT_PET_MAX_SPRITESHEET_BYTES &&
+        totalBytes <= BOT_PET_MAX_PACK_BYTES
+      ) {
+        const idleBase64 = uint8ToBase64(idleBytes);
+        const sheetBase64 = uint8ToBase64(sheetBytes);
+        const idleUrl = `data:image/webp;base64,${idleBase64}`;
+        const sheetPreviewUrl = `data:image/webp;base64,${sheetBase64}`;
+        return {
+          format: "spritesheet",
+          frames: {
+            idle: idleBase64,
+            sheet: sheetBase64,
+          },
+          previewDataUrls: {
+            idle: idleUrl,
+            working: idleUrl,
+            attention: idleUrl,
+            stuck: idleUrl,
+            celebrate: idleUrl,
+          },
+          sheetPreviewUrl,
+          spriteLayout,
+          totalBytes,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Generates a 5-state custom Bot pet pack in the browser from a user-selected image file.
- * - `sticker`: 128x128 static transparent WebP frames (automatically falls back to `pixel` SVG if
- *   the browser cannot export WebP).
- * - `pixel`: crisp 24x24 pixel-art SVG frames.
+ * Generates a custom Bot pet pack in the browser: auto-detects Codex `8×9`/`8×11` sprite sheets
+ * in `sticker` mode, otherwise builds 5 static `128x128` WebP or `24x24` pixel SVG frames.
  */
 export async function generateBotPetPackInBrowser(
   file: Blob,
   mode: WebPetCreationMode,
 ): Promise<GeneratedWebBotPetPack> {
   const img = await decodeImageElement(file);
+  if (mode === "sticker") {
+    const spriteLayout = detectCodexSpriteSheetGrid(img.naturalWidth, img.naturalHeight);
+    if (spriteLayout !== null) {
+      const spritePack = await tryBuildSpriteSheetPackFromImage(img, spriteLayout);
+      if (spritePack !== null) return spritePack;
+    }
+  }
+
   const maxDim = 256;
   const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth, img.naturalHeight));
   const srcW = Math.max(1, Math.round(img.naturalWidth * scale));

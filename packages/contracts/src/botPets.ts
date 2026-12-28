@@ -18,14 +18,119 @@ export const BOT_PET_PACK_STATES = ["idle", "working", "attention", "stuck", "ce
 export const BotPetPackState = Schema.Literals(BOT_PET_PACK_STATES);
 export type BotPetPackState = typeof BotPetPackState.Type;
 
-const BOT_PET_PACK_FORMATS = ["webp", "svg"] as const;
+const BOT_PET_PACK_FORMATS = ["webp", "svg", "spritesheet"] as const;
 export const BotPetPackFormat = Schema.Literals(BOT_PET_PACK_FORMATS);
 export type BotPetPackFormat = typeof BotPetPackFormat.Type;
 
 export const BOT_PET_MAX_PACK_BYTES = 512 * 1024;
 export const BOT_PET_MAX_FRAME_BYTES = 160 * 1024;
+export const BOT_PET_MAX_SPRITESHEET_BYTES = 480 * 1024;
 export const BOT_PET_MAX_PACKS = 16;
 export const BOT_PET_PACK_DIMENSION = 128;
+export const BOT_PET_SPRITESHEET_COLS = 8;
+const BOT_PET_SPRITESHEET_V1_ROWS = 9;
+export const BOT_PET_SPRITESHEET_V2_ROWS = 11;
+export const BOT_PET_SPRITESHEET_MAX_WIDTH = 2048;
+export const BOT_PET_SPRITESHEET_MAX_HEIGHT = 2560;
+export const BOT_PET_SPRITESHEET_CELL_ASPECT = 192 / 208;
+
+export const BotPetSpriteSheetRows = Schema.Literals([
+  BOT_PET_SPRITESHEET_V1_ROWS,
+  BOT_PET_SPRITESHEET_V2_ROWS,
+]);
+export type BotPetSpriteSheetRows = typeof BotPetSpriteSheetRows.Type;
+
+export const BotPetSpriteSheetLayout = Schema.Struct({
+  cols: Schema.Literal(BOT_PET_SPRITESHEET_COLS),
+  rows: BotPetSpriteSheetRows,
+});
+export type BotPetSpriteSheetLayout = typeof BotPetSpriteSheetLayout.Type;
+
+export type BotPetSpriteSheetAnimation =
+  | BotPetPackState
+  | "waving"
+  | "jumping"
+  | "review"
+  | "runningRight"
+  | "runningLeft";
+
+export interface BotPetSpriteSheetRowSpec {
+  readonly row: number;
+  readonly frameCount: number;
+  readonly frameMs: number;
+}
+
+/**
+ * Standard Codex work-pets v1/v2 row semantics (zero-indexed rows across 8 columns).
+ * v1 has rows 0–8; v2 adds rows 9–10 for 16 clockwise cursor-tracking directions.
+ */
+export const BOT_PET_SPRITESHEET_ROWS: Readonly<
+  Record<BotPetSpriteSheetAnimation, BotPetSpriteSheetRowSpec>
+> = {
+  idle: { row: 0, frameCount: 6, frameMs: 220 },
+  runningRight: { row: 1, frameCount: 8, frameMs: 110 },
+  runningLeft: { row: 2, frameCount: 8, frameMs: 110 },
+  waving: { row: 3, frameCount: 4, frameMs: 140 },
+  jumping: { row: 4, frameCount: 5, frameMs: 115 },
+  stuck: { row: 5, frameCount: 8, frameMs: 160 },
+  attention: { row: 6, frameCount: 6, frameMs: 170 },
+  working: { row: 7, frameCount: 6, frameMs: 150 },
+  review: { row: 8, frameCount: 6, frameMs: 160 },
+  celebrate: { row: 4, frameCount: 5, frameMs: 125 },
+};
+
+/**
+ * Detects whether an image's pixel dimensions match the 8-column Codex work-pets sprite sheet
+ * grid (9 rows for v1, 11 rows for v2, with ~192:208 cell aspect ratio).
+ */
+export function detectCodexSpriteSheetGrid(
+  width: number,
+  height: number,
+): BotPetSpriteSheetLayout | null {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < BOT_PET_SPRITESHEET_COLS * 32 ||
+    height < BOT_PET_SPRITESHEET_V1_ROWS * 32 ||
+    width > BOT_PET_SPRITESHEET_MAX_WIDTH ||
+    height > BOT_PET_SPRITESHEET_MAX_HEIGHT
+  ) {
+    return null;
+  }
+  const cols = BOT_PET_SPRITESHEET_COLS;
+  if (width % cols !== 0) return null;
+  const cellWidth = width / cols;
+  for (const rows of [BOT_PET_SPRITESHEET_V2_ROWS, BOT_PET_SPRITESHEET_V1_ROWS] as const) {
+    if (height % rows !== 0) continue;
+    const cellHeight = height / rows;
+    const aspect = cellWidth / cellHeight;
+    if (Math.abs(aspect - BOT_PET_SPRITESHEET_CELL_ASPECT) <= 0.08) {
+      return { cols, rows };
+    }
+  }
+  return null;
+}
+
+/**
+ * Maps a pointer offset `(dx, dy)` in screen coordinates (origin at pet center, `+y` downward)
+ * to a v2 look-direction cell on rows 9–10 (`0°` = straight up, increasing clockwise in 22.5° steps).
+ */
+export function resolveSpriteSheetLookCell(
+  dx: number,
+  dy: number,
+  rows: BotPetSpriteSheetRows,
+): { readonly row: 9 | 10; readonly col: number } | null {
+  if (rows < BOT_PET_SPRITESHEET_V2_ROWS) return null;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  if (dx * dx + dy * dy < 1) return null;
+  const angleRad = Math.atan2(dx, -dy);
+  const normalized = (((angleRad / (Math.PI * 2)) % 1) + 1) % 1;
+  const sector = Math.round(normalized * 16) % 16;
+  return {
+    row: sector < 8 ? 9 : 10,
+    col: sector % 8,
+  };
+}
 /** Rejects wildly future timestamps (e.g. year 2099) that would permanently poison LWW ordering. */
 const BOT_PET_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
 
@@ -152,6 +257,7 @@ export const BotPetPackManifest = Schema.Struct({
   updatedAt: IsoDateTime,
   deletedAt: Schema.NullOr(IsoDateTime),
   updatedByEnvironmentId: Schema.optionalKey(EnvironmentId),
+  spriteLayout: Schema.optionalKey(BotPetSpriteSheetLayout),
 });
 export type BotPetPackManifest = typeof BotPetPackManifest.Type;
 
@@ -161,6 +267,7 @@ export const BotPetPackFrames = Schema.Struct({
   attention: Schema.optionalKey(TrimmedNonEmptyString),
   stuck: Schema.optionalKey(TrimmedNonEmptyString),
   celebrate: Schema.optionalKey(TrimmedNonEmptyString),
+  sheet: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type BotPetPackFrames = typeof BotPetPackFrames.Type;
 
@@ -281,6 +388,8 @@ function botPetManifestsEqual(left: BotPetPackManifest, right: BotPetPackManifes
     left.updatedAt === right.updatedAt &&
     left.deletedAt === right.deletedAt &&
     (left.updatedByEnvironmentId ?? null) === (right.updatedByEnvironmentId ?? null) &&
+    (left.spriteLayout?.cols ?? null) === (right.spriteLayout?.cols ?? null) &&
+    (left.spriteLayout?.rows ?? null) === (right.spriteLayout?.rows ?? null) &&
     left.states.length === right.states.length &&
     left.states.every((state, index) => state === right.states[index])
   );

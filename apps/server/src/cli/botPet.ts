@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 
 import {
   BOT_PET_MAX_FRAME_BYTES,
+  BOT_PET_MAX_SPRITESHEET_BYTES,
   BotPetError,
   BotPetName,
   BotPetPackFormat,
@@ -77,7 +78,7 @@ const parsePetFormat = (format: string) =>
       () =>
         new BotPetError({
           reason: "invalid",
-          message: `Invalid format "${format}". Expected "webp" or "svg".`,
+          message: `Invalid format "${format}". Expected "webp", "svg", or "spritesheet".`,
         }),
     ),
   );
@@ -112,8 +113,12 @@ const listSubcommand = Command.make("list", {
       }
       yield* Console.log("Custom pets:");
       for (const pack of active) {
+        const formatDetail =
+          pack.format === "spritesheet" && pack.spriteLayout !== undefined
+            ? `spritesheet ${pack.spriteLayout.cols}x${pack.spriteLayout.rows}`
+            : pack.format;
         yield* Console.log(
-          `  - ${customBotPetStyle(pack.id)}  "${pack.name}"  (${pack.format}, ${pack.states.length} states, ${pack.sizeBytes} B)`,
+          `  - ${customBotPetStyle(pack.id)}  "${pack.name}"  (${formatDetail}, ${pack.states.length} states, ${pack.sizeBytes} B)`,
         );
       }
     }),
@@ -126,8 +131,17 @@ const publishSubcommand = Command.make("publish", {
     Flag.withDescription("Custom pet slug (lowercase letters, digits, hyphens)."),
   ),
   name: Flag.String("name").pipe(Flag.withDescription("Display name for the custom pet.")),
-  format: Flag.String("format").pipe(Flag.withDescription('Frame format: "webp" or "svg".')),
+  format: Flag.String("format").pipe(
+    Flag.withDescription('Frame format: "webp", "svg", or "spritesheet".'),
+  ),
   idle: Flag.String("idle").pipe(Flag.withDescription("Path to the idle state frame (required).")),
+  sheet: Flag.optional(
+    Flag.String("sheet").pipe(
+      Flag.withDescription(
+        'Path to the static WebP sprite sheet (required when format is "spritesheet").',
+      ),
+    ),
+  ),
   working: Flag.optional(
     Flag.String("working").pipe(Flag.withDescription("Path to working frame.")),
   ),
@@ -151,6 +165,7 @@ const publishSubcommand = Command.make("publish", {
       name,
       format,
       idle,
+      sheet,
       working,
       attention,
       stuck,
@@ -161,7 +176,10 @@ const publishSubcommand = Command.make("publish", {
       const petName = yield* parsePetName(name);
       const petFormat = yield* parsePetFormat(format);
 
-      const readBase64 = Effect.fn("cli.botPet.readFrame")(function* (filePath: string) {
+      const readBase64 = Effect.fn("cli.botPet.readFrame")(function* (
+        filePath: string,
+        maxBytes: number,
+      ) {
         const expanded = yield* expandHomePath(filePath);
         return yield* Effect.try({
           try: () => {
@@ -172,10 +190,10 @@ const publishSubcommand = Command.make("publish", {
                 message: `Frame path "${expanded}" is not a regular file.`,
               });
             }
-            if (stat.size > BOT_PET_MAX_FRAME_BYTES) {
+            if (stat.size > maxBytes) {
               throw new BotPetError({
                 reason: "too_large",
-                message: `Frame file "${expanded}" (${stat.size} bytes) exceeds the ${BOT_PET_MAX_FRAME_BYTES} byte limit.`,
+                message: `Frame file "${expanded}" (${stat.size} bytes) exceeds the ${maxBytes} byte limit.`,
               });
             }
             return NodeFS.readFileSync(expanded).toString("base64");
@@ -191,11 +209,22 @@ const publishSubcommand = Command.make("publish", {
       });
 
       const frames: BotPetPackFrames = {
-        idle: yield* readBase64(idle),
-        ...(Option.isSome(working) ? { working: yield* readBase64(working.value) } : {}),
-        ...(Option.isSome(attention) ? { attention: yield* readBase64(attention.value) } : {}),
-        ...(Option.isSome(stuck) ? { stuck: yield* readBase64(stuck.value) } : {}),
-        ...(Option.isSome(celebrate) ? { celebrate: yield* readBase64(celebrate.value) } : {}),
+        idle: yield* readBase64(idle, BOT_PET_MAX_FRAME_BYTES),
+        ...(Option.isSome(sheet)
+          ? { sheet: yield* readBase64(sheet.value, BOT_PET_MAX_SPRITESHEET_BYTES) }
+          : {}),
+        ...(Option.isSome(working)
+          ? { working: yield* readBase64(working.value, BOT_PET_MAX_FRAME_BYTES) }
+          : {}),
+        ...(Option.isSome(attention)
+          ? { attention: yield* readBase64(attention.value, BOT_PET_MAX_FRAME_BYTES) }
+          : {}),
+        ...(Option.isSome(stuck)
+          ? { stuck: yield* readBase64(stuck.value, BOT_PET_MAX_FRAME_BYTES) }
+          : {}),
+        ...(Option.isSome(celebrate)
+          ? { celebrate: yield* readBase64(celebrate.value, BOT_PET_MAX_FRAME_BYTES) }
+          : {}),
       };
 
       const paths = yield* resolveSettingsPaths(baseDir);

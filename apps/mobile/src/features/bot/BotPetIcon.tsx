@@ -1,11 +1,18 @@
 import {
+  BOT_PET_SPRITESHEET_CELL_ASPECT,
+  BOT_PET_SPRITESHEET_COLS,
+  BOT_PET_SPRITESHEET_ROWS,
+  BOT_PET_SPRITESHEET_V2_ROWS,
   DEFAULT_BOT_PET_STYLE,
   parseCustomBotPetId,
   type BotPetPackState,
+  type BotPetSpriteSheetAnimation,
+  type BotPetSpriteSheetLayout,
   type BotPetStyle,
   type CustomBotPetId,
 } from "@t3tools/contracts";
-import { Image, View } from "react-native";
+import { useEffect, useState } from "react";
+import { AccessibilityInfo, AppState, Image, View } from "react-native";
 import Svg, { Circle, Ellipse, G, Path, Rect, SvgXml } from "react-native-svg";
 
 import { useCustomBotPetPack } from "../../state/botPets";
@@ -21,6 +28,7 @@ export type BotPetVisualState =
 export interface BotPetIconProps {
   readonly petStyle?: BotPetStyle | null | undefined;
   readonly visualState?: BotPetVisualState | undefined;
+  readonly animated?: boolean | undefined;
   readonly size?: number | undefined;
   readonly color?: string | undefined;
   readonly accentColor?: string | undefined;
@@ -228,17 +236,121 @@ function PixelCatSvg({
   );
 }
 
+function spriteAnimationForMobileState(visualState: BotPetVisualState): BotPetSpriteSheetAnimation {
+  switch (visualState) {
+    case "working":
+      return "working";
+    case "attention":
+      return "attention";
+    case "stuck":
+      return "stuck";
+    case "celebrate":
+      return "celebrate";
+    default:
+      return "idle";
+  }
+}
+
+function MobileBotPetSprite({
+  sheetUri,
+  layout,
+  size,
+  visualState,
+}: {
+  readonly sheetUri: string;
+  readonly layout?: BotPetSpriteSheetLayout | undefined;
+  readonly size: number;
+  readonly visualState: BotPetVisualState;
+}) {
+  const cols = layout?.cols ?? BOT_PET_SPRITESHEET_COLS;
+  const rows = layout?.rows ?? BOT_PET_SPRITESHEET_V2_ROWS;
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [appActive, setAppActive] = useState(() => AppState.currentState === "active");
+  const [frame, setFrame] = useState(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to native Reduce Motion preference
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        if (active) setReduceMotion(enabled);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
+      setReduceMotion(enabled);
+    });
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses sprite timers when the mobile app leaves the foreground
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      setAppActive(nextState === "active");
+    });
+    return () => subscription.remove();
+  }, []);
+
+  const animation = spriteAnimationForMobileState(visualState);
+  const spec = BOT_PET_SPRITESHEET_ROWS[animation];
+  const canAnimate = appActive && !reduceMotion && visualState !== "offline";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- steps discrete sprite frames while active and visible
+  useEffect(() => {
+    if (!canAnimate || spec.frameCount <= 1) return;
+    const timer = setInterval(() => {
+      setFrame((prev) => (prev + 1) % spec.frameCount);
+    }, spec.frameMs);
+    return () => clearInterval(timer);
+  }, [canAnimate, spec.frameCount, spec.frameMs]);
+
+  const col = canAnimate ? frame % spec.frameCount : 0;
+  const cellHeight = size;
+  const cellWidth = Math.max(1, Math.round(size * BOT_PET_SPRITESHEET_CELL_ASPECT));
+  const opacity = visualState === "offline" ? 0.45 : 1;
+
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        opacity,
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+      }}
+    >
+      <View style={{ width: cellWidth, height: cellHeight, overflow: "hidden" }}>
+        <Image
+          source={{ uri: sheetUri }}
+          style={{
+            width: cellWidth * cols,
+            height: cellHeight * rows,
+            transform: [{ translateX: -col * cellWidth }, { translateY: -spec.row * cellHeight }],
+          }}
+          resizeMode="stretch"
+          accessibilityIgnoresInvertColors
+        />
+      </View>
+    </View>
+  );
+}
+
 function CustomBotPetGraphic({
   petId,
   size,
   color,
   visualState,
+  animated,
   accent,
 }: {
   readonly petId: CustomBotPetId;
   readonly size: number;
   readonly color: string;
   readonly visualState: BotPetVisualState;
+  readonly animated: boolean;
   readonly accent: string;
 }) {
   const pack = useCustomBotPetPack(petId);
@@ -247,8 +359,18 @@ function CustomBotPetGraphic({
   if (pack === null || frame === undefined) {
     return <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />;
   }
+  if (animated && pack.format === "spritesheet" && pack.sheet !== undefined) {
+    return (
+      <MobileBotPetSprite
+        sheetUri={pack.sheet}
+        layout={pack.spriteLayout}
+        size={size}
+        visualState={visualState}
+      />
+    );
+  }
   const opacity = visualState === "offline" ? 0.45 : 1;
-  if (pack.format === "webp") {
+  if (pack.format === "webp" || pack.format === "spritesheet") {
     return (
       <Image
         source={{ uri: frame }}
@@ -277,6 +399,7 @@ function CustomBotPetGraphic({
 export function BotPetIcon({
   petStyle,
   visualState = "idle",
+  animated = false,
   size = 20,
   color = "#000000",
   accentColor,
@@ -292,6 +415,7 @@ export function BotPetIcon({
         size={size}
         color={color}
         visualState={visualState}
+        animated={animated}
         accent={accent}
       />
     );

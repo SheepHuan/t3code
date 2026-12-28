@@ -4,6 +4,7 @@ import {
   parseCustomBotPetId,
   resolveEffectiveBotPetStyle,
   type BotPetPackState,
+  type BotPetSpriteSheetAnimation,
   type BotPetStyle,
   type EnvironmentId,
   type ServerSettings,
@@ -16,6 +17,7 @@ import { cn } from "../../lib/utils";
 import { useCustomBotPetPackUrls } from "../../state/botPets";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { BotPetSprite } from "./BotPetSprite";
 import { indicatorToPetVisualState, type BotPetVisualState } from "./botPetState";
 
 const EMPTY_SERVER_SETTINGS_ATOM = Atom.make<ServerSettings | null>(null).pipe(
@@ -294,8 +296,13 @@ export function BotPetIcon({
   status = "idle",
   visualState,
   hideCornerCue = false,
+  animated = false,
+  interactive = false,
+  jumpNonce = 0,
+  overrideSpriteAnimation,
   className,
   iconClassName,
+  spriteIconClassName,
 }: {
   readonly petStyle?: BotPetStyle | undefined;
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -303,8 +310,16 @@ export function BotPetIcon({
   readonly visualState?: BotPetVisualState | undefined;
   /** Suppresses the top-right status cue when an external badge already occupies that corner. */
   readonly hideCornerCue?: boolean | undefined;
+  /** Enables discrete frame animation when the active custom pet is a sprite sheet. */
+  readonly animated?: boolean | undefined;
+  /** Enables hover waving, click jumping, and v2 cursor tracking on animated sprite-sheet pets. */
+  readonly interactive?: boolean | undefined;
+  /** Increment to trigger a one-shot jump animation on an interactive sprite-sheet pet. */
+  readonly jumpNonce?: number | undefined;
+  readonly overrideSpriteAnimation?: BotPetSpriteSheetAnimation | undefined;
   readonly className?: string;
   readonly iconClassName?: string;
+  readonly spriteIconClassName?: string;
 }) {
   const clientPetStyleOverride = useClientSettings((settings) => settings.botPetStyleOverride);
   const clientPetStyleOverridesByEnv = useClientSettings(
@@ -334,6 +349,8 @@ export function BotPetIcon({
   const customPetId = parseCustomBotPetId(resolvedStyle);
   const customPackUrls = useCustomBotPetPackUrls(customPetId);
   const packStateKey: BotPetPackState = resolvedState === "offline" ? "idle" : resolvedState;
+  const customSpriteSheetUrl =
+    animated && customPackUrls?.format === "spritesheet" ? (customPackUrls.sheetUrl ?? null) : null;
   const customFrameUrl =
     customPackUrls === null
       ? null
@@ -345,7 +362,17 @@ export function BotPetIcon({
       data-bot-pet-style={resolvedStyle}
       className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
     >
-      {customFrameUrl !== null ? (
+      {customSpriteSheetUrl !== null ? (
+        <BotPetSprite
+          sheetUrl={customSpriteSheetUrl}
+          layout={customPackUrls?.spriteLayout}
+          visualState={resolvedState}
+          interactive={interactive}
+          jumpNonce={jumpNonce}
+          overrideAnimation={overrideSpriteAnimation}
+          className={spriteIconClassName ?? iconClassName}
+        />
+      ) : customFrameUrl !== null ? (
         <img
           src={customFrameUrl}
           alt=""

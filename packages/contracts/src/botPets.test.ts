@@ -8,10 +8,12 @@ import {
   BotPetStyle,
   CustomBotPetId,
   customBotPetStyle,
+  detectCodexSpriteSheetGrid,
   isBotPetStyle,
   mergeBotPetManifests,
   parseCustomBotPetId,
   resolveEffectiveBotPetStyle,
+  resolveSpriteSheetLookCell,
 } from "./botPets.ts";
 import { EnvironmentId, IsoDateTime, NonNegativeInt } from "./baseSchemas.ts";
 
@@ -158,5 +160,23 @@ describe("botPets contracts", () => {
         digest: BotPetDigest.make(digestB),
       },
     ]);
+  });
+
+  it("detects Codex 8x9 and 8x11 sprite-sheet grids and maps 16 clockwise look directions", () => {
+    expect(detectCodexSpriteSheetGrid(1536, 2288)).toEqual({ cols: 8, rows: 11 });
+    expect(detectCodexSpriteSheetGrid(768, 1144)).toEqual({ cols: 8, rows: 11 });
+    expect(detectCodexSpriteSheetGrid(1536, 1872)).toEqual({ cols: 8, rows: 9 });
+    expect(detectCodexSpriteSheetGrid(128, 128)).toBeNull();
+    expect(detectCodexSpriteSheetGrid(1535, 2288)).toBeNull();
+
+    // v1 9-row sheets do not have cursor-tracking rows 9–10.
+    expect(resolveSpriteSheetLookCell(100, 0, 9)).toBeNull();
+
+    // v2 11-row sheets map clockwise from straight up (0° = row 9 col 0).
+    expect(resolveSpriteSheetLookCell(0, -100, 11)).toEqual({ row: 9, col: 0 });
+    expect(resolveSpriteSheetLookCell(100, 0, 11)).toEqual({ row: 9, col: 4 });
+    expect(resolveSpriteSheetLookCell(0, 100, 11)).toEqual({ row: 10, col: 0 });
+    expect(resolveSpriteSheetLookCell(-100, 0, 11)).toEqual({ row: 10, col: 4 });
+    expect(resolveSpriteSheetLookCell(-100, -100, 11)).toEqual({ row: 10, col: 6 });
   });
 });

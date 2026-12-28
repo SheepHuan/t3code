@@ -38,6 +38,7 @@ vi.mock(import("./useAllEnvironmentsBotData"), async (importOriginal) => ({
 import { BotCornerPet, BotTopbarCapsule } from "./BotAmbientAnchors";
 import { BotComposerBadge } from "./BotComposerBadge";
 import { BotPetIcon } from "./BotPetIcon";
+import { BotPetSprite } from "./BotPetSprite";
 
 function makeInboxItem(overrides: Partial<BotRouterInboxItem> = {}): BotRouterInboxItem {
   return {
@@ -299,5 +300,71 @@ describe("Bot ambient entry anchors", () => {
     );
     expect(popoutScreen.container.querySelector("[data-bot-anchor]")).toBeNull();
     expect(mockState.allDataCalls).toBe(0);
+  });
+
+  it("animates BotPetSprite states and handles hover wave, click jump, and cursor look", async () => {
+    const fakeSheetUrl =
+      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='1536' height='2288'/>";
+    await using screen = await render(
+      <div className="p-24">
+        <BotPetSprite
+          sheetUrl={fakeSheetUrl}
+          layout={{ cols: 8, rows: 11 }}
+          visualState="idle"
+          interactive
+          className="size-14"
+        />
+      </div>,
+    );
+
+    const sprite = screen.container.querySelector<HTMLElement>('[data-bot-pet-sprite="true"]');
+    expect(sprite).not.toBeNull();
+    expect(sprite?.getAttribute("data-sprite-mode")).toBe("idle");
+    expect(sprite?.getAttribute("data-sprite-row")).toBe("0");
+
+    // Pointer move to the right of the pet triggers v2 look-direction row 9 col 4 (90° right).
+    const rect = sprite!.getBoundingClientRect();
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: rect.left + rect.width / 2 + 120,
+        clientY: rect.top + rect.height / 2,
+      }),
+    );
+    await expect
+      .poll(() => ({
+        mode: sprite?.getAttribute("data-sprite-mode"),
+        row: sprite?.getAttribute("data-sprite-row"),
+        col: sprite?.getAttribute("data-sprite-col"),
+      }))
+      .toEqual({ mode: "look", row: "9", col: "4" });
+
+    // Hovering triggers the waving gesture (row 3).
+    sprite!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    await expect
+      .poll(() => ({
+        mode: sprite?.getAttribute("data-sprite-mode"),
+        row: sprite?.getAttribute("data-sprite-row"),
+      }))
+      .toEqual({ mode: "waving", row: "3" });
+
+    // Incrementing jumpNonce triggers the jumping gesture (row 4).
+    await screen.rerender(
+      <div className="p-24">
+        <BotPetSprite
+          sheetUrl={fakeSheetUrl}
+          layout={{ cols: 8, rows: 11 }}
+          visualState="idle"
+          interactive
+          jumpNonce={1}
+          className="size-14"
+        />
+      </div>,
+    );
+    await expect
+      .poll(() => ({
+        mode: sprite?.getAttribute("data-sprite-mode"),
+        row: sprite?.getAttribute("data-sprite-row"),
+      }))
+      .toEqual({ mode: "jumping", row: "4" });
   });
 });

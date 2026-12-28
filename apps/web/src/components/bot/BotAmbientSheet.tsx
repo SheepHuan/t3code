@@ -771,7 +771,10 @@ export function BotAmbientPanelContent({
                       petStyle={dispatchTarget?.effectivePetStyle}
                       environmentId={dispatchTarget?.environmentId}
                       visualState={celebrating ? "celebrate" : botData.visualState}
+                      animated
+                      interactive
                       iconClassName="size-9"
+                      spriteIconClassName="size-14"
                     />
                     <div className="flex max-w-xs flex-col gap-1">
                       <p className="text-sm font-medium text-foreground">
