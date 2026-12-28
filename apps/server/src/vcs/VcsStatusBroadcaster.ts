@@ -685,7 +685,7 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const getOrLoadLocalStatusUnlocked = Effect.fn("VcsStatusBroadcaster.getOrLoadLocalStatus")(
+  const getOrLoadLocalStatusEntryUnlocked = Effect.fn("VcsStatusBroadcaster.getOrLoadLocalStatus")(
     function* (cwd: string, options?: { readonly reload?: boolean }) {
       const watch = yield* readyHeadWatch(cwd);
       const generation = headGenerations.get(cwd);
@@ -699,19 +699,24 @@ export const make = Effect.gen(function* () {
       if (cached?.local && !options?.reload) {
         if (cached.local.includesBranchChanges || !wantsBranchChanges(cwd)) {
           if (watch !== undefined && branchConfirmedUnder.get(cwd) === watch) {
-            return cached.local.value;
+            return { local: cached.local.value, loaded: false };
           }
           const branch = yield* workflow.currentBranch(cwd);
-          if (branch === cached.local.value.refName) return confirm(cached.local.value);
+          if (branch === cached.local.value.refName) {
+            return { local: confirm(cached.local.value), loaded: false };
+          }
         }
         yield* workflow.invalidateLocalStatus(cwd);
-        return confirm(yield* loadLocalStatus(cwd, { publish: true }));
+        return { local: confirm(yield* loadLocalStatus(cwd, { publish: true })), loaded: true };
       }
       // GitManager can still hold totals read before this caller asked for fresh ones.
       if (options?.reload) yield* workflow.invalidateLocalStatus(cwd);
-      return confirm(yield* loadLocalStatus(cwd));
+      return { local: confirm(yield* loadLocalStatus(cwd)), loaded: true };
     },
   );
+
+  const getOrLoadLocalStatusUnlocked = (cwd: string, options?: { readonly reload?: boolean }) =>
+    getOrLoadLocalStatusEntryUnlocked(cwd, options).pipe(Effect.map((result) => result.local));
 
   const getOrLoadLocalStatus = (cwd: string, options?: { readonly reload?: boolean }) =>
     localRefreshLocks.withLock(cwd, getOrLoadLocalStatusUnlocked(cwd, options));
@@ -917,13 +922,32 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  interface LocalInputsBaseline {
+    readonly stamp: string;
+    readonly watch?: Fiber.Fiber<void, never>;
+    readonly headGeneration?: number | undefined;
+  }
+
+  const captureInitialLocalInputs = Effect.fn("VcsStatusBroadcaster.captureInitialLocalInputs")(
+    function* (cwd: string) {
+      const watch = yield* readyHeadWatch(cwd);
+      if (watch === undefined) return null;
+      const headGeneration = headGenerations.get(cwd);
+      const branch = yield* workflow.currentBranch(cwd).pipe(Effect.orElseSucceed(() => undefined));
+      if (branch === undefined) return null;
+      const poll = yield* workflow.readStatusPoll(cwd, branch, false);
+      if (poll === null) return null;
+      return { stamp: poll.inputStamp, watch, headGeneration } satisfies LocalInputsBaseline;
+    },
+  );
+
   const refreshRemoteStatus = Effect.fn("VcsStatusBroadcaster.refreshRemoteStatus")(function* (
     cwd: string,
     options?: {
       readonly refreshUpstream?: boolean;
       readonly policyCwds?: ReadonlyArray<string>;
       /** Git inputs seen before this poller's last full local read. */
-      readonly inputsAtLocalRead?: Ref.Ref<string | null>;
+      readonly inputsAtLocalRead?: Ref.Ref<LocalInputsBaseline | null>;
     },
   ) {
     return yield* withRemoteWriteLock(
@@ -946,10 +970,18 @@ export const make = Effect.gen(function* () {
         // Base refs and merge bases can move without changing divergence counts.
         if (inputsAtLocalRead === undefined) {
           if (!refreshedLocal) yield* refreshLocalStatusCore(cwd);
-        } else if (inputStamp === null || inputStamp !== (yield* Ref.get(inputsAtLocalRead))) {
-          yield* Ref.set(inputsAtLocalRead, null);
-          if (!refreshedLocal) yield* refreshLocalStatusCore(cwd);
-          yield* Ref.set(inputsAtLocalRead, inputStamp);
+        } else {
+          const previous = yield* Ref.get(inputsAtLocalRead);
+          const guardValid =
+            previous !== null &&
+            (previous.watch === undefined ||
+              ((yield* readyHeadWatch(cwd)) === previous.watch &&
+                headGenerations.get(cwd) === previous.headGeneration));
+          if (inputStamp === null || !guardValid || inputStamp !== previous.stamp) {
+            yield* Ref.set(inputsAtLocalRead, null);
+            if (!refreshedLocal) yield* refreshLocalStatusCore(cwd);
+            yield* Ref.set(inputsAtLocalRead, inputStamp === null ? null : { stamp: inputStamp });
+          }
         }
         return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
       }),
@@ -1061,10 +1093,11 @@ export const make = Effect.gen(function* () {
     cwd: string,
     demandCwdsRef: Ref.Ref<ReadonlyMap<string, number>>,
     refreshImmediately: boolean,
+    initialInputs: LocalInputsBaseline | null = null,
   ) {
     const consecutiveFailuresRef = yield* Ref.make(0);
     const needsInitialRefreshRef = yield* Ref.make(refreshImmediately);
-    const inputsAtLocalReadRef = yield* Ref.make<string | null>(null);
+    const inputsAtLocalReadRef = yield* Ref.make<LocalInputsBaseline | null>(initialInputs);
     // `ticks` counts intervals since the last poll; `activity` is pollerActivity when it ended.
     const idleRef = yield* Ref.make({ streak: 0, ticks: 0, activity: 0 });
     const activity = { changes: 0 };
@@ -1183,6 +1216,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     demandCwd: string,
     refreshImmediately: boolean,
+    initialInputs: LocalInputsBaseline | null = null,
   ) {
     yield* SynchronizedRef.modifyEffect(pollersRef, (activePollers) => {
       const existing = activePollers.get(cwd);
@@ -1205,7 +1239,7 @@ export const make = Effect.gen(function* () {
 
       return Ref.make<ReadonlyMap<string, number>>(new Map([[demandCwd, 1]])).pipe(
         Effect.flatMap((demandCwds) =>
-          makeRemoteRefreshLoop(cwd, demandCwds, refreshImmediately).pipe(
+          makeRemoteRefreshLoop(cwd, demandCwds, refreshImmediately, initialInputs).pipe(
             Effect.forkIn(broadcasterScope),
             Effect.map((fiber) => {
               const nextPollers = new Map(activePollers);
@@ -1660,7 +1694,32 @@ export const make = Effect.gen(function* () {
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         // Nothing reconciled index or worktree edits while no subscriber was open beyond the
         // reconnect grace window, so totals cached here or in GitManager may predate them.
-        const loadedLocal = yield* getOrLoadLocalStatus(cwd, { reload });
+        const [loadedLocal, initialInputs] = yield* localRefreshLocks.withLock(
+          cwd,
+          Effect.gen(function* () {
+            const existingPoller = (yield* SynchronizedRef.get(pollersRef)).has(cwd);
+            const cached = yield* getCachedStatus(cwd);
+            const willNeedFreshLocal =
+              !cached?.local ||
+              reload ||
+              (!cached.local.includesBranchChanges && wantsBranchChanges(cwd));
+            const shouldSeedBaseline =
+              input.includeRemote !== false &&
+              !existingPoller &&
+              (cached?.remote === null || cached?.remote === undefined) &&
+              willNeedFreshLocal;
+            const baseline = shouldSeedBaseline ? yield* captureInitialLocalInputs(cwd) : null;
+            const { local, loaded } = yield* getOrLoadLocalStatusEntryUnlocked(cwd, { reload });
+            const validBaseline =
+              baseline !== null &&
+              loaded &&
+              (yield* readyHeadWatch(cwd)) === baseline.watch &&
+              headGenerations.get(cwd) === baseline.headGeneration
+                ? baseline
+                : null;
+            return [local, validBaseline] as const;
+          }),
+        );
         // Read the snapshot and the last published revision together: every earlier change is
         // already in this cache, so replaying it could only roll the snapshot back.
         const [snapshotRevision, cachedStatus] = yield* Ref.modify(cacheRef, (cache) => {
@@ -1673,10 +1732,13 @@ export const make = Effect.gen(function* () {
         const initialLocal = cachedStatus?.local?.value ?? loadedLocal;
         const initialRemote = cachedStatus?.remote?.value ?? null;
         if (input.includeRemote !== false) {
+          const refreshImmediately =
+            cachedStatus?.remote === null || cachedStatus?.remote === undefined;
           yield* retainRemotePoller(
             cwd,
             input.cwd,
-            cachedStatus?.remote === null || cachedStatus?.remote === undefined,
+            refreshImmediately,
+            refreshImmediately ? initialInputs : null,
           );
         }
         const release =

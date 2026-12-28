@@ -1423,6 +1423,13 @@ describe("VcsStatusBroadcaster", () => {
       localInvalidationCalls: 0,
       remoteInvalidationCalls: 0,
       localStatusBranchChanges: [],
+      headPath: "/repo/.git/HEAD",
+      fileSystem: FileSystem.makeNoop({
+        realPath: (target) => Effect.succeed(target),
+        exists: () => Effect.succeed(true),
+        watch: (_target, options) =>
+          Stream.never.pipe(Stream.onStart(Effect.sync(() => options?.onReady?.()))),
+      }),
     };
 
     return Effect.gen(function* () {
@@ -1456,23 +1463,340 @@ describe("VcsStatusBroadcaster", () => {
       if (paletteUpdate._tag === "localUpdated") {
         assert.deepStrictEqual(paletteUpdate.local.branchChanges, branchChanges);
       }
-      // The header's first remote poll also rereads local status.
+      // The header's first remote poll reuses the cold-subscribe baseline and skips a duplicate read.
       while ((yield* Queue.take(headerEvents))._tag !== "remoteUpdated") {}
       const turnEnd = yield* broadcaster.refreshLocalStatus("/repo");
       assert.deepStrictEqual(turnEnd.branchChanges, branchChanges);
 
       yield* Scope.close(headerScope, Exit.void);
       yield* broadcaster.refreshLocalStatus("/repo");
-      assert.deepStrictEqual(state.localStatusBranchChanges, [
-        false,
-        false,
-        true,
-        true,
-        true,
-        false,
-      ]);
+      assert.deepStrictEqual(state.localStatusBranchChanges, [false, false, true, true, false]);
     }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
   });
+
+  it.effect(
+    "skips the duplicate local scan on cold subscribe only when inputs and HEAD watch stay unchanged",
+    () => {
+      const makeWatchedFs = (events?: Queue.Queue<FileSystem.WatchEvent>) =>
+        FileSystem.makeNoop({
+          realPath: (target) => Effect.succeed(target),
+          exists: () => Effect.succeed(true),
+          watch: (_target, options) =>
+            (events ? Stream.fromQueue(events) : Stream.never).pipe(
+              Stream.onStart(Effect.sync(() => options?.onReady?.())),
+            ),
+        });
+
+      const runColdSubscribe = <E = never>(
+        state: Parameters<typeof layerTestFor>[0],
+        extra?: (
+          broadcaster: VcsStatusBroadcaster.VcsStatusBroadcaster["Service"],
+        ) => Effect.Effect<void, E>,
+      ) =>
+        Effect.gen(function* () {
+          const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+          const remoteUpdated = yield* Deferred.make<void>();
+          yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
+            Stream.runForEach((event) =>
+              event._tag === "remoteUpdated"
+                ? Deferred.succeed(remoteUpdated, undefined)
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(remoteUpdated);
+          if (extra) yield* extra(broadcaster);
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+
+      return Effect.gen(function* () {
+        // 1. Unchanged cold subscribe runs 1 local scan (not 2), and a subsequent idle poll runs 0 more.
+        const unchanged: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(),
+        };
+        yield* Effect.gen(function* () {
+          const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+          const remoteUpdates = yield* Queue.unbounded<void>();
+          yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
+            Stream.runForEach((event) =>
+              event._tag === "remoteUpdated" ? Queue.offer(remoteUpdates, undefined) : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Queue.take(remoteUpdates);
+          assert.equal(unchanged.localStatusCalls, 1);
+          assert.equal(unchanged.remoteStatusCalls, 1);
+          unchanged.currentRemoteStatus = remoteStatusWithPr;
+          yield* TestClock.adjust("30 seconds");
+          yield* Queue.take(remoteUpdates);
+          assert.equal((yield* broadcaster.getStatus({ cwd: "/repo" })).pr?.number, 2978);
+          assert.equal(unchanged.localStatusCalls, 1);
+        }).pipe(Effect.provide(layerTestFor(unchanged)), Effect.scoped);
+
+        // 2. Base ref or config (e.g. t3-merge-base) change during the cold local read triggers a refresh.
+        const baseOrConfigMoved: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          refSnapshot: "before-base-or-config-move",
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(),
+          beforeLocalStatus: Effect.sync(() => {
+            baseOrConfigMoved.refSnapshot = "after-base-or-config-move";
+            baseOrConfigMoved.currentLocalStatus = {
+              ...baseLocalStatus,
+              branchChanges: { baseRef: "origin/develop", insertions: 4, deletions: 2 },
+            };
+          }),
+        };
+        yield* runColdSubscribe(baseOrConfigMoved, (broadcaster) =>
+          Effect.gen(function* () {
+            assert.equal(baseOrConfigMoved.localStatusCalls, 2);
+            assert.deepStrictEqual((yield* broadcaster.getStatus({ cwd: "/repo" })).branchChanges, {
+              baseRef: "origin/develop",
+              insertions: 4,
+              deletions: 2,
+            });
+          }),
+        );
+
+        // 3. Branch switch during the cold local read triggers a refresh.
+        const branchSwitched: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(),
+          beforeLocalStatus: Effect.sync(() => {
+            branchSwitched.currentLocalStatus = {
+              ...baseLocalStatus,
+              refName: "feature/switched",
+            };
+          }),
+        };
+        yield* runColdSubscribe(branchSwitched, (broadcaster) =>
+          Effect.gen(function* () {
+            assert.equal(branchSwitched.localStatusCalls, 2);
+            assert.equal(
+              (yield* broadcaster.getStatus({ cwd: "/repo" })).refName,
+              "feature/switched",
+            );
+          }),
+        );
+
+        // 4. HEAD watcher event during first remote lookup triggers a refresh even if stamp matches.
+        const watchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+        const lookupStarted = yield* Deferred.make<void>();
+        const finishLookup = yield* Deferred.make<void>();
+        const headObserved = yield* Deferred.make<void>();
+        const headTracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              if (span.name === "VcsStatusBroadcaster.publishCheckedOutRef") {
+                Deferred.doneUnsafe(headObserved, Exit.void);
+              }
+            };
+            return span;
+          },
+        });
+        const headWatcherFired: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(watchEvents),
+          beforeRemoteStatus: Deferred.succeed(lookupStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(finishLookup)),
+          ),
+        };
+        yield* Effect.gen(function* () {
+          const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+          const remoteUpdated = yield* Deferred.make<void>();
+          yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
+            Stream.runForEach((event) =>
+              event._tag === "remoteUpdated"
+                ? Deferred.succeed(remoteUpdated, undefined)
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(lookupStarted);
+          headWatcherFired.currentLocalStatus = {
+            ...baseLocalStatus,
+            hasWorkingTreeChanges: true,
+          };
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: "index" });
+          yield* Deferred.await(headObserved);
+          yield* Deferred.succeed(finishLookup, undefined);
+          yield* Deferred.await(remoteUpdated);
+          assert.isAtLeast(headWatcherFired.localStatusCalls, 2);
+          assert.isTrue((yield* broadcaster.getStatus({ cwd: "/repo" })).hasWorkingTreeChanges);
+        }).pipe(
+          Effect.provide(layerTestFor(headWatcherFired)),
+          Effect.scoped,
+          Effect.withTracer(headTracer),
+        );
+
+        // 5. Missing/unready HEAD watcher conservatively refreshes.
+        const noWatcher: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+        };
+        yield* runColdSubscribe(noWatcher, () =>
+          Effect.sync(() => {
+            assert.equal(noWatcher.localStatusCalls, 2);
+          }),
+        );
+
+        // 6. Null inputStamp (degraded readStatusPoll) conservatively refreshes.
+        const degradedPoll: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          refSnapshot: null,
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(),
+        };
+        yield* runColdSubscribe(degradedPoll, () =>
+          Effect.sync(() => {
+            assert.equal(degradedPoll.localStatusCalls, 2);
+          }),
+        );
+
+        // 7. Null inputStampAfterLookup conservatively refreshes.
+        const degradedRecheck: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: baseLocalStatus,
+          currentRemoteStatus: baseRemoteStatus,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          recheckPollStamp: Effect.succeed(null),
+          headPath: "/repo/.git/HEAD",
+          fileSystem: makeWatchedFs(),
+        };
+        yield* runColdSubscribe(degradedRecheck, () =>
+          Effect.sync(() => {
+            assert.equal(degradedRecheck.localStatusCalls, 2);
+          }),
+        );
+
+        // 8. Automatic pull on cold subscribe refreshes and resets the baseline to null.
+        let autoPullCalls = 0;
+        let autoPullLocalCalls = 0;
+        let autoPullRemote: VcsStatusRemoteResult = { ...baseRemoteStatus, behindCount: 1 };
+        const autoPullLocal: VcsStatusLocalResult = {
+          ...baseLocalStatus,
+          isDefaultRef: true,
+          refName: "main",
+        };
+        const autoPullLayer = VcsStatusBroadcaster.layer.pipe(
+          Layer.provideMerge(
+            Layer.merge(Layer.succeed(FileSystem.FileSystem, makeWatchedFs()), Path.layer),
+          ),
+          Layer.provide(layerBackgroundPolicy(() => true)),
+          Layer.provide(
+            Layer.succeed(VcsStatusBroadcaster.VcsAutoPullPolicy, {
+              isEnabled: () => Effect.succeed(true),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              VcsAutomaticFetchInterval.VcsAutomaticFetchInterval,
+              Effect.succeed(Duration.seconds(30)),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              GitWorkflowService.GitWorkflowService,
+              makeTestWorkflowService({
+                localStatus: () =>
+                  Effect.sync(() => {
+                    autoPullLocalCalls += 1;
+                    return autoPullLocal;
+                  }),
+                currentBranch: () => Effect.succeed(autoPullLocal.refName),
+                headPath: () => Effect.succeed("/repo/.git/HEAD"),
+                readStatusPoll: (_cwd, branch) =>
+                  Effect.succeed({
+                    inputStamp: "same-stamp",
+                    inputStampAfterLookup: Effect.succeed("same-stamp"),
+                    refsGeneration: 1,
+                    details: {
+                      isRepo: true,
+                      branch,
+                      hasPrimaryRemote: true,
+                      defaultBranch: "main",
+                      isDefaultBranch: true,
+                      upstreamRef: "origin/main",
+                      hasUpstream: true,
+                      aheadCount: 0,
+                      behindCount: autoPullRemote.behindCount,
+                      aheadOfDefaultCount: 0,
+                    },
+                  }),
+                remoteStatus: () => Effect.sync(() => autoPullRemote),
+                autoPullDefaultBranch: () =>
+                  Effect.sync(() => {
+                    autoPullCalls += 1;
+                    autoPullRemote = { ...autoPullRemote, behindCount: 0 };
+                    return {
+                      status: "pulled" as const,
+                      refName: "main",
+                      upstreamRef: "origin/main",
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+          const remoteUpdates = yield* Queue.unbounded<void>();
+          yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
+            Stream.runForEach((event) =>
+              event._tag === "remoteUpdated" ? Queue.offer(remoteUpdates, undefined) : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Queue.take(remoteUpdates);
+          assert.equal(autoPullCalls, 1);
+          assert.equal(autoPullLocalCalls, 2);
+          // Baseline was cleared after pull, so the next poll refreshes even with the same stamp.
+          autoPullRemote = { ...remoteStatusWithPr, behindCount: 0 };
+          yield* TestClock.adjust("30 seconds");
+          yield* Queue.take(remoteUpdates);
+          assert.equal((yield* broadcaster.getStatus({ cwd: "/repo" })).pr?.number, 2978);
+          assert.equal(autoPullLocalCalls, 3);
+        }).pipe(Effect.provide(autoPullLayer), Effect.scoped);
+      });
+    },
+  );
 
   it.effect("an explicit refresh re-reads local totals only after refs moved", () => {
     const totals = (insertions: number): VcsStatusLocalResult => ({
