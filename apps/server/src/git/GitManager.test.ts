@@ -757,6 +757,10 @@ function makeManager(input?: {
     readonly beforeSpawn?: boolean;
   };
   truncateGitStdout?: (args: ReadonlyArray<string>) => boolean;
+  onStatusDetailsRemote?: (
+    cwd: string,
+    options?: GitVcsDriver.GitRemoteStatusOptions,
+  ) => Effect.Effect<void>;
   meituanCache?: boolean;
   seed?: Effect.Effect<
     void,
@@ -814,7 +818,10 @@ function makeManager(input?: {
     ? Deferred.succeed(input.defaultBranchRead, undefined)
     : Effect.void;
   const watchGitReads =
-    input?.gitConfigReads || input?.defaultBranchRead || input?.truncateGitStdout;
+    input?.gitConfigReads ||
+    input?.defaultBranchRead ||
+    input?.truncateGitStdout ||
+    input?.onStatusDetailsRemote;
   const gitVcsDriver = watchGitReads
     ? Layer.effect(
         GitVcsDriver.GitVcsDriver,
@@ -837,6 +844,10 @@ function makeManager(input?: {
               readConfigValue: (cwd, key) =>
                 Effect.sync(() => input?.gitConfigReads?.push(key)).pipe(
                   Effect.andThen(service.readConfigValue(cwd, key)),
+                ),
+              statusDetailsRemote: (cwd, options) =>
+                (input.onStatusDetailsRemote?.(cwd, options) ?? Effect.void).pipe(
+                  Effect.andThen(service.statusDetailsRemote(cwd, options)),
                 ),
             }),
           ),
@@ -9460,6 +9471,115 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         // 4. Release the stalled background lookup; it adopts the newer open PR cleanly.
         yield* Deferred.succeed(releaseBg, undefined);
         expect(yield* Fiber.join(bgFiber)).toMatchObject({ number: 960, state: "open" });
+      }),
+  );
+
+  it.effect(
+    "overlaps PR lookup with upstream status refresh when local upstream context is already known",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-overlap-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/overlap-fetch-pr";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const openPr: FakeChangeRequest = {
+          number: 961,
+          title: "Overlapped PR",
+          url: "https://github.com/owner/repo/pull/961",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "open",
+          updatedAt: "2026-04-06T12:10:00Z",
+        };
+        const fetchEntered = yield* Deferred.make<void>();
+        const releaseFetch = yield* Deferred.make<void>();
+        const prEntered = yield* Deferred.make<void>();
+        const { manager, providerCalls } = yield* makeManager({
+          onStatusDetailsRemote: (_cwd, options) =>
+            options?.refreshUpstream !== false
+              ? Deferred.succeed(fetchEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseFetch)),
+                )
+              : Effect.void,
+          providerScenario: {
+            kind: "github",
+            prListGate: () => Deferred.succeed(prEntered, undefined).pipe(Effect.asVoid),
+            prListSequence: [[openPr]],
+          },
+        });
+
+        const remoteFiber = yield* manager.remoteStatus({ cwd: repoDir }).pipe(Effect.forkChild);
+        yield* Deferred.await(fetchEntered);
+        // PR lookup must start while the upstream status refresh is still in flight.
+        yield* Deferred.await(prEntered);
+        yield* Deferred.succeed(releaseFetch, undefined);
+
+        const remote = yield* Fiber.join(remoteFiber);
+        expect(remote?.pr?.number).toBe(961);
+        expect(listed(providerCalls)).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "waits for upstream status refresh before PR lookup when a branch tracks origin/main so newly fetched remote refs are seen",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-base-track-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/tracks-main-late-ref";
+        yield* runGit(repoDir, ["checkout", "-b", branch, "--track", "origin/main"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "late-ref.txt"), "published elsewhere\n");
+        yield* runGit(repoDir, ["add", "late-ref.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Commit pushed from another checkout"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const openPr: FakeChangeRequest = {
+          number: 962,
+          title: "PR discovered after fetch",
+          url: "https://github.com/owner/repo/pull/962",
+          baseRefName: "main",
+          headRefName: branch,
+          state: "open",
+          updatedAt: "2026-04-06T12:10:00Z",
+        };
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const { manager, providerCalls } = yield* makeManager({
+          onStatusDetailsRemote: (_cwd, options) =>
+            options?.refreshUpstream !== false
+              ? runGit(repoDir, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"]).pipe(
+                  Effect.provideService(GitVcsDriver.GitVcsDriver, git),
+                  Effect.asVoid,
+                  Effect.orDie,
+                )
+              : Effect.void,
+          providerScenario: {
+            kind: "github",
+            prListSequence: [[openPr]],
+          },
+        });
+
+        const remote = yield* manager.remoteStatus({ cwd: repoDir });
+        expect(remote?.pr?.number).toBe(962);
+        expect(listed(providerCalls)).toHaveLength(1);
       }),
   );
 });
