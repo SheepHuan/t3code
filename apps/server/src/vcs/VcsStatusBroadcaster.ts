@@ -263,15 +263,13 @@ export const layerAutoPullPolicy = Layer.effect(
 export function remoteRefreshFailureDelay(
   consecutiveFailures: number,
   configuredInterval: Duration.Duration,
+  maxDelay: Duration.Duration = VCS_STATUS_REFRESH_FAILURE_MAX_DELAY,
 ) {
-  const exponent = Math.max(0, consecutiveFailures - 1);
-  const backoffMs =
-    Duration.toMillis(VCS_STATUS_REFRESH_FAILURE_BASE_DELAY) * Math.pow(2, exponent);
-  const cappedBackoff = Duration.min(
-    Duration.millis(backoffMs),
-    VCS_STATUS_REFRESH_FAILURE_MAX_DELAY,
-  );
-  return Duration.max(configuredInterval, cappedBackoff);
+  const baseDelay = Duration.max(VCS_STATUS_REFRESH_FAILURE_BASE_DELAY, configuredInterval);
+  const cappedMaxDelay = Duration.max(baseDelay, maxDelay);
+  const exponent = Math.min(Math.max(0, consecutiveFailures - 1), 10);
+  const backoffMs = Duration.toMillis(baseDelay) * 2 ** exponent;
+  return Duration.min(Duration.millis(backoffMs), cappedMaxDelay);
 }
 
 export class VcsStatusBroadcaster extends Context.Service<

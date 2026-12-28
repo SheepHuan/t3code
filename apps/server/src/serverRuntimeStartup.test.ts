@@ -868,3 +868,165 @@ it("clamps periodic project-wide auto-pull interval to at least 5 minutes while 
     Duration.toMillis(Duration.minutes(10)),
   );
 });
+
+it.effect(
+  "automatic pull backs off steady-state quiet or dirty roots up to 30 minutes and resets on activity or re-enable",
+  () =>
+    Effect.gen(function* () {
+      const attempts: string[] = [];
+      let quietBehind = 0;
+      let dirtyBehind = 1;
+      const git = layerGitVcsDriver({
+        statusDetailsRemote: (cwd: string) =>
+          Effect.sync(() => {
+            attempts.push(cwd);
+            if (cwd === "/dirty") {
+              return remoteStatusDetails({ behindCount: dirtyBehind });
+            }
+            return remoteStatusDetails({ behindCount: quietBehind });
+          }),
+        statusDetailsLocal: (cwd: string) =>
+          Effect.sync(() =>
+            localStatusDetails({
+              behindCount: cwd === "/dirty" ? dirtyBehind : quietBehind,
+              hasWorkingTreeChanges: cwd === "/dirty",
+            }),
+          ),
+        pullCurrentBranch: () =>
+          Effect.sync(() => {
+            quietBehind = 0;
+            return { status: "pulled" as const, refName: "main", upstreamRef: "origin/main" };
+          }),
+      });
+      const workflow = GitWorkflowService.layerGitOnly.pipe(
+        Layer.provide([
+          git,
+          layerStubVcsDriverRegistry,
+          FileSystem.layerNoop({ realPath: Effect.succeed }),
+        ]),
+      );
+      const projects = ["/quiet", "/dirty"].map((workspaceRoot) => ({
+        id: ProjectId.make(workspaceRoot),
+        workspaceRoot,
+      }));
+      const pacing: ServerRuntimeStartup.AutoPullPacing = {
+        interval: Duration.minutes(5),
+        idleMaxDelay: Duration.minutes(30),
+        roots: new Map(),
+      };
+      const settings = { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true };
+      const runPass = (customSettings = settings) =>
+        ServerRuntimeStartup.autoPullProjects(projects, customSettings, pacing).pipe(
+          Effect.provide([git, workflow]),
+        );
+      const passAfterMinutes = (minutes: number, customSettings = settings) =>
+        Effect.gen(function* () {
+          attempts.length = 0;
+          yield* TestClock.adjust(Duration.minutes(minutes));
+          yield* runPass(customSettings);
+          return [...attempts].sort();
+        });
+
+      // Pass 1 (t=0) and Pass 2 (t=5m): both roots run; Pass 2 schedules 10m backoff.
+      yield* runPass();
+      assert.deepStrictEqual([...attempts].sort(), ["/dirty", "/quiet"]);
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/dirty", "/quiet"]);
+      // t=10m skipped; t=15m runs and schedules 20m backoff.
+      assert.deepStrictEqual(yield* passAfterMinutes(5), []);
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/dirty", "/quiet"]);
+      // t=20m, 25m, 30m skipped; t=35m runs and schedules capped 30m backoff.
+      assert.deepStrictEqual(yield* passAfterMinutes(15), []);
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/dirty", "/quiet"]);
+      // t=40m..60m skipped; at t=65m, /quiet pulls a new commit and /dirty sees more behind commits.
+      assert.deepStrictEqual(yield* passAfterMinutes(25), []);
+      quietBehind = 1;
+      dirtyBehind = 2;
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/dirty", "/quiet"]);
+      // Both reset back to the 5m base cadence on the next pass; /dirty enters 10m backoff on its
+      // second identical dirty pass, while /quiet takes one more idle pass after pulling.
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/dirty", "/quiet"]);
+      assert.deepStrictEqual(yield* passAfterMinutes(5), ["/quiet"]);
+
+      // Disabling a backed-off project clears its backoff so re-enabling checks immediately.
+      const quietDisabledSettings = {
+        ...settings,
+        projectSettingsOverrides: {
+          [ProjectId.make("/quiet")]: { defaultAutoPull: false },
+        },
+      };
+      assert.deepStrictEqual(yield* passAfterMinutes(0, quietDisabledSettings), []);
+      assert.isFalse(pacing.roots.has("/quiet"));
+      assert.deepStrictEqual(yield* passAfterMinutes(0, settings), ["/quiet"]);
+
+      // A backward clock jump makes backed-off roots due immediately.
+      yield* TestClock.setTime(0);
+      attempts.length = 0;
+      yield* runPass();
+      assert.deepStrictEqual([...attempts].sort(), ["/dirty", "/quiet"]);
+    }),
+);
+
+it.effect(
+  "automatic pull backs off consecutive failures from the 5-minute interval up to 30 minutes",
+  () =>
+    Effect.gen(function* () {
+      const attempts: string[] = [];
+      let failing = true;
+      const git = layerGitVcsDriver({
+        statusDetailsRemote: (cwd: string) =>
+          Effect.suspend(() => {
+            attempts.push(cwd);
+            return failing
+              ? Effect.fail(
+                  new GitCommandError({
+                    operation: "statusDetailsRemote",
+                    command: "git fetch",
+                    cwd,
+                    detail: "Remote unreachable.",
+                  }),
+                )
+              : Effect.succeed(remoteStatusDetails());
+          }),
+      });
+      const workflow = GitWorkflowService.layerGitOnly.pipe(
+        Layer.provide([
+          git,
+          layerStubVcsDriverRegistry,
+          FileSystem.layerNoop({ realPath: Effect.succeed }),
+        ]),
+      );
+      const projects = [{ id: ProjectId.make("/unreachable"), workspaceRoot: "/unreachable" }];
+      const pacing: ServerRuntimeStartup.AutoPullPacing = {
+        interval: Duration.minutes(5),
+        idleMaxDelay: Duration.minutes(30),
+        roots: new Map(),
+      };
+      const pass = ServerRuntimeStartup.autoPullProjects(
+        projects,
+        { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+        pacing,
+      ).pipe(Effect.provide([git, workflow]));
+      const passAfterMinutes = (minutes: number) =>
+        Effect.gen(function* () {
+          attempts.length = 0;
+          yield* TestClock.adjust(Duration.minutes(minutes));
+          yield* pass;
+          return attempts.length;
+        });
+
+      // Failure #1 (t=0) waits 5m; Failure #2 (t=5m) waits 10m; Failure #3 (t=15m) waits 20m;
+      // Failure #4 (t=35m) caps at 30m.
+      yield* pass;
+      assert.strictEqual(attempts.length, 1);
+      assert.strictEqual(yield* passAfterMinutes(5), 1);
+      assert.strictEqual(yield* passAfterMinutes(5), 0);
+      assert.strictEqual(yield* passAfterMinutes(5), 1);
+      assert.strictEqual(yield* passAfterMinutes(15), 0);
+      assert.strictEqual(yield* passAfterMinutes(5), 1);
+      assert.strictEqual(yield* passAfterMinutes(25), 0);
+      failing = false;
+      assert.strictEqual(yield* passAfterMinutes(5), 1);
+      assert.strictEqual(pacing.roots.get("/unreachable")?.consecutiveFailures, 0);
+      assert.strictEqual(yield* passAfterMinutes(5), 1);
+    }),
+);
