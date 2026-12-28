@@ -2,7 +2,7 @@ import type { VcsStatusResult } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { chatGitStatusAtom } from "./vcs";
+import { chatGitStatusAtom, vcsStatusRevalidation } from "./vcs";
 
 const { revalidationConfigs } = vi.hoisted(() => ({
   revalidationConfigs: [] as Array<Record<string, unknown>>,
@@ -42,9 +42,11 @@ describe("vcs revalidation", () => {
     const branch = revalidationConfigs.find((config) => "wakeCooldownMs" in config);
     expect(branch).toMatchObject({
       wakeDebounceMs: 250,
-      wakeCooldownMs: 15_000,
+      wakeCooldownMs: 120_000,
       wakeMaxConcurrency: 3,
       refreshOnConnect: false,
+      supersededBy: vcsStatusRevalidation,
+      seedCooldownOnMount: true,
     });
     expect(typeof branch?.connected).toBe("function");
     const statusConfig = revalidationConfigs.find((config) => !("wakeCooldownMs" in config));
