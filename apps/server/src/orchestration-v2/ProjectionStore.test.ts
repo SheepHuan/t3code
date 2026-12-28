@@ -4579,6 +4579,123 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "getShellSnapshot with worktree-backed archived scope keeps only cleanup-relevant threads",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("project:cleanup-scope");
+      const id = (name: string) => ThreadId.make(`thread:cleanup-scope:${name}`);
+      const create = (input: {
+        readonly name: string;
+        readonly root?: string;
+        readonly parent?: string;
+        readonly worktreePath?: string;
+        readonly workspace?: boolean;
+        readonly archived?: boolean;
+      }) =>
+        Effect.gen(function* () {
+          const workspace = input.workspace
+            ? workspaceFixture({
+                id: WorkspaceRevisionId.make(`workspace:cleanup-scope:${input.name}`),
+                projectId,
+              })
+            : undefined;
+          yield* store.apply({
+            id: EventId.make(`event:cleanup-scope:${input.name}`),
+            type: "thread.created",
+            threadId: id(input.name),
+            occurredAt: now,
+            payload: {
+              ...(workspace ? workspaceThreadFixture(workspace) : null),
+              createdBy: "user",
+              creationSource: input.parent === undefined ? "web" : "mcp",
+              id: id(input.name),
+              projectId,
+              title: input.name,
+              providerInstanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: input.worktreePath ?? null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: input.parent === undefined ? null : id(input.parent),
+                relationshipToParent: input.parent === undefined ? null : "subagent",
+                rootThreadId: id(input.root ?? input.name),
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: input.archived === true ? now : null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+        });
+      yield* create({ name: "active" });
+      yield* create({ name: "archived-worktree", worktreePath: "/wt/cleanup", archived: true });
+      yield* create({ name: "archived-workspace", workspace: true, archived: true });
+      yield* create({ name: "archived-plain", archived: true });
+      yield* create({ name: "archived-root", archived: true });
+      yield* create({
+        name: "archived-parent",
+        parent: "archived-root",
+        root: "archived-root",
+        archived: true,
+      });
+      yield* create({
+        name: "active-child",
+        parent: "archived-parent",
+        root: "archived-root",
+        worktreePath: "/wt/cleanup",
+      });
+      yield* create({ name: "archived-live-run", archived: true });
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('cleanup-scope-live-run', ${id("archived-live-run")}, 1, ${driver}, ${providerInstanceId},
+          'waiting', ${DateTime.formatIso(now)}, '{}')`;
+
+      const all = yield* store.getShellSnapshot();
+      const scoped = yield* store.getShellSnapshot({ archivedScope: "worktree-backed" });
+      assert.sameMembers(
+        all.archivedThreads.map((thread) => thread.id),
+        [
+          id("archived-worktree"),
+          id("archived-workspace"),
+          id("archived-plain"),
+          id("archived-root"),
+          id("archived-parent"),
+          id("archived-live-run"),
+        ],
+      );
+      assert.sameMembers(
+        scoped.threads.map((thread) => thread.id),
+        [id("active"), id("active-child")],
+      );
+      assert.sameMembers(
+        scoped.archivedThreads.map((thread) => thread.id),
+        [
+          id("archived-worktree"),
+          id("archived-workspace"),
+          id("archived-root"),
+          id("archived-parent"),
+          id("archived-live-run"),
+        ],
+      );
+      assert.strictEqual(
+        scoped.archivedThreads.find((thread) => thread.id === id("archived-workspace"))?.workspace
+          ?.id,
+        WorkspaceRevisionId.make("workspace:cleanup-scope:archived-workspace"),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL list older settled threads below a cursor", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
