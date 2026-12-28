@@ -38,6 +38,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -3975,24 +3976,70 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
   );
 
   it.effect(
-    "BotMemorySyncService treats plain HTTP 403/401 bridge rejections as non-retryable authorization rejections",
+    "BotMemorySyncService treats plain HTTP 403/401 bridge rejections as non-retryable authorization rejections and cools down automatic retries",
     () =>
       Effect.gen(function* () {
         const peerEnvId = EnvironmentId.make("env-peer-bridge-403");
         const firstAttempt = yield* Deferred.make<void>();
+        const inFlightDirtyScheduled = yield* Deferred.make<void>();
+        const releaseFirstAttempt = yield* Deferred.make<void>();
+        const secondAttempt = yield* Deferred.make<void>();
+        const inFlightResetScheduled = yield* Deferred.make<void>();
+        const releaseSecondAttempt = yield* Deferred.make<void>();
+        const thirdAttempt = yield* Deferred.make<void>();
+        const thirdOutcomeDone = yield* Deferred.make<void>();
+        const fourthAttempt = yield* Deferred.make<void>();
+        const linkEventQueue = yield* Queue.unbounded<EnvironmentId>();
         const requestUrls: Array<string> = [];
         const recordedErrors: Array<string | null> = [];
+        let scheduleSpanCount = 0;
+        let outcomeSpanCount = 0;
+
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "BotMemorySyncService.schedulePeerSync") {
+              const index = ++scheduleSpanCount;
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                end(endTime, exit);
+                if (index === 2) Deferred.doneUnsafe(inFlightDirtyScheduled, Effect.void);
+                if (index === 5) Deferred.doneUnsafe(inFlightResetScheduled, Effect.void);
+              };
+            } else if (options.name === "BotMemorySyncService.syncWithPeerOutcome") {
+              const index = ++outcomeSpanCount;
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                end(endTime, exit);
+                if (index === 3) Deferred.doneUnsafe(thirdOutcomeDone, Effect.void);
+              };
+            }
+            return span;
+          },
+        });
 
         const mockHttpClient = HttpClient.make((request) =>
           Effect.gen(function* () {
+            const attemptNumber = requestUrls.length + 1;
             requestUrls.push(request.url);
-            yield* Deferred.succeed(firstAttempt, undefined);
+            if (attemptNumber === 1) {
+              yield* Deferred.succeed(firstAttempt, undefined);
+              yield* Deferred.await(releaseFirstAttempt);
+            } else if (attemptNumber === 2) {
+              yield* Deferred.succeed(secondAttempt, undefined);
+              yield* Deferred.await(releaseSecondAttempt);
+            } else if (attemptNumber === 3) {
+              yield* Deferred.succeed(thirdAttempt, undefined);
+            } else if (attemptNumber === 4) {
+              yield* Deferred.succeed(fourthAttempt, undefined);
+            }
             return HttpClientResponse.fromWeb(request, new Response("Forbidden", { status: 403 }));
           }),
         );
 
         const peerLinksStub = Layer.succeed(PeerLinks.PeerLinks, {
           names: Effect.succeed([{ environmentId: peerEnvId, name: "Peer Bridge" }]),
+          linkEvents: Stream.fromQueue(linkEventQueue),
           resolve: () =>
             Effect.succeed({
               environmentId: peerEnvId,
@@ -4025,10 +4072,21 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
 
         yield* Effect.scoped(
           Effect.gen(function* () {
+            const memory = yield* BotMemoryService.BotMemoryService;
             const sync = yield* BotMemorySyncService.BotMemorySyncService;
             yield* sync.start;
             yield* Deferred.await(firstAttempt);
-            // Advance past all retry delays (3s, 10s, 30s); plain HTTP 403 must not retry or pollute peer link health.
+
+            // Queue a dirty sync change while the initial 403 is in flight; rejection must drop it
+            // instead of looping immediately into a duplicate 403 probe.
+            yield* memory.notifySyncChange();
+            yield* Deferred.await(inFlightDirtyScheduled);
+            yield* Deferred.succeed(releaseFirstAttempt, undefined);
+
+            // Advance past all transient retry delays (3s, 10s, 30s) and fire another automatic change
+            // inside the 15-minute rejection cooldown: no extra HTTP requests or health errors.
+            yield* TestClock.adjust("60 seconds");
+            yield* memory.notifySyncChange();
             yield* TestClock.adjust("60 seconds");
             assert.strictEqual(requestUrls.length, 1);
             assert.strictEqual(
@@ -4036,8 +4094,36 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
               "https://relay.example.test/api/ssh-bridge/bridge1234/peer/bot-memory/sync",
             );
             assert.deepStrictEqual(recordedErrors, []);
+
+            // Advancing past the 15-minute cooldown allows automatic gossip to probe again.
+            yield* TestClock.adjust("15 minutes");
+            yield* memory.notifySyncChange();
+            yield* Deferred.await(secondAttempt);
+
+            // An explicit peer link event arriving while an old 403 is still in flight must NOT be
+            // swallowed by that stale rejection: it immediately re-probes once the old call returns.
+            yield* Queue.offer(linkEventQueue, peerEnvId);
+            yield* Deferred.await(inFlightResetScheduled);
+            yield* Deferred.succeed(releaseSecondAttempt, undefined);
+            yield* Deferred.await(thirdAttempt);
+            yield* Deferred.await(thirdOutcomeDone);
+            assert.strictEqual(requestUrls.length, 3);
+
+            // An explicit peer link event after a completed 403 also clears the rejection cooldown.
+            yield* Queue.offer(linkEventQueue, peerEnvId);
+            yield* Deferred.await(fourthAttempt);
+            assert.strictEqual(requestUrls.length, 4);
           }),
-        ).pipe(Effect.provide(syncLayer));
+        ).pipe(
+          Effect.withTracer(tracer),
+          Effect.ensuring(
+            Effect.all([
+              Deferred.succeed(releaseFirstAttempt, undefined),
+              Deferred.succeed(releaseSecondAttempt, undefined),
+            ]),
+          ),
+          Effect.provide(syncLayer),
+        );
       }),
   );
 });

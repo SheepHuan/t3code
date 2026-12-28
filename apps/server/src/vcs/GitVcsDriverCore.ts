@@ -2730,27 +2730,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const recordRemoteHeadRefresh = (key: string, now: number) => {
+    remoteHeadRefreshedAt.delete(key);
+    remoteHeadRefreshedAt.set(key, now);
+    if (remoteHeadRefreshedAt.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+      const oldestKey = remoteHeadRefreshedAt.keys().next().value;
+      if (oldestKey !== undefined) remoteHeadRefreshedAt.delete(oldestKey);
+    }
+  };
+
   // Fetch never moves an existing `<remote>/HEAD` (before Git 2.48 nothing can make it), so a
   // remote that changed its default branch kept the old one here. Only the background poll is
   // throttled; an explicit fetch always asks.
-  const refreshRemoteHead = Effect.fn("GitVcsDriver.refreshRemoteHead")(
+  const refreshRemoteHeadNow = Effect.fn("GitVcsDriver.refreshRemoteHead")(
     function* (gitCommonDir: string, remoteName: string, backgroundSshEnv?: NodeJS.ProcessEnv) {
-      const key = `${gitCommonDir}\0${remoteName}`;
-      const now = yield* Clock.currentTimeMillis;
-      const last = remoteHeadRefreshedAt.get(key);
-      if (
-        backgroundSshEnv !== undefined &&
-        last !== undefined &&
-        now - last < Duration.toMillis(REMOTE_HEAD_REFRESH_INTERVAL)
-      ) {
-        return;
-      }
-      remoteHeadRefreshedAt.delete(key);
-      remoteHeadRefreshedAt.set(key, now);
-      if (remoteHeadRefreshedAt.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
-        const oldestKey = remoteHeadRefreshedAt.keys().next().value;
-        if (oldestKey !== undefined) remoteHeadRefreshedAt.delete(oldestKey);
-      }
       const fetchCwd =
         path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
       const gitDirArgs = ["--git-dir", gitCommonDir];
@@ -2809,6 +2802,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
     (effect) => Effect.ignore(effect),
   );
+
+  // Explicit fetches wait for `<remote>/HEAD` so callers observe the updated default branch.
+  const refreshRemoteHead = (gitCommonDir: string, remoteName: string) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.tap((now) =>
+        Effect.sync(() => recordRemoteHeadRefresh(`${gitCommonDir}\0${remoteName}`, now)),
+      ),
+      Effect.andThen(refreshRemoteHeadNow(gitCommonDir, remoteName)),
+    );
+
+  // Untraced: runs inside the enclosing status-fetch span and only forks the traced probe when due.
+  // Status fetches already updated tracking refs; fork the 6h default-branch probe so a second
+  // remote round-trip cannot push `fetchRemoteForStatus.wait` past its 5s join budget.
+  const scheduleBackgroundRemoteHeadRefresh = Effect.fnUntraced(function* (
+    gitCommonDir: string,
+    remoteName: string,
+    backgroundSshEnv: NodeJS.ProcessEnv,
+  ) {
+    const key = `${gitCommonDir}\0${remoteName}`;
+    const now = yield* Clock.currentTimeMillis;
+    const last = remoteHeadRefreshedAt.get(key);
+    if (last !== undefined && now - last < Duration.toMillis(REMOTE_HEAD_REFRESH_INTERVAL)) {
+      return;
+    }
+    recordRemoteHeadRefresh(key, now);
+    yield* refreshRemoteHeadNow(gitCommonDir, remoteName, backgroundSshEnv).pipe(
+      Effect.forkIn(serviceScope),
+      Effect.asVoid,
+    );
+  });
 
   const FETCH_REFERENCE_TRANSACTION_HOOK = [
     "#!/bin/sh",
@@ -3293,11 +3316,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         // healthy writer. A separate safety limit prevents a hung transport from
         // occupying its worker slot indefinitely.
         const fetch = isolatedFetch.pipe(
-          Effect.tap((sshEnv) => refreshRemoteHead(gitCommonDir, remoteName, sshEnv)),
           Effect.tap(() =>
             Clock.currentTimeMillis.pipe(
               Effect.tap((now) => Effect.sync(() => rememberStatusRemoteRefreshSuccess(key, now))),
             ),
+          ),
+          Effect.tap((sshEnv) =>
+            scheduleBackgroundRemoteHeadRefresh(gitCommonDir, remoteName, sshEnv),
           ),
           Effect.asVoid,
           Effect.tapError(() => recordStatusRemoteRefreshFailure(key)),

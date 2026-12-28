@@ -1378,6 +1378,90 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "does not block status fetch completion on background remote HEAD refresh and still applies updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { cwd, remote, updater, initialBranch } = yield* cloneBehindRemote;
+          yield* git(updater, ["push", "origin", "HEAD:develop"]);
+          yield* git(remote, ["--git-dir=.", "symbolic-ref", "HEAD", "refs/heads/develop"]);
+          yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const remoteHeadStarted = yield* Deferred.make<void>();
+          const releaseRemoteHead = yield* Deferred.make<void>();
+          const remoteHeadDone = yield* Deferred.make<void>();
+          let lsRemoteCalls = 0;
+
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("ls-remote") &&
+                command.args.includes("--symref")
+              ) {
+                lsRemoteCalls += 1;
+                yield* Deferred.succeed(remoteHeadStarted, undefined);
+                yield* Deferred.await(releaseRemoteHead);
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              if (
+                options.name === "GitVcsDriver.refreshRemoteHead" &&
+                (options.parent._tag !== "Some" ||
+                  options.parent.value._tag !== "Span" ||
+                  options.parent.value.name !== "GitVcsDriver.refreshRemoteHead")
+              ) {
+                const end = span.end.bind(span);
+                span.end = (endTime, exit) => {
+                  end(endTime, exit);
+                  Deferred.doneUnsafe(remoteHeadDone, Effect.void);
+                };
+              }
+              return span;
+            },
+          });
+
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+
+          yield* Effect.gen(function* () {
+            // `statusDetailsRemote` must finish with the fetched refs even while `ls-remote --symref` is blocked.
+            const firstStatus = yield* driver
+              .statusDetailsRemote(cwd)
+              .pipe(
+                Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+                Effect.withTracer(tracer),
+              );
+            assert.equal(firstStatus.behindCount, 1);
+            yield* Deferred.await(remoteHeadStarted);
+            assert.equal(lsRemoteCalls, 1);
+
+            yield* Deferred.succeed(releaseRemoteHead, undefined);
+            yield* Deferred.await(remoteHeadDone);
+            assert.equal(yield* driver.resolveDefaultBranchName(cwd, "origin"), "develop");
+
+            // Subsequent status fetches within the 6h interval must not fork duplicate HEAD probes.
+            yield* TestClock.adjust("31 seconds");
+            yield* driver
+              .statusDetailsRemote(cwd)
+              .pipe(
+                Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+                Effect.withTracer(tracer),
+              );
+            assert.equal(lsRemoteCalls, 1);
+          }).pipe(Effect.ensuring(Deferred.succeed(releaseRemoteHead, undefined)));
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -3070,6 +3154,7 @@ it.effect.each([
 
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       const networkCommands: Array<ChildProcess.StandardCommand> = [];
+      const backgroundRemoteHead = yield* Deferred.make<void>();
       const spawner = ChildProcessSpawner.make((command) => {
         if (ChildProcess.isStandardCommand(command)) {
           if (command.args.includes("--show-scope")) {
@@ -3085,6 +3170,7 @@ it.effect.each([
           }
           if (command.args.includes("ls-remote")) {
             networkCommands.push(command);
+            Deferred.doneUnsafe(backgroundRemoteHead, Effect.void);
             return Effect.succeed(makeSuccessfulHandle(""));
           }
           if (command.args.includes("fetch")) {
@@ -3100,6 +3186,9 @@ it.effect.each([
       const hostEnv = yield* HostProcess.Environment;
       yield* Effect.gen(function* () {
         yield* driver.statusDetailsRemote(cwd);
+        if (scenario.expected !== null) {
+          yield* Deferred.await(backgroundRemoteHead);
+        }
         yield* driver.fetchRemote({ cwd, remoteName: "origin" });
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
