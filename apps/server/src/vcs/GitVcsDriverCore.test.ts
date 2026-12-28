@@ -3596,8 +3596,42 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         expectedReason: "remote_unreachable" as const,
       },
       {
+        label: "HTTPS LibreSSL handshake failure",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to example.com:443",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl 35 TLS handshake failure",
+        stderr:
+          "error: RPC failed; curl 35 TLS connect error: error:0A000410:SSL routines::sslv3 alert handshake failure",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS curl 92 HTTP/2 stream interruption",
+        stderr: "error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS HTTP 503 response",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 503",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
+        label: "HTTPS proxy CONNECT aborted",
+        stderr: "fatal: unable to access 'https://example.com/repo.git/': Proxy CONNECT aborted",
+        expectedReason: "remote_unreachable" as const,
+      },
+      {
         label: "remote hook spoofed curl timeout",
         stderr: "remote: error: RPC failed; curl 28 Operation timed out",
+        expectedReason: undefined,
+      },
+      {
+        label: "HTTPS HTTP 401 refusal",
+        stderr:
+          "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 401",
         expectedReason: undefined,
       },
       {

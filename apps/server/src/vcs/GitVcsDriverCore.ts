@@ -1157,7 +1157,7 @@ function fetchRetryReason(stderr: string): WorktreeFetchProgress["retryReason"] 
     return null;
   if (
     lines.some((line) =>
-      /^(?:fatal: unable to access .+: (?:Connection timed out|Operation timed out|Timeout was reached|Operation too slow)|error: RPC failed; curl 28\b|ssh: connect to host \S+ port \d+: Connection timed out)/i.test(
+      /^(?:fatal: unable to access .+: (?:Connection timed out|Operation timed out|Timeout was reached|Operation too slow|.*Recv failure: Operation timed out)|error: RPC failed; curl 28\b|ssh: connect to host \S+ port \d+: (?:Connection|Operation) timed out)/i.test(
         line,
       ),
     )
@@ -1165,7 +1165,7 @@ function fetchRetryReason(stderr: string): WorktreeFetchProgress["retryReason"] 
     return "timeout";
   if (
     lines.some((line) =>
-      /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve (?:host|proxy)|Failed to connect|Recv failure: Connection reset|Send failure:|Connection reset|Empty reply from server)|error: RPC failed; curl (?:5|6|7|18|52|55|56)\b|ssh: (?:connect to host \S+ port \d+: (?:Connection refused|Network is unreachable)|Could not resolve hostname)|(?:fatal: )?(?:read|kex_exchange_identification): (?:read: )?Connection reset by peer)/i.test(
+      /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve (?:host|proxy)|Failed to connect|Could(?:n't| not) connect to (?:server|proxy)|Recv failure:|Send failure:|Connection reset|Empty reply from server|(?:LibreSSL|OpenSSL|TLS|SSL)(?:\s+SSL_connect|\s+connect error|_connect):|gnutls_handshake\(\) failed|schannel: failed to receive handshake|HTTP\/2 stream \d+ was not closed cleanly|The requested URL returned error: 5\d\d|Proxy CONNECT aborted|Received HTTP code 5\d\d from proxy)|error: RPC failed; curl (?:5|6|7|18|35|52|55|56|92)\b|ssh: (?:connect to host \S+ port \d+: (?:Connection refused|Network is unreachable|No route to host|Host is down)|Could not resolve hostname)|(?:fatal: |ssh: )?(?:Connection closed by remote host|Connection closed by (?:\S+ )?port \d+)|(?:fatal: )?(?:read|kex_exchange_identification): (?:read: )?Connection reset by peer)/i.test(
         line,
       ),
     )

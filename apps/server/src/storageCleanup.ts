@@ -305,6 +305,20 @@ function isRemoteUnavailableGitError(error: GitCommandError): boolean {
   return error.reason === "remote_unreachable" || error.detail.toLowerCase().includes("timed out");
 }
 
+type DefaultRefRefreshOutcome =
+  | { readonly _tag: "ok" }
+  | { readonly _tag: "remoteUnavailable" }
+  | { readonly _tag: "failed"; readonly error: GitCommandError };
+
+function defaultRefRefreshOutcome(
+  result: Result.Result<void, GitCommandError>,
+): DefaultRefRefreshOutcome {
+  if (Result.isSuccess(result)) return { _tag: "ok" };
+  return isRemoteUnavailableGitError(result.failure)
+    ? { _tag: "remoteUnavailable" }
+    : { _tag: "failed", error: result.failure };
+}
+
 function reclaimableFileBytes(stat: FileSystem.File.Info) {
   // Removing a shared hardlink leaves its blocks allocated.
   if (Option.getOrElse(stat.nlink, () => 1n) !== 1n) return 0;
@@ -635,7 +649,7 @@ const make = Effect.gen(function* () {
   const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
   // Default remote-tracking ref refreshes shared by branch and worktree cleanup within one sweep.
   // Failures are cached too, so one broken repository costs one fetch per sweep.
-  const sweepRefreshedDefaultRefs = new Map<string, Result.Result<void, GitCommandError>>();
+  const sweepRefreshedDefaultRefs = new Map<string, DefaultRefRefreshOutcome>();
   const sweepFailedRemotes = new Map<string, GitCommandError>();
   const sweepRemoteHeads = new Map<string, string>();
   const nextPrBranch = new Map<string, string>();
@@ -2638,9 +2652,14 @@ const make = Effect.gen(function* () {
           const failedRemote = sweepFailedRemotes.get(remoteCacheKey);
           if (failedRemote !== undefined) {
             remoteDefaultBranchCache.delete(remoteCacheKey);
-            const failed = Result.fail(failedRemote);
-            sweepRefreshedDefaultRefs.set(refreshKey, failed);
-            return failed;
+            // A repository-level remote probe failure was already reported by branch cleanup;
+            // re-throwing it per worktree would turn one outage into N failed entries.
+            const outcome: DefaultRefRefreshOutcome =
+              failedRemote.reason === "not_a_repository"
+                ? { _tag: "failed", error: failedRemote }
+                : { _tag: "remoteUnavailable" };
+            sweepRefreshedDefaultRefs.set(refreshKey, outcome);
+            return outcome;
           }
           const refresh = yield* Effect.result(
             git.fetchRemoteTrackingBranch({
@@ -2652,8 +2671,9 @@ const make = Effect.gen(function* () {
           if (Result.isFailure(refresh)) {
             remoteDefaultBranchCache.delete(remoteCacheKey);
           }
-          sweepRefreshedDefaultRefs.set(refreshKey, refresh);
-          return refresh;
+          const outcome = defaultRefRefreshOutcome(refresh);
+          sweepRefreshedDefaultRefs.set(refreshKey, outcome);
+          return outcome;
         }),
       { capacity: 256, timeToLive: () => Duration.infinity },
     );
@@ -2958,11 +2978,11 @@ const make = Effect.gen(function* () {
         if (branch === null) return { eligible: false, reason: "default branch is unavailable" };
         defaultRef = `refs/remotes/${remote}/${branch}`;
         const refreshed = yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
-        if (Result.isFailure(refreshed)) {
-          if (isRemoteUnavailableGitError(refreshed.failure)) {
-            return { eligible: false, reason: "remote default branch is unavailable" };
-          }
-          return yield* refreshed.failure;
+        if (refreshed._tag === "remoteUnavailable") {
+          return { eligible: false, reason: "remote default branch is unavailable" };
+        }
+        if (refreshed._tag === "failed") {
+          return yield* refreshed.error;
         }
       }
       const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
@@ -6000,8 +6020,9 @@ const make = Effect.gen(function* () {
                 trackingRef: string,
                 refresh: Result.Result<void, GitCommandError>,
               ) => {
+                const outcome = defaultRefRefreshOutcome(refresh);
                 for (const targetCwd of cwds) {
-                  sweepRefreshedDefaultRefs.set(`${pathKey(targetCwd)}\0${trackingRef}`, refresh);
+                  sweepRefreshedDefaultRefs.set(`${pathKey(targetCwd)}\0${trackingRef}`, outcome);
                 }
               };
               const refsToCompare = (["main", "master"] as const).flatMap((name) => {
