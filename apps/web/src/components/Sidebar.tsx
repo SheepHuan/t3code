@@ -95,7 +95,10 @@ import {
   computeScratchTagDropUpdate,
 } from "@t3tools/client-runtime/state/sidebar-tag-projection";
 import { resolveActiveCanonicalTagIds } from "@t3tools/client-runtime/state/tags";
-import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenCompletion,
+  resolveThreadRequest,
+} from "@t3tools/client-runtime/state/thread-status";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
@@ -281,6 +284,7 @@ import {
 import {
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
+  rejectCollisionsAtOrBelowY,
   restrictBelowSidebarLabel,
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
@@ -307,7 +311,11 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
-import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import {
+  SidebarChromeHeader,
+  SidebarChromeNotices,
+  SidebarNavigationRail,
+} from "./sidebar/SidebarChrome";
 import { useEnvironmentFilterLabel } from "./sidebar/SidebarEnvironmentFilter";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
@@ -323,11 +331,16 @@ import {
 } from "../lib/bot";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { useSidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
+import {
+  SidebarArchivedSearchItems,
+  useSidebarArchivedShelf,
+} from "./sidebar/SidebarArchivedThreads";
+import { CollapsibleSectionHeader } from "./ui/collapsible-section-header";
 import {
   resolveActiveExcludedEnvironmentIds,
   resolveSidebarEnvironmentId,
   useSidebarPreferences,
+  useSidebarShelfVisibility,
 } from "./sidebar/sidebarPreferences";
 import {
   composerDraftHasUserContent,
@@ -465,6 +478,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const ARCHIVED_SHELF_EXPANDED_KEY = "t3code:sidebar:archived-expanded";
 const COLLAPSED_TAG_GROUPS_KEY = "t3code:sidebar:collapsed-tag-groups";
 const COLLAPSED_TAG_GROUPS_SCHEMA = Schema.Array(Schema.String);
 const EMPTY_COLLAPSED_TAG_GROUPS: readonly string[] = [];
@@ -551,6 +565,8 @@ function useSidebarThreads(input: {
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
   // When true, disables the Working shelf (used for Tag / Repository grouped views).
   readonly disableWorkingShelf?: boolean;
+  readonly showSnoozedShelf?: boolean;
+  readonly showSettledShelf?: boolean;
 }) {
   const {
     projectScopeKey,
@@ -565,6 +581,8 @@ function useSidebarThreads(input: {
     folderGroups,
     keepEmptyFolders: keepEmpty,
     disableWorkingShelf = false,
+    showSnoozedShelf = true,
+    showSettledShelf = true,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Grouped views already separate active work, so only flat mode shows the Working shelf.
@@ -643,7 +661,7 @@ function useSidebarThreads(input: {
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
     }),
-    expanded: settledShelfExpanded,
+    expanded: showSettledShelf && settledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
   const shelves = deriveThreadListShelves({
@@ -697,14 +715,16 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
+  const gatedSnoozedThreads = showSnoozedShelf ? visibleSnoozedThreads : EMPTY_THREADS;
+  const gatedSettledThreads = showSettledShelf ? renderedSettledThreads : EMPTY_THREADS;
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
-    ...visibleSnoozedThreads,
-    ...renderedSettledThreads,
+    ...gatedSnoozedThreads,
+    ...gatedSettledThreads,
   ];
   const sectionByThreadKey = new Map<string, SidebarSection>();
   for (const [list, section] of [
@@ -753,8 +773,8 @@ function useSidebarThreads(input: {
         if (!next.delete(projectKey)) next.add(projectKey);
         return next;
       }),
-    renderedSettledThreads,
-    visibleSnoozedThreads,
+    renderedSettledThreads: gatedSettledThreads,
+    visibleSnoozedThreads: gatedSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
@@ -1263,8 +1283,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
-  const [showArchivedView, setShowArchivedView] = useState(false);
-  const [archivedQuery, setArchivedQuery] = useState("");
+  const [shelfVisibility, setShelfVisibility] = useSidebarShelfVisibility();
+  const [archivedShelfExpanded, setArchivedShelfExpanded] = useLocalStorage(
+    ARCHIVED_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
   const [scrollActiveSearchResult, setScrollActiveSearchResult] = useState(true);
   const [isKeyboardSearchHighlight, setIsKeyboardSearchHighlight] = useState(false);
   const allConnectedEnvironmentIds = useConnectedEnvironmentIds();
@@ -1291,6 +1315,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const renamingOriginalTitleRef = useRef("");
   const settlingThreadKeysRef = useRef(new Set<string>());
   const threadListRef = useRef<HTMLUListElement | null>(null);
+  const archivedShelfRef = useRef<HTMLLIElement | null>(null);
   const searchResultsListRef = useRef<HTMLUListElement | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement | null>(null);
   const dragLabelOffsetRef = useRef(0);
@@ -1546,10 +1571,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     .map((project) => formatDisambiguatedProjectName(project, projectDisambiguators))
     .join(", ");
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const exitArchivedView = () => {
-    setArchivedQuery("");
-    setShowArchivedView(false);
-  };
   const menuExcludedEnvironmentIds =
     environmentFilterId === null
       ? excludedEnvironmentIds
@@ -1567,21 +1588,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const activeEnvironmentScopeLabel = hasActiveEnvironmentFilter ? activeEnvironmentLabel : null;
   const activeEnvironmentScopeIsPrivacySensitive =
     hasActiveEnvironmentFilter && selectedEnvironments.length === 1;
-  // Archived snapshots load only while the view is open, so the regular list never fetches them.
-  const archivedThreadsView = useSidebarArchivedThreads({
-    environmentIds: showArchivedView
-      ? connectedEnvironmentIds.filter((id) => readableEnvironmentIds.has(id))
-      : [],
+  // Archived snapshots load only when the Archived shelf filter is enabled.
+  const archivedShelf = useSidebarArchivedShelf({
+    enabled: shelfVisibility.archived,
+    environmentIds: connectedEnvironmentIds.filter((id) => readableEnvironmentIds.has(id)),
     environmentLabelById,
     projectKeys: scopedProjectKeys,
-    scopedProjectNames,
-    environmentScopeLabel: activeEnvironmentScopeLabel,
-    environmentScopeIsPrivacySensitive: activeEnvironmentScopeIsPrivacySensitive,
-    query: archivedQuery,
-    onQueryChange: setArchivedQuery,
-    onClearProjectScope: () => setProjectScopeKeys([]),
-    onClearEnvironmentScope: showAllEnvironments,
-    onExit: exitArchivedView,
+    hasEnvironmentFilter: hasActiveEnvironmentFilter,
+    query: threadSearchQuery,
+    onClearFilters: () => {
+      setThreadSearchQuery("");
+      if (hasActiveEnvironmentFilter) showAllEnvironments();
+      setProjectScopeKeys([]);
+    },
     onOpenThread: (target) => {
       if (isMobile) setOpenMobile(false);
       void router.navigate({
@@ -1741,6 +1760,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     departingThreadKey,
     folderGroups: null,
     disableWorkingShelf: isTagGrouped,
+    showSnoozedShelf: shelfVisibility.snoozed,
+    showSettledShelf: shelfVisibility.settled,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
@@ -1851,9 +1872,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return match ? [[key, match] as const] : [];
     }),
   );
-  const threadSearchResultKeys = threadSearchResults.map((thread) =>
-    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-  );
+  const archivedSearchTargets =
+    isSearchingThreads && shelfVisibility.archived ? archivedShelf.searchTargets : [];
+  const totalSearchResultCount = threadSearchResults.length + archivedSearchTargets.length;
+  const threadSearchResultKeys = [
+    ...threadSearchResults.map((thread) =>
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    ),
+    ...archivedSearchTargets.map(scopedThreadKey),
+  ];
 
   // The highlight follows its thread, so rows that arrive late do not move
   // it under Enter; a new query starts at the top.
@@ -1870,7 +1897,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ] ?? null,
     );
   const moveSearchHighlight = (step: 1 | -1) => {
-    const count = threadSearchResults.length;
+    const count = totalSearchResultCount;
     setScrollActiveSearchResult(true);
     setIsKeyboardSearchHighlight(true);
     setActiveSearchResultIndex((activeSearchResultIndex + step + count) % count);
@@ -2038,9 +2065,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
   };
+  const selectArchivedSearchResult = (target: ScopedThreadRef) => {
+    useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
+    navigateToThread(target);
+  };
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter" && threadSearchResults.length === 0)
+    if (event.key === "Enter" && totalSearchResultCount === 0)
       useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     if (event.key === "Escape" && isSearchingThreads) {
       event.preventDefault();
@@ -2048,7 +2079,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       clearThreadSearch();
       return;
     }
-    if (threadSearchResults.length === 0) return;
+    if (totalSearchResultCount === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSearchHighlight(1);
@@ -2061,8 +2092,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const result = threadSearchResults[activeSearchResultIndex];
-      if (result) selectThreadSearchResult(result);
+      if (activeSearchResultIndex < threadSearchResults.length) {
+        const result = threadSearchResults[activeSearchResultIndex];
+        if (result) selectThreadSearchResult(result);
+        return;
+      }
+      const archivedTarget =
+        archivedSearchTargets[activeSearchResultIndex - threadSearchResults.length];
+      if (archivedTarget) selectArchivedSearchResult(archivedTarget);
     }
   };
 
@@ -2463,6 +2500,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     moveThreadContextDragGhost(point, { title, count: threads.length });
     return true;
   };
+  const pointerInArchivedShelf = (point: { x: number; y: number }) => {
+    const archivedTop = archivedShelfRef.current?.getBoundingClientRect().top;
+    return archivedTop !== undefined && point.y >= archivedTop;
+  };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
     const folderMove = resolveFolderMove(point);
     if (folderMove) {
@@ -2474,6 +2515,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
       return true;
     }
+    if (pointerInArchivedShelf(point)) return true;
     if (!pointerOutsideThreadList(point)) return false;
     restoreDragScroll();
     dropThreadContext(point, contextDragThreads());
@@ -2687,15 +2729,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
     });
   };
+  const showSnoozedShelfSection = shelfVisibility.snoozed && snoozedThreads.length > 0;
+  const showSettledShelfSection = shelfVisibility.settled;
+  const showArchivedShelfSection = shelfVisibility.archived;
+  const hasVisibleArchivedContent =
+    showArchivedShelfSection && (archivedShelf.isLoading || (archivedShelf.count ?? 0) > 0);
   const hasGroupedSections = groupedProjection !== null && groupedProjection.sections.length > 0;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     !isSearchingThreads &&
     draftIds.length === 0 &&
     !hasGroupedSections &&
-    pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
+    !hasVisibleArchivedContent &&
+    pinnedThreads.length +
+      activeThreads.length +
+      workingThreads.length +
+      (showSnoozedShelfSection ? snoozedThreads.length : 0) ===
       0 &&
-    (settledCount === 0 || scopedProjectGroups.length > 0);
+    (!showSettledShelfSection || settledCount === 0 || scopedProjectGroups.length > 0);
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
@@ -2731,14 +2782,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
     }
-    if (snoozedThreads.length > 0) {
+    if (showSnoozedShelfSection) {
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
-    items.push({ kind: "marker", marker: "settled-header" });
-    const settledRows = rowsOf(renderedSettledThreads, "settled");
-    items.push({ kind: "marker", marker: "settled-placeholder" });
-    items.push(...settledRows);
+    if (showSettledShelfSection) {
+      items.push({ kind: "marker", marker: "settled-header" });
+      const settledRows = rowsOf(renderedSettledThreads, "settled");
+      items.push({ kind: "marker", marker: "settled-placeholder" });
+      items.push(...settledRows);
+    }
     return items;
   })();
   // Preserve the list while streamed updates leave order unchanged to retain row memoization.
@@ -2781,8 +2834,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
     workingShelfExpanded,
+    showSnoozedShelfSection,
     snoozedShelfExpanded,
+    showSettledShelfSection,
     settledShelfExpanded,
+    showArchivedShelfSection,
+    archivedShelfExpanded,
     showEmptyState,
   ].join(":");
   const previousShelfLayoutKeyRef = useRef(shelfLayoutKey);
@@ -2862,15 +2919,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           items: sidebarListItems,
           activationY: dragActivationY ?? null,
         });
-  const dndCollisionDetection: CollisionDetection = (args) => {
-    if (isTagGrouped) {
-      const pointerHits = pointerWithin(args).filter((hit) =>
-        String(hit.id).startsWith(TAG_GROUP_DROP_PREFIX),
-      );
-      if (pointerHits.length > 0) return pointerHits;
-    }
-    return baseDndCollisionDetection(args);
-  };
+  const dndCollisionDetection: CollisionDetection = (args) =>
+    rejectCollisionsAtOrBelowY(
+      args,
+      archivedShelfRef.current?.getBoundingClientRect().top,
+      (nextArgs) => {
+        if (isTagGrouped) {
+          const pointerHits = pointerWithin(nextArgs).filter((hit) =>
+            String(hit.id).startsWith(TAG_GROUP_DROP_PREFIX),
+          );
+          if (pointerHits.length > 0) return pointerHits;
+        }
+        return baseDndCollisionDetection(nextArgs);
+      },
+    );
   const handleThreadDragEnd = (event: DragEndEvent) => {
     const overData = event.over?.data.current as
       | {
@@ -2941,7 +3003,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (isTagGrouped) return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
-    const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
+    if (overId === undefined || String(overId) === String(event.active.id)) return;
+    const planned = planDrop(String(event.active.id), String(overId));
     if (planned === null) return;
     const { plan, target, thread: activeThread } = planned;
     const activeKey = threadShellKey(activeThread);
@@ -4323,6 +4386,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     openNewThreadPicker();
   };
 
+  const pendingAttentionThreads = [...pinnedThreads, ...activeThreads, ...workingThreads].filter(
+    (thread) => resolveThreadRequest(thread) !== null || thread.hasActionableProposedPlan,
+  );
+  const hasPendingAttention = pendingAttentionThreads.length > 0;
+  const handleCyclePendingAttention = useStableCallback(() => {
+    if (pendingAttentionThreads.length === 0) return false;
+    const currentIndex = pendingAttentionThreads.findIndex(
+      (thread) =>
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeThreadKey,
+    );
+    const next = pendingAttentionThreads[(currentIndex + 1) % pendingAttentionThreads.length]!;
+    navigateToThread(scopeThreadRef(next.environmentId, next.id));
+    return true;
+  });
+
   const visibleEnvironmentIds = hasActiveEnvironmentFilter
     ? selectedEnvironments.map((environment) => environment.environmentId)
     : null;
@@ -4332,396 +4410,119 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <SidebarContent
-        ref={sidebarContentRef}
-        className={cn(
-          "min-h-full",
-          // dnd-kit scrolls by the labels that open above the lifted row; a short list must have that room.
-          dragState !== null &&
-            !isContextDrag &&
-            flatReorderEnabled &&
-            (dragState.activeSection === "pinned"
-              ? "min-h-[calc(100%+1.5rem)]"
-              : "min-h-[calc(100%+3rem)]"),
-        )}
-        fixedHeader={
-          showArchivedView ? (
-            <SidebarGroup className="z-[1]">{archivedThreadsView.header}</SidebarGroup>
-          ) : (
-            <SidebarGroup className="z-[1]">
-              <SidebarThreadHeader
-                projectScope={
-                  <SidebarProjectScopeMenu
-                    environments={environments}
-                    excludedEnvironmentIds={menuExcludedEnvironmentIds}
-                    onChangeEnvironmentFilter={changeEnvironmentFilter}
-                    scopeGroups={visibleScopeGroups}
-                    scopedProjectGroups={scopedProjectGroups}
-                    projectScopeKeys={projectScopeKeys}
-                    showProjectEnvironments={showProjectEnvironments}
-                    primaryEnvironmentId={primaryEnvironmentId}
-                    environmentMachineById={environmentMachineById}
-                    keybindings={keybindings}
-                    canPinProjectGroup={canPinProject}
-                    onToggleProjectGroupPin={toggleProjectGroupPin}
-                    onSetProjectScopeKeys={setProjectScopeKeys}
-                    onToggleProjectScopeKey={toggleProjectScopeKey}
-                    onOpenProjectSettings={openProjectSettings}
-                  />
-                }
-                viewOptions={<SidebarViewOptionsMenu />}
-                activeProjectScopeLabel={scopedProjectGroups.length > 0 ? scopedProjectNames : null}
-                onClearProjectScope={
-                  scopedProjectGroups.length > 0 ? () => setProjectScopeKeys([]) : undefined
-                }
-                activeEnvironmentScopeLabel={activeEnvironmentScopeLabel}
-                activeEnvironmentScopeIsPrivacySensitive={activeEnvironmentScopeIsPrivacySensitive}
-                onClearEnvironmentScope={
-                  hasActiveEnvironmentFilter ? showAllEnvironments : undefined
-                }
-                onNewThread={handleNewThreadClick}
-                newThreadDisabled={projects.length === 0}
-                newThreadShortcutLabel={newThreadShortcutLabel}
-                onAddProject={openAddProjectCommandPalette}
-                searchInputRef={threadSearchInputRef}
-                searchQuery={threadSearchQuery}
-                onSearchQueryChange={(value) => {
-                  setThreadSearchQuery(value);
-                  setScrollActiveSearchResult(true);
-                  setIsKeyboardSearchHighlight(false);
-                  setSearchHighlightKey(null);
-                }}
-                onSearchKeyDown={handleThreadSearchKeyDown}
-                isSearching={isSearchingThreads}
-                searchResultCount={threadSearchResults.length}
-                activeSearchResultIndex={activeSearchResultIndex}
-                onClearSearch={clearThreadSearch}
-              />
-            </SidebarGroup>
-          )
-        }
-      >
-        {showArchivedView ? (
-          <SidebarGroup className="flex-1" role="presentation">
-            {archivedThreadsView.content}
-          </SidebarGroup>
-        ) : (
-          <SidebarGroup className="flex-1" role="presentation">
-            {isSearchingThreads ? (
-              threadSearchResults.length > 0 ? (
-                <DndContext
-                  sensors={dndSensors}
-                  autoScroll={false}
-                  onDragStart={(event) => {
-                    contextDragKeyRef.current = String(event.active.id);
+      <div className="flex min-h-0 flex-1">
+        <SidebarNavigationRail
+          hasPendingAttention={hasPendingAttention}
+          onCyclePendingAttention={handleCyclePendingAttention}
+          isElectron={isElectron}
+          preferredEnvironmentId={footerPreferredEnvironmentId}
+          visibleEnvironmentIds={visibleEnvironmentIds}
+        />
+        <div className="-ms-1 flex min-h-0 min-w-0 flex-1 flex-col [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden">
+          <SidebarContent
+            ref={sidebarContentRef}
+            className={cn(
+              "min-h-full",
+              // dnd-kit scrolls by the labels that open above the lifted row; a short list must have that room.
+              dragState !== null &&
+                !isContextDrag &&
+                flatReorderEnabled &&
+                (dragState.activeSection === "pinned"
+                  ? "min-h-[calc(100%+1.5rem)]"
+                  : "min-h-[calc(100%+3rem)]"),
+            )}
+            fixedHeader={
+              <SidebarGroup className="z-[1]">
+                <SidebarThreadHeader
+                  projectScope={
+                    <SidebarProjectScopeMenu
+                      environments={environments}
+                      excludedEnvironmentIds={menuExcludedEnvironmentIds}
+                      onChangeEnvironmentFilter={changeEnvironmentFilter}
+                      scopeGroups={visibleScopeGroups}
+                      scopedProjectGroups={scopedProjectGroups}
+                      projectScopeKeys={projectScopeKeys}
+                      showProjectEnvironments={showProjectEnvironments}
+                      primaryEnvironmentId={primaryEnvironmentId}
+                      environmentMachineById={environmentMachineById}
+                      keybindings={keybindings}
+                      canPinProjectGroup={canPinProject}
+                      onToggleProjectGroupPin={toggleProjectGroupPin}
+                      onSetProjectScopeKeys={setProjectScopeKeys}
+                      onToggleProjectScopeKey={toggleProjectScopeKey}
+                      onOpenProjectSettings={openProjectSettings}
+                    />
+                  }
+                  viewOptions={
+                    <SidebarViewOptionsMenu
+                      shelfVisibility={shelfVisibility}
+                      onShelfVisibilityChange={setShelfVisibility}
+                      snoozedCount={snoozedThreads.length}
+                      settledCount={settledCount}
+                      archivedCount={archivedShelf.count}
+                    />
+                  }
+                  activeProjectScopeLabel={
+                    scopedProjectGroups.length > 0 ? scopedProjectNames : null
+                  }
+                  onClearProjectScope={
+                    scopedProjectGroups.length > 0 ? () => setProjectScopeKeys([]) : undefined
+                  }
+                  activeEnvironmentScopeLabel={activeEnvironmentScopeLabel}
+                  activeEnvironmentScopeIsPrivacySensitive={
+                    activeEnvironmentScopeIsPrivacySensitive
+                  }
+                  onClearEnvironmentScope={
+                    hasActiveEnvironmentFilter ? showAllEnvironments : undefined
+                  }
+                  onNewThread={handleNewThreadClick}
+                  newThreadDisabled={projects.length === 0}
+                  newThreadShortcutLabel={newThreadShortcutLabel}
+                  onAddProject={openAddProjectCommandPalette}
+                  searchInputRef={threadSearchInputRef}
+                  searchQuery={threadSearchQuery}
+                  onSearchQueryChange={(value) => {
+                    setThreadSearchQuery(value);
+                    setScrollActiveSearchResult(true);
+                    setIsKeyboardSearchHighlight(false);
+                    setSearchHighlightKey(null);
                   }}
-                >
-                  <ul
-                    ref={searchResultsListRef}
-                    id="sidebar-thread-search-results"
-                    role="listbox"
-                    aria-label={gt`Thread search results`}
-                    className="flex flex-col gap-px"
+                  onSearchKeyDown={handleThreadSearchKeyDown}
+                  isSearching={isSearchingThreads}
+                  searchResultCount={totalSearchResultCount}
+                  activeSearchResultIndex={activeSearchResultIndex}
+                  onClearSearch={clearThreadSearch}
+                />
+              </SidebarGroup>
+            }
+          >
+            <SidebarGroup className="flex-1" role="presentation">
+              {isSearchingThreads ? (
+                totalSearchResultCount > 0 ? (
+                  <DndContext
+                    sensors={dndSensors}
+                    autoScroll={false}
+                    onDragStart={(event) => {
+                      contextDragKeyRef.current = String(event.active.id);
+                    }}
                   >
-                    {threadSearchResults.map((thread, index) => {
-                      const threadKey = scopedThreadKey(
-                        scopeThreadRef(thread.environmentId, thread.id),
-                      );
-                      const isHighlighted = activeSearchResultIndex === index;
-                      return (
-                        <SidebarSearchResultRow
-                          isSettled={settledThreadKeys.has(threadKey)}
-                          key={threadKey}
-                          thread={thread}
-                          project={
-                            projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
-                          }
-                          projectIconFallbacks={projectIconFallbacksByKey.get(
-                            `${thread.environmentId}:${thread.projectId}`,
-                          )}
-                          projectDisplayName={
-                            projectDisplayNameByKey.get(
-                              `${thread.environmentId}:${thread.projectId}`,
-                            ) ?? null
-                          }
-                          environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
-                          environmentMachine={
-                            environmentMachineById.get(thread.environmentId) ?? "server"
-                          }
-                          providerEntryByInstanceId={
-                            providerEntriesByEnvironment.get(thread.environmentId) ??
-                            EMPTY_PROVIDER_ENTRIES
-                          }
-                          isHighlighted={isHighlighted}
-                          isKeyboardHighlighted={isHighlighted && isKeyboardSearchHighlight}
-                          scrollIntoView={isHighlighted && scrollActiveSearchResult}
-                          isRouteActive={routeRowThreadKey === threadKey}
-                          resultId={threadSearchResultId(index)}
-                          searchMatch={
-                            threadSearchMatchByKey.get(
-                              threadSearchMatchKey({
-                                environmentId: thread.environmentId,
-                                threadId: thread.id,
-                              }),
-                            ) ?? null
-                          }
-                          searchQuery={threadSearchQuery}
-                          searchMatchQuery={threadSearch.query}
-                          onHighlight={() => {
-                            if (activeSearchResultIndex === index) return;
-                            setScrollActiveSearchResult(false);
-                            setIsKeyboardSearchHighlight(false);
-                            setActiveSearchResultIndex(index);
-                          }}
-                          onSelect={() => selectThreadSearchResult(thread)}
-                          onContextMenu={handleSearchResultContextMenu}
-                          onFileDropThreads={handleFileDrop}
-                        />
-                      );
-                    })}
-                  </ul>
-                </DndContext>
-              ) : (
-                <p
-                  role="status"
-                  className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
-                >
-                  {threadSearch.isPending
-                    ? gt`Searching thread messages…`
-                    : threadSearch.failed
-                      ? gt`Couldn't search thread messages`
-                      : gt`No threads found`}
-                </p>
-              )
-            ) : null}
-            {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-            {showEmptyState ? (
-              <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
-                {hasEnvironmentFilter && hasAnyProjects && projects.length === 0 ? (
-                  <>
-                    <span>
-                      <T>No threads in the selected environments</T>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={showAllEnvironments}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    <ul
+                      ref={searchResultsListRef}
+                      id="sidebar-thread-search-results"
+                      role="listbox"
+                      aria-label={gt`Thread search results`}
+                      className="flex flex-col gap-px"
                     >
-                      <T>Show all environments</T>
-                    </button>
-                  </>
-                ) : projects.length === 0 ? (
-                  <>
-                    <span>
-                      <T>No projects yet</T>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={openAddProjectCommandPalette}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    >
-                      <PlusIcon className="-mx-0.5 size-3" />
-                      <T>Add project</T>
-                    </button>
-                  </>
-                ) : scopedProjectGroups.length > 0 ? (
-                  <>
-                    <span>
-                      {settledCount > 0
-                        ? scopedProjectGroups.length > 1
-                          ? gt`No active threads in these projects`
-                          : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
-                        : scopedProjectGroups.length > 1
-                          ? gt`No threads in these projects yet`
-                          : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setProjectScopeKeys([])}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    >
-                      <T>Show all projects</T>
-                    </button>
-                  </>
-                ) : hasEnvironmentFilter ? (
-                  <>
-                    <span>
-                      <T>No threads in the selected environments</T>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={showAllEnvironments}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    >
-                      <T>Show all environments</T>
-                    </button>
-                  </>
-                ) : (
-                  <T>No threads yet</T>
-                )}
-              </div>
-            ) : null}
-            {!isSearchingThreads ? (
-              <DndContext
-                sensors={dndSensors}
-                autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
-                collisionDetection={dndCollisionDetection}
-                modifiers={dndModifiers}
-                onDragStart={handleThreadDragStart}
-                onDragOver={handleThreadDragOver}
-                onDragEnd={handleThreadDragEnd}
-              >
-                <SidebarSortableContext
-                  items={sidebarListItems}
-                  dragging={dragState !== null && flatReorderEnabled}
-                  enabled={!isContextDrag && flatReorderEnabled}
-                  settledOrder={draggedSettledOrder}
-                  settledExpanded={settledShelfExpanded}
-                  settledVisibleCount={settledVisibleCount}
-                  routeThreadKey={routeRowThreadKey}
-                  snoozedThreadCount={snoozedThreads.length}
-                >
-                  <ul
-                    ref={attachTreeRef}
-                    // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
-                    // controls.
-                    role="presentation"
-                    data-deduped-unread-count={groupedProjection?.dedupedUnreadCount}
-                    data-deduped-attention-count={groupedProjection?.dedupedAttentionCount}
-                    className={cn(
-                      "relative flex flex-col gap-px",
-                      sidebarListItems.length > 0 && "flex-1",
-                      actionSweep !== null && "**:pointer-events-none",
-                      // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
-                      // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
-                      // A group drag projects none.
-                      dragState !== null &&
-                        !isContextDrag &&
-                        flatReorderEnabled &&
-                        "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-(--sidebar-drag-reach) after:h-px after:content-['']",
-                    )}
-                    style={
-                      dragState === null
-                        ? undefined
-                        : ({ "--sidebar-drag-reach": `${dragState.reach}px` } as CSSProperties)
-                    }
-                  >
-                    {(() => {
-                      const renderThreadRow = (
-                        thread: EnvironmentThreadShell,
-                        section: SidebarSection,
-                        // The tree row of the project folder or tag group this row sits in.
-                        folderRow?: string,
-                        occurrence?: {
-                          readonly occurrenceKey: string;
-                          readonly sourceTagId: TagId | null;
-                          readonly isScratch: boolean;
-                          readonly secondaryTagIds: ReadonlyArray<TagId>;
-                        },
-                      ) => {
+                      {threadSearchResults.map((thread, index) => {
                         const threadKey = scopedThreadKey(
                           scopeThreadRef(thread.environmentId, thread.id),
                         );
-                        const rowKey = occurrence?.occurrenceKey ?? threadKey;
-                        const isCard =
-                          section === "active" || section === "pinned" || section === "working";
-                        const rowVariant = folderRow
-                          ? folderRowsMultiline
-                            ? "folder-multiline"
-                            : "folder"
-                          : isCard
-                            ? "card"
-                            : "slim";
-                        const secondaryTags =
-                          occurrence &&
-                          sidebarTagMembershipMode === "single" &&
-                          occurrence.secondaryTagIds.length > 0
-                            ? occurrence.secondaryTagIds.flatMap((id) => {
-                                const tag = tagRegistry.activeTagsById.get(id);
-                                return tag
-                                  ? [{ id: tag.id, name: tag.name, color: tag.color }]
-                                  : [];
-                              })
-                            : undefined;
+                        const isHighlighted = activeSearchResultIndex === index;
                         return (
-                          <MemoSortableThreadRow
-                            key={rowKey}
-                            sortableId={rowKey}
-                            rowKey={rowKey}
-                            sourceTagId={occurrence?.sourceTagId ?? null}
-                            isScratch={
-                              occurrence?.isScratch ??
-                              (projectByKey.get(`${thread.environmentId}:${thread.projectId}`)
-                                ?.isScratch === true &&
-                                (thread.workspace?.bindings.length ?? 0) === 0)
-                            }
-                            secondaryTags={secondaryTags}
-                            contextDrag={isContextDrag}
-                            sortableDisabled={
-                              renamingThreadKey === threadKey ||
-                              (!isTagGrouped && !draggableThreadKeys.has(threadKey)) ||
-                              optimisticDrop !== null
-                            }
+                          <SidebarSearchResultRow
+                            isSettled={settledThreadKeys.has(threadKey)}
+                            key={threadKey}
                             thread={thread}
-                            variant={rowVariant}
-                            layout={rowLayout}
-                            section={section}
-                            navigationParent={
-                              folderRow ??
-                              (section === "working" ||
-                              section === "snoozed" ||
-                              section === "settled"
-                                ? `shelf:${section}`
-                                : undefined)
-                            }
-                            variantAction={
-                              section === "snoozed"
-                                ? "unsnooze"
-                                : section === "settled"
-                                  ? "unsettle"
-                                  : "settle"
-                            }
-                            settlementSupported={serverConfigs.has(thread.environmentId)}
-                            snoozeSupported={serverConfigs.has(thread.environmentId)}
-                            pinningSupported={serverConfigs.has(thread.environmentId)}
-                            multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
-                            isPinned={thread.pinnedAt != null}
-                            dropVerb={
-                              flatReorderEnabled && dragState?.activeThreadKey === threadKey
-                                ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)
-                                : null
-                            }
-                            dragOverPinned={
-                              flatReorderEnabled &&
-                              dragState?.activeThreadKey === threadKey &&
-                              dragTargetSection === "pinned"
-                            }
-                            sweepAction={
-                              actionSweep?.keys.has(threadKey) ? actionSweep.action : null
-                            }
-                            snoozeWakeLabelText={
-                              section === "snoozed" && thread.snoozedUntil != null
-                                ? snoozeWakeLabel(
-                                    thread.snoozedUntil,
-                                    { now: new Date().toISOString() },
-                                    messages,
-                                  )
-                                : null
-                            }
-                            wokeAt={threadWokeAt(thread, { now: snoozeNow })}
-                            isActive={routeRowThreadKey === threadKey}
-                            revealRef={
-                              routeRowThreadKey === threadKey ? revealActiveRow : undefined
-                            }
-                            isRouteThread={routeThreadKey === threadKey}
-                            readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
-                            jumpLabel={showJumpHints ? (jumpLabelByKey.get(rowKey) ?? null) : null}
-                            environmentLabel={
-                              environmentLabelById.get(thread.environmentId) ?? null
-                            }
-                            environmentMachine={
-                              environmentMachineById.get(thread.environmentId) ?? "server"
-                            }
                             project={
                               projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ??
                               null
@@ -4734,308 +4535,658 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 `${thread.environmentId}:${thread.projectId}`,
                               ) ?? null
                             }
+                            environmentLabel={
+                              environmentLabelById.get(thread.environmentId) ?? null
+                            }
+                            environmentMachine={
+                              environmentMachineById.get(thread.environmentId) ?? "server"
+                            }
                             providerEntryByInstanceId={
                               providerEntriesByEnvironment.get(thread.environmentId) ??
                               EMPTY_PROVIDER_ENTRIES
                             }
-                            timestampFormat={timestampFormat}
-                            onThreadClick={handleThreadClickStable}
-                            onThreadActivate={navigateToThread}
-                            onStartRename={startThreadRename}
-                            onRenameTitleChange={setRenamingTitle}
-                            onCommitRename={commitThreadRename}
-                            onCancelRename={cancelThreadRename}
-                            isRenaming={renamingThreadKey === threadKey}
-                            renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
-                            onContextMenu={handleThreadContextMenu}
-                            onSettle={attemptSettleStable}
-                            onActionSweepStart={startActionSweep}
-                            onUnsettle={attemptUnsettle}
-                            onSnooze={attemptSnooze}
-                            onUnsnooze={attemptUnsnooze}
-                            onUnpin={attemptUnpin}
-                            onAcknowledgeWoke={acknowledgeWoke}
+                            isHighlighted={isHighlighted}
+                            isKeyboardHighlighted={isHighlighted && isKeyboardSearchHighlight}
+                            scrollIntoView={isHighlighted && scrollActiveSearchResult}
+                            isRouteActive={routeRowThreadKey === threadKey}
+                            resultId={threadSearchResultId(index)}
+                            searchMatch={
+                              threadSearchMatchByKey.get(
+                                threadSearchMatchKey({
+                                  environmentId: thread.environmentId,
+                                  threadId: thread.id,
+                                }),
+                              ) ?? null
+                            }
+                            searchQuery={threadSearchQuery}
+                            searchMatchQuery={threadSearch.query}
+                            onHighlight={() => {
+                              if (activeSearchResultIndex === index) return;
+                              setScrollActiveSearchResult(false);
+                              setIsKeyboardSearchHighlight(false);
+                              setActiveSearchResultIndex(index);
+                            }}
+                            onSelect={() => selectThreadSearchResult(thread)}
+                            onContextMenu={handleSearchResultContextMenu}
                             onFileDropThreads={handleFileDrop}
                           />
                         );
-                      };
-                      const from =
-                        isContextDrag || !flatReorderEnabled
-                          ? null
-                          : (dragState?.activeSection ?? null);
-                      const items: ReactNode[] = [
-                        <SidebarDraftBlock
-                          key="draft-sessions"
-                          draftIds={draftIds}
-                          routeDraftComposer={routeDraftComposer}
-                          terminalLabels={draftTerminalLabels}
-                          jumpLabelByDraftId={draftJumpLabelById}
-                          projectByKey={projectByKey}
-                          projectIconFallbacksByKey={projectIconFallbacksByKey}
-                          projectDisplayNameByKey={projectDisplayNameByKey}
-                          routeDraftId={routeDraftIdForRows}
-                          layout={rowLayout}
-                          onNavigateToDraft={navigateToDraft}
-                          onDraftContextMenu={handleDraftContextMenu}
-                          onFileDropDraft={handleFileDrop}
-                        />,
-                      ];
-                      for (const item of sidebarListItems) {
-                        if (item.kind === "thread") {
-                          // Grouped views draw active rows in their own place below.
-                          if (groupedProjection !== null && item.section === "active") continue;
-                          if (!item.hidden)
-                            items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
-                          continue;
-                        }
-                        if (groupedProjection !== null && item.marker === "active-placeholder") {
-                          for (const [
-                            sectionIndex,
-                            section,
-                          ] of groupedProjection.sections.entries()) {
-                            const groupRow = tagGroupRowId(section.key);
-                            const showMore = !section.collapsed && section.hiddenCount > 0;
-                            items.push(
-                              <SidebarTagGroupHeader
-                                key={`tag-group:${section.key}`}
-                                groupKey={section.key}
-                                kind={section.kind}
-                                tagId={section.tagId}
-                                tag={section.tag}
-                                repositoryKey={section.repositoryKey}
-                                label={section.label}
-                                pinned={section.pinned}
-                                collapsed={section.collapsed}
-                                first={pinnedThreads.length === 0 && sectionIndex === 0}
-                                totalCount={section.totalCount}
-                                dot={section.dot}
-                                onToggle={toggleTagGroup}
-                                onNewThread={(tagId, repositoryKey, options) => {
-                                  if (tagId === null && repositoryKey !== null) {
-                                    const group = findProjectGroupByRepositoryKey(repositoryKey);
-                                    if (group) {
-                                      startThreadInProjectFolder(group);
+                      })}
+                      {archivedSearchTargets.length > 0 ? (
+                        <SidebarArchivedSearchItems
+                          {...archivedShelf.searchItemsProps}
+                          startIndex={threadSearchResults.length}
+                          activeResultIndex={activeSearchResultIndex}
+                          isKeyboardHighlighted={isKeyboardSearchHighlight}
+                          scrollActiveResult={scrollActiveSearchResult}
+                          resultIdOf={threadSearchResultId}
+                          onHighlightIndex={(index) => {
+                            if (activeSearchResultIndex === index) return;
+                            setScrollActiveSearchResult(false);
+                            setIsKeyboardSearchHighlight(false);
+                            setActiveSearchResultIndex(index);
+                          }}
+                          onSelectTarget={selectArchivedSearchResult}
+                        />
+                      ) : null}
+                    </ul>
+                  </DndContext>
+                ) : showArchivedShelfSection &&
+                  (archivedShelf.isLoading || archivedShelf.hasError) ? null : (
+                  <p
+                    role="status"
+                    className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
+                  >
+                    {threadSearch.isPending
+                      ? gt`Searching thread messages…`
+                      : threadSearch.failed
+                        ? gt`Couldn't search thread messages`
+                        : gt`No threads found`}
+                  </p>
+                )
+              ) : null}
+              {isSearchingThreads && showArchivedShelfSection && archivedShelf.searchStatus ? (
+                <div data-testid="sidebar-archived-search-status" className="mt-2">
+                  {archivedShelf.searchStatus}
+                </div>
+              ) : null}
+              {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
+              {showEmptyState ? (
+                <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
+                  {hasEnvironmentFilter && hasAnyProjects && projects.length === 0 ? (
+                    <>
+                      <span>
+                        <T>No threads in the selected environments</T>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={showAllEnvironments}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <T>Show all environments</T>
+                      </button>
+                    </>
+                  ) : projects.length === 0 ? (
+                    <>
+                      <span>
+                        <T>No projects yet</T>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openAddProjectCommandPalette}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <PlusIcon className="-mx-0.5 size-3" />
+                        <T>Add project</T>
+                      </button>
+                    </>
+                  ) : scopedProjectGroups.length > 0 ? (
+                    <>
+                      <span>
+                        {settledCount > 0
+                          ? scopedProjectGroups.length > 1
+                            ? gt`No active threads in these projects`
+                            : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
+                          : scopedProjectGroups.length > 1
+                            ? gt`No threads in these projects yet`
+                            : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setProjectScopeKeys([])}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <T>Show all projects</T>
+                      </button>
+                    </>
+                  ) : hasEnvironmentFilter ? (
+                    <>
+                      <span>
+                        <T>No threads in the selected environments</T>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={showAllEnvironments}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      >
+                        <T>Show all environments</T>
+                      </button>
+                    </>
+                  ) : (
+                    <T>No threads yet</T>
+                  )}
+                </div>
+              ) : null}
+              {!isSearchingThreads ? (
+                <DndContext
+                  sensors={dndSensors}
+                  autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
+                  collisionDetection={dndCollisionDetection}
+                  modifiers={dndModifiers}
+                  onDragStart={handleThreadDragStart}
+                  onDragOver={handleThreadDragOver}
+                  onDragEnd={handleThreadDragEnd}
+                >
+                  <SidebarSortableContext
+                    items={sidebarListItems}
+                    dragging={dragState !== null && flatReorderEnabled}
+                    enabled={!isContextDrag && flatReorderEnabled}
+                    settledOrder={draggedSettledOrder}
+                    settledExpanded={settledShelfExpanded}
+                    settledVisibleCount={settledVisibleCount}
+                    routeThreadKey={routeRowThreadKey}
+                    snoozedThreadCount={snoozedThreads.length}
+                  >
+                    <ul
+                      ref={attachTreeRef}
+                      // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
+                      // controls.
+                      role="presentation"
+                      data-deduped-unread-count={groupedProjection?.dedupedUnreadCount}
+                      data-deduped-attention-count={groupedProjection?.dedupedAttentionCount}
+                      className={cn(
+                        "relative flex flex-col gap-px",
+                        sidebarListItems.length > 0 && "flex-1",
+                        actionSweep !== null && "**:pointer-events-none",
+                        // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
+                        // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
+                        // A group drag projects none.
+                        dragState !== null &&
+                          !isContextDrag &&
+                          flatReorderEnabled &&
+                          "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-(--sidebar-drag-reach) after:h-px after:content-['']",
+                      )}
+                      style={
+                        dragState === null
+                          ? undefined
+                          : ({ "--sidebar-drag-reach": `${dragState.reach}px` } as CSSProperties)
+                      }
+                    >
+                      {(() => {
+                        const renderThreadRow = (
+                          thread: EnvironmentThreadShell,
+                          section: SidebarSection,
+                          // The tree row of the project folder or tag group this row sits in.
+                          folderRow?: string,
+                          occurrence?: {
+                            readonly occurrenceKey: string;
+                            readonly sourceTagId: TagId | null;
+                            readonly isScratch: boolean;
+                            readonly secondaryTagIds: ReadonlyArray<TagId>;
+                          },
+                        ) => {
+                          const threadKey = scopedThreadKey(
+                            scopeThreadRef(thread.environmentId, thread.id),
+                          );
+                          const rowKey = occurrence?.occurrenceKey ?? threadKey;
+                          const isCard =
+                            section === "active" || section === "pinned" || section === "working";
+                          const rowVariant = folderRow
+                            ? folderRowsMultiline
+                              ? "folder-multiline"
+                              : "folder"
+                            : isCard
+                              ? "card"
+                              : "slim";
+                          const secondaryTags =
+                            occurrence &&
+                            sidebarTagMembershipMode === "single" &&
+                            occurrence.secondaryTagIds.length > 0
+                              ? occurrence.secondaryTagIds.flatMap((id) => {
+                                  const tag = tagRegistry.activeTagsById.get(id);
+                                  return tag
+                                    ? [{ id: tag.id, name: tag.name, color: tag.color }]
+                                    : [];
+                                })
+                              : undefined;
+                          return (
+                            <MemoSortableThreadRow
+                              key={rowKey}
+                              sortableId={rowKey}
+                              rowKey={rowKey}
+                              sourceTagId={occurrence?.sourceTagId ?? null}
+                              isScratch={
+                                occurrence?.isScratch ??
+                                (projectByKey.get(`${thread.environmentId}:${thread.projectId}`)
+                                  ?.isScratch === true &&
+                                  (thread.workspace?.bindings.length ?? 0) === 0)
+                              }
+                              secondaryTags={secondaryTags}
+                              contextDrag={isContextDrag}
+                              sortableDisabled={
+                                renamingThreadKey === threadKey ||
+                                (!isTagGrouped && !draggableThreadKeys.has(threadKey)) ||
+                                optimisticDrop !== null
+                              }
+                              thread={thread}
+                              variant={rowVariant}
+                              layout={rowLayout}
+                              section={section}
+                              navigationParent={
+                                folderRow ??
+                                (section === "working" ||
+                                section === "snoozed" ||
+                                section === "settled"
+                                  ? `shelf:${section}`
+                                  : undefined)
+                              }
+                              variantAction={
+                                section === "snoozed"
+                                  ? "unsnooze"
+                                  : section === "settled"
+                                    ? "unsettle"
+                                    : "settle"
+                              }
+                              settlementSupported={serverConfigs.has(thread.environmentId)}
+                              snoozeSupported={serverConfigs.has(thread.environmentId)}
+                              pinningSupported={serverConfigs.has(thread.environmentId)}
+                              multiplePullRequestsSupported={serverConfigs.has(
+                                thread.environmentId,
+                              )}
+                              isPinned={thread.pinnedAt != null}
+                              dropVerb={
+                                flatReorderEnabled && dragState?.activeThreadKey === threadKey
+                                  ? resolveSidebarDropVerb(
+                                      dragState.activeSection,
+                                      dragTargetSection,
+                                    )
+                                  : null
+                              }
+                              dragOverPinned={
+                                flatReorderEnabled &&
+                                dragState?.activeThreadKey === threadKey &&
+                                dragTargetSection === "pinned"
+                              }
+                              sweepAction={
+                                actionSweep?.keys.has(threadKey) ? actionSweep.action : null
+                              }
+                              snoozeWakeLabelText={
+                                section === "snoozed" && thread.snoozedUntil != null
+                                  ? snoozeWakeLabel(
+                                      thread.snoozedUntil,
+                                      { now: new Date().toISOString() },
+                                      messages,
+                                    )
+                                  : null
+                              }
+                              wokeAt={threadWokeAt(thread, { now: snoozeNow })}
+                              isActive={routeRowThreadKey === threadKey}
+                              revealRef={
+                                routeRowThreadKey === threadKey ? revealActiveRow : undefined
+                              }
+                              isRouteThread={routeThreadKey === threadKey}
+                              readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
+                              jumpLabel={
+                                showJumpHints ? (jumpLabelByKey.get(rowKey) ?? null) : null
+                              }
+                              environmentLabel={
+                                environmentLabelById.get(thread.environmentId) ?? null
+                              }
+                              environmentMachine={
+                                environmentMachineById.get(thread.environmentId) ?? "server"
+                              }
+                              project={
+                                projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ??
+                                null
+                              }
+                              projectIconFallbacks={projectIconFallbacksByKey.get(
+                                `${thread.environmentId}:${thread.projectId}`,
+                              )}
+                              projectDisplayName={
+                                projectDisplayNameByKey.get(
+                                  `${thread.environmentId}:${thread.projectId}`,
+                                ) ?? null
+                              }
+                              providerEntryByInstanceId={
+                                providerEntriesByEnvironment.get(thread.environmentId) ??
+                                EMPTY_PROVIDER_ENTRIES
+                              }
+                              timestampFormat={timestampFormat}
+                              onThreadClick={handleThreadClickStable}
+                              onThreadActivate={navigateToThread}
+                              onStartRename={startThreadRename}
+                              onRenameTitleChange={setRenamingTitle}
+                              onCommitRename={commitThreadRename}
+                              onCancelRename={cancelThreadRename}
+                              isRenaming={renamingThreadKey === threadKey}
+                              renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
+                              onContextMenu={handleThreadContextMenu}
+                              onSettle={attemptSettleStable}
+                              onActionSweepStart={startActionSweep}
+                              onUnsettle={attemptUnsettle}
+                              onSnooze={attemptSnooze}
+                              onUnsnooze={attemptUnsnooze}
+                              onUnpin={attemptUnpin}
+                              onAcknowledgeWoke={acknowledgeWoke}
+                              onFileDropThreads={handleFileDrop}
+                            />
+                          );
+                        };
+                        const from =
+                          isContextDrag || !flatReorderEnabled
+                            ? null
+                            : (dragState?.activeSection ?? null);
+                        const items: ReactNode[] = [
+                          <SidebarDraftBlock
+                            key="draft-sessions"
+                            draftIds={draftIds}
+                            routeDraftComposer={routeDraftComposer}
+                            terminalLabels={draftTerminalLabels}
+                            jumpLabelByDraftId={draftJumpLabelById}
+                            projectByKey={projectByKey}
+                            projectIconFallbacksByKey={projectIconFallbacksByKey}
+                            projectDisplayNameByKey={projectDisplayNameByKey}
+                            routeDraftId={routeDraftIdForRows}
+                            layout={rowLayout}
+                            onNavigateToDraft={navigateToDraft}
+                            onDraftContextMenu={handleDraftContextMenu}
+                            onFileDropDraft={handleFileDrop}
+                          />,
+                        ];
+                        for (const item of sidebarListItems) {
+                          if (item.kind === "thread") {
+                            // Grouped views draw active rows in their own place below.
+                            if (groupedProjection !== null && item.section === "active") continue;
+                            if (!item.hidden)
+                              items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                            continue;
+                          }
+                          if (groupedProjection !== null && item.marker === "active-placeholder") {
+                            for (const [
+                              sectionIndex,
+                              section,
+                            ] of groupedProjection.sections.entries()) {
+                              const groupRow = tagGroupRowId(section.key);
+                              const showMore = !section.collapsed && section.hiddenCount > 0;
+                              items.push(
+                                <SidebarTagGroupHeader
+                                  key={`tag-group:${section.key}`}
+                                  groupKey={section.key}
+                                  kind={section.kind}
+                                  tagId={section.tagId}
+                                  tag={section.tag}
+                                  repositoryKey={section.repositoryKey}
+                                  label={section.label}
+                                  pinned={section.pinned}
+                                  collapsed={section.collapsed}
+                                  first={pinnedThreads.length === 0 && sectionIndex === 0}
+                                  totalCount={section.totalCount}
+                                  dot={section.dot}
+                                  onToggle={toggleTagGroup}
+                                  onNewThread={(tagId, repositoryKey, options) => {
+                                    if (tagId === null && repositoryKey !== null) {
+                                      const group = findProjectGroupByRepositoryKey(repositoryKey);
+                                      if (group) {
+                                        startThreadInProjectFolder(group);
+                                        return;
+                                      }
+                                    }
+                                    if (tagId !== null) {
+                                      handleNewThreadInTag(tagId, options);
                                       return;
                                     }
-                                  }
-                                  if (tagId !== null) {
-                                    handleNewThreadInTag(tagId, options);
-                                    return;
-                                  }
-                                  setRepoPickerState({
-                                    open: true,
-                                    initialTagFilter: null,
-                                    initialSelectedKeys: [],
-                                  });
-                                }}
-                                onContextMenu={handleTagGroupContextMenu}
-                              />,
-                            );
-                            for (const entry of section.visibleEntries) {
-                              items.push(
-                                renderThreadRow(entry.thread, "active", groupRow, {
-                                  occurrenceKey: entry.occurrenceKey,
-                                  sourceTagId: entry.sourceTagId,
-                                  isScratch: entry.repositoryKeys.length === 0,
-                                  secondaryTagIds: entry.secondaryTagIds,
-                                }),
+                                    setRepoPickerState({
+                                      open: true,
+                                      initialTagFilter: null,
+                                      initialSelectedKeys: [],
+                                    });
+                                  }}
+                                  onContextMenu={handleTagGroupContextMenu}
+                                />,
                               );
+                              for (const entry of section.visibleEntries) {
+                                items.push(
+                                  renderThreadRow(entry.thread, "active", groupRow, {
+                                    occurrenceKey: entry.occurrenceKey,
+                                    sourceTagId: entry.sourceTagId,
+                                    isScratch: entry.repositoryKeys.length === 0,
+                                    secondaryTagIds: entry.secondaryTagIds,
+                                  }),
+                                );
+                              }
+                              if (showMore || section.canShowLess) {
+                                items.push(
+                                  <li key={`tag-group-more:${section.key}`} className="list-none">
+                                    <button
+                                      type="button"
+                                      data-sidebar-row={`${groupRow}:more`}
+                                      data-sidebar-parent={groupRow}
+                                      onClick={() => toggleTagGroupShowAll(section.key)}
+                                      className={REVEAL_ROW_CLASS_NAME}
+                                    >
+                                      <ChevronDownIcon
+                                        aria-hidden
+                                        className={cn("size-4 shrink-0", !showMore && "rotate-180")}
+                                      />
+                                      {showMore
+                                        ? gt`${plural(
+                                            { count: section.hiddenCount },
+                                            {
+                                              one: part`Show remaining ${{ count: section.hiddenCount }}`,
+                                              other: part`Show remaining ${{ count: section.hiddenCount }}`,
+                                            },
+                                          )}`
+                                        : gt`Show less`}
+                                    </button>
+                                  </li>,
+                                );
+                              }
                             }
-                            if (showMore || section.canShowLess) {
-                              items.push(
-                                <li key={`tag-group-more:${section.key}`} className="list-none">
-                                  <button
-                                    type="button"
-                                    data-sidebar-row={`${groupRow}:more`}
-                                    data-sidebar-parent={groupRow}
-                                    onClick={() => toggleTagGroupShowAll(section.key)}
-                                    className={REVEAL_ROW_CLASS_NAME}
-                                  >
-                                    <ChevronDownIcon
-                                      aria-hidden
-                                      className={cn("size-4 shrink-0", !showMore && "rotate-180")}
-                                    />
-                                    {showMore
-                                      ? gt`${plural(
-                                          { count: section.hiddenCount },
-                                          {
-                                            one: part`Show remaining ${{ count: section.hiddenCount }}`,
-                                            other: part`Show remaining ${{ count: section.hiddenCount }}`,
-                                          },
-                                        )}`
-                                      : gt`Show less`}
-                                  </button>
-                                </li>,
-                              );
-                            }
+                            continue;
                           }
-                          continue;
+                          switch (item.marker) {
+                            case "pinned-header":
+                              items.push(
+                                <SidebarDragBoundary
+                                  key="pinned-header"
+                                  marker="pinned-header"
+                                  label={gt({ context: "sidebar section" })`Pinned`}
+                                  visible={from !== null}
+                                  isDropTarget={dragTargetSection === "pinned"}
+                                />,
+                              );
+                              break;
+                            case "pinned-divider":
+                              items.push(
+                                <SidebarDragBoundary
+                                  key="pinned-divider"
+                                  marker="pinned-divider"
+                                  label={gt({ context: "sidebar section" })`Active`}
+                                  visible={from !== null}
+                                  isDropTarget={dragTargetSection === "active"}
+                                />,
+                              );
+                              break;
+                            case "active-placeholder":
+                              items.push(
+                                <SidebarSectionPlaceholder
+                                  key="active-placeholder"
+                                  marker="active-placeholder"
+                                  label={gt({ context: "sidebar section" })`Active`}
+                                  showHint={
+                                    from !== null &&
+                                    (activeThreads.length === 0 ||
+                                      (from === "active" &&
+                                        activeThreads.length === 1 &&
+                                        dragTargetSection !== null &&
+                                        dragTargetSection !== "active"))
+                                  }
+                                  isDropTarget={dragTargetSection === "active"}
+                                />,
+                              );
+                              break;
+                            case "working-header":
+                              items.push(
+                                <SidebarSectionHeader
+                                  key="working-shelf-header"
+                                  marker="working-header"
+                                  className="mt-auto"
+                                  label={gt({ context: "sidebar section" })`Working`}
+                                  count={workingThreads.length}
+                                  toggle={{
+                                    expanded: workingShelfExpanded,
+                                    onToggle: toggleWorkingShelf,
+                                  }}
+                                />,
+                              );
+                              break;
+                            case "snoozed-header":
+                              items.push(
+                                <SidebarSectionHeader
+                                  key="snoozed-shelf-header"
+                                  marker="snoozed-header"
+                                  className={cn(workingThreads.length === 0 && "mt-auto")}
+                                  label={gt({ context: "sidebar section" })`Snoozed`}
+                                  count={snoozedThreads.length}
+                                  toggle={{
+                                    expanded: snoozedShelfExpanded,
+                                    onToggle: toggleSnoozedShelf,
+                                  }}
+                                />,
+                              );
+                              break;
+                            case "settled-header":
+                              items.push(
+                                <SidebarSectionHeader
+                                  key="settled-shelf-header"
+                                  marker="settled-header"
+                                  className={cn(
+                                    workingThreads.length === 0 &&
+                                      !showSnoozedShelfSection &&
+                                      "mt-auto",
+                                  )}
+                                  label={gt({ context: "sidebar section" })`Settled`}
+                                  count={settledCount}
+                                  dragging={from !== null}
+                                  isDropTarget={dragTargetSection === "settled"}
+                                  toggle={{
+                                    expanded: settledShelfExpanded,
+                                    onToggle: toggleSettledShelf,
+                                  }}
+                                />,
+                              );
+                              break;
+                            case "settled-placeholder":
+                              items.push(
+                                <SidebarSectionPlaceholder
+                                  key="settled-placeholder"
+                                  marker="settled-placeholder"
+                                  label={gt({ context: "sidebar section" })`Settled`}
+                                  showHint={
+                                    from !== null &&
+                                    (renderedSettledThreads.length === 0 ||
+                                      (from === "settled" &&
+                                        renderedSettledThreads.length === 1 &&
+                                        dragTargetSection !== null &&
+                                        dragTargetSection !== "settled"))
+                                  }
+                                  isDropTarget={dragTargetSection === "settled"}
+                                />,
+                              );
+                              break;
+                          }
                         }
-                        switch (item.marker) {
-                          case "pinned-header":
-                            items.push(
-                              <SidebarDragBoundary
-                                key="pinned-header"
-                                marker="pinned-header"
-                                label={gt({ context: "sidebar section" })`Pinned`}
-                                visible={from !== null}
-                                isDropTarget={dragTargetSection === "pinned"}
-                              />,
-                            );
-                            break;
-                          case "pinned-divider":
-                            items.push(
-                              <SidebarDragBoundary
-                                key="pinned-divider"
-                                marker="pinned-divider"
-                                label={gt({ context: "sidebar section" })`Active`}
-                                visible={from !== null}
-                                isDropTarget={dragTargetSection === "active"}
-                              />,
-                            );
-                            break;
-                          case "active-placeholder":
-                            items.push(
-                              <SidebarSectionPlaceholder
-                                key="active-placeholder"
-                                marker="active-placeholder"
-                                label={gt({ context: "sidebar section" })`Active`}
-                                showHint={
-                                  from !== null &&
-                                  (activeThreads.length === 0 ||
-                                    (from === "active" &&
-                                      activeThreads.length === 1 &&
-                                      dragTargetSection !== null &&
-                                      dragTargetSection !== "active"))
-                                }
-                                isDropTarget={dragTargetSection === "active"}
-                              />,
-                            );
-                            break;
-                          case "working-header":
-                            items.push(
-                              <SidebarSectionHeader
-                                key="working-shelf-header"
-                                marker="working-header"
-                                className="mt-auto"
-                                label={gt({ context: "sidebar section" })`Working`}
-                                count={workingThreads.length}
-                                toggle={{
-                                  expanded: workingShelfExpanded,
-                                  onToggle: toggleWorkingShelf,
-                                }}
-                              />,
-                            );
-                            break;
-                          case "snoozed-header":
-                            items.push(
-                              <SidebarSectionHeader
-                                key="snoozed-shelf-header"
-                                marker="snoozed-header"
-                                className={cn(workingThreads.length === 0 && "mt-auto")}
-                                label={gt({ context: "sidebar section" })`Snoozed`}
-                                count={snoozedThreads.length}
-                                toggle={{
-                                  expanded: snoozedShelfExpanded,
-                                  onToggle: toggleSnoozedShelf,
-                                }}
-                              />,
-                            );
-                            break;
-                          case "settled-header":
-                            items.push(
-                              <SidebarSectionHeader
-                                key="settled-shelf-header"
-                                marker="settled-header"
-                                className={cn(
-                                  workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
-                                )}
-                                label={gt({ context: "sidebar section" })`Settled`}
-                                count={settledCount}
-                                dragging={from !== null}
-                                isDropTarget={dragTargetSection === "settled"}
-                                toggle={{
-                                  expanded: settledShelfExpanded,
-                                  onToggle: toggleSettledShelf,
-                                }}
-                              />,
-                            );
-                            break;
-                          case "settled-placeholder":
-                            items.push(
-                              <SidebarSectionPlaceholder
-                                key="settled-placeholder"
-                                marker="settled-placeholder"
-                                label={gt({ context: "sidebar section" })`Settled`}
-                                showHint={
-                                  from !== null &&
-                                  (renderedSettledThreads.length === 0 ||
-                                    (from === "settled" &&
-                                      renderedSettledThreads.length === 1 &&
-                                      dragTargetSection !== null &&
-                                      dragTargetSection !== "settled"))
-                                }
-                                isDropTarget={dragTargetSection === "settled"}
-                              />,
-                            );
-                            break;
-                        }
-                      }
-                      return items;
-                    })()}
-                    {settledShelfExpanded && hiddenSettledCount > 0 ? (
-                      <li className="list-none">
-                        <button
-                          type="button"
-                          data-sidebar-row="settled:more"
-                          data-sidebar-parent="shelf:settled"
-                          aria-disabled={olderSettledShelf.loading}
-                          onClick={() => {
-                            if (olderSettledShelf.loading) return;
-                            olderSettledShelf.retry();
-                            // A failed page was already counted when it was first asked for.
-                            if (!olderSettledFailed) showMoreSettled();
-                          }}
-                          className={REVEAL_ROW_CLASS_NAME}
+                        return items;
+                      })()}
+                      {showSettledShelfSection && settledShelfExpanded && hiddenSettledCount > 0 ? (
+                        <li className="list-none">
+                          <button
+                            type="button"
+                            data-sidebar-row="settled:more"
+                            data-sidebar-parent="shelf:settled"
+                            aria-disabled={olderSettledShelf.loading}
+                            onClick={() => {
+                              if (olderSettledShelf.loading) return;
+                              olderSettledShelf.retry();
+                              // A failed page was already counted when it was first asked for.
+                              if (!olderSettledFailed) showMoreSettled();
+                            }}
+                            className={REVEAL_ROW_CLASS_NAME}
+                          >
+                            {/* Plus means "add", so revealing more uses a chevron. */}
+                            <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+                            {olderSettledShelf.loading
+                              ? gt`Loading`
+                              : olderSettledFailed
+                                ? gt`Could not load older threads. Retry`
+                                : gt`${plural(
+                                    {
+                                      count: Math.min(
+                                        hiddenSettledCount,
+                                        THREAD_LIST_SETTLED_PAGE_COUNT,
+                                      ),
+                                    },
+                                    {
+                                      one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                      other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                    },
+                                  )}`}
+                          </button>
+                        </li>
+                      ) : null}
+                      {showArchivedShelfSection ? (
+                        <li
+                          ref={archivedShelfRef}
+                          data-testid="sidebar-archived-header"
+                          className={cn(
+                            "list-none mx-0.5",
+                            workingThreads.length === 0 &&
+                              !showSnoozedShelfSection &&
+                              !showSettledShelfSection &&
+                              "mt-auto",
+                          )}
                         >
-                          {/* Plus means "add", so revealing more uses a chevron. */}
-                          <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-                          {olderSettledShelf.loading
-                            ? gt`Loading`
-                            : olderSettledFailed
-                              ? gt`Could not load older threads. Retry`
-                              : gt`${plural(
-                                  {
-                                    count: Math.min(
-                                      hiddenSettledCount,
-                                      THREAD_LIST_SETTLED_PAGE_COUNT,
-                                    ),
-                                  },
-                                  {
-                                    one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
-                                    other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
-                                  },
-                                )}`}
-                        </button>
-                      </li>
-                    ) : null}
-                  </ul>
-                </SidebarSortableContext>
-              </DndContext>
-            ) : null}
-          </SidebarGroup>
-        )}
-      </SidebarContent>
-      <SidebarChromeFooter
-        archivedActive={showArchivedView}
-        onToggleArchived={() => {
-          if (showArchivedView) exitArchivedView();
-          else setShowArchivedView(true);
-        }}
-        isElectron={isElectron}
-        preferredEnvironmentId={footerPreferredEnvironmentId}
-        visibleEnvironmentIds={visibleEnvironmentIds}
-      />
+                          <CollapsibleSectionHeader
+                            data-sidebar-row="shelf:archived"
+                            data-testid="sidebar-archived-shelf-toggle"
+                            expanded={archivedShelfExpanded}
+                            onClick={() => setArchivedShelfExpanded((value) => !value)}
+                            accessory={
+                              archivedShelf.count !== undefined ? (
+                                <span className="font-normal tabular-nums">
+                                  {archivedShelf.count}
+                                </span>
+                              ) : null
+                            }
+                          >
+                            {gt({ context: "sidebar section" })`Archived`}
+                          </CollapsibleSectionHeader>
+                          {archivedShelfExpanded ? (
+                            <div data-testid="sidebar-archived-shelf" className="pt-0.5">
+                              {archivedShelf.content}
+                            </div>
+                          ) : null}
+                        </li>
+                      ) : null}
+                    </ul>
+                  </SidebarSortableContext>
+                </DndContext>
+              ) : null}
+            </SidebarGroup>
+          </SidebarContent>
+          <SidebarChromeNotices />
+        </div>
+      </div>
       <RepositoryScopePicker
         open={repoPickerState.open}
         initialTagFilter={repoPickerState.initialTagFilter}

@@ -18,7 +18,20 @@ const SidebarPreferences = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
-  shortcuts: ["settings", "skills", "bot", "pullRequests", "requirements", "usage", "archived"],
+  shortcuts: ["pullRequests", "requirements", "usage", "skills"],
+};
+
+export const SIDEBAR_SHELF_VISIBILITY_KEY = "t3code:sidebar:shelf-visibility";
+const SidebarShelfVisibilitySchema = Schema.Struct({
+  snoozed: Schema.Boolean,
+  settled: Schema.Boolean,
+  archived: Schema.Boolean,
+});
+export type SidebarShelfVisibility = typeof SidebarShelfVisibilitySchema.Type;
+export const DEFAULT_SIDEBAR_SHELF_VISIBILITY: SidebarShelfVisibility = {
+  snoozed: true,
+  settled: true,
+  archived: false,
 };
 
 const DEFAULT_SIDEBAR_SHORTCUT_SLOT_PX = 32;
@@ -49,6 +62,14 @@ export function computeVisibleSidebarShortcutCount(input: {
 
 export function useSidebarPreferences() {
   return useLocalStorage(SIDEBAR_PREFERENCES_KEY, DEFAULT_PREFERENCES, SidebarPreferences);
+}
+
+export function useSidebarShelfVisibility() {
+  return useLocalStorage(
+    SIDEBAR_SHELF_VISIBILITY_KEY,
+    DEFAULT_SIDEBAR_SHELF_VISIBILITY,
+    SidebarShelfVisibilitySchema,
+  );
 }
 
 export function readSidebarPreferences() {

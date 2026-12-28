@@ -86,6 +86,7 @@ type SidebarResolvedResizableOptions = {
 };
 
 type SidebarInstanceContextProps = {
+  collapsible: "offcanvas" | "icon" | "none";
   resizable: SidebarResolvedResizableOptions | null;
   side: "left" | "right";
 };
@@ -143,17 +144,30 @@ function readStoredSidebarOpen(storageKey: string | undefined): boolean | null {
   }
 }
 
-// An offcanvas sidebar turns inert once collapsed, which drops focus to the body.
+// Collapsing hides the offcanvas sidebar or the icon-mode drawer, which drops focus to the body.
 function moveFocusOutOfCollapsingSidebar() {
-  const sidebar = document.activeElement?.closest<HTMLElement>(
-    '[data-slot="sidebar"][data-collapsible-mode="offcanvas"]',
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return;
+  const sidebar = active.closest<HTMLElement>(
+    '[data-slot="sidebar"][data-collapsible-mode="offcanvas"], [data-slot="sidebar"][data-collapsible-mode="icon"]',
   );
   const wrapper = sidebar?.closest<HTMLElement>('[data-slot="sidebar-wrapper"]');
   if (!sidebar || !wrapper) return;
-  const trigger = Array.from(
+  const mode = sidebar.dataset.collapsibleMode;
+  if (mode === "icon" && active.closest("[data-sidebar-rail]")) return;
+  const externalTrigger = Array.from(
     wrapper.querySelectorAll<HTMLElement>('[data-sidebar="trigger"]'),
   ).find((element) => !sidebar.contains(element));
-  trigger?.focus({ preventScroll: true });
+  if (externalTrigger) {
+    externalTrigger.focus({ preventScroll: true });
+    return;
+  }
+  if (mode === "icon") {
+    const railTarget = sidebar.querySelector<HTMLElement>(
+      '[data-sidebar-rail] [data-shortcut="threads"] button, [data-sidebar-rail] button:not(:disabled)',
+    );
+    railTarget?.focus({ preventScroll: true });
+  }
 }
 
 interface SidebarOpenState {
@@ -328,7 +342,11 @@ function Sidebar({
   const offcanvasCollapsed = !isMobile && collapsible === "offcanvas" && state === "collapsed";
 
   const resolvedResizable = resolveSidebarResizable({ collapsible, isMobile, resizable });
-  const instanceContextValue: SidebarInstanceContextProps = { side, resizable: resolvedResizable };
+  const instanceContextValue: SidebarInstanceContextProps = {
+    collapsible,
+    side,
+    resizable: resolvedResizable,
+  };
 
   if (collapsible === "none") {
     return (
@@ -373,6 +391,7 @@ function Sidebar({
             style={
               {
                 "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+                "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
               } as React.CSSProperties
             }
           >
@@ -605,12 +624,18 @@ function SidebarRail({
   const sidebarInstance = React.use(SidebarInstanceContext);
   const suppressClickRef = React.useRef(false);
   const resolvedResizable = sidebarInstance?.resizable ?? null;
+  const collapsibleMode = sidebarInstance?.collapsible ?? "offcanvas";
   const canResize = resolvedResizable !== null && open;
+  const canDragExpandIcon =
+    resolvedResizable !== null &&
+    !open &&
+    collapsibleMode === "icon" &&
+    sidebarInstance?.side === "left";
   const railLabel = canResize ? gt`Resize Sidebar` : gt`Toggle Sidebar`;
   const railTitle = canResize ? gt`Drag to resize sidebar` : gt`Toggle Sidebar`;
   const resize = useResizeDrag<HTMLButtonElement>((event) => {
     const options = resolvedResizable;
-    if (!options || !open) return null;
+    if (!options) return null;
     const rail = event.currentTarget;
     const wrapper = rail.closest<HTMLElement>("[data-slot='sidebar-wrapper']");
     const sidebarRoot = rail.closest<HTMLElement>("[data-slot='sidebar']");
@@ -620,25 +645,73 @@ function SidebarRail({
     if (!wrapper || !sidebarRoot || !sidebarContainer) return null;
 
     const side = sidebarInstance?.side ?? "left";
+    const widthTargets = [
+      sidebarRoot.querySelector<HTMLElement>("[data-slot='sidebar-gap']"),
+      sidebarContainer,
+    ].filter((element): element is HTMLElement => element !== null);
+
+    if (!open) {
+      if (collapsibleMode !== "icon" || side !== "left") return null;
+      const iconWidth = Math.max(1, Math.round(sidebarContainer.getBoundingClientRect().width));
+      let restorePending = false;
+      wrapper.dataset.sidebarDragState = "collapsed";
+      widthTargets.forEach((element) => {
+        element.style.setProperty("transition-duration", "0ms");
+      });
+      return {
+        width: iconWidth,
+        edge: "right",
+        bounds: { min: iconWidth, max: options.maxWidth },
+        cancelOnInterrupt: true,
+        resize(nextWidth) {
+          const shouldRestore = nextWidth >= iconWidth + 48;
+          if (shouldRestore !== restorePending) {
+            restorePending = shouldRestore;
+            wrapper.dataset.sidebarDragState = restorePending ? "expanded" : "collapsed";
+          }
+          const displayWidth = restorePending ? clampSidebarWidth(nextWidth, options) : iconWidth;
+          widthTargets.forEach((element) => {
+            element.style.setProperty("width", `${displayWidth}px`);
+          });
+          return displayWidth;
+        },
+        finish(finalWidth, moved) {
+          suppressClickRef.current = moved;
+          if (moved && restorePending) {
+            commitSidebarWidth(wrapper, options, clampSidebarWidth(finalWidth, options));
+            setOpen(true);
+          }
+        },
+        cleanup() {
+          delete wrapper.dataset.sidebarDragState;
+          widthTargets.forEach((element) => {
+            element.style.removeProperty("width");
+            element.style.removeProperty("transition-duration");
+          });
+        },
+      };
+    }
+
     const canCollapse = open && side === "left" && options.collapseOnResize;
     let collapsePending = false;
     if (canCollapse) wrapper.dataset.sidebarDragState = "expanded";
     let width = clampSidebarWidth(sidebarContainer.getBoundingClientRect().width, options);
     // Write width only to gap/container during drag; inherited --sidebar-width restyles the whole app, so
     // update it at commit.
-    const widthTargets = [
-      sidebarRoot.querySelector<HTMLElement>("[data-slot='sidebar-gap']"),
-      sidebarContainer,
-    ].filter((element): element is HTMLElement => element !== null);
     const setTargetWidth = (value: number) => {
       widthTargets.forEach((element) => {
+        const collapsedWidth = collapsibleMode === "icon" ? "var(--sidebar-width-icon)" : "0px";
         element.style.setProperty(
           "width",
-          `${collapsePending && element !== sidebarContainer ? 0 : value}px`,
+          collapsePending && (collapsibleMode === "icon" || element !== sidebarContainer)
+            ? collapsedWidth
+            : `${value}px`,
         );
       });
       // Match the offcanvas left offset so releasing a drag cannot restart the slide.
-      if (canCollapse) sidebarContainer.style.left = collapsePending ? `${-value}px` : "0px";
+      if (canCollapse && collapsibleMode === "offcanvas") {
+        sidebarContainer.style.left = collapsePending ? `${-value}px` : "0px";
+      }
     };
     widthTargets.forEach((element) => {
       element.style.setProperty("transition-duration", "0ms");
@@ -772,7 +845,7 @@ function SidebarRail({
         "-translate-x-1/2 group-data-[side=left]:-right-4 absolute inset-y-0 z-20 hidden w-4 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] after:transition-colors hover:after:bg-primary/40 focus-visible:outline-hidden focus-visible:after:bg-primary/60 group-data-[side=right]:left-0 sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
         "[[data-panel-animations=true]_&]:transition-all [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
         "touch-none",
-        canResize
+        canResize || canDragExpandIcon
           ? "cursor-col-resize"
           : "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize [[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
         "group-data-[collapsible=offcanvas]:translate-x-0 hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:after:left-full",
@@ -957,6 +1030,7 @@ const sidebarMenuButtonVariants = cva(
       variant: {
         default: "font-medium text-sidebar-muted-foreground/80",
         outline: "bg-sidebar-control-surface ring-1 ring-sidebar-border",
+        rail: "font-medium text-sidebar-muted-foreground/80 data-[active=true]:bg-sidebar-row-selected data-[active=true]:shadow-xs data-[active=true]:ring-1 data-[active=true]:ring-sidebar-border/60",
       },
     },
   },

@@ -9046,7 +9046,6 @@
   "738085a6e9a14231": "Files don't move",
   "7381259a8e34a797": "Security warning",
   "738ac7479292dfc6": "Snoozed",
-  "739054dd9e4b7daf": "More sidebar shortcuts",
   "7396d44bd1e6a2d7": "Clear search",
   "739ae9d3715dd287": "Failed to copy version to the clipboard.",
   "73a5d7d37a9886ae": "Thread actions unavailable",
@@ -9115,6 +9114,7 @@
   "742ebcf8df19d4d8": "Comment",
   "7434809c62781474": "Queued",
   "743dda5e37bdd614": "beta folders project tree classic sidebar",
+  "98411f4737ad3de5": "multi-home single-home tag membership sidebar grouping labels",
   "744327da29fbdb44": [
     "Paste a ",
     [
@@ -9804,6 +9804,7 @@
   "7bb1f03cc97c271a": "Failed to add project",
   "7bc4713b617218c1": "server",
   "7bc860e0e3025f5d": "Group by",
+  "510f8cde86953a9f": "Sections",
   "7bd8c69e96c39d0f": "Clipboard API is unavailable while copying pull request link.",
   "7be755d463d8e89c": "Diff colors",
   "7becdc6f3255bcdb": "Sidebar: Toggle",
@@ -12272,6 +12273,7 @@
       }
     ]
   ],
+  "a26035c7579d6519": "Archived",
   "9d97a7f9e1151ede": "Goal",
   "9d9b9624c7bd95df": "Other folders",
   "9d9ffe259f365f53": "Preview limited: this Word document has too much auxiliary markup.",
@@ -14995,6 +14997,7 @@
       "v": "v"
     }
   ],
+  "d6df6edfbe948d5c": "Sidebar view options (filtered)",
   "bfba63059dc42ac4": "No files found.",
   "bfbd9339bbb8bc6f": "Available when this page runs inside the desktop app.",
   "bfbf992f83b4405f": "Edit memory summary",

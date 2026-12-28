@@ -4,8 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 
 import { act, render, stubGlobal } from "../../test/render";
-import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
-import { __setClientSettingsForTests } from "../hooks/useSettings";
+import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
 
 vi.mock(import("../state/server"), async (original) => {
   const actual = await original();
@@ -16,8 +15,10 @@ vi.mock(import("../state/server"), async (original) => {
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
-// The thread list needs live environments; the shortcut lives in the shell around it.
-vi.mock(import("./Sidebar"), () => ({ default: (() => null) as never }));
+// The thread list needs live environments; keep the chrome header mounted to exercise its top-right controls.
+vi.mock(import("./Sidebar"), () => ({
+  default: (() => <SidebarChromeHeader isElectron={false} />) as never,
+}));
 
 import { AppSidebarLayout } from "./AppSidebarLayout";
 
@@ -44,7 +45,7 @@ describe("sidebar toggle shortcut", () => {
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
   });
 
-  it("keeps the fixed sidebar toggle clickable after sidebar and workspace drag regions in DOM order", async () => {
+  it("places history navigation to the left of the top-right sidebar collapse button and toggles cleanly", async () => {
     localStorage.removeItem("chat_thread_sidebar_open");
     await page.viewport(1280, 800);
     await using screen = await render(
@@ -58,76 +59,30 @@ describe("sidebar toggle shortcut", () => {
     const control = screen.container.querySelector("[data-sidebar-control]")!;
     const sidebar = screen.container.querySelector("[data-app-sidebar]")!;
     const main = screen.container.querySelector("main")!;
-    const trigger = screen.container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')!;
+    const trigger = sidebar.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')!;
 
     expect(sidebar.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(main.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(getComputedStyle(trigger).getPropertyValue("-webkit-app-region")).toBe("no-drag");
-    expect(getComputedStyle(trigger).pointerEvents).toBe("auto");
+
+    if ("navigation" in window && window.navigation) {
+      const backButton = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Go back"]')!;
+      const forwardButton = sidebar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Go forward"]',
+      )!;
+      expect(backButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+        forwardButton.getBoundingClientRect().left + 2,
+      );
+      expect(forwardButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+        trigger.getBoundingClientRect().left + 2,
+      );
+    }
 
     expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded");
     await userEvent.click(trigger);
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
     await userEvent.click(trigger);
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded"));
-  });
-
-  it("aligns the sidebar toggle icon with the sidebar icon column on Linux", async () => {
-    await page.viewport(1280, 800);
-    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
-    document.documentElement.classList.add("wco");
-    const previousFontSize = document.documentElement.style.fontSize;
-    try {
-      await using screen = await render(
-        <AppSidebarLayout>
-          <div className="fixed bottom-0 left-0 w-64">
-            <SidebarFooter>
-              <SidebarMenu className="flex-row items-center">
-                <SidebarMenuItem>
-                  <SidebarMenuButton aria-label="Settings" size="icon">
-                    <svg className="size-4" data-testid="footer-icon" />
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarFooter>
-          </div>
-        </AppSidebarLayout>,
-      );
-
-      const triggerIcon = screen.container.querySelector<SVGElement>(
-        '[data-sidebar="trigger"] svg',
-      )!;
-      const footerIcon = screen.container.querySelector<SVGElement>('[data-testid="footer-icon"]')!;
-
-      for (const fontSize of [16, 18]) {
-        document.documentElement.style.fontSize = `${fontSize}px`;
-        await vi.waitFor(() => {
-          const triggerRect = triggerIcon.getBoundingClientRect();
-          const footerRect = footerIcon.getBoundingClientRect();
-          expect(triggerRect.left + triggerRect.width / 2).toBeCloseTo(
-            footerRect.left + footerRect.width / 2,
-            1,
-          );
-        });
-      }
-
-      document.documentElement.style.fontSize = "16px";
-      await page.viewport(375, 800);
-      await vi.waitFor(() => {
-        const mobileTriggerIcon = screen.container.querySelector<SVGElement>(
-          '[data-sidebar="trigger"] svg',
-        )!;
-        const mobileTriggerRect = mobileTriggerIcon.getBoundingClientRect();
-        const mobileFooterRect = footerIcon.getBoundingClientRect();
-        expect(mobileTriggerRect.left + mobileTriggerRect.width / 2).toBeCloseTo(
-          mobileFooterRect.left + mobileFooterRect.width / 2,
-          1,
-        );
-      });
-    } finally {
-      document.documentElement.classList.remove("wco");
-      document.documentElement.style.fontSize = previousFontSize;
-    }
   });
 
   // regression: #19079

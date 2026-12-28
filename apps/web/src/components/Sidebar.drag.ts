@@ -61,6 +61,21 @@ export function restrictCarriedRowsToScrollContent(
   return transform.y > maximumY ? { ...transform, y: maximumY } : transform;
 }
 
+export function rejectCollisionsAtOrBelowY(
+  args: Parameters<CollisionDetection>[0],
+  thresholdY: number | undefined,
+  detect: CollisionDetection,
+): ReturnType<CollisionDetection> {
+  if (
+    thresholdY !== undefined &&
+    args.pointerCoordinates !== null &&
+    args.pointerCoordinates.y >= thresholdY
+  ) {
+    return [{ id: args.active.id }];
+  }
+  return detect(args);
+}
+
 export function createSidebarCollisionDetection(
   isValidTarget: (id: string) => boolean,
   options: {
@@ -75,6 +90,8 @@ export function createSidebarCollisionDetection(
   const shelf = items?.findIndex(isShelfHeader) ?? -1;
   const shelfId = items && shelf >= 0 ? sidebarListItemId(items[shelf]!) : null;
   const settledId = sidebarMarkerId("settled-header");
+  const hasSettledHeader =
+    items?.some((item) => item.kind === "marker" && item.marker === "settled-header") ?? false;
   let previousY = activationY;
   let previousTop: number | undefined;
   let section: "pinned" | "active" | undefined;
@@ -112,8 +129,9 @@ export function createSidebarCollisionDetection(
       const firstActive = divider + (source.section === "pinned" ? 0 : 1);
       const from = section === "pinned" ? 0 : firstActive;
       const fromShelf = source.section === "settled" || source.section === "snoozed";
-      const to = section === "pinned" ? firstActive : shelf + (fromShelf ? 1 : 0);
-      if (section === "pinned" || (shelfTop !== undefined && pointer.y < shelfTop)) {
+      const activeEnd = shelf >= 0 ? shelf + (fromShelf ? 1 : 0) : items.length;
+      const to = section === "pinned" ? firstActive : activeEnd;
+      if (section === "pinned" || shelfTop === undefined || pointer.y < shelfTop) {
         const y = collisionRect.top + collisionRect.height / 2;
         let distance = Infinity;
         for (let i = from; i < to; i++) {
@@ -133,7 +151,7 @@ export function createSidebarCollisionDetection(
     // In a short list the card stops at the list's end with its middle still nearer to the shelf
     // above Settled, which takes no drops. The pointer reaches Settled where the card cannot.
     // Settled moves up into the row's own place while it is the target, so that place is left out.
-    if (pointer && source && source.section !== "settled" && valid(settledId)) {
+    if (pointer && source && source.section !== "settled" && hasSettledHeader && valid(settledId)) {
       const settledTop = liveTop(settledId);
       const home = rects.get(active.id);
       const atHome = home !== undefined && pointer.y >= home.top && pointer.y <= home.bottom;
@@ -244,8 +262,10 @@ export function createSidebarSortingStrategy(input: {
       marker("snoozed-header");
       projected.push(...groups.snoozed);
     }
-    marker("settled-header");
-    section("settled");
+    if (items.some((item) => item.kind === "marker" && item.marker === "settled-header")) {
+      marker("settled-header");
+      section("settled");
+    }
     const heights = projected.map((item) => {
       const index = indices.get(sidebarListItemId(item));
       const rect = index === undefined ? undefined : rects[index];
@@ -271,9 +291,9 @@ export function createSidebarSortingStrategy(input: {
           : (rect?.height ?? fallback);
     });
     const firstShelf = items.findIndex(isShelfHeader);
-    const shelfRect = rects[firstShelf];
+    const shelfRect = firstShelf >= 0 ? rects[firstShelf] : undefined;
     // Collapsed group members mount no row, so their rects are holes.
-    const beforeShelf = rects.slice(0, firstShelf).findLast(Boolean);
+    const beforeShelf = firstShelf >= 0 ? rects.slice(0, firstShelf).findLast(Boolean) : undefined;
     const lastRect = rects.findLast(Boolean);
     let shelfSpace =
       shelfRect && beforeShelf && lastRect && shelfRect.top > beforeShelf.bottom + 1

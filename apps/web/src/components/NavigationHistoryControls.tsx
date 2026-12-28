@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
-import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 
 import { shortcutLabelForCommand } from "../keybindings";
 import {
@@ -16,7 +16,7 @@ export function NavigationHistoryControls({ onBackdrop = false }: { onBackdrop?:
   if (typeof window === "undefined" || !window.navigation) return null;
 
   return (
-    <div className="relative z-10 hidden shrink-0 items-center gap-1 md:flex">
+    <div className="relative z-10 hidden shrink-0 items-center gap-0.5 md:flex [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden">
       <HistoryNavigationButton direction="back" onBackdrop={onBackdrop} />
       <HistoryNavigationButton direction="forward" onBackdrop={onBackdrop} />
     </div>
@@ -38,7 +38,7 @@ function HistoryNavigationButton({
     keybindings,
     direction === "back" ? "navigation.back" : "navigation.forward",
   );
-  const Icon = direction === "back" ? ArrowLeftIcon : ArrowRightIcon;
+  const Icon = direction === "back" ? ChevronLeftIcon : ChevronRightIcon;
   return (
     <Tooltip>
       <TooltipTrigger

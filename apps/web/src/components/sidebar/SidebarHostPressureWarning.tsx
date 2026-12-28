@@ -21,6 +21,7 @@ import { T, useGT, useMessages, plural, part } from "gt-react";
 import { CalendarClockIcon, CircleCheckIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
 import { memo, useId } from "react";
 
+import { cn } from "../../lib/utils";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
@@ -44,7 +45,11 @@ type Strained = {
 
 const DISMISSALS_KEY = "t3code:host-pressure-dismissals";
 
-export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarning() {
+export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarning({
+  placement = "footer",
+}: {
+  readonly placement?: "footer" | "rail";
+} = {}) {
   const gt = useGT();
   const dismissLabelId = useId();
   const configs = useServerConfigs();
@@ -72,10 +77,18 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
   const hide = (choice: HostPressureHide) =>
     setDismissals((current) => hideHostPressure(current, strained, choice, Date.now()));
   const canHideUntilClear = canHideHostPressureUntilClear(strained);
+  const popoverSide = placement === "rail" ? "right" : "top";
   return (
-    <SidebarMenuItem className="ms-auto shrink-0 [&+[data-sidebar-update]]:ms-0 @max-[14.5rem]:[&+[data-sidebar-update]]:-ms-0.5">
+    <SidebarMenuItem
+      className={cn(
+        "shrink-0",
+        placement === "footer" &&
+          "ms-auto [&+[data-sidebar-update]]:ms-0 @max-[14.5rem]:[&+[data-sidebar-update]]:-ms-0.5",
+      )}
+    >
       <Popover>
         <SharedTooltipTrigger
+          side={popoverSide}
           render={
             <PopoverTrigger
               render={
@@ -94,7 +107,7 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
             <TriangleAlertIcon className="size-4" />
           </span>
         </SharedTooltipTrigger>
-        <PopoverPopup side="top" align="end" padding="compact" width="md">
+        <PopoverPopup side={popoverSide} align="end" padding="compact" width="md">
           {only === null ? (
             <MachinesDetails strained={strained} />
           ) : (

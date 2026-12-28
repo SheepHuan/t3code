@@ -1,6 +1,5 @@
 import "~/index.css";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
 
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
@@ -9,7 +8,7 @@ import { act, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { isPrivacyModeEnabled, setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { ProjectLabel } from "../ProjectLabel";
-import { SidebarChromeFooter } from "./SidebarChrome";
+import { SidebarNavigationRail } from "./SidebarChrome";
 import { computeVisibleSidebarShortcutCount, SIDEBAR_PREFERENCES_KEY } from "./sidebarPreferences";
 import { SidebarProvider } from "../ui/sidebar";
 
@@ -26,12 +25,12 @@ vi.mock("./SidebarUpdatePill", () => ({
   SidebarUpdatePill: () => null,
 }));
 
-async function renderFooter(widthClassName = "w-64") {
+async function renderRail() {
   return render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
-        <div className={widthClassName}>
-          <SidebarChromeFooter />
+        <div className="flex h-96">
+          <SidebarNavigationRail />
         </div>
       </SidebarProvider>
     </AppAtomRegistryProvider>,
@@ -44,71 +43,33 @@ function cleanup() {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 }
 
-/** Opens the overflow ellipsis menu from the keyboard, as a keyboard-only user would. */
-async function openShortcutsMenu(name = "More sidebar shortcuts", item = "Archived") {
-  const trigger = page.getByRole("button", { name });
-  trigger.element().focus();
-  await userEvent.keyboard("{ArrowDown}");
-  await expect.element(page.getByRole("menuitem", { name: item })).toBeVisible();
-  return trigger;
-}
-
-async function closeMenu() {
-  await userEvent.keyboard("{Escape}");
-}
-
-it("shows every shortcut directly when they fit, overflows excess shortcuts into the menu, and keeps privacy mode out of it", async () => {
+it("renders the unified left rail shortcuts without Archived and returns focus to Settings when leaving privacy mode", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
-  // Wide footer: every available shortcut renders directly with no ellipsis button.
-  await using wideScreen = await renderFooter("w-72");
+  await using screen = await renderRail();
   for (const name of [
-    "Settings",
-    "Skills",
+    "Threads",
     "Pull requests",
     "Requirements & deliveries",
     "Usage",
-    "Archived",
+    "Skills",
+    "Settings",
   ]) {
-    await expect.element(wideScreen.getByRole("button", { name })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name })).toBeVisible();
   }
-  expect(
-    wideScreen.container.querySelector('button[aria-label="More sidebar shortcuts"]'),
-  ).toBeNull();
-  expect(
-    wideScreen.container.querySelector('button[aria-label="Turn off privacy mode"]'),
-  ).toBeNull();
+  expect(screen.container.querySelector('button[aria-label="Archived"]')).toBeNull();
+  expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
 
-  // Turning privacy mode on mounts the active exit icon and exiting keeps focus in the footer.
+  // Turning privacy mode on mounts the active exit icon and exiting keeps focus in the rail.
   await act(() => setPrivacyModeEnabled(true));
-  const wideExit = wideScreen.getByRole("button", { name: "Turn off privacy mode" });
-  await expect.element(wideExit).toBeVisible();
-  await expect.element(wideExit).toHaveAttribute("aria-pressed", "true");
+  const exitButton = screen.getByRole("button", { name: "Turn off privacy mode" });
+  await expect.element(exitButton).toBeVisible();
+  await expect.element(exitButton).toHaveAttribute("aria-pressed", "true");
   expect(document.documentElement.dataset.privacyMode).toBe("on");
 
-  await wideExit.click();
-  expect(
-    wideScreen.container.querySelector('button[aria-label="Turn off privacy mode"]'),
-  ).toBeNull();
+  await exitButton.click();
+  expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
   expect(document.documentElement.dataset.privacyMode).toBeUndefined();
-  await expect.element(wideScreen.getByRole("button", { name: "Settings" })).toHaveFocus();
-});
-
-it("overflows shortcuts into the ellipsis menu on narrow sidebars and returns privacy exit focus there", async () => {
-  using _cleanup = { [Symbol.dispose]: cleanup };
-  await using screen = await renderFooter("w-36");
-
-  // Off by default: no standalone eye button and no entry inside the overflow shortcuts menu.
-  expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
-  const trigger = await openShortcutsMenu();
-  expect(document.querySelector('[role="menuitemcheckbox"]')).toBeNull();
-  await closeMenu();
-
-  await act(() => setPrivacyModeEnabled(true));
-  const active = screen.getByRole("button", { name: "Turn off privacy mode" });
-  await expect.element(active).toBeVisible();
-  await active.click();
-  expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
-  await expect.element(trigger).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: "Settings" })).toHaveFocus();
 });
 
 it("computes sidebar shortcut overflow accurately at default and scaled interface font sizes", () => {
@@ -130,7 +91,7 @@ it("computes sidebar shortcut overflow accurately at default and scaled interfac
 it("localizes the accessible exit label when privacy mode is active", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
-  await using screen = await renderFooter();
+  await using screen = await renderRail();
 
   await act(() => setPrivacyModeEnabled(true));
   await expect.element(screen.getByRole("button", { name: "关闭隐私模式" })).toBeVisible();
@@ -176,29 +137,4 @@ it("tags the three masked regions, avoids nested double-blur, and leaves them mo
   expect(document.documentElement.dataset.privacyMode).toBeUndefined();
   expect(getComputedStyle(projectName!).filter).toBe("none");
   expect(getComputedStyle(message!).filter).toBe("none");
-});
-
-it("navigates overflow shortcut menu items one row per arrow key", async () => {
-  using _cleanup = { [Symbol.dispose]: cleanup };
-  await using screen = await renderFooter("w-36");
-
-  await expect.element(screen.getByRole("list", { name: "Sidebar shortcuts" })).toBeVisible();
-  await openShortcutsMenu();
-
-  const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-  expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
-    "Pull requests",
-    "Requirements & deliveries",
-    "Usage",
-    "Archived",
-  ]);
-  expect(document.activeElement).toBe(menuItems[0]);
-
-  await userEvent.keyboard("{ArrowDown}");
-  expect(document.activeElement).toBe(menuItems[1]);
-  await userEvent.keyboard("{ArrowDown}");
-  expect(document.activeElement).toBe(menuItems[2]);
-  await userEvent.keyboard("{ArrowDown}");
-  expect(document.activeElement).toBe(menuItems[3]);
-  await closeMenu();
 });

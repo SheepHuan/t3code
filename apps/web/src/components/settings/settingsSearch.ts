@@ -666,6 +666,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta folders project tree classic sidebar")],
   },
   {
+    id: "sidebar-tag-membership",
+    title: msg("Multiple labels"),
+    to: "/settings/appearance",
+    targetId: "boring-sidebar",
+    searchTerms: [msg("multi-home single-home tag membership sidebar grouping labels")],
+  },
+  {
     id: "boring-sidebar-multiline",
     title: msg("Two-line folder rows"),
     to: "/settings/appearance",

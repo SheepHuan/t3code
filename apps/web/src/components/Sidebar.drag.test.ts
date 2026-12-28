@@ -4,6 +4,7 @@ import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
+  rejectCollisionsAtOrBelowY,
   restrictBelowSidebarLabel,
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
@@ -252,6 +253,49 @@ describe("sidebar collision detection", () => {
       expect(at(317)).toBe("pinned");
     },
   );
+  it("rejects drops when the pointer is inside the non-sortable archived region below Settled", () => {
+    const items = [
+      pinnedHeader,
+      divider,
+      thread("source", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const { rects, activeIndex } = layout(items, "source", "source");
+    const home = rects[activeIndex]!;
+    const settledBottom = rects.at(-1)!.bottom;
+    const archivedTop = settledBottom + 4;
+    const detect = createSidebarCollisionDetection(
+      (id) => resolveSidebarDropTarget(items, "source", id) !== null,
+      { items },
+    );
+    const hit = rejectCollisionsAtOrBelowY(
+      {
+        ...collisionArgs(),
+        active: {
+          id: "source",
+          data: { current: {} },
+          rect: { current: { initial: home, translated: { ...home, top: archivedTop + 16 } } },
+        },
+        collisionRect: { ...home, top: archivedTop + 16, bottom: archivedTop + 98 },
+        pointerCoordinates: { x: 130, y: archivedTop + 20 },
+        droppableRects: new Map(
+          items.map((item, index) => [sidebarListItemId(item), rects[index]!]),
+        ),
+        droppableContainers: items.map((item, index) => ({
+          id: sidebarListItemId(item),
+          key: sidebarListItemId(item),
+          disabled: false,
+          data: { current: {} },
+          node: { current: null },
+          rect: { current: rects[index]! },
+        })),
+      },
+      archivedTop,
+      detect,
+    );
+    expect(hit[0]?.id).toBe("source");
+  });
 });
 
 describe("sidebar drag projection", () => {
@@ -383,6 +427,31 @@ describe("sidebar drag projection", () => {
     expect(strategy({ ...args, index: 2, overIndex: 2 })).toBe(moved);
     const smaller = layout(pinned, "p1", "a1", 0.75);
     expect(strategy({ ...smaller, index: 2 })?.y).toBe(-62.5);
+  });
+  it("keeps bottom shelves stationary when Settled is hidden from the list", () => {
+    const items = [
+      pinnedHeader,
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      marker("snoozed-header"),
+      thread("z1", "snoozed"),
+    ];
+    const strategy = createSidebarSortingStrategy({
+      items,
+      settledOrder: [],
+      settledExpanded: false,
+      snoozedThreadCount: 1,
+    });
+    const args = layout(items, "a2", "a1");
+    // Simulate a short list with bottom whitespace pushing Snoozed down via mt-auto.
+    const snoozedIndex = items.findIndex(
+      (item) => item.kind === "marker" && item.marker === "snoozed-header",
+    );
+    const shiftedRects = args.rects.map((rect, index) =>
+      index >= snoozedIndex ? { ...rect, top: rect.top + 200, bottom: rect.bottom + 200 } : rect,
+    );
+    expect(strategy({ ...args, rects: shiftedRects, index: snoozedIndex })?.y).toBe(0);
   });
 });
 

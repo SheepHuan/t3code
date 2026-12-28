@@ -324,17 +324,23 @@ export async function confirmAndInstallLocalUpdate(
 function ManualUpdateNotice({
   version,
   channel,
+  placement = "footer",
 }: {
   version: string;
   channel: DesktopUpdateState["channel"];
+  placement?: "footer" | "rail" | "both";
 }) {
   const gt = useGT();
   const messages = useMessages();
   const [dismissed, dismiss] = useLocalStorage("t3code:dismissed-manual-update", "", Schema.String);
   if (dismissed === version) return null;
   const title = gt`Update ${{ version }} available`;
+  const popoverSide = placement === "rail" ? "right" : placement === "footer" ? "top" : "bottom";
   return (
-    <SidebarMenuItem data-sidebar-update="" className="ms-auto shrink-0">
+    <SidebarMenuItem
+      data-sidebar-update=""
+      className={cn("shrink-0", placement !== "rail" && "ms-auto")}
+    >
       <Popover>
         <PopoverTrigger
           render={
@@ -347,7 +353,7 @@ function ManualUpdateNotice({
         >
           <ArrowUpCircleIcon />
         </PopoverTrigger>
-        <PopoverPopup side="top" align="end" width="md">
+        <PopoverPopup side={popoverSide} align="end" width="md">
           <PopoverTitle>{title}</PopoverTitle>
           <p className="mt-2 text-sm text-muted-foreground">{messages(manualUpdateGuidance)}</p>
           <div className="mt-3 flex justify-end gap-2">
@@ -370,13 +376,13 @@ function ManualUpdateNotice({
 export function SidebarUpdatePill({
   placement = "both",
 }: {
-  /** `footer`: bottom toolbar icon or active-run capsule; `both`: standalone default. */
-  readonly placement?: "footer" | "both";
+  /** `footer`: bottom toolbar icon or active-run capsule; `rail`: vertical left rail slot; `both`: standalone default. */
+  readonly placement?: "footer" | "rail" | "both";
 } = {}) {
   return <SidebarUpdateControl placement={placement} />;
 }
 
-function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "both" }) {
+function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "rail" | "both" }) {
   const state = useDesktopUpdateState();
   const gt = useGT();
   const messages = useMessages();
@@ -616,7 +622,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
     );
   };
 
-  const popoverSide = placement === "footer" ? "top" : "bottom";
+  const popoverSide = placement === "rail" ? "right" : placement === "footer" ? "top" : "bottom";
   const manualVersion =
     state?.status === "manual" && !updatesDenial ? state.availableVersion : null;
   const confirmDialog = (
@@ -676,7 +682,10 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
           key="capsule"
           data-sidebar-update=""
           data-sidebar-update-capsule=""
-          className="@container/sidebar-update ml-auto flex min-w-8 flex-1"
+          className={cn(
+            "@container/sidebar-update flex min-w-8",
+            placement === "rail" ? "shrink-0 justify-center" : "ml-auto flex-1",
+          )}
         >
           <SidebarUpdateCapsule
             run={run}
@@ -684,7 +693,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
             local={local}
             icon={statusIcon}
             popoverSide={popoverSide}
-            popoverAlign={placement === "footer" ? "end" : "start"}
+            popoverAlign={placement === "footer" || placement === "rail" ? "end" : "start"}
             {...(run.localVersion === null &&
             action === "install" &&
             localUpdateVersion !== null &&
@@ -768,7 +777,10 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
         <div
           key="button"
           data-sidebar-update=""
-          className="ml-auto shrink-0 [[data-sidebar-update]+&]:ml-0"
+          className={cn(
+            "shrink-0",
+            placement === "rail" ? "" : "ml-auto [[data-sidebar-update]+&]:ml-0",
+          )}
         >
           <Popover
             handle={releaseNotesPopoverHandle}
@@ -849,7 +861,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
   return (
     <>
       {manualVersion && state && !run ? (
-        <ManualUpdateNotice version={manualVersion} channel={state.channel} />
+        <ManualUpdateNotice version={manualVersion} channel={state.channel} placement={placement} />
       ) : null}
       {control}
       {confirmDialog}
