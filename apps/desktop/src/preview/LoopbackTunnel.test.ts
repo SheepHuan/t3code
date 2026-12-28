@@ -599,6 +599,48 @@ it.effect("caches a sharesLoopback miss for only fifteen seconds", () =>
   }),
 );
 
+it.effect("lets a slow cold-start sharesLoopback probe finish before its timeout", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    const started = yield* Deferred.make<void>();
+    const tunnelUrl = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+    const tunnel = yield* makeTunnel(() =>
+      Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.sleep(Duration.millis(2500))),
+        Effect.as(tunnelUrl),
+      ),
+    );
+    const environmentId = EnvironmentId.make("slow-remote");
+
+    const probe = yield* tunnel.sharesLoopback(environmentId).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust(Duration.millis(2500));
+    expect(yield* Fiber.join(probe)).toBe(false);
+    expect(endpoint.requests.length).toBe(1);
+  }),
+);
+
+it.effect("times out a sharesLoopback probe that stalls past its bound", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const tunnel = yield* makeTunnel(() =>
+      Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.sleep(Duration.seconds(10))),
+        Effect.as("ws://127.0.0.1:1/api/preview/tunnel"),
+      ),
+    );
+    const environmentId = EnvironmentId.make("stalled-remote");
+
+    const probe = yield* tunnel.sharesLoopback(environmentId).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust(Duration.seconds(8));
+    const error = yield* Fiber.join(probe).pipe(Effect.flip);
+    expect(error._tag).toBe("LoopbackTunnelUnavailableError");
+  }),
+);
+
 it.effect(
   "backs off consecutive sharesLoopback failures exponentially up to five minutes and resets on success",
   () =>
