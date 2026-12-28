@@ -406,6 +406,8 @@ export function makeAntigravityAcpAdapterFlavor(
     deferFinalizeForBackgroundWork: true,
     wakeOnDetachedRequest: true,
     replyEndsWithUsageUpdate: true,
+    // Match promptInactivityTimeout: agy's own stream idle timeout is 5 minutes before retrying.
+    openReplyQuietLimit: "15 minutes",
     isPersistentBackgroundTool: isAntigravityDaemonCommand,
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
     // agy sometimes loses the terminal update or wake for a background command, which would

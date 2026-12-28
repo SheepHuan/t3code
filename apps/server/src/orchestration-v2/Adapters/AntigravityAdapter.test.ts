@@ -1892,11 +1892,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         sender: `${SESSION_ID}/task-2`,
       });
       yield* agy.send(u.cmdDone(cmd2, "34 passed"));
-      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
+      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "15 minutes");
 
       yield* TestClock.adjust("8 seconds");
       yield* agy.send(u.msg("gates passed; waiting for tests."));
-      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
+      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "15 minutes");
       yield* profile.writeJson(SESSION_ID, "messages", "read.json", {
         "msg-1": true,
         "msg-2": true,
@@ -1910,11 +1910,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* agy.send(AGY_USAGE);
       assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
       yield* TestClock.adjust("3 seconds");
-      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "15 minutes");
 
       yield* TestClock.adjust("6 seconds");
       yield* agy.send(u.msg("All 34 tests passed."));
-      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "2 minutes");
+      assert.equal((yield* Queue.takeAll(agy.scheduledFinalizes)).at(-1), "15 minutes");
       yield* profile.writeTranscript(SESSION_ID, [
         ...stepsBeforeReply2,
         tStep(4, "PLANNER_RESPONSE", "All 34 tests passed."),
@@ -1927,6 +1927,105 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.include(agy.harness.assistantText(turn), "All 34 tests passed.");
       assert.lengthOf(agy.offers, 0);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps a continuation run open through non-command tools, compaction, 4s retry backoffs, and >2m stream stalls",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-cont-open-");
+        const agy = yield* openRunningCommand(
+          { IsDaemon: true, WaitMsBeforeAsync: 500 },
+          { profileDirectory: profile.dir, holdsFirstPrompt: false },
+        );
+        yield* agy.thread.turn("run tests");
+        yield* agy.send(u.cmdDone(agy.command));
+        assert.lengthOf(agy.offers, 1);
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        const cont = yield* agy.thread.startTurn("Background task completed.", agy.continuation);
+        const terminalFiber = yield* cont
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        // Non-command tool in progress after wake must hold even if an intermediate usage_update arrives.
+        const edit = {
+          toolCallId: "call_edit_sprite",
+          kind: "edit",
+          title: "Edit BotPetSprite.tsx",
+        } as const;
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(1, "PLANNER_RESPONSE", undefined, { tool_calls: [{ name: "edit_file" }] }),
+        ]);
+        yield* agy.send({ sessionUpdate: "tool_call", ...edit, status: "in_progress" });
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // Tool completes, then compaction emits usage_update before the next planner step arrives.
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(1, "PLANNER_RESPONSE", undefined, { tool_calls: [{ name: "edit_file" }] }),
+          tStep(2, "GENERIC", "Made 1 replacement"),
+          tStep(3, "CHECKPOINT", "# Resuming from a compaction"),
+        ]);
+        yield* agy.send({ sessionUpdate: "tool_call_update", ...edit, status: "completed" });
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("6 seconds");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // Transient stream EOF emits usage_update before agy's 4s retry backoff.
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(4, "ERROR_MESSAGE", undefined, {
+            error: "API error (attempt 1): stream reading error: unexpected EOF",
+          }),
+        ]);
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("4 seconds");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // A 5-minute stream stall during open reply must not prematurely close at 2 minutes.
+        yield* profile.writeTranscript(SESSION_ID, [tStep(5, "GENERIC", "Command exited with 0")]);
+        yield* agy.send(u.thought("Verifying the remaining checks."));
+        yield* TestClock.adjust("5 minutes");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // Only a final tool-less PLANNER_RESPONSE + usage_update closes the continuation run as completed.
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(6, "PLANNER_RESPONSE", "All checks and preview passed."),
+        ]);
+        yield* agy.send(u.msg("All checks and preview passed."));
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("3 seconds");
+
+        const terminal = yield* Fiber.join(terminalFiber);
+        assert.equal(terminal.status, "completed");
+        assert.include(agy.harness.assistantText(cont), "All checks and preview passed.");
+        assert.lengthOf(agy.offers, 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "fails instead of falsely completing when a continuation run goes silent for 15 minutes mid-work",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-cont-stalled-");
+        const agy = yield* openRunningCommand(
+          { IsDaemon: true, WaitMsBeforeAsync: 500 },
+          { profileDirectory: profile.dir, holdsFirstPrompt: false },
+        );
+        yield* agy.thread.turn("run tests");
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        yield* profile.writeTranscript(SESSION_ID, [tStep(1, "GENERIC", "Made 1 replacement")]);
+        const cont = yield* agy.thread.startTurn("Background task completed.", agy.continuation);
+        yield* agy.send(u.thought("Editing next file."));
+        yield* TestClock.adjust("15 minutes");
+
+        const terminal = yield* cont.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.include(terminal.failure?.message ?? "", "15 minutes");
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("ends the run when t3_background_wait releases a running command", () =>

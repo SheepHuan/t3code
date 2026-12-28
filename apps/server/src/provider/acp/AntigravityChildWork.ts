@@ -1891,10 +1891,41 @@ export const readAntigravityExecutedModel = Effect.fn("readAntigravityExecutedMo
   },
 );
 
+const RETRYABLE_API_ERROR_STEP = /^API error \(attempt \d+\):/u;
+
 /**
- * True when `agy` has a high-priority wake queued in the session's inbox or already dequeued as
- * the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE` yet.
- * Fails closed when records are missing, linked, or unreadable.
+ * Only a completed tool-less `PLANNER_RESPONSE` (or a canceled step / low-priority notice) means
+ * `agy` has yielded control; tool calls, tool results, compactions, and in-flight retry backoffs
+ * still expect another model step.
+ */
+function transcriptStepHasPendingReply(lastStep: TranscriptStep): boolean {
+  const status = lastStep.status?.trim().toUpperCase();
+  if (status === "CANCELED" || status === "CANCELLED") return false;
+  switch (lastStep.type) {
+    case "SYSTEM_MESSAGE":
+      return (
+        lastStep.content === undefined ||
+        lastStep.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
+        !lastStep.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`)
+      );
+    case "PLANNER_RESPONSE":
+      return (status !== undefined && status !== "DONE") || (lastStep.tool_calls?.length ?? 0) > 0;
+    case "CHECKPOINT":
+      return true;
+    case "ERROR_MESSAGE":
+      return RETRYABLE_API_ERROR_STEP.test(lastStep.error?.trim() ?? "");
+    case "USER_INPUT":
+      return false;
+    default:
+      return true;
+  }
+}
+
+/**
+ * True when `agy` has a high-priority wake queued in the session's inbox or `transcript.jsonl`
+ * ends on an unfinished step (waking `SYSTEM_MESSAGE`, tool-calling/in-flight `PLANNER_RESPONSE`,
+ * tool result, `CHECKPOINT`, or retryable `ERROR_MESSAGE`). Fails closed when records are missing,
+ * linked, or unreadable.
  */
 export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingReply")(
   function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
@@ -1904,12 +1935,8 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
       if (profileRoot === undefined) return false;
       if (await hasUnreadWakingInboxMessage(profileRoot, input.sessionId)) return true;
       const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
-      if (lastStep === undefined || lastStep.type !== "SYSTEM_MESSAGE") return false;
-      return (
-        lastStep.content === undefined ||
-        lastStep.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
-        !lastStep.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`)
-      );
+      if (lastStep === undefined) return false;
+      return transcriptStepHasPendingReply(lastStep);
     };
     return yield* Effect.tryPromise({
       try: read,

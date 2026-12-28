@@ -879,6 +879,46 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         );
         expect(yield* pending()).toBe(false);
 
+        // Unfinished planner steps, tool results, compactions, and retry backoffs keep the reply open.
+        for (const [step, expected] of [
+          [
+            {
+              step_index: 4,
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [{ name: "edit_file" }],
+            },
+            true,
+          ],
+          [{ step_index: 5, type: "PLANNER_RESPONSE", status: "ERROR", error: "EOF" }, true],
+          [{ step_index: 6, type: "PLANNER_RESPONSE", status: "CANCELED" }, false],
+          [{ step_index: 7, type: "GENERIC", status: "DONE", content: "Made 1 replacement" }, true],
+          [{ step_index: 8, type: "GENERIC", status: "CANCELED" }, false],
+          [{ step_index: 9, type: "CHECKPOINT", status: "DONE", content: "# Resuming" }, true],
+          [
+            {
+              step_index: 10,
+              type: "ERROR_MESSAGE",
+              status: "DONE",
+              error: "API error (attempt 1): stream reading error: unexpected EOF",
+            },
+            true,
+          ],
+          [
+            {
+              step_index: 11,
+              type: "ERROR_MESSAGE",
+              status: "DONE",
+              error: "Error 429, Message: quota exhausted, Status: RESOURCE_EXHAUSTED",
+            },
+            false,
+          ],
+          [{ step_index: 12, type: "USER_INPUT", status: "DONE", content: "/compact" }, false],
+        ] as const) {
+          yield* write(["logs", "transcript.jsonl"], `${JSON.stringify(step)}\n`);
+          expect(yield* pending(), `${step.type}:${step.status}`).toBe(expected);
+        }
+
         // Corrupt read.json fails closed rather than treating messages as unread.
         yield* write(["messages", "read.json"], "{not json");
         expect(yield* pending()).toBe(false);

@@ -873,6 +873,11 @@ export interface AcpAdapterFlavor {
    */
   readonly replyEndsWithUsageUpdate?: boolean;
   /**
+   * Maximum silence for a post-settle open reply (no closing `usage_update` yet) before deferred
+   * finalization fires. Defaults to `ACP_OPEN_REPLY_QUIET_LIMIT`.
+   */
+  readonly openReplyQuietLimit?: Duration.Input;
+  /**
    * True when the agent has a queued wake or in-flight reply that has not streamed yet (for
    * example, a second background task finished while the first wake's reply was running).
    * Checked before finalizing a settled prompt or its deferred debounce, so the turn waits
@@ -2144,6 +2149,8 @@ interface ActiveAcpTurn {
     { readonly status: "completed" | "failed"; readonly output?: string } | null
   >;
   readonly persistentBackgroundTaskIds: Set<string>;
+  /** Tools started after prompt settlement (or in a continuation run) that have no prompt RPC to hold them. */
+  readonly postSettleToolCallIds: Set<string>;
   readonly unawaitedToolCallIds: Set<string>;
   /** Monitor end notices lack output; wait for hydration or the safety timeout. */
   readonly awaitingBackgroundHydration: Set<string>;
@@ -7037,16 +7044,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ignoreTool?: (tool: AcpToolCallState) => boolean,
         ): boolean => {
           if (flavor.wakeOnDetachedRequest && agentRequests.size > 0) return true;
-          if (flavor.toolOutlivesPrompt !== undefined) {
-            // A tool that never started has nothing to report later.
-            for (const tool of context.tools.values()) {
-              if (ignoreTool?.(tool) === true) continue;
-              if (
-                toolStatus(tool.status) === "running" &&
-                !context.unawaitedToolCallIds.has(tool.toolCallId) &&
-                flavor.toolOutlivesPrompt(tool)
-              )
-                return true;
+          // A tool that never started pre-settle has nothing to report later; tools started
+          // after settlement have no prompt RPC guarding them, so any open one still holds.
+          for (const tool of context.tools.values()) {
+            if (ignoreTool?.(tool) === true) continue;
+            if (
+              context.unawaitedToolCallIds.has(tool.toolCallId) ||
+              flavor.isPersistentBackgroundTool?.(tool) === true
+            ) {
+              continue;
+            }
+            const status = toolStatus(tool.status);
+            if (
+              status === "running" &&
+              flavor.toolOutlivesPrompt !== undefined &&
+              flavor.toolOutlivesPrompt(tool)
+            ) {
+              return true;
+            }
+            if (
+              context.postSettleToolCallIds.has(tool.toolCallId) &&
+              (status === "pending" || status === "running" || status === "waiting")
+            ) {
+              return true;
             }
           }
           if (context.awaitingBackgroundHydration.size > 0) return true;
@@ -7729,6 +7749,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* rearmDeferredFinalize(context);
               return;
             }
+          }
+          if (
+            previous === undefined &&
+            projectedStatus === undefined &&
+            backgroundCommandTaskId === undefined &&
+            flavor.isPersistentBackgroundTool?.(toolCall) !== true &&
+            (context.promptSettled ||
+              (context.promptSequence === 0 &&
+                acpIsProviderContinuationMessage(context.input.message)))
+          ) {
+            context.postSettleToolCallIds.add(toolCall.toolCallId);
           }
           if (
             stoppedStatus === undefined &&
@@ -12714,7 +12745,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context.backgroundFinalizeGeneration += 1;
           const generation = context.backgroundFinalizeGeneration;
           const replyOpen = context.replyOpen;
-          const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
+          const openReplyQuietLimit = flavor.openReplyQuietLimit ?? ACP_OPEN_REPLY_QUIET_LIMIT;
+          const debounce = replyOpen ? openReplyQuietLimit : ACP_DEFERRED_FINALIZE_DEBOUNCE;
+          const failsSilentOpenReply =
+            flavor.replyEndsWithUsageUpdate === true && flavor.openReplyQuietLimit !== undefined;
           yield* Effect.gen(function* () {
             yield* Effect.sleep(debounce);
             const stillCurrent = () =>
@@ -12724,14 +12758,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               !hasDeferredBackgroundWork(context);
             if (!stillCurrent()) return;
             const pendingReply =
-              !replyOpen && flavor.hasPendingReply !== undefined
+              flavor.hasPendingReply !== undefined && (!replyOpen || failsSilentOpenReply)
                 ? yield* flavor.hasPendingReply(context.nativeThreadId)
                 : false;
             if (!stillCurrent()) return;
-            if (pendingReply) {
+            if (!replyOpen && pendingReply) {
               context.replyOpen = true;
               context.steerBoundary?.onReplyResumed?.();
               yield* scheduleDeferredFinalize(context);
+              return;
+            }
+            if (replyOpen && pendingReply && failsSilentOpenReply) {
+              const minutes = Math.max(1, Math.round(Duration.toMillis(debounce) / 60_000));
+              yield* terminalizeOpenForegroundTools(context, "failed");
+              yield* finalizeTurn(
+                context,
+                "failed",
+                makeProviderFailure({
+                  class: "provider_error",
+                  message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"} while continuing background work. Send a message to continue.`,
+                }),
+              );
               return;
             }
             const status = context.promptSettledStatus ?? "completed";
@@ -14104,6 +14151,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               toolCallIdsByBackgroundTaskId: new Map(),
               backgroundCommands: new Map(),
               persistentBackgroundTaskIds: new Set(),
+              postSettleToolCallIds: new Set(),
               unawaitedToolCallIds: new Set(),
               awaitingBackgroundHydration: new Set(),
               pendingInjectedReport: new Set(),
@@ -14572,6 +14620,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const wasPromptSettled = context.promptSettled;
                   context.promptSettled = false;
                   context.promptSettledStatus = null;
+                  context.postSettleToolCallIds.clear();
                   context.backgroundFinalizeGeneration += 1;
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
