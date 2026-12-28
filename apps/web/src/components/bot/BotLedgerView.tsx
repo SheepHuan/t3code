@@ -16,6 +16,7 @@ import {
   IssueTrackerKind,
   effectiveBotName,
   isMeituanServiceEnabled,
+  type DeliverySummary,
   type EnvironmentId,
   type IssueProvider,
   type ProjectId,
@@ -72,6 +73,7 @@ import { IssueDetailPanel } from "../requirements/IssueDetailPanel";
 import { IssueDetailPanel as TrackerIssueDetailPanel } from "../issue/IssueDetailPanel";
 import {
   canManageMeituanRelease,
+  shortCommitSha,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
@@ -1029,6 +1031,35 @@ const LEDGER_STATUS_LABELS: Readonly<Record<BotLedgerDisplayStatus, string | Msg
   archived: msg`Archived`,
 };
 
+function DeliveryReleaseNote({ summary }: { readonly summary: DeliverySummary }) {
+  const gt = useGT();
+  if (summary.releaseSkipped === true) {
+    return <span className="text-2xs text-muted-foreground">{gt`Release skipped`}</span>;
+  }
+  if (
+    summary.releaseVerificationSource === "superseded_mcm" &&
+    summary.supersededByPlanIds?.[0] !== undefined
+  ) {
+    return (
+      <span className="text-2xs text-success-foreground">
+        {gt`Via MCM #${{ id: summary.supersededByPlanIds[0] }}`}
+      </span>
+    );
+  }
+  if (
+    summary.releaseVerificationSource === "superseded_mcm" ||
+    summary.releaseVerificationSource === "plus_live_commit"
+  ) {
+    const sha = shortCommitSha(summary.verifiedCommitSha);
+    return (
+      <span className="text-2xs text-success-foreground">
+        {sha !== null ? gt`Verified live (${{ sha }})` : gt`Verified live`}
+      </span>
+    );
+  }
+  return null;
+}
+
 function DeliveryRow({
   delivery,
   busy,
@@ -1158,6 +1189,7 @@ function DeliveryRow({
             )}
           </span>
         ) : null}
+        {track === "meituan" ? <DeliveryReleaseNote summary={summary} /> : null}
         {summary.error !== null ? (
           <span className="text-2xs text-destructive-foreground">{gt`Needs refresh`}</span>
         ) : null}
@@ -1501,6 +1533,9 @@ function LedgerBody({
                       <span className="shrink-0 text-2xs text-muted-foreground">
                         {item.issue ? `#${item.issue.id}` : projectTitle(item.projectId)}
                       </span>
+                      {item.deliverySummary !== undefined ? (
+                        <DeliveryReleaseNote summary={item.deliverySummary} />
+                      ) : null}
                       <span className="shrink-0 rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
                         {m(LEDGER_STATUS_LABELS[botLedgerItemDisplayStatus(item)])}
                       </span>

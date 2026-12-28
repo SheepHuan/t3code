@@ -3150,6 +3150,9 @@ const make = Effect.gen(function* () {
       : { rebaseRequired: changeRequest.rebaseRequired }),
     ...(changeRequest.stack === undefined ? {} : { stack: changeRequest.stack }),
     ...(changeRequest.headSha?.trim() ? { headSha: changeRequest.headSha.trim() } : {}),
+    ...(changeRequest.mergeCommitSha?.trim()
+      ? { mergeCommitSha: changeRequest.mergeCommitSha.trim() }
+      : {}),
     ...(changeRequest.autoMergeEnabled === undefined
       ? {}
       : { autoMergeEnabled: changeRequest.autoMergeEnabled }),

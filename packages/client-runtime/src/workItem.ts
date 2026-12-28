@@ -4,7 +4,11 @@ import type {
   WorkItemCommandInput,
   WorkItemExecution,
   WorkItemExecutionId,
+  DeliveryScope,
+  DeliveryReleaseEvidence,
+  DeliveryStalePlan,
   DeliverySummary,
+  WorkItemDelivery,
   IssueActor,
   IssueLabel,
   IssueListSort,
@@ -22,11 +26,116 @@ import type {
 import * as DateTime from "effect/DateTime";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 
+export type DeliveryStageKey = "development" | "testing" | "merge" | "release" | "complete";
+export type DeliveryStageState = "complete" | "active" | "pending" | "unknown" | "skipped";
+export interface DeliveryStage {
+  readonly key: DeliveryStageKey;
+  readonly label: string;
+  readonly state: DeliveryStageState;
+  readonly detailLabel?: string | undefined;
+}
+
+const MCM_PLAN_ID_PATTERN = /^[1-9]\d*$/u;
+const MCM_PLAN_INPUT_PATTERN = /^(?:MCM\s*)?#?\s*(\d+)$/iu;
+const MCM_PLAN_URL_PATTERNS: ReadonlyArray<RegExp> = [
+  /\/plan\/detail\/(\d+)(?:[/?#]|$)/iu,
+  /\/plan\/(\d+)(?:[/?#]|$)/iu,
+  /[?&](?:planId|id)=(\d+)(?:[&#]|$)/iu,
+];
+
+/** Accepts a bare numeric id (`1139671`, `#1139671`, `MCM #1139671`) or an MCM plan URL. */
+export function parseMcmPlanIdInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const direct = trimmed.match(MCM_PLAN_INPUT_PATTERN);
+  if (direct !== null) {
+    const id = direct[1]!;
+    return MCM_PLAN_ID_PATTERN.test(id) ? id : null;
+  }
+  for (const pattern of MCM_PLAN_URL_PATTERNS) {
+    const match = trimmed.match(pattern);
+    if (match === null) continue;
+    const id = match[1]!;
+    return MCM_PLAN_ID_PATTERN.test(id) ? id : null;
+  }
+  return null;
+}
+
+export function shortCommitSha(sha: string | null | undefined): string | null {
+  const trimmed = sha?.trim() ?? "";
+  return trimmed.length === 0 ? null : trimmed.slice(0, 7);
+}
+
+export function formatStalePlanLabel(
+  stale: DeliveryStalePlan,
+  t: UiTranslator = translateUi.bind(null, "en"),
+): string {
+  const supersededBy = stale.supersededByPlanId?.trim();
+  if (stale.reason === "not_found") {
+    return supersededBy
+      ? t("Deleted · released via MCM #{id}", { id: supersededBy })
+      : t("Deleted or not found");
+  }
+  if (stale.reason === "cancelled") {
+    return supersededBy
+      ? t("Cancelled · released via MCM #{id}", { id: supersededBy })
+      : t("Cancelled");
+  }
+  if (stale.reason === "superseded") {
+    if (supersededBy) return t("Superseded by MCM #{id}", { id: supersededBy });
+    const sha = shortCommitSha(stale.verifiedCommitSha);
+    if (sha !== null) return t("Superseded by live commit {sha}", { sha });
+    return t("Superseded by another release");
+  }
+  return t("Unbound");
+}
+
+export function formatServiceReleaseStatus(
+  input: {
+    readonly service: DeliveryScope["changedServices"][number];
+    readonly delivery: WorkItemDelivery;
+    readonly releaseSkipped: boolean;
+  },
+  t: UiTranslator = translateUi.bind(null, "en"),
+): {
+  readonly release: DeliveryReleaseEvidence | undefined;
+  readonly label: string;
+  readonly provenance: string;
+} {
+  const { service, delivery, releaseSkipped } = input;
+  const release = delivery.evidence.releases.find(
+    (entry) =>
+      entry.completed &&
+      entry.appkey === service.appkey &&
+      entry.target === service.target &&
+      entry.revision === service.revision,
+  );
+  const usesExternalRelease =
+    release?.verificationSource === "superseded_mcm" ||
+    release?.verificationSource === "plus_live_commit";
+  const commitSha = usesExternalRelease ? shortCommitSha(release?.verifiedCommitSha) : null;
+  const pipelineId = usesExternalRelease ? release?.pipelineId?.trim() : undefined;
+  const provenance = [commitSha, pipelineId ? t("Plus #{id}", { id: pipelineId }) : null]
+    .filter((part): part is string => part !== null && part !== "")
+    .join(" · ");
+  const label =
+    release?.verificationSource === "superseded_mcm"
+      ? t("Released via MCM #{id}", { id: release.planId })
+      : release?.verificationSource === "plus_live_commit"
+        ? t("Verified live on Plus")
+        : release !== undefined
+          ? t("Released")
+          : releaseSkipped
+            ? t("Release skipped (not required)")
+            : t("Awaiting release");
+  return { release, label, provenance };
+}
+
 export function deliveryStages(
   provider: IssueProvider,
   summary?: DeliverySummary,
   t: UiTranslator = translateUi.bind(null, "en"),
-) {
+): ReadonlyArray<DeliveryStage> {
   const confirmed = summary !== undefined && summary.progress !== "needs_confirmation";
   const merged =
     confirmed &&
@@ -35,6 +144,16 @@ export function deliveryStages(
   const released =
     merged && summary.changedServices > 0 && summary.releasedServices === summary.changedServices;
   const complete = summary?.progress === "delivery_complete" && summary.synced && !summary.error;
+  const releaseSkipped =
+    provider === "github" ||
+    summary?.releaseSkipped === true ||
+    (confirmed && summary !== undefined && summary.changedServices === 0);
+  const releaseVerificationSource = summary?.releaseVerificationSource;
+  const releaseViaOther =
+    !releaseSkipped &&
+    released &&
+    (releaseVerificationSource === "superseded_mcm" ||
+      releaseVerificationSource === "plus_live_commit");
   return [
     {
       key: "development",
@@ -51,21 +170,19 @@ export function deliveryStages(
     {
       key: "release",
       label: t("Release"),
-      state:
-        provider === "github" ||
-        summary?.releaseSkipped === true ||
-        (confirmed && summary !== undefined && summary.changedServices === 0)
-          ? "skipped"
-          : released
-            ? "complete"
-            : complete
-              ? "unknown"
-              : merged
-                ? "active"
-                : "pending",
+      state: releaseSkipped
+        ? "skipped"
+        : released
+          ? "complete"
+          : complete
+            ? "unknown"
+            : merged
+              ? "active"
+              : "pending",
+      ...(releaseViaOther ? { detailLabel: t("Via other release") } : {}),
     },
     { key: "complete", label: t("Complete"), state: complete ? "complete" : "pending" },
-  ] as const;
+  ];
 }
 
 export function canManageMeituanRelease(
@@ -309,7 +426,12 @@ export function pullRequestLabel(url: string): string {
   try {
     const path = new URL(url).pathname.split("/").filter(Boolean);
     const marker = path.findIndex(
-      (part) => part === "pull" || part === "pulls" || part === "pr" || part === "merge_requests",
+      (part) =>
+        part === "pull" ||
+        part === "pulls" ||
+        part === "pr" ||
+        part === "pull-requests" ||
+        part === "merge_requests",
     );
     if (marker > 0 && path[marker + 1] !== undefined) {
       // GitLab puts a `-` segment before `merge_requests`; the repository is before it.

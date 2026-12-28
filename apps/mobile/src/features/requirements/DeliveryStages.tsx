@@ -30,7 +30,7 @@ export function DeliveryStages({
             size={20}
             tintColorClassName={
               stage.state === "complete"
-                ? "accent-success"
+                ? "accent-adaptive-emerald-600-400"
                 : stage.state === "active"
                   ? "accent-primary"
                   : "accent-foreground-muted"
@@ -38,17 +38,18 @@ export function DeliveryStages({
           />
           <Text className="text-center text-xs">{stage.label}</Text>
           <Text className="text-center text-[10px] text-foreground-muted">
-            {t(
-              stage.state === "unknown"
-                ? "Unverified"
-                : stage.state === "skipped"
-                  ? "Not required"
-                  : stage.state === "complete"
-                    ? "Completed"
-                    : stage.state === "active"
-                      ? "In progress"
-                      : "Pending",
-            )}
+            {stage.detailLabel ??
+              t(
+                stage.state === "unknown"
+                  ? "Unverified"
+                  : stage.state === "skipped"
+                    ? "Not required"
+                    : stage.state === "complete"
+                      ? "Completed"
+                      : stage.state === "active"
+                        ? "In progress"
+                        : "Pending",
+              )}
           </Text>
         </View>
       ))}

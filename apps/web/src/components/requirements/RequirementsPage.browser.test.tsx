@@ -1319,6 +1319,8 @@ const DELIVERY_ITEM_ID = WorkItemId.make("wi-delivery");
 const MCM_THREAD = ThreadId.make("thread:mcm");
 const DELIVERY_NOW = "2026-01-01T00:00:00.000Z";
 
+type DeliveryEvidence = NonNullable<WorkItem["delivery"]>["evidence"];
+
 function makeDeliveryItem(input?: {
   readonly activeExecutionThreadId?: ThreadId;
   readonly syncError?: string | null;
@@ -1328,6 +1330,10 @@ function makeDeliveryItem(input?: {
   readonly prMerged?: boolean;
   readonly archived?: boolean;
   readonly anomaly?: string | null;
+  readonly changedServices?: NonNullable<WorkItem["delivery"]>["scope"]["changedServices"];
+  readonly releases?: DeliveryEvidence["releases"];
+  readonly planIds?: ReadonlyArray<string>;
+  readonly stalePlans?: NonNullable<DeliveryEvidence["stalePlans"]>;
 }): WorkItem {
   const execution = input?.activeExecutionThreadId
     ? {
@@ -1383,9 +1389,9 @@ function makeDeliveryItem(input?: {
         revision: 1,
         confirmedRevision: input?.confirmedRevision === undefined ? 1 : input.confirmedRevision,
         requiredPullRequests: ["https://github.com/acme/app/pull/1"],
-        changedServices: input?.prOnly
-          ? []
-          : [{ appkey: "com.sankuai.app", target: "prod", revision: "v1" }],
+        changedServices:
+          input?.changedServices ??
+          (input?.prOnly ? [] : [{ appkey: "com.sankuai.app", target: "prod", revision: "v1" }]),
       },
       evidence: {
         pullRequests: [
@@ -1394,9 +1400,10 @@ function makeDeliveryItem(input?: {
             merged: input?.prMerged ?? true,
           },
         ],
-        releases: [],
-        planIds: [],
+        releases: input?.releases ?? [],
+        planIds: [...(input?.planIds ?? [])],
         anomaly: input?.anomaly ?? null,
+        ...(input?.stalePlans === undefined ? {} : { stalePlans: input.stalePlans }),
       },
       ...(input?.releaseSkippedRevision === undefined
         ? {}
@@ -1412,20 +1419,36 @@ function deliverySummary(input?: {
   readonly prOnly?: boolean;
   readonly progress?: DeliverySummary["progress"];
   readonly mergedPullRequests?: number;
+  readonly releasedServices?: number;
+  readonly changedServices?: number;
+  readonly releaseVerificationSource?: DeliverySummary["releaseVerificationSource"];
+  readonly supersededByPlanIds?: ReadonlyArray<string>;
+  readonly verifiedCommitSha?: string;
+  readonly stalePlanCount?: number;
 }): DeliverySummary {
   return {
     revision: 1,
     progress: input?.progress ?? "awaiting_plan",
     mergedPullRequests: input?.mergedPullRequests ?? 1,
     requiredPullRequests: 1,
-    releasedServices: 0,
-    changedServices: input?.prOnly ? 0 : 1,
+    releasedServices: input?.releasedServices ?? 0,
+    changedServices: input?.changedServices ?? (input?.prOnly ? 0 : 1),
     synced: false,
     error: null,
     ...(input?.activeMcmThreadId === undefined
       ? {}
       : { activeMcmThreadId: input.activeMcmThreadId }),
     ...(input?.releaseSkipped === true ? { releaseSkipped: true } : {}),
+    ...(input?.releaseVerificationSource === undefined
+      ? {}
+      : { releaseVerificationSource: input.releaseVerificationSource }),
+    ...(input?.supersededByPlanIds === undefined
+      ? {}
+      : { supersededByPlanIds: [...input.supersededByPlanIds] }),
+    ...(input?.verifiedCommitSha === undefined
+      ? {}
+      : { verifiedCommitSha: input.verifiedCommitSha }),
+    ...(input?.stalePlanCount === undefined ? {} : { stalePlanCount: input.stalePlanCount }),
   };
 }
 
@@ -1525,8 +1548,196 @@ it("marks services as release skipped after skipping", async () => {
   );
   await using screen = await render(fixture.panel);
 
-  expect(screen.container.textContent).toContain("Release skipped");
+  expect(screen.container.textContent).toContain("Release skipped (not required)");
   expect(screen.getByRole("button", { name: "Skip release & finish" }).query()).toBeNull();
+});
+
+it("distinguishes superseded MCM, Plus live commit, and direct MCM releases", async () => {
+  using fixture = deliveryFixture(
+    makeDeliveryItem({
+      changedServices: [
+        { appkey: "com.sankuai.superseded", target: "prod", revision: "v1" },
+        { appkey: "com.sankuai.plus", target: "prod", revision: "v2" },
+        { appkey: "com.sankuai.direct", target: "prod", revision: "v3" },
+      ],
+      releases: [
+        {
+          appkey: "com.sankuai.superseded",
+          target: "prod",
+          revision: "v1",
+          planId: "222",
+          completed: true,
+          verificationSource: "superseded_mcm",
+          verifiedCommitSha: "abcdef1234567890",
+          pipelineId: "p-9",
+        },
+        {
+          appkey: "com.sankuai.plus",
+          target: "prod",
+          revision: "v2",
+          planId: "333",
+          completed: true,
+          verificationSource: "plus_live_commit",
+          verifiedCommitSha: "1234567890abcdef",
+          pipelineId: "p-7",
+        },
+        {
+          appkey: "com.sankuai.direct",
+          target: "prod",
+          revision: "v3",
+          planId: "444",
+          completed: true,
+          verificationSource: "direct_mcm",
+        },
+      ],
+    }),
+    deliverySummary({
+      progress: "delivery_complete",
+      releasedServices: 3,
+      changedServices: 3,
+      releaseVerificationSource: "superseded_mcm",
+      supersededByPlanIds: ["222"],
+    }),
+  );
+  await using screen = await render(fixture.panel);
+
+  const superseded = screen.getByText("Released via MCM #222", { exact: true });
+  await expect.element(superseded).toBeVisible();
+  expect(superseded.element().className).toContain("text-success-foreground");
+  await expect.element(screen.getByText("Verified live on Plus", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Released", { exact: true })).toBeVisible();
+  expect(screen.container.textContent).toContain("abcdef1 · Plus #p-9");
+  expect(screen.container.textContent).toContain("1234567 · Plus #p-7");
+  await expect.element(screen.getByText("Via other release", { exact: true })).toBeVisible();
+});
+
+it("unbinds an active MCM plan and immediately refreshes the delivery", async () => {
+  using fixture = deliveryFixture(
+    makeDeliveryItem({ planIds: ["111", "222"] }),
+    deliverySummary({ progress: "awaiting_plan" }),
+  );
+  const calls: string[] = [];
+  mocks.command.mockImplementation(async () => {
+    calls.push("mutate");
+    return { _tag: "Success", value: makeDeliveryItem() };
+  });
+  mocks.refreshCommand.mockImplementation(async () => {
+    calls.push("refresh");
+    return { _tag: "Success" };
+  });
+  await using screen = await render(fixture.panel);
+
+  await expect.element(screen.getByText("MCM #111", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Unbind MCM #111" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Rebind MCM ID" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Unbind MCM #111" }));
+  await vi.waitFor(() => expect(mocks.refreshCommand).toHaveBeenCalledTimes(1));
+  expect(mocks.command).toHaveBeenCalledWith({
+    environmentId: DELIVERY_ENV,
+    input: expect.objectContaining({
+      type: "release_plans",
+      id: DELIVERY_ITEM_ID,
+      expectedVersion: 1,
+      planIds: ["222"],
+    }),
+  });
+  expect(mocks.refreshCommand).toHaveBeenCalledWith({
+    environmentId: DELIVERY_ENV,
+    input: { id: DELIVERY_ITEM_ID },
+  });
+  expect(calls).toEqual(["mutate", "refresh"]);
+});
+
+it("labels stale MCM plans clearly and dismisses one without refreshing", async () => {
+  using fixture = deliveryFixture(
+    makeDeliveryItem({
+      planIds: ["222"],
+      stalePlans: [
+        {
+          planId: "999",
+          reason: "superseded",
+          detectedAt: DELIVERY_NOW,
+          supersededByPlanId: "222",
+        },
+        { planId: "888", reason: "not_found", detectedAt: DELIVERY_NOW },
+        {
+          planId: "777",
+          reason: "superseded",
+          detectedAt: DELIVERY_NOW,
+          verifiedCommitSha: "abcdef1234567890",
+        },
+      ],
+    }),
+    deliverySummary({ progress: "awaiting_plan", stalePlanCount: 3 }),
+  );
+  await using screen = await render(fixture.panel);
+
+  await expect.element(screen.getByText("Superseded by MCM #222", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Deleted or not found", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Superseded by live commit abcdef1", { exact: true }))
+    .toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Remove stale MCM #999" }));
+  await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(1));
+  expect(mocks.command).toHaveBeenCalledWith({
+    environmentId: DELIVERY_ENV,
+    input: expect.objectContaining({
+      type: "release_plans",
+      id: DELIVERY_ITEM_ID,
+      expectedVersion: 1,
+      planIds: ["222"],
+      dismissStalePlanIds: ["999"],
+    }),
+  });
+  expect(mocks.refreshCommand).not.toHaveBeenCalled();
+});
+
+it("validates and binds a replacement MCM ID inline, then refreshes", async () => {
+  using fixture = deliveryFixture(
+    makeDeliveryItem({ planIds: ["111"] }),
+    deliverySummary({ progress: "awaiting_plan" }),
+  );
+  const calls: string[] = [];
+  mocks.command.mockImplementation(async () => {
+    calls.push("mutate");
+    return { _tag: "Success", value: makeDeliveryItem() };
+  });
+  mocks.refreshCommand.mockImplementation(async () => {
+    calls.push("refresh");
+    return { _tag: "Success" };
+  });
+  await using screen = await render(fixture.panel);
+
+  await userEvent.click(screen.getByRole("button", { name: "Rebind MCM ID" }));
+  const input = screen.getByRole("textbox", { name: "MCM plan ID" });
+  await expect.element(input).toBeVisible();
+  await userEvent.type(input, "not-a-plan");
+  await userEvent.click(screen.getByRole("button", { name: "Bind" }));
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Enter a valid numeric MCM plan ID or URL.");
+  expect(mocks.command).not.toHaveBeenCalled();
+
+  await userEvent.clear(input);
+  await userEvent.type(input, "https://mcm.mws.sankuai.com/plan/detail/333{Enter}");
+  await vi.waitFor(() => expect(mocks.refreshCommand).toHaveBeenCalledTimes(1));
+  expect(mocks.command).toHaveBeenCalledWith({
+    environmentId: DELIVERY_ENV,
+    input: expect.objectContaining({
+      type: "release_plans",
+      id: DELIVERY_ITEM_ID,
+      expectedVersion: 1,
+      planIds: ["111", "333"],
+    }),
+  });
+  expect(mocks.refreshCommand).toHaveBeenCalledWith({
+    environmentId: DELIVERY_ENV,
+    input: { id: DELIVERY_ITEM_ID },
+  });
+  expect(calls).toEqual(["mutate", "refresh"]);
+  await expect
+    .element(screen.getByRole("textbox", { name: "MCM plan ID" }))
+    .not.toBeInTheDocument();
 });
 
 it("auto-opens the completion state from fallback transitions and refreshes after saving", async () => {

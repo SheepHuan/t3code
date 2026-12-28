@@ -213,7 +213,7 @@ export const makeRecoverMcmAuthentication = Effect.gen(function* () {
   ) {
     const readable =
       (input.args[0] === "user" && input.args[1] === "my") ||
-      (input.args[0] === "plan" && input.args[1] === "detail") ||
+      (input.args[0] === "plan" && ["detail", "list"].includes(input.args[1] ?? "")) ||
       (input.args[0] === "event" && ["get", "list"].includes(input.args[1] ?? ""));
     if (
       input.command !== "mcm" ||

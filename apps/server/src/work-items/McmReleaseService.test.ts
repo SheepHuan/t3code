@@ -165,7 +165,7 @@ it("requires successful operations matching the service, target and delivery PR"
     steps: [{ status: 3, stepOperation: { items: [op] } }],
   });
   expect(readMcmCoverage(plan(operation), [service])).toEqual([
-    { ...service, planId: "123", completed: true },
+    { ...service, planId: "123", completed: true, verificationSource: "direct_mcm" },
   ]);
   for (const patch of [
     { status: "FAILED" },
@@ -188,7 +188,9 @@ it("matches branch releases and rejects non-branch or mismatched operations", ()
     status: 8,
     steps: [{ status: 3, stepOperation: { items: [operation] } }],
   });
-  const covered = [{ ...service, planId: "123", completed: true }];
+  const covered = [
+    { ...service, planId: "123", completed: true, verificationSource: "direct_mcm" },
+  ];
   const branchOperation = {
     appKey: service.appkey,
     env: "prod",
@@ -285,7 +287,9 @@ it("normalizes PR URLs and matches environments directionally", () => {
   });
   const expectCovered = (env: string, target: string, expected: boolean) => {
     expect(readMcmCoverage(planWith(env), [{ ...service, target }])).toEqual(
-      expected ? [{ ...service, target, planId: "123", completed: true }] : [],
+      expected
+        ? [{ ...service, target, planId: "123", completed: true, verificationSource: "direct_mcm" }]
+        : [],
     );
   };
   expectCovered("prod", "prod", true);
@@ -366,12 +370,12 @@ it.effect(
       expect(calls).toHaveLength(2);
       status = 8;
       expect(yield* service.read("123", [serviceSpec], { forceRefresh: true })).toEqual([
-        { ...serviceSpec, planId: "123", completed: true },
+        { ...serviceSpec, planId: "123", completed: true, verificationSource: "direct_mcm" },
       ]);
       expect(calls).toHaveLength(3);
       yield* TestClock.adjust("10 days");
       expect(yield* service.read("123", [serviceSpec])).toEqual([
-        { ...serviceSpec, planId: "123", completed: true },
+        { ...serviceSpec, planId: "123", completed: true, verificationSource: "direct_mcm" },
       ]);
       expect(calls).toHaveLength(3);
     }).pipe(Effect.provide(testLayer), Effect.scoped);
@@ -389,7 +393,9 @@ it("matches default-branch MCM releases when prList misses the delivery PR", () 
     status: 8,
     steps: [{ status: 3, stepOperation: { items: [operation] } }],
   });
-  const covered = [{ ...service, planId: "123", completed: true }];
+  const covered = [
+    { ...service, planId: "123", completed: true, verificationSource: "direct_mcm" },
+  ];
   const baseOperation = {
     appKey: service.appkey,
     env: "prod",
@@ -459,4 +465,318 @@ it("matches default-branch MCM releases when prList misses the delivery PR", () 
       [service],
     ),
   ).toEqual([]);
+});
+
+const makeDetailedHarness = (
+  respond: (args: ReadonlyArray<string>) => {
+    readonly code?: number;
+    readonly stdout?: string;
+    readonly stderr?: string;
+  },
+  settingsOverride: Partial<typeof DEFAULT_SERVER_SETTINGS> = {},
+) => {
+  const calls: Array<ReadonlyArray<string>> = [];
+  const sqlite = SqlitePersistence.layerMemory;
+  const settings = Settings.ServerSettingsService.layerTest({
+    meituanIntegrationEnabled: true,
+    meituanRequirementsEnabled: true,
+    ...settingsOverride,
+  });
+  const cache = MeituanExternalStatusCache.layer.pipe(
+    Layer.provide(sqlite),
+    Layer.provide(settings),
+  );
+  const testLayer = layer.pipe(
+    Layer.provide([
+      NodeServices.layer,
+      Layer.succeed(HostProcess.Environment, { PATH: "" }),
+      settings,
+      cache,
+      Layer.succeed(ProcessRunner, {
+        run: ({ args }) =>
+          Effect.sync(() => {
+            calls.push(args);
+            const response = respond(args);
+            return {
+              code: ExitCode(response.code ?? 0),
+              stdout: response.stdout ?? "",
+              stderr: response.stderr ?? "",
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      }),
+    ]),
+  );
+  return { calls, layer: testLayer };
+};
+
+const planDetail = (input: {
+  readonly id: number;
+  readonly status?: number;
+  readonly operations?: ReadonlyArray<object>;
+}) => ({
+  id: input.id,
+  status: input.status ?? 8,
+  steps:
+    input.operations === undefined
+      ? []
+      : [{ status: 3, stepOperation: { items: input.operations } }],
+});
+
+it.effect("inspect reports cancelled plans and extracts pipeline IDs from operations", () => {
+  const prUrl = "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/22/overview";
+  const serviceSpec = { appkey: "acme.api", target: "prod", revision: prUrl };
+  const operation = (pipelinePatch: object) => ({
+    appKey: serviceSpec.appkey,
+    env: "prod",
+    status: "SUCCEED",
+    prList: [{ link: prUrl }],
+    ...pipelinePatch,
+  });
+  const { layer: testLayer } = makeDetailedHarness((args) => {
+    const planId = args[2];
+    if (planId === "123")
+      return {
+        stdout: JSON.stringify(
+          planDetail({
+            id: 123,
+            operations: [operation({ pipelineId: 4567, pipelineUrl: null })],
+          }),
+        ),
+      };
+    if (planId === "124")
+      return { stdout: JSON.stringify(planDetail({ id: 124, status: 4, operations: [] })) };
+    if (planId === "125")
+      return {
+        stdout: JSON.stringify(
+          planDetail({
+            id: 125,
+            operations: [
+              operation({
+                pipelineId: null,
+                pipelineUrl: "https://plus.sankuai.com/gray-job-detail-plus/7788?env=prod",
+              }),
+            ],
+          }),
+        ),
+      };
+    return { code: 1, stderr: "not found" };
+  });
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    const active = yield* service.inspect!("123", [serviceSpec]);
+    expect(active).toEqual({
+      planId: "123",
+      status: 8,
+      cancelled: false,
+      releases: [
+        {
+          ...serviceSpec,
+          planId: "123",
+          completed: true,
+          verificationSource: "direct_mcm",
+          pipelineId: "4567",
+        },
+      ],
+    });
+    const cancelled = yield* service.inspect!("124", [serviceSpec]);
+    expect(cancelled).toEqual({
+      planId: "124",
+      status: 4,
+      cancelled: true,
+      releases: [],
+    });
+    const fromUrl = yield* service.inspect!("125", [serviceSpec]);
+    expect(fromUrl.releases[0]?.pipelineId).toBe("7788");
+    expect(fromUrl.releases[0]?.verificationSource).toBe("direct_mcm");
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("finds a superseding MCM plan by pipeline ID and caches the match", () => {
+  const { calls, layer: testLayer } = makeDetailedHarness((args) => {
+    if (args[0] === "plan" && args[1] === "list")
+      return {
+        stdout: JSON.stringify({
+          list: [
+            { id: 1139669, env: ["prod"] },
+            { id: 1139670, env: ["test"] },
+            { id: 1139671, env: ["prod"] },
+          ],
+        }),
+      };
+    if (args[0] === "plan" && args[1] === "detail") {
+      const planId = args[2];
+      if (planId === "1139669")
+        return {
+          stdout: JSON.stringify(
+            planDetail({
+              id: 1139669,
+              operations: [
+                {
+                  appKey: "com.acme.svc",
+                  env: "prod",
+                  status: "SUCCEED",
+                  pipelineId: 111,
+                },
+              ],
+            }),
+          ),
+        };
+      if (planId === "1139671")
+        return {
+          stdout: JSON.stringify(
+            planDetail({
+              id: 1139671,
+              operations: [
+                {
+                  appKey: "com.acme.svc",
+                  env: "prod",
+                  status: "SUCCEED",
+                  pipelineUrl: "https://plus.sankuai.com/gray-job-detail-plus/998877?env=prod",
+                },
+              ],
+            }),
+          ),
+        };
+    }
+    return { code: 1, stderr: "unexpected mcm command" };
+  });
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    const input = {
+      appkey: "com.acme.svc",
+      target: "prod",
+      pipelineId: "998877",
+    };
+    expect(yield* service.findPlanByPipelineId!(input)).toBe("1139671");
+    expect(calls[0]).toEqual([
+      "plan",
+      "list",
+      "--app-key",
+      "com.acme.svc",
+      "--env",
+      "prod",
+      "--status",
+      "SUCCEED",
+      "--page",
+      "1",
+      "--page-size",
+      "20",
+      "--format",
+      "json",
+    ]);
+    expect(calls.some((args) => args[2] === "1139669")).toBe(true);
+    expect(calls.some((args) => args[2] === "1139670")).toBe(false);
+    expect(calls.some((args) => args[2] === "1139671")).toBe(true);
+    const callCount = calls.length;
+
+    expect(yield* service.findPlanByPipelineId!(input)).toBe("1139671");
+    expect(calls).toHaveLength(callCount);
+
+    expect(yield* service.findPlanByPipelineId!({ ...input, pipelineId: "000000" })).toBeNull();
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("returns null when the MCM pipeline lookup fails", () => {
+  const { layer: testLayer } = makeDetailedHarness(() => ({
+    code: 1,
+    stderr: "command failed",
+  }));
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    expect(
+      yield* service.findPlanByPipelineId!({
+        appkey: "com.acme.svc",
+        target: "prod",
+        pipelineId: "998877",
+      }),
+    ).toBeNull();
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("findPlanByPipelineId returns null without CLI calls when MCM is disabled", () => {
+  const { calls, layer: testLayer } = makeDetailedHarness(
+    () => ({ code: 1, stderr: "unexpected mcm command" }),
+    { meituanRequirementsEnabled: false },
+  );
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    expect(
+      yield* service.findPlanByPipelineId!({
+        appkey: "com.acme.svc",
+        target: "prod",
+        pipelineId: "998877",
+      }),
+    ).toBeNull();
+    expect(calls).toEqual([]);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("lists MCM plans with lowercase env filters and omits --env for unknown targets", () => {
+  const { calls, layer: testLayer } = makeDetailedHarness((args) =>
+    args[0] === "plan" && args[1] === "list"
+      ? { stdout: JSON.stringify({ list: [] }) }
+      : { code: 1, stderr: "unexpected mcm command" },
+  );
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    expect(
+      yield* service.findPlanByPipelineId!({
+        appkey: "com.acme.svc",
+        target: "staging",
+        pipelineId: "998877",
+      }),
+    ).toBeNull();
+    expect(calls[0]).toContain("staging,prod");
+    expect(calls[0]?.[calls[0]!.indexOf("--env") + 1]).toBe("staging,prod");
+
+    expect(
+      yield* service.findPlanByPipelineId!({
+        appkey: "com.acme.svc",
+        target: "custom-env",
+        pipelineId: "998877",
+      }),
+    ).toBeNull();
+    expect(calls[1]).not.toContain("--env");
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("rejects cached MCM plans that are not completed when matching pipelines", () => {
+  let detailCalls = 0;
+  const { layer: testLayer } = makeDetailedHarness((args) => {
+    if (args[0] === "plan" && args[1] === "list")
+      return { stdout: JSON.stringify({ list: [{ id: 7001, env: ["prod"] }] }) };
+    if (args[0] === "plan" && args[1] === "detail") {
+      detailCalls += 1;
+      return {
+        stdout: JSON.stringify(
+          planDetail({
+            id: 7001,
+            status: 7,
+            operations: [
+              {
+                appKey: "com.acme.svc",
+                env: "prod",
+                status: "SUCCEED",
+                pipelineId: "998877",
+              },
+            ],
+          }),
+        ),
+      };
+    }
+    return { code: 1, stderr: "unexpected mcm command" };
+  });
+  return Effect.gen(function* () {
+    const service = yield* McmReleaseService;
+    const input = { appkey: "com.acme.svc", target: "prod", pipelineId: "998877" };
+    expect(yield* service.findPlanByPipelineId!(input)).toBeNull();
+    expect(detailCalls).toBe(1);
+    expect(yield* service.findPlanByPipelineId!(input)).toBeNull();
+    expect(detailCalls).toBe(1);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
 });

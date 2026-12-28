@@ -303,6 +303,9 @@ export const WorkItemCommandInput = Schema.Union([
     ...Existing,
     expectedVersion: Revision,
     planIds: Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100)),
+    dismissStalePlanIds: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(100)),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("delivery_exception"),

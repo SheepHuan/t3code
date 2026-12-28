@@ -31,17 +31,18 @@ export function DeliveryStages({
           </span>
           <span>{stage.label}</span>
           <span className="text-2xs text-muted-foreground">
-            {t(
-              stage.state === "unknown"
-                ? "Unverified"
-                : stage.state === "skipped"
-                  ? "Not required"
-                  : stage.state === "complete"
-                    ? "Completed"
-                    : stage.state === "active"
-                      ? "In progress"
-                      : "Pending",
-            )}
+            {stage.detailLabel ??
+              t(
+                stage.state === "unknown"
+                  ? "Unverified"
+                  : stage.state === "skipped"
+                    ? "Not required"
+                    : stage.state === "complete"
+                      ? "Completed"
+                      : stage.state === "active"
+                        ? "In progress"
+                        : "Pending",
+              )}
           </span>
         </li>
       ))}

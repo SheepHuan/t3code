@@ -2272,7 +2272,7 @@ export function createServerEnvironmentAtoms<R, E>(
           : result.items
               .map(
                 (item) =>
-                  `${item.id}:${item.version}:${item.updatedAt}:${item.issue?.url ?? ""}:${item.deliverySummary?.progress ?? ""}:${item.deliverySummary?.error ?? ""}:${item.deliverySummary?.releaseSkipped ?? ""}:${item.deliverySummary?.activeMcmThreadId ?? ""}`,
+                  `${item.id}:${item.version}:${item.updatedAt}:${item.issue?.url ?? ""}:${item.deliverySummary?.progress ?? ""}:${item.deliverySummary?.error ?? ""}:${item.deliverySummary?.releaseSkipped ?? ""}:${item.deliverySummary?.activeMcmThreadId ?? ""}:${item.deliverySummary?.releaseVerificationSource ?? ""}:${item.deliverySummary?.stalePlanCount ?? ""}:${item.deliverySummary?.supersededByPlanIds?.join(",") ?? ""}`,
               )
               .join("|");
       return `${version}:${String(serverRevision)}:${fingerprint}`;

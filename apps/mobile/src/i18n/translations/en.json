@@ -11447,6 +11447,31 @@
     ["issueId"],
     "; open the session or skip release to finish."
   ],
+  "d597db43dbe4b44b": [
+    "The previous MCM ",
+    [
+      "count",
+      "plural",
+      {
+        "one": "plan",
+        "other": "plans"
+      }
+    ],
+    " ",
+    ["plans"],
+    " for #",
+    ["issueId"],
+    " ",
+    [
+      "count",
+      "plural",
+      {
+        "one": "is",
+        "other": "are"
+      }
+    ],
+    " no longer active; create or bind a replacement MCM plan, or skip release to finish."
+  ],
   "dbf65348c52b51c2": [["count"], " machines are low on memory"],
   "dbfac68a98ec122a": ["Open question from ", ["title"]],
   "dc00611d101531f3": "Move up and Move down reorder within this section. Other actions move between sections.",

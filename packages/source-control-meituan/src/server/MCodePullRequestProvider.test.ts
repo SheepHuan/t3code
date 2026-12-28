@@ -10,7 +10,7 @@ import * as SourceControlHost from "@t3tools/source-control-core/server/SourceCo
 import * as MCodeCli from "./MCodeCli.ts";
 import * as Provider from "./MCodePullRequestProvider.ts";
 import { pullRequest, repositoryRef } from "./mcodeFixtures.ts";
-import { checksFromJson } from "./mcodeJson.ts";
+import { changeRequest, checksFromJson, mergeCommitShaOf, mergedAtOf } from "./mcodeJson.ts";
 
 const layerFor = (run: SourceControlHost.SourceControlHost["Service"]["process"]["run"]) =>
   MCodeCli.layer.pipe(Layer.provide(TestHost.layer({ process: { run } })));
@@ -855,6 +855,287 @@ describe("Meituan pull requests", () => {
       expect(summary.headSha).toBe(pullRequest.fromRef.commitId);
       const withoutSha = yield* provider.getChangeRequestSummary!({ ...repositoryRef, number: 43 });
       expect(withoutSha.headSha).toBeUndefined();
+    }),
+  );
+});
+
+const gitOutput = (stdout: string, exitCode = 0): SourceControlHost.SourceControlGitOutput => ({
+  exitCode: ChildProcessSpawner.ExitCode(exitCode),
+  stdout,
+  stderr: "",
+  stdoutTruncated: false,
+  stderrTruncated: false,
+});
+
+const makeProvider = (input: {
+  readonly pr: unknown;
+  readonly git?: (
+    args: ReadonlyArray<string>,
+  ) => { readonly stdout?: string; readonly exitCode?: number } | null;
+}) =>
+  Effect.gen(function* () {
+    const calls: ReadonlyArray<string>[] = [];
+    const hostLayer = TestHost.layer({
+      process: {
+        run: (request) => {
+          if (request.args[0] === "auth")
+            return Effect.succeed(
+              TestHost.processOutput("Logged in to http://git.sankuai.com as reviewer (via CLI)"),
+            );
+          if (request.args.includes("view"))
+            return Effect.succeed(TestHost.processOutput(JSON.stringify(input.pr)));
+          if (request.args.includes("checks"))
+            return Effect.succeed(
+              TestHost.processOutput(JSON.stringify({ statusChecks: [], mergeChecks: [] })),
+            );
+          if (request.args.includes("diff"))
+            return Effect.succeed(TestHost.processOutput("src/one.ts\n"));
+          return Effect.succeed(TestHost.processOutput(""));
+        },
+      },
+      git: {
+        execute: (request) =>
+          Effect.suspend(() => {
+            calls.push(request.args);
+            const response = input.git?.(request.args) ?? null;
+            return response === null
+              ? Effect.die(new Error("Unexpected git command"))
+              : Effect.succeed(gitOutput(response.stdout ?? "", response.exitCode ?? 0));
+          }),
+      },
+    });
+    const layer = Layer.merge(MCodeCli.layer.pipe(Layer.provide(hostLayer)), hostLayer);
+    const provider = yield* Provider.make.pipe(Effect.provide(layer));
+    return { provider, calls };
+  });
+
+const remoteLine =
+  "origin\tgit@git.sankuai.com:team/service.git (fetch)\norigin\tgit@git.sankuai.com:team/service.git (push)\n";
+
+const mergedPullRequest = (patch: Record<string, unknown> = {}) => ({
+  ...pullRequest,
+  state: "MERGED",
+  ...patch,
+});
+
+describe("Meituan merge commit anchors", () => {
+  it("extracts merge commit fields from PR JSON and tolerates malformed dates", () => {
+    const sha = "c".repeat(40);
+    const merged = {
+      ...pullRequest,
+      state: "MERGED" as const,
+      mergeCommitSha: sha,
+      mergedDate: "2026-10-17T09:30:00+08:00",
+      closedDate: "not-a-date",
+    };
+    expect(mergeCommitShaOf(merged as unknown as typeof pullRequest)).toBe(sha);
+    expect(mergedAtOf(merged as unknown as typeof pullRequest)).toBe("2026-10-17T01:30:00.000Z");
+    expect(
+      mergedAtOf({
+        ...merged,
+        mergedDate: "invalid",
+        closedDate: "invalid",
+      } as unknown as typeof pullRequest),
+    ).toBeNull();
+    const nested = {
+      ...pullRequest,
+      state: "MERGED" as const,
+      mergeCommit: { id: "d".repeat(40) },
+      mergedDate: null,
+      closedDate: "invalid",
+    };
+    expect(changeRequest(nested as unknown as typeof pullRequest).mergeCommitSha).toBe(
+      "d".repeat(40),
+    );
+    expect(changeRequest(nested as unknown as typeof pullRequest).mergedAt).toBeNull();
+
+    const declined = {
+      ...pullRequest,
+      state: "DECLINED" as const,
+      mergeCommitSha: "e".repeat(40),
+      mergeCommit: { id: "f".repeat(40) },
+      mergedDate: "2026-10-17 09:30",
+      closedDate: "2026-10-17 10:00",
+    };
+    expect(mergedAtOf(declined as unknown as typeof pullRequest)).toBeNull();
+    expect(mergeCommitShaOf(declined as unknown as typeof pullRequest)).toBeNull();
+    const declinedChange = changeRequest(declined as unknown as typeof pullRequest);
+    expect(declinedChange.mergedAt).toBeNull();
+    expect(declinedChange.mergeCommitSha).toBeUndefined();
+  });
+
+  it.effect("reads mergeCommitSha and mergedAt from PR JSON without git lookups", () =>
+    Effect.gen(function* () {
+      const sha = "c".repeat(40);
+      const { provider, calls } = yield* makeProvider({
+        pr: mergedPullRequest({
+          mergeCommitSha: sha,
+          mergedDate: "2026-10-17T09:30:00+08:00",
+        }),
+      });
+      const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
+      expect(summary.mergeCommitSha).toBe(sha);
+      expect(summary.mergedAt).toBe("2026-10-17T01:30:00.000Z");
+      expect(calls).toEqual([]);
+    }),
+  );
+
+  it.effect("falls back to the local merge commit when PR JSON carries no anchor", () =>
+    Effect.gen(function* () {
+      const headSha = "a".repeat(40);
+      const mergeSha = "c".repeat(40);
+      const { provider, calls } = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: headSha } }),
+        git: (args) => {
+          if (args[0] === "remote") return { stdout: remoteLine };
+          if (args[0] === "rev-parse")
+            return {
+              stdout: `${
+                (args.at(-1) ?? "").startsWith(`${headSha}^{commit}`) ? headSha : "b".repeat(40)
+              }\n`,
+            };
+          if (args[0] === "cat-file") return { stdout: "" };
+          if (args[0] === "merge-base") return { exitCode: 0 };
+          if (args[0] === "log")
+            return {
+              stdout: `${mergeSha}\x1f${headSha}\x1f2026-10-17T01:30:00+08:00\x1e\n`,
+            };
+          return null;
+        },
+      });
+      const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
+      expect(summary.mergeCommitSha).toBe(mergeSha);
+      expect(summary.mergedAt).toBe("2026-10-16T17:30:00.000Z");
+      expect(summary.headSha).toBe(headSha);
+      const detail = yield* provider.getChangeRequest(repositoryRef);
+      expect(detail.mergeCommitSha).toBe(mergeSha);
+      expect(detail.mergedAt).toBe("2026-10-16T17:30:00.000Z");
+      expect(calls.filter((args) => args[0] === "remote").length).toBeGreaterThanOrEqual(1);
+    }),
+  );
+
+  it.effect("uses the head commit for fast-forward merges", () =>
+    Effect.gen(function* () {
+      const headSha = "a".repeat(40);
+      const { provider } = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: headSha } }),
+        git: (args) => {
+          if (args[0] === "remote") return { stdout: remoteLine };
+          if (args[0] === "rev-parse")
+            return {
+              stdout: `${
+                (args.at(-1) ?? "").startsWith(`${headSha}^{commit}`) ? headSha : "b".repeat(40)
+              }\n`,
+            };
+          if (args[0] === "cat-file") return { stdout: "" };
+          if (args[0] === "merge-base") return { exitCode: 0 };
+          if (args[0] === "log") return { stdout: "" };
+          if (args[0] === "show") return { stdout: "2026-10-17T03:00:00+08:00\n" };
+          return null;
+        },
+      });
+      const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
+      expect(summary.mergeCommitSha).toBe(headSha);
+      expect(summary.mergedAt).toBe("2026-10-16T19:00:00.000Z");
+    }),
+  );
+
+  it.effect("finds squash merges by PR number in the commit message", () =>
+    Effect.gen(function* () {
+      const headSha = "a".repeat(40);
+      const squashSha = "e".repeat(40);
+      const { provider } = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: headSha } }),
+        git: (args) => {
+          if (args[0] === "remote") return { stdout: remoteLine };
+          if (args[0] === "rev-parse")
+            return {
+              stdout: `${
+                (args.at(-1) ?? "").startsWith(`${headSha}^{commit}`) ? headSha : "b".repeat(40)
+              }\n`,
+            };
+          if (args[0] === "cat-file") return { stdout: "" };
+          if (args[0] === "merge-base") return { exitCode: 1 };
+          if (args[0] === "log")
+            return {
+              stdout: [
+                `${"f".repeat(40)}\x1fchore: unrelated\x1f\x1f2026-10-16T01:00:00+08:00\x1e`,
+                `${squashSha}\x1ffeat: update service (#22)\x1f\x1f2026-10-17T03:00:00+08:00\x1e`,
+              ].join("\n"),
+            };
+          return null;
+        },
+      });
+      const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
+      expect(summary.mergeCommitSha).toBe(squashSha);
+      expect(summary.mergedAt).toBe("2026-10-16T19:00:00.000Z");
+    }),
+  );
+
+  it.effect("finds squash merges by patch-id when the message lacks the PR number", () =>
+    Effect.gen(function* () {
+      const headSha = "a".repeat(40);
+      const squashSha = "e".repeat(40);
+      const baseSha = "b".repeat(40);
+      const diff = [
+        "diff --git a/src/service.ts b/src/service.ts",
+        "index 1111111..2222222 100644",
+        "--- a/src/service.ts",
+        "+++ b/src/service.ts",
+        "@@ -1,2 +1,2 @@",
+        "-old line",
+        "+new line",
+      ].join("\n");
+      const { provider } = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: headSha } }),
+        git: (args) => {
+          if (args[0] === "remote") return { stdout: remoteLine };
+          if (args[0] === "rev-parse")
+            return {
+              stdout: `${
+                (args.at(-1) ?? "").startsWith(`${headSha}^{commit}`) ? headSha : baseSha
+              }\n`,
+            };
+          if (args[0] === "cat-file") return { stdout: "" };
+          if (args[0] === "merge-base")
+            return args[1] === "--is-ancestor" ? { exitCode: 1 } : { stdout: `${baseSha}\n` };
+          if (args[0] === "log")
+            return {
+              stdout: `${squashSha}\x1fUpdate service\x1f\x1f2026-10-17T03:00:00+08:00\x1e\n`,
+            };
+          if (args[0] === "diff") return { stdout: diff };
+          return null;
+        },
+      });
+      const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
+      expect(summary.mergeCommitSha).toBe(squashSha);
+      expect(summary.mergedAt).toBe("2026-10-16T19:00:00.000Z");
+    }),
+  );
+
+  it.effect("degrades gracefully when the checkout does not match or git fails", () =>
+    Effect.gen(function* () {
+      const mismatch = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: "a".repeat(40) } }),
+        git: (args) =>
+          args[0] === "remote"
+            ? { stdout: "origin\tgit@git.sankuai.com:other/repo.git (fetch)\n" }
+            : null,
+      });
+      const mismatchSummary = yield* mismatch.provider.getChangeRequestSummary!(repositoryRef);
+      expect(mismatchSummary.mergeCommitSha).toBeUndefined();
+      expect(mismatchSummary.mergedAt).toBeNull();
+      expect(mismatch.calls).toEqual([["remote", "-v"]]);
+
+      const failing = yield* makeProvider({
+        pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: "a".repeat(40) } }),
+        git: () => {
+          throw new Error("git unavailable");
+        },
+      });
+      const failingSummary = yield* failing.provider.getChangeRequestSummary!(repositoryRef);
+      expect(failingSummary.mergeCommitSha).toBeUndefined();
+      expect(failingSummary.mergedAt).toBeNull();
     }),
   );
 });

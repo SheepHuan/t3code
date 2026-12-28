@@ -40,6 +40,8 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as WorkItems from "./WorkItemService.ts";
 import * as Mcm from "./McmReleaseService.ts";
+import * as PlusRelease from "./PlusReleaseService.ts";
+import * as DeliveryCommitVerification from "./DeliveryCommitVerificationService.ts";
 import * as DeliverySync from "./DeliverySyncReactor.ts";
 import * as Settings from "../serverSettings.ts";
 import { resolveDeliveryWorkItemStatus } from "./deliveryDecision.ts";
@@ -80,6 +82,34 @@ interface SetupOptions {
     readonly published: number;
   }) => Effect.Effect<DeliveryEvidence["releases"], Mcm.McmReleaseError> | undefined;
   readonly summary?: PullRequestService.PullRequestService["Service"]["summary"];
+  readonly prAnchor?: (
+    url: string,
+    index: number,
+  ) =>
+    | {
+        readonly headSha?: string;
+        readonly mergeCommitSha?: string;
+        readonly baseBranch?: string;
+        readonly mergedAt?: string;
+        readonly title?: string;
+      }
+    | undefined;
+  readonly inspectMcm?: (input: {
+    readonly planId: string;
+    readonly services: DeliveryScope["changedServices"];
+    readonly forceRefresh?: boolean;
+  }) => Effect.Effect<Mcm.McmPlanInspection, Mcm.McmReleaseError> | undefined;
+  readonly findPlanByPipelineId?: (input: {
+    readonly appkey: string;
+    readonly target: string;
+    readonly pipelineId: string;
+    readonly forceRefresh?: boolean;
+  }) => Effect.Effect<string | null, never>;
+  readonly plus?: PlusRelease.PlusReleaseService["Service"]["inspectLiveRelease"];
+  readonly commitVerification?: {
+    readonly resolveAnchor?: DeliveryCommitVerification.DeliveryCommitVerificationService["Service"]["resolveMergedPullRequestAnchor"];
+    readonly verify?: DeliveryCommitVerification.DeliveryCommitVerificationService["Service"]["verifyCommitDeployed"];
+  };
   readonly issueProjectSources?: Record<
     string,
     ReadonlyArray<{ readonly provider: "meituan"; readonly host: string; readonly scope: string }>
@@ -251,6 +281,7 @@ function setup(
                     ? []
                     : prs.map((url, index) => {
                         const parsed = sourceControlDefinitions.parseChangeRequestUrl(url)?.link;
+                        const anchor = options.prAnchor?.(url, index);
                         return {
                           host: parsed?.host ?? "github.com",
                           repository: parsed?.repository ?? "acme/app",
@@ -264,12 +295,17 @@ function setup(
                               index < (currentMergedCount ?? 0)
                                 ? ("merged" as const)
                                 : ("open" as const),
-                            title: "Feature",
+                            title: anchor?.title ?? "Feature",
                             headBranch: "feature",
-                            baseBranch: "main",
+                            baseBranch: anchor?.baseBranch ?? "main",
                             isDraft: false,
                             updatedAt: null,
                             syncedAt: item.updatedAt,
+                            ...(anchor?.headSha ? { headSha: anchor.headSha } : {}),
+                            ...(anchor?.mergeCommitSha
+                              ? { mergeCommitSha: anchor.mergeCommitSha }
+                              : {}),
+                            ...(anchor?.mergedAt ? { mergedAt: anchor.mergedAt } : {}),
                           },
                         };
                       }),
@@ -277,6 +313,28 @@ function setup(
             }),
         }),
         Layer.mock(Mcm.McmReleaseService)({
+          ...(options.inspectMcm === undefined
+            ? {}
+            : {
+                inspect: (planId, services, inspectOptions) =>
+                  options.inspectMcm!({
+                    planId,
+                    services,
+                    ...(inspectOptions?.forceRefresh === true
+                      ? { forceRefresh: true }
+                      : { forceRefresh: false }),
+                  }) ??
+                  Effect.fail(
+                    new Mcm.McmReleaseError({
+                      reason: "invalid-plan",
+                      cause: new Error("No inspect fixture"),
+                    }),
+                  ),
+              }),
+          ...(options.findPlanByPipelineId === undefined
+            ? {}
+            : { findPlanByPipelineId: options.findPlanByPipelineId }),
+
           read: (planId, services, readOptions) =>
             Effect.gen(function* () {
               mcmReads++;
@@ -337,6 +395,32 @@ function setup(
               Layer.succeed(PullRequestService.PullRequestService, {
                 summary: options.summary,
               } as unknown as PullRequestService.PullRequestService["Service"]),
+            ]),
+        ...(options.plus === undefined
+          ? []
+          : [
+              Layer.succeed(PlusRelease.PlusReleaseService, {
+                inspectLiveRelease: options.plus,
+              }),
+            ]),
+        ...(options.commitVerification === undefined
+          ? []
+          : [
+              Layer.succeed(DeliveryCommitVerification.DeliveryCommitVerificationService, {
+                resolveMergedPullRequestAnchor:
+                  options.commitVerification.resolveAnchor ??
+                  ((input) =>
+                    Effect.succeed({
+                      mergeCommitSha: null,
+                      mergedAt: null,
+                      headSha: input.headSha ?? null,
+                      baseBranch: input.baseBranch ?? null,
+                      cwd: null,
+                    })),
+                verifyCommitDeployed:
+                  options.commitVerification.verify ??
+                  (() => Effect.succeed({ status: "deployed" as const })),
+              }),
             ]),
       );
     }),
@@ -896,7 +980,7 @@ it.effect(
 );
 
 it.effect(
-  "retries a remote MCM not-found on the bounded backoff instead of parking the version",
+  "migrates a deleted MCM plan into stalePlans and returns to awaiting_plan without parking",
   () => {
     const test = setup("meituan", 2);
     return Effect.gen(function* () {
@@ -909,27 +993,32 @@ it.effect(
 
       yield* sync.drain();
       expect(test.mcmReads()).toBe(1);
-      expect(test.item().delivery?.syncError).toBeTruthy();
+      expect(test.item().delivery?.syncError).toBeNull();
+      expect(test.item().delivery?.evidence.planIds).toEqual([]);
+      expect(test.item().delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({ planId: "123", reason: "not_found" }),
+      ]);
       expect(test.item().delivery?.externalState).toBe("open");
       expect(test.item().delivery?.externalStateCategory).toBe("todo");
       expect(test.item().delivery?.evidence.pullRequests).toEqual(
         test.item().delivery?.scope.requiredPullRequests.map((url) => ({ url, merged: true })),
       );
 
-      // A remote "not found" may be a transient lookup or a missing dependency, so the same item
-      // version probes again once the one-minute backoff elapses instead of parking forever.
+      // The stale plan is dropped from active reads while the item keeps polling on its steady
+      // cadence instead of parking forever or probing MCM every minute.
       yield* sync.drain();
       expect(test.mcmReads()).toBe(1);
-      yield* TestClock.adjust("60 seconds");
+      const readsBefore = test.reads();
+      yield* TestClock.adjust("5 minutes");
       yield* sync.drain();
-      expect(test.mcmReads()).toBe(2);
+      expect(test.mcmReads()).toBe(1);
+      expect(test.reads()).toBeGreaterThan(readsBefore);
 
-      // Recovery needs no edit or refresh.
+      // Rebinding a repaired plan converges without an edit command for the MCM failure.
       test.recoverMcm();
       test.publish(2);
-      yield* TestClock.adjust("2 minutes");
+      yield* test.setPlanIds(["123"]);
       yield* sync.drain();
-      expect(test.mcmReads()).toBeGreaterThanOrEqual(3);
       expect(test.closed()).toBe(1);
       expect(test.item().delivery?.syncError).toBeNull();
     }).pipe(Effect.provide(test.layer), Effect.scoped);
@@ -975,9 +1064,10 @@ it.effect(
   },
 );
 
-it.effect.each(["not-found", "forbidden"] as const)(
-  "parks a version after three consecutive terminal MCM %s lookups and recovers on edit or refresh",
-  (reason) => {
+it.effect(
+  "parks a version after three consecutive terminal MCM forbidden lookups and recovers on edit or refresh",
+  () => {
+    const reason = "forbidden" as const;
     const test = setup("meituan", 2);
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1027,7 +1117,7 @@ it.effect("resets the terminal MCM counter when another failure interrupts it", 
     yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
     const sync = yield* DeliverySync.DeliverySyncReactor;
 
-    test.failMcm("not-found");
+    test.failMcm("forbidden");
     yield* sync.drain();
     expect(test.mcmReads()).toBe(1);
     yield* TestClock.adjust("60 seconds");
@@ -1040,7 +1130,7 @@ it.effect("resets the terminal MCM counter when another failure interrupts it", 
     yield* sync.drain();
     expect(test.mcmReads()).toBe(3);
 
-    test.failMcm("not-found");
+    test.failMcm("forbidden");
     yield* TestClock.adjust("4 minutes");
     yield* sync.drain();
     expect(test.mcmReads()).toBe(4);
@@ -2327,58 +2417,67 @@ it.effect("completes delivery through a valid plan when another MCM plan is miss
   }).pipe(Effect.provide(test.layer), Effect.scoped);
 });
 
-it.effect("persists valid evidence for a partial MCM plan set and backs off a missing plan", () => {
-  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
-    planIds: ["404-missing", "123-valid"],
-    readMcm: ({ planId }) =>
-      planId === "404-missing"
-        ? Effect.fail(
-            new Mcm.McmReleaseError({
-              reason: "not-found",
-              cause: new Error("MCM plan was not found"),
-            }),
-          )
-        : undefined,
-  });
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const sync = yield* DeliverySync.DeliverySyncReactor;
-    const item = test.item();
-    yield* insertWorkItem(item);
-    test.publish(1);
-    yield* sync.drain();
-    const updated = test.item();
-    expect(updated.status).toBe("todo");
-    expect(updated.delivery?.externalState).toBe("open");
-    expect(updated.delivery?.externalStateCategory).toBe("todo");
-    expect(updated.delivery?.evidence.pullRequests).toEqual(
-      updated.delivery?.scope.requiredPullRequests.map((url) => ({ url, merged: true })),
-    );
-    expect(updated.delivery?.evidence.releases).toHaveLength(1);
-    expect(updated.delivery?.syncError).toBe(
-      "Could not synchronize delivery: MCM plan #404-missing was not found. Check the plan identifier.",
-    );
-    expect(test.mutates()).toBe(0);
-    expect(
-      yield* sql<{
-        found: number;
-      }>`SELECT 1 AS found FROM work_item_delivery_actions WHERE work_item_id = ${item.id} AND kind = 'create_mcm'`,
-    ).toHaveLength(0);
+it.effect(
+  "migrates a missing MCM plan to stalePlans while persisting valid evidence for the rest",
+  () => {
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      planIds: ["404-missing", "123-valid"],
+      readMcm: ({ planId }) =>
+        planId === "404-missing"
+          ? Effect.fail(
+              new Mcm.McmReleaseError({
+                reason: "not-found",
+                cause: new Error("MCM plan was not found"),
+              }),
+            )
+          : undefined,
+    });
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const item = test.item();
+      yield* insertWorkItem(item);
+      test.publish(1);
+      yield* sync.drain();
+      const updated = test.item();
+      expect(updated.status).toBe("todo");
+      expect(updated.delivery?.externalState).toBe("open");
+      expect(updated.delivery?.externalStateCategory).toBe("todo");
+      expect(updated.delivery?.evidence.pullRequests).toEqual(
+        updated.delivery?.scope.requiredPullRequests.map((url) => ({ url, merged: true })),
+      );
+      expect(updated.delivery?.evidence.releases).toHaveLength(1);
+      expect(updated.delivery?.evidence.planIds).toEqual(["123-valid"]);
+      expect(updated.delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({ planId: "404-missing", reason: "not_found" }),
+      ]);
+      expect(updated.delivery?.syncError).toBeNull();
+      expect(test.mutates()).toBe(0);
+      expect(
+        yield* sql<{
+          found: number;
+        }>`SELECT 1 AS found FROM work_item_delivery_actions WHERE work_item_id = ${item.id} AND kind = 'create_mcm'`,
+      ).toHaveLength(0);
 
-    const readsAfterFailure = test.mcmReads();
-    expect(readsAfterFailure).toBe(2);
-    yield* sync.drain();
-    expect(test.mcmReads()).toBe(readsAfterFailure);
+      const readsAfterFailure = test.mcmReads();
+      expect(readsAfterFailure).toBe(2);
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(readsAfterFailure + 1);
 
-    const refreshed = yield* sync.refresh(item.id);
-    expect(test.mcmReads()).toBe(readsAfterFailure + 2);
-    expect(refreshed.item.status).toBe("todo");
-    expect(refreshed.item.delivery?.externalState).toBe("open");
-    expect(refreshed.item.delivery?.evidence.pullRequests).toHaveLength(2);
-    expect(refreshed.item.delivery?.evidence.releases).toHaveLength(1);
-    expect(refreshed.item.delivery?.syncError).toContain("#404-missing");
-  }).pipe(Effect.provide(test.layer), Effect.scoped);
-});
+      const refreshed = yield* sync.refresh(item.id);
+      expect(test.mcmReads()).toBe(readsAfterFailure + 2);
+      expect(refreshed.item.status).toBe("todo");
+      expect(refreshed.item.delivery?.externalState).toBe("open");
+      expect(refreshed.item.delivery?.evidence.pullRequests).toHaveLength(2);
+      expect(refreshed.item.delivery?.evidence.releases).toHaveLength(1);
+      expect(refreshed.item.delivery?.evidence.planIds).toEqual(["123-valid"]);
+      expect(refreshed.item.delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({ planId: "404-missing", reason: "not_found" }),
+      ]);
+      expect(refreshed.item.delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
 
 it.effect.each(["unauthenticated", "forbidden", "command-failed"] as const)(
   "keeps %s MCM failures fail-fast instead of isolating them as missing plans",
@@ -2784,5 +2883,848 @@ it.effect(
       expect(yield* Queue.take(issueReads)).toBe(3);
       expect(yield* Queue.take(mcmReads)).toBe(3);
     }).pipe(Effect.provide(test.layer.pipe(Layer.provide(hostPolicy))), Effect.scoped);
+  },
+);
+
+const HEAD_A = "a".repeat(40);
+const HEAD_B = "b".repeat(40);
+const MERGE_A = "c".repeat(40);
+const MERGE_B = "d".repeat(40);
+const PROD_A = "e".repeat(40);
+const PROD_B = "f".repeat(40);
+
+const singleServiceScope = (prs: ReadonlyArray<string>) => ({
+  revision: 1,
+  confirmedRevision: 1,
+  requiredPullRequests: prs,
+  changedServices: [{ appkey: "acme.api", target: "prod", revision: prs[0]! }],
+});
+
+const prAnchorFor = (prs: ReadonlyArray<string>) => (url: string, index: number) =>
+  url === prs[index]
+    ? {
+        headSha: index === 0 ? HEAD_A : HEAD_B,
+        mergeCommitSha: index === 0 ? MERGE_A : MERGE_B,
+        baseBranch: "main",
+        mergedAt: "2026-11-13T00:00:00.000Z",
+      }
+    : undefined;
+
+const livePipeline = (input: {
+  readonly id: string;
+  readonly commitSha: string;
+  readonly packageId?: string;
+}): PlusRelease.PlusPipeline => ({
+  id: input.id,
+  commitSha: input.commitSha,
+  label: null,
+  status: "success",
+  state: "finished",
+  finished: true,
+  finishedAt: "2026-12-27T03:00:00.000Z",
+  packageId: input.packageId ?? null,
+  packageName: null,
+});
+
+const livePackage = (input: {
+  readonly id: string;
+  readonly commitSha: string;
+  readonly percentage?: number;
+  readonly deployConfirmed?: boolean;
+}): PlusRelease.PlusInUsePackage => ({
+  id: input.id,
+  name: null,
+  packageName: null,
+  commitSha: input.commitSha,
+  label: null,
+  percentage: input.percentage ?? 100,
+  latestDeployTime: "2026-12-27T02:00:00.000Z",
+  isDeploySuccess: false,
+  deployConfirmed: input.deployConfirmed ?? true,
+});
+
+const liveRelease = (
+  input: {
+    readonly packages?: ReadonlyArray<PlusRelease.PlusInUsePackage>;
+    readonly pipeline?: PlusRelease.PlusPipeline | null;
+    readonly releaseType?: string | null;
+    readonly hasConfirmedDeploySuccess?: boolean;
+  } = {},
+): PlusRelease.PlusLiveRelease => ({
+  kind: "live",
+  releaseId: "9001",
+  releaseType: input.releaseType ?? "release",
+  environment: "prod",
+  inUsePackages: input.packages ?? [],
+  latestSuccessfulPipeline: input.pipeline ?? null,
+  recentPipelines: input.pipeline ? [input.pipeline] : [],
+  hasConfirmedDeploySuccess: input.hasConfirmedDeploySuccess ?? true,
+});
+
+it.effect("self-heals a deleted MCM plan via Plus verification and MCM reverse lookup", () => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  const plusInputs: Array<
+    Parameters<PlusRelease.PlusReleaseService["Service"]["inspectLiveRelease"]>[0]
+  > = [];
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    planIds: ["1139273"],
+    delivery: { scope: singleServiceScope(prs) },
+    prAnchor: prAnchorFor(prs),
+    readMcm: () =>
+      Effect.fail(
+        new Mcm.McmReleaseError({
+          reason: "not-found",
+          cause: new Error("MCM plan was deleted"),
+        }),
+      ),
+    plus: (input) =>
+      Effect.sync(() => {
+        plusInputs.push(input);
+        return liveRelease({
+          packages: [livePackage({ id: "1", commitSha: PROD_A })],
+          pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+        });
+      }),
+    findPlanByPipelineId: () => Effect.succeed("1139671"),
+    commitVerification: {
+      verify: (input) =>
+        Effect.sync(() => {
+          expect(input.prCommitSha).toBe(MERGE_A);
+          expect(input.prodCommitShas).toEqual([PROD_A]);
+          return { status: "deployed" as const };
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    yield* insertWorkItem(test.item());
+    yield* sync.drain();
+    const updated = test.item();
+    expect(test.closed()).toBe(1);
+    expect(updated.status).toBe("done");
+    expect(updated.delivery?.syncedRevision).toBe(1);
+    expect(updated.delivery?.syncError).toBeNull();
+    expect(updated.delivery?.evidence.planIds).toEqual([]);
+    expect(updated.delivery?.evidence.stalePlans).toEqual([
+      expect.objectContaining({
+        planId: "1139273",
+        reason: "not_found",
+        supersededByPlanId: "1139671",
+        verifiedCommitSha: PROD_A,
+      }),
+    ]);
+    expect(updated.delivery?.evidence.releases).toEqual([
+      expect.objectContaining({
+        appkey: "acme.api",
+        target: "prod",
+        revision: prs[0],
+        planId: "1139671",
+        completed: true,
+        verificationSource: "superseded_mcm",
+        verifiedCommitSha: PROD_A,
+        pipelineId: "998877",
+      }),
+    ]);
+    expect(plusInputs[0]).toMatchObject({
+      appkey: "acme.api",
+      target: "prod",
+      repository: "sa/web",
+    });
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect(
+  "completes through plus_live_commit when a cancelled MCM plan is superseded without an MCM match",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: ["123"],
+      delivery: { scope: singleServiceScope(prs) },
+      prAnchor: prAnchorFor(prs),
+      inspectMcm: ({ planId }) =>
+        Effect.succeed({ planId, status: 4, cancelled: true, releases: [] }),
+      plus: () =>
+        Effect.succeed(
+          liveRelease({
+            packages: [livePackage({ id: "1", commitSha: PROD_A })],
+            pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+          }),
+        ),
+      findPlanByPipelineId: () => Effect.succeed(null),
+      commitVerification: {
+        verify: () => Effect.succeed({ status: "deployed" as const }),
+      },
+    });
+    return Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* insertWorkItem(test.item());
+      yield* sync.drain();
+      const updated = test.item();
+      expect(test.closed()).toBe(1);
+      expect(updated.status).toBe("done");
+      expect(updated.delivery?.syncError).toBeNull();
+      expect(updated.delivery?.evidence.planIds).toEqual([]);
+      expect(updated.delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({
+          planId: "123",
+          reason: "cancelled",
+          supersededByPlanId: null,
+          verifiedCommitSha: PROD_A,
+        }),
+      ]);
+      expect(updated.delivery?.evidence.releases).toEqual([
+        expect.objectContaining({
+          planId: "plus:998877",
+          completed: true,
+          verificationSource: "plus_live_commit",
+          verifiedCommitSha: PROD_A,
+          pipelineId: "998877",
+        }),
+      ]);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect.each([
+  { label: "awaiting_plan with no MCM plan", planIds: [] as ReadonlyArray<string>, draft: false },
+  { label: "awaiting_release with a non-covering draft plan", planIds: ["999"], draft: true },
+])("piggybacks a detected release while $label", ({ planIds, draft }) => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    planIds,
+    delivery: { scope: singleServiceScope(prs) },
+    prAnchor: prAnchorFor(prs),
+    plus: () =>
+      Effect.succeed(
+        liveRelease({
+          packages: [livePackage({ id: "1", commitSha: PROD_A })],
+          pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+        }),
+      ),
+    findPlanByPipelineId: () => Effect.succeed("1139671"),
+    commitVerification: {
+      verify: () => Effect.succeed({ status: "deployed" as const }),
+    },
+  });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    yield* insertWorkItem(test.item());
+    yield* sync.drain();
+    const updated = test.item();
+    expect(test.closed()).toBe(1);
+    expect(updated.status).toBe("done");
+    expect(updated.delivery?.syncError).toBeNull();
+    expect(updated.delivery?.evidence.planIds).toEqual([]);
+    expect(updated.delivery?.evidence.releases).toEqual([
+      expect.objectContaining({
+        planId: "1139671",
+        completed: true,
+        verificationSource: "superseded_mcm",
+        verifiedCommitSha: PROD_A,
+      }),
+    ]);
+    if (draft) {
+      expect(updated.delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({
+          planId: "999",
+          reason: "superseded",
+          supersededByPlanId: "1139671",
+          verifiedCommitSha: PROD_A,
+        }),
+      ]);
+    } else {
+      expect(updated.delivery?.evidence.stalePlans).toBeUndefined();
+    }
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect(
+  "returns a deleted MCM plan to awaiting_plan when Plus cannot prove deployment and keeps polling",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    let plusCalls = 0;
+    let findCalls = 0;
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: ["1139273"],
+      delivery: { scope: singleServiceScope(prs) },
+      prAnchor: prAnchorFor(prs),
+      readMcm: () =>
+        Effect.fail(
+          new Mcm.McmReleaseError({
+            reason: "not-found",
+            cause: new Error("MCM plan was deleted"),
+          }),
+        ),
+      plus: () =>
+        Effect.sync(() => {
+          plusCalls += 1;
+          return liveRelease({
+            packages: [livePackage({ id: "1", commitSha: PROD_A })],
+            pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+          });
+        }),
+      findPlanByPipelineId: () =>
+        Effect.sync(() => {
+          findCalls += 1;
+          return "1139671";
+        }),
+      commitVerification: {
+        verify: () => Effect.succeed({ status: "not_deployed" as const }),
+      },
+    });
+    return Effect.gen(function* () {
+      const gets = yield* Queue.unbounded<WorkItemId>();
+      const reads = yield* Queue.unbounded<number>();
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* insertWorkItem(test.item());
+      yield* sync.drain();
+      const item = test.item();
+      expect(item.status).toBe("todo");
+      expect(item.delivery?.evidence.planIds).toEqual([]);
+      expect(item.delivery?.evidence.releases).toEqual([]);
+      expect(item.delivery?.evidence.stalePlans).toEqual([
+        expect.objectContaining({ planId: "1139273", reason: "not_found" }),
+      ]);
+      expect(item.delivery?.syncError).toBeNull();
+      expect(plusCalls).toBe(1);
+      expect(findCalls).toBe(0);
+
+      const baselineReads = test.reads();
+      test.onGet((id) => Queue.offer(gets, id));
+      test.onRead(() => Queue.offer(reads, test.reads()));
+      for (let minute = 1; minute <= 4; minute++) {
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Queue.take(gets)).toBe(item.id);
+      }
+      expect(test.reads()).toBe(baselineReads);
+      expect(plusCalls).toBe(1);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(gets)).toBe(item.id);
+      yield* Queue.take(reads);
+      expect(test.reads()).toBe(baselineReads + 1);
+      expect(plusCalls).toBe(2);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect("surfaces revert warnings without completing and keeps periodic polling", () => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  let verifyCalls = 0;
+  const revertSha = "abcdef1" + "1".repeat(33);
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    planIds: [],
+    delivery: { scope: singleServiceScope(prs) },
+    prAnchor: prAnchorFor(prs),
+    plus: () =>
+      Effect.succeed(
+        liveRelease({
+          packages: [livePackage({ id: "1", commitSha: PROD_A })],
+          pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+        }),
+      ),
+    commitVerification: {
+      verify: () =>
+        Effect.sync(() => {
+          verifyCalls += 1;
+          return {
+            status: "reverted" as const,
+            revertCommitSha: revertSha,
+            revertSubject: 'Revert "Feature"',
+            prodCommitSha: PROD_A,
+          };
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const gets = yield* Queue.unbounded<WorkItemId>();
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    yield* insertWorkItem(test.item());
+    yield* sync.drain();
+    const item = test.item();
+    expect(test.closed()).toBe(0);
+    expect(item.status).not.toBe("done");
+    expect(item.delivery?.evidence.releases).toEqual([]);
+    expect(item.delivery?.syncError).toContain("#22");
+    expect(item.delivery?.syncError).toContain("abcdef1");
+    expect(verifyCalls).toBe(1);
+
+    test.onGet((id) => Queue.offer(gets, id));
+    for (let minute = 1; minute <= 5; minute++) {
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(gets)).toBe(item.id);
+    }
+    expect(verifyCalls).toBe(2);
+    expect(test.item().delivery?.syncError).toContain("abcdef1");
+    expect(test.item().status).not.toBe("done");
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect(
+  "waits for every prod package in a canary rollout and requires 100% rollout before completing",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    const canaryTest = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: [],
+      delivery: { scope: singleServiceScope(prs) },
+      prAnchor: prAnchorFor(prs),
+      plus: () =>
+        Effect.succeed(
+          liveRelease({
+            packages: [
+              livePackage({ id: "1", commitSha: PROD_A, percentage: 50 }),
+              livePackage({ id: "2", commitSha: PROD_B, percentage: 50 }),
+            ],
+            pipeline: livePipeline({ id: "998877", commitSha: PROD_B, packageId: "2" }),
+          }),
+        ),
+      commitVerification: {
+        verify: (input) =>
+          Effect.sync(() => {
+            expect(input.prodCommitShas).toEqual([PROD_A, PROD_B]);
+            return { status: "not_deployed" as const };
+          }),
+      },
+    });
+    let partialVerifyCalls = 0;
+    const partialTest = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: [],
+      delivery: { scope: singleServiceScope(prs) },
+      prAnchor: prAnchorFor(prs),
+      plus: () =>
+        Effect.succeed(
+          liveRelease({
+            packages: [livePackage({ id: "1", commitSha: PROD_A, percentage: 33 })],
+            pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+          }),
+        ),
+      commitVerification: {
+        verify: () =>
+          Effect.sync(() => {
+            partialVerifyCalls += 1;
+            return { status: "deployed" as const };
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* insertWorkItem(canaryTest.item());
+        yield* sync.drain();
+        expect(canaryTest.closed()).toBe(0);
+        expect(canaryTest.item().status).not.toBe("done");
+        expect(canaryTest.item().delivery?.evidence.releases).toEqual([]);
+        expect(canaryTest.item().delivery?.syncError).toBeNull();
+      }).pipe(Effect.provide(canaryTest.layer), Effect.scoped);
+      yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* insertWorkItem(partialTest.item());
+        yield* sync.drain();
+        expect(partialTest.closed()).toBe(0);
+        expect(partialTest.item().delivery?.evidence.releases).toEqual([]);
+        expect(partialVerifyCalls).toBe(0);
+      }).pipe(Effect.provide(partialTest.layer), Effect.scoped);
+    });
+  },
+);
+
+it.effect(
+  "preserves verified superseded_mcm releases across syncs and flags rollback anomalies",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    let currentProdSha = PROD_A;
+    let verifyStatus: "deployed" | "not_deployed" = "deployed";
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: [],
+      delivery: { scope: singleServiceScope(prs) },
+      prAnchor: prAnchorFor(prs),
+      plus: () =>
+        Effect.succeed(
+          liveRelease({
+            packages: [livePackage({ id: "1", commitSha: currentProdSha })],
+            pipeline: livePipeline({ id: "998877", commitSha: currentProdSha, packageId: "1" }),
+          }),
+        ),
+      findPlanByPipelineId: () => Effect.succeed("1139671"),
+      commitVerification: {
+        verify: () => Effect.succeed({ status: verifyStatus }),
+      },
+    });
+    return Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const item = test.item();
+      yield* insertWorkItem(item);
+      yield* sync.drain();
+      expect(test.closed()).toBe(1);
+      expect(test.item().status).toBe("done");
+      const releases = test.item().delivery?.evidence.releases;
+      expect(releases).toEqual([
+        expect.objectContaining({
+          planId: "1139671",
+          verificationSource: "superseded_mcm",
+          verifiedCommitSha: PROD_A,
+        }),
+      ]);
+
+      const preserved = yield* sync.refresh(item.id);
+      expect(preserved.item.status).toBe("done");
+      expect(preserved.item.delivery?.evidence.releases).toEqual(releases);
+      expect(preserved.item.delivery?.evidence.anomaly).toBeNull();
+
+      currentProdSha = PROD_B;
+      verifyStatus = "not_deployed";
+      const rolledBack = yield* sync.refresh(item.id);
+      expect(rolledBack.item.delivery?.evidence.releases).toEqual([]);
+      expect(rolledBack.item.delivery?.evidence.anomaly).toContain("no longer covers");
+      expect(rolledBack.item.status).toBe("in_progress");
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+const OLD_1 = "1".repeat(40);
+const NEW_2 = "2".repeat(40);
+
+it.effect(
+  "updates persisted pull request evidence from fresh reads instead of stale values",
+  () => {
+    const prs = ["https://github.com/acme/app/pull/1"];
+    let currentHead = OLD_1;
+    const test = setup("github", 0, false, "meituanIntegrationEnabled", {
+      prs,
+      prAnchor: () => ({ headSha: currentHead, baseBranch: "main" }),
+    });
+    return Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const item = test.item();
+      yield* insertWorkItem(item);
+      yield* sync.drain();
+      expect(test.item().delivery?.evidence.pullRequests[0]?.headSha).toBe(OLD_1);
+
+      currentHead = NEW_2;
+      test.setMergedCount(1);
+      const refreshed = yield* sync.refresh(item.id);
+      const evidence = refreshed.item.delivery?.evidence.pullRequests[0];
+      expect(evidence?.merged).toBe(true);
+      expect(evidence?.headSha).toBe(NEW_2);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect("rollback verification uses the PR merge commit and ignores the old prod commit", () => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  const verifyInputs: Array<
+    Parameters<
+      DeliveryCommitVerification.DeliveryCommitVerificationService["Service"]["verifyCommitDeployed"]
+    >[0]
+  > = [];
+  const scope = singleServiceScope(prs);
+  const priorRelease = {
+    ...scope.changedServices[0]!,
+    planId: "1139671",
+    completed: true,
+    verificationSource: "superseded_mcm" as const,
+    verifiedCommitSha: PROD_A,
+  };
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    planIds: [],
+    delivery: {
+      scope,
+      evidence: {
+        pullRequests: [],
+        releases: [priorRelease],
+        planIds: [],
+        anomaly: null,
+      },
+    },
+    prAnchor: prAnchorFor(prs),
+    plus: () =>
+      Effect.succeed(
+        liveRelease({
+          packages: [livePackage({ id: "1", commitSha: PROD_A })],
+          pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+        }),
+      ),
+    commitVerification: {
+      verify: (input) =>
+        Effect.sync(() => {
+          verifyInputs.push(input);
+          return { status: "not_deployed" as const };
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    yield* insertWorkItem(test.item());
+    yield* sync.drain();
+    expect(verifyInputs).toHaveLength(1);
+    expect(verifyInputs[0]?.prCommitSha).toBe(MERGE_A);
+    expect(verifyInputs[0]?.headSha).toBe(HEAD_A);
+    expect(test.item().delivery?.evidence.releases).toEqual([]);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect("preserves an active revert warning when a later probe is inconclusive", () => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  const revertSha = "abcdef1" + "1".repeat(33);
+  let mode: "reverted" | "unverifiable" = "reverted";
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    planIds: [],
+    delivery: { scope: singleServiceScope(prs) },
+    prAnchor: prAnchorFor(prs),
+    plus: () =>
+      Effect.succeed(
+        liveRelease({
+          packages: [livePackage({ id: "1", commitSha: PROD_A })],
+          pipeline: livePipeline({ id: "998877", commitSha: PROD_A, packageId: "1" }),
+        }),
+      ),
+    commitVerification: {
+      verify: () =>
+        Effect.succeed(
+          mode === "reverted"
+            ? {
+                status: "reverted" as const,
+                revertCommitSha: revertSha,
+                revertSubject: 'Revert "Feature"',
+                prodCommitSha: PROD_A,
+              }
+            : { status: "unverifiable" as const, reason: "commit_not_found" as const },
+        ),
+    },
+  });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    const item = test.item();
+    yield* insertWorkItem(item);
+    yield* sync.drain();
+    const warning = test.item().delivery?.syncError;
+    expect(warning).toContain("#22");
+    expect(test.item().status).not.toBe("done");
+
+    mode = "unverifiable";
+    const refreshed = yield* sync.refresh(item.id);
+    expect(refreshed.item.delivery?.syncError).toBe(warning);
+    expect(refreshed.item.status).not.toBe("done");
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect(
+  "does not annotate stale plans when only part of a multi-service delivery is covered",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: ["123"],
+      delivery: {
+        evidence: {
+          pullRequests: [],
+          releases: [],
+          planIds: ["123"],
+          anomaly: null,
+          stalePlans: [
+            { planId: "404", reason: "not_found", detectedAt: "2026-11-09T01:00:00.000Z" },
+            { planId: "555", reason: "unbound", detectedAt: "2026-11-09T01:00:00.000Z" },
+          ],
+        },
+      },
+      readMcm: ({ planId, services }) =>
+        planId === "123"
+          ? Effect.succeed([
+              {
+                ...services[0]!,
+                planId: "123",
+                completed: true,
+                verificationSource: "direct_mcm" as const,
+              },
+            ])
+          : Effect.succeed([]),
+    });
+    return Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* insertWorkItem(test.item());
+      yield* sync.drain();
+      const stale = test.item().delivery?.evidence.stalePlans ?? [];
+      expect(stale.find((entry) => entry.planId === "404")?.supersededByPlanId).toBeUndefined();
+      expect(stale.find((entry) => entry.planId === "555")?.supersededByPlanId).toBeUndefined();
+      expect(test.item().delivery?.evidence.releases).toHaveLength(1);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "names a covering direct MCM plan on superseded drafts without annotating unbound plans",
+  () => {
+    const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      prs,
+      planIds: ["123", "999"],
+      delivery: {
+        scope: singleServiceScope(prs),
+        evidence: {
+          pullRequests: [],
+          releases: [],
+          planIds: ["123", "999"],
+          anomaly: null,
+          stalePlans: [
+            { planId: "404", reason: "not_found", detectedAt: "2026-11-09T01:00:00.000Z" },
+            { planId: "555", reason: "unbound", detectedAt: "2026-11-09T01:00:00.000Z" },
+          ],
+        },
+      },
+      readMcm: ({ planId, services }) =>
+        planId === "123"
+          ? Effect.succeed([
+              {
+                ...services[0]!,
+                planId: "123",
+                completed: true,
+                verificationSource: "direct_mcm" as const,
+              },
+            ])
+          : Effect.succeed([]),
+    });
+    return Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* insertWorkItem(test.item());
+      yield* sync.drain();
+      const evidence = test.item().delivery?.evidence;
+      expect(evidence?.planIds).toEqual(["123"]);
+      const stale = evidence?.stalePlans ?? [];
+      expect(stale.find((entry) => entry.planId === "404")).toMatchObject({
+        supersededByPlanId: "123",
+        verifiedCommitSha: null,
+      });
+      const unbound = stale.find((entry) => entry.planId === "555");
+      expect(unbound?.reason).toBe("unbound");
+      expect(unbound?.supersededByPlanId).toBeUndefined();
+      expect(stale.find((entry) => entry.planId === "999")).toMatchObject({
+        reason: "superseded",
+        supersededByPlanId: "123",
+        verifiedCommitSha: null,
+      });
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect("skips merge anchor backfill for settled direct MCM deliveries", () => {
+  const prs = [meituanPrUrl(22), meituanPrUrl(23)];
+  let anchorCalls = 0;
+  const scope = singleServiceScope(prs);
+  const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+    prs,
+    delivery: {
+      scope,
+      evidence: {
+        pullRequests: [],
+        releases: [
+          {
+            ...scope.changedServices[0]!,
+            planId: "123",
+            completed: true,
+            verificationSource: "direct_mcm",
+          },
+        ],
+        planIds: ["123"],
+        anomaly: null,
+      },
+    },
+    commitVerification: {
+      resolveAnchor: () =>
+        Effect.sync(() => {
+          anchorCalls += 1;
+          return {
+            mergeCommitSha: MERGE_A,
+            mergedAt: null,
+            headSha: null,
+            baseBranch: "main",
+            cwd: null,
+          };
+        }),
+      verify: () => Effect.succeed({ status: "deployed" as const }),
+    },
+  });
+  return Effect.gen(function* () {
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+    yield* insertWorkItem(test.item());
+    test.publish(1);
+    yield* sync.drain();
+    expect(anchorCalls).toBe(0);
+    expect(test.item().delivery?.evidence.pullRequests[0]?.mergeCommitSha).toBeUndefined();
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect(
+  "refreshes a legacy cached merged PR summary when verification needs missing anchors",
+  () => {
+    const prs = [meituanPrUrl(22)];
+    const summaryCalls: Array<{ readonly bypassCache?: boolean }> = [];
+    let anchorCalls = 0;
+    const test = setup("meituan", 0, false, "meituanIntegrationEnabled", {
+      prs,
+      settled: true,
+      delivery: {
+        scope: singleServiceScope(prs),
+        evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+      },
+      summary: (input, readOptions) =>
+        Effect.sync(() => {
+          summaryCalls.push(
+            readOptions?.bypassCache === undefined ? {} : { bypassCache: readOptions.bypassCache },
+          );
+          return {
+            ...meituanPrSummary(input, "merged"),
+            headSha: HEAD_A,
+            mergeCommitSha: MERGE_A,
+          };
+        }),
+      commitVerification: {
+        resolveAnchor: () =>
+          Effect.sync(() => {
+            anchorCalls += 1;
+            return {
+              mergeCommitSha: MERGE_A,
+              mergedAt: null,
+              headSha: HEAD_A,
+              baseBranch: "main",
+              cwd: null,
+            };
+          }),
+        verify: () => Effect.succeed({ status: "deployed" as const }),
+      },
+    });
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const key = MeituanExternalStatusCache.meituanPrCacheKey({
+        host: "git.sankuai.com",
+        repository: "sa/web",
+        number: 22,
+      });
+      const legacySummary = meituanPrSummary(
+        { projectId: ProjectId.make("project-1"), repository: "sa/web", number: 22 },
+        "merged",
+      );
+      yield* sql`
+      INSERT INTO meituan_external_status_cache (
+        kind, canonical_key, state, is_terminal, payload_json, fetched_at, last_accessed_at
+      ) VALUES ('pr', ${key}, 'merged', 1, ${JSON.stringify(legacySummary)}, 0, 0)
+    `;
+      yield* insertWorkItem(test.item());
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      expect(summaryCalls).toEqual([{ bypassCache: true }]);
+      expect(anchorCalls).toBe(0);
+      const evidence = test.item().delivery?.evidence.pullRequests[0];
+      expect(evidence?.mergeCommitSha).toBe(MERGE_A);
+      expect(evidence?.headSha).toBe(HEAD_A);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );

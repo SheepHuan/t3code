@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, ThreadId, WorkItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  WorkItemId,
+  type DeliverySummary,
+} from "@t3tools/contracts";
 import type * as React from "react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -392,6 +398,10 @@ function deliveryItem(input: {
   readonly activeMcmThreadId?: ThreadId;
   readonly status?: string;
   readonly changedServices?: number;
+  readonly releaseSkipped?: boolean;
+  readonly releaseVerificationSource?: DeliverySummary["releaseVerificationSource"];
+  readonly supersededByPlanIds?: ReadonlyArray<string>;
+  readonly verifiedCommitSha?: string;
 }) {
   const now = "2099-01-01T00:00:00.000Z";
   return {
@@ -426,6 +436,16 @@ function deliveryItem(input: {
       ...(input.activeMcmThreadId === undefined
         ? {}
         : { activeMcmThreadId: input.activeMcmThreadId }),
+      ...(input.releaseSkipped === true ? { releaseSkipped: true } : {}),
+      ...(input.releaseVerificationSource === undefined
+        ? {}
+        : { releaseVerificationSource: input.releaseVerificationSource }),
+      ...(input.supersededByPlanIds === undefined
+        ? {}
+        : { supersededByPlanIds: [...input.supersededByPlanIds] }),
+      ...(input.verifiedCommitSha === undefined
+        ? {}
+        : { verifiedCommitSha: input.verifiedCommitSha }),
     },
   };
 }
@@ -569,4 +589,34 @@ it("shows PR-only (no MCM) instead of a service count for zero-service Meituan d
 
   await expect.element(page.getByText("PR-only (no MCM)")).toBeVisible();
   expect(page.getByText("Services 0/0").query()).toBeNull();
+});
+
+it("distinguishes superseded MCM, Plus live commit, and skipped releases", async () => {
+  resetLedgerState([
+    deliveryItem({
+      id: "wi-superseded",
+      provider: "meituan",
+      progress: "awaiting_plan",
+      releaseVerificationSource: "superseded_mcm",
+      supersededByPlanIds: ["222"],
+    }),
+    deliveryItem({
+      id: "wi-plus-live",
+      provider: "meituan",
+      progress: "awaiting_plan",
+      releaseVerificationSource: "plus_live_commit",
+      verifiedCommitSha: "abcdef1234567890",
+    }),
+    deliveryItem({
+      id: "wi-skipped",
+      provider: "meituan",
+      progress: "awaiting_plan",
+      releaseSkipped: true,
+    }),
+  ]);
+  await using _screen = await renderLedger({});
+
+  await expect.element(page.getByText("Via MCM #222", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Verified live (abcdef1)", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Release skipped", { exact: true })).toBeVisible();
 });

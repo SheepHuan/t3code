@@ -14,12 +14,15 @@ import {
 import {
   canManageMeituanRelease,
   DELIVERY_PROGRESS_LABELS,
+  formatServiceReleaseStatus,
+  formatStalePlanLabel,
+  parseMcmPlanIdInput,
   pullRequestLabel,
   workItemExecutionIsActive,
 } from "@t3tools/client-runtime/work-item";
 import { useState } from "react";
 import { Linking, View } from "react-native";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListRow } from "../../components/ui/ListRow";
 import { uuidv4 } from "../../lib/uuid";
@@ -60,6 +63,9 @@ export function RequirementDeliveryPanel({
   const canSkipRelease = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "skip_release" }),
   );
+  const canManagePlans = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "release_plans" }),
+  );
   const mutate = useAtomCommand(serverEnvironment.mutateWorkItem);
   const refresh = useAtomCommand(serverEnvironment.refreshWorkItemDelivery);
   const createMcmPlan = useAtomCommand(serverEnvironment.createWorkItemMcmPlan);
@@ -70,6 +76,11 @@ export function RequirementDeliveryPanel({
   const [completionDraft, setCompletionDraft] = useState<{
     itemId: WorkItemId;
     value: string;
+  } | null>(null);
+  const [bindDraft, setBindDraft] = useState<{
+    itemId: WorkItemId;
+    value: string;
+    invalid: boolean;
   } | null>(null);
   const [completionOverride, setCompletionOverride] = useState<CompletionDisclosureOverride | null>(
     null,
@@ -103,6 +114,7 @@ export function RequirementDeliveryPanel({
   if (!delivery) return null;
   const reopenState = reopenDraft?.itemId === item.id ? reopenDraft.value : "";
   const completionState = completionDraft?.itemId === item.id ? completionDraft.value : "";
+  const bindState = bindDraft?.itemId === item.id ? bindDraft : null;
   const effectiveTransitions =
     transitions.length > 0 ? transitions : (fallbackIssueDetail.data?.transitions ?? []);
   const releaseSkipped = delivery.releaseSkippedRevision === delivery.scope.revision;
@@ -119,6 +131,13 @@ export function RequirementDeliveryPanel({
     !releaseSkipped &&
     delivery.evidence.anomaly === null &&
     canManageMeituanRelease(delivery.issue.provider, summary);
+  const stalePlans = delivery.evidence.stalePlans ?? [];
+  const hasBoundOrStalePlans = delivery.evidence.planIds.length > 0 || stalePlans.length > 0;
+  const canManagePlansForItem =
+    enabled && !item.archived && item.status !== "done" && canManagePlans && canRefresh;
+  const canManageActivePlans = canManagePlansForItem && !releaseSkipped;
+  const canBindPlans =
+    canManageRelease && canManagePlans && canRefresh && delivery.scope.changedServices.length > 0;
   const mergedPullRequests = delivery.scope.requiredPullRequests.filter((url) =>
     delivery.evidence.pullRequests.some((pr) => pr.url === url && pr.merged),
   ).length;
@@ -194,6 +213,46 @@ export function RequirementDeliveryPanel({
     }
     setBusyAction(null);
   };
+  const handleUpdateReleasePlans = async (
+    action: string,
+    planIds: ReadonlyArray<string>,
+    options: {
+      readonly dismissStalePlanIds?: ReadonlyArray<string> | undefined;
+      readonly refreshAfter?: boolean | undefined;
+    } = {},
+  ) => {
+    if (busyAction !== null) return false;
+    setBusyAction(action);
+    const result = await mutate({
+      environmentId,
+      input: {
+        type: "release_plans",
+        commandId: CommandId.make(uuidv4()),
+        id: item.id,
+        expectedVersion: item.version,
+        planIds: [...planIds],
+        ...(options.dismissStalePlanIds === undefined
+          ? {}
+          : { dismissStalePlanIds: [...options.dismissStalePlanIds] }),
+      },
+    });
+    if (result._tag === "Success" && options.refreshAfter === true) {
+      await refresh({ environmentId, input: { id: item.id } });
+    }
+    setBusyAction(null);
+    return result._tag === "Success";
+  };
+  const handleBindPlan = async () => {
+    if (bindState === null || busyAction !== null) return;
+    const parsedId = parseMcmPlanIdInput(bindState.value);
+    if (parsedId === null) {
+      setBindDraft({ ...bindState, invalid: true });
+      return;
+    }
+    const planIds = [...new Set([...delivery.evidence.planIds, parsedId])];
+    const succeeded = await handleUpdateReleasePlans("bind", planIds, { refreshAfter: true });
+    if (succeeded) setBindDraft(null);
+  };
   return (
     <View className="gap-3">
       <View className="flex-row items-center justify-between">
@@ -219,9 +278,11 @@ export function RequirementDeliveryPanel({
             )
           : t("Needs confirmation")}
       </Text>
-      {delivery.syncError ? <Text className="text-danger">{t(delivery.syncError)}</Text> : null}
+      {delivery.syncError ? (
+        <Text className="text-danger-foreground">{t(delivery.syncError)}</Text>
+      ) : null}
       {delivery.evidence.anomaly ? (
-        <Text className="text-danger">{t(delivery.evidence.anomaly)}</Text>
+        <Text className="text-danger-foreground">{t(delivery.evidence.anomaly)}</Text>
       ) : null}
       {enabled && !item.archived && delivery.evidence.anomaly && effectiveTransitions.length > 0 ? (
         <>
@@ -323,50 +384,177 @@ export function RequirementDeliveryPanel({
               )}
             </Text>
           ) : null}
-          {delivery.scope.changedServices.map((service) => (
-            <Text key={`${service.appkey}/${service.target}/${service.revision}`}>
-              {service.appkey} · {service.target} · {service.revision} ·{" "}
-              {t(
-                delivery.evidence.releases.some(
-                  (release) =>
-                    release.completed &&
-                    release.appkey === service.appkey &&
-                    release.target === service.target &&
-                    release.revision === service.revision,
-                )
-                  ? "Released"
-                  : releaseSkipped
-                    ? "Release skipped"
-                    : "Awaiting release",
-              )}
-            </Text>
-          ))}
-          {delivery.evidence.planIds.map((id) => (
-            <Text key={id}>{t("MCM #{id}", { id })}</Text>
-          ))}
+          {delivery.scope.changedServices.map((service) => {
+            const {
+              release,
+              label: releaseLabel,
+              provenance,
+            } = formatServiceReleaseStatus({ service, delivery, releaseSkipped }, t);
+            return (
+              <View
+                key={`${service.appkey}/${service.target}/${service.revision}`}
+                className="flex-row items-start justify-between gap-2"
+              >
+                <View className="min-w-0 flex-1">
+                  <Text className="text-xs text-foreground">{service.appkey}</Text>
+                  <Text className="mt-1 text-2xs text-foreground-muted">
+                    {service.target} · {service.revision}
+                  </Text>
+                </View>
+                <View className="shrink-0 items-end gap-0.5">
+                  <Text
+                    className={
+                      release !== undefined
+                        ? "text-xs text-adaptive-emerald-700-300"
+                        : "text-xs text-foreground-muted"
+                    }
+                  >
+                    {releaseLabel}
+                  </Text>
+                  {provenance !== "" ? (
+                    <Text className="font-mono text-2xs text-foreground-muted">{provenance}</Text>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+          {delivery.evidence.planIds.length > 0 ? (
+            <View className="gap-1">
+              {delivery.evidence.planIds.map((id) => (
+                <View key={id} className="min-h-11 flex-row items-center justify-between gap-2">
+                  <Text className="font-mono text-xs tabular-nums text-foreground">
+                    {t("MCM #{id}", { id })}
+                  </Text>
+                  {canManageActivePlans ? (
+                    <IconButton
+                      accessibilityLabel={t("Unbind MCM #{id}", { id })}
+                      icon={busyAction === `unbind:${id}` ? "arrow.clockwise" : "xmark"}
+                      disabled={busyAction !== null}
+                      onPress={() =>
+                        void handleUpdateReleasePlans(
+                          `unbind:${id}`,
+                          delivery.evidence.planIds.filter((planId) => planId !== id),
+                          { refreshAfter: true },
+                        )
+                      }
+                    />
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
+          {stalePlans.length > 0 ? (
+            <View className="gap-1">
+              {stalePlans.map((stale) => (
+                <View
+                  key={stale.planId}
+                  className="min-h-11 flex-row items-center justify-between gap-2"
+                >
+                  <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2">
+                    <Text className="font-mono text-xs tabular-nums text-foreground-muted">
+                      {t("MCM #{id}", { id: stale.planId })}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {formatStalePlanLabel(stale, t)}
+                    </Text>
+                  </View>
+                  {canManagePlansForItem ? (
+                    <IconButton
+                      accessibilityLabel={t("Remove stale MCM #{id}", { id: stale.planId })}
+                      icon={busyAction === `dismiss:${stale.planId}` ? "arrow.clockwise" : "xmark"}
+                      disabled={busyAction !== null}
+                      onPress={() =>
+                        void handleUpdateReleasePlans(
+                          `dismiss:${stale.planId}`,
+                          delivery.evidence.planIds,
+                          { dismissStalePlanIds: [stale.planId] },
+                        )
+                      }
+                    />
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
           {canManageRelease ? (
-            <View className="flex-row flex-wrap gap-2 pt-1">
-              {activeMcmThreadId !== undefined ? (
+            <View className="gap-2 pt-1">
+              <View className="flex-row flex-wrap gap-2">
+                {activeMcmThreadId !== undefined ? (
+                  <Button
+                    label={t("Open MCM session")}
+                    disabled={busyAction !== null}
+                    onPress={() => openThread(activeMcmThreadId)}
+                  />
+                ) : (
+                  <Button
+                    label={t("Create MCM")}
+                    tone="primary"
+                    loading={busyAction === "create_mcm"}
+                    disabled={!canCreateMcm || busyAction !== null || !enabled}
+                    onPress={() => void handleCreateMcm()}
+                  />
+                )}
                 <Button
-                  label={t("Open MCM session")}
-                  disabled={busyAction !== null}
-                  onPress={() => openThread(activeMcmThreadId)}
+                  label={t("Skip release & finish")}
+                  loading={busyAction === "skip_release"}
+                  disabled={!canSkipRelease || !canRefresh || busyAction !== null || !enabled}
+                  onPress={() => void handleSkipRelease()}
                 />
-              ) : (
-                <Button
-                  label={t("Create MCM")}
-                  tone="primary"
-                  loading={busyAction === "create_mcm"}
-                  disabled={!canCreateMcm || busyAction !== null || !enabled}
-                  onPress={() => void handleCreateMcm()}
-                />
-              )}
-              <Button
-                label={t("Skip release & finish")}
-                loading={busyAction === "skip_release"}
-                disabled={!canSkipRelease || !canRefresh || busyAction !== null || !enabled}
-                onPress={() => void handleSkipRelease()}
-              />
+                {canBindPlans ? (
+                  <Button
+                    label={t(hasBoundOrStalePlans ? "Rebind MCM ID" : "Bind MCM ID")}
+                    disabled={busyAction !== null}
+                    onPress={() =>
+                      setBindDraft((current) =>
+                        current?.itemId === item.id
+                          ? null
+                          : { itemId: item.id, value: "", invalid: false },
+                      )
+                    }
+                  />
+                ) : null}
+              </View>
+              {canBindPlans && bindState !== null ? (
+                <View className="gap-2">
+                  <View className="flex-row items-center gap-2">
+                    <View className="min-w-0 flex-1">
+                      <AppTextInput
+                        accessibilityLabel={t("MCM plan ID")}
+                        placeholder={t("MCM plan ID or URL")}
+                        value={bindState.value}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        returnKeyType="done"
+                        className="min-h-11"
+                        onChangeText={(value) =>
+                          setBindDraft({ itemId: item.id, value, invalid: false })
+                        }
+                        onSubmitEditing={() => void handleBindPlan()}
+                      />
+                    </View>
+                    <Button
+                      label={t("Bind")}
+                      tone="primary"
+                      size="compact"
+                      loading={busyAction === "bind"}
+                      disabled={busyAction !== null}
+                      onPress={() => void handleBindPlan()}
+                    />
+                    <Button
+                      label={t("Cancel")}
+                      tone="text"
+                      size="compact"
+                      disabled={busyAction !== null}
+                      onPress={() => setBindDraft(null)}
+                    />
+                  </View>
+                  {bindState.invalid ? (
+                    <Text accessibilityRole="alert" className="text-xs text-danger-foreground">
+                      {t("Enter a valid numeric MCM plan ID or URL.")}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           ) : null}
         </>

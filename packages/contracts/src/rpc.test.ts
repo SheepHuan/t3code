@@ -120,7 +120,13 @@ describe("WebSocket RPC contracts", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsCreateIssue, undefined)).toEqual(both);
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsRefreshDelivery, undefined)).toEqual(both);
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsCreateMcmPlan, undefined)).toEqual(both);
-    for (const type of ["confirm_scope", "completion_state", "reopen_delivery", "skip_release"])
+    for (const type of [
+      "confirm_scope",
+      "completion_state",
+      "reopen_delivery",
+      "skip_release",
+      "release_plans",
+    ])
       expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type })).toEqual(both);
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type: "move" })).toEqual([
       AuthOrchestrationOperateScope,

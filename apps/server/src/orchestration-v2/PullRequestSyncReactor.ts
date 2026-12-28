@@ -381,6 +381,8 @@ function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
     updatedAt: summary.updatedAt,
     closedAt: summary.closedAt ?? null,
     mergedAt: summary.mergedAt ?? null,
+    ...(summary.headSha === undefined ? {} : { headSha: summary.headSha }),
+    ...(summary.mergeCommitSha === undefined ? {} : { mergeCommitSha: summary.mergeCommitSha }),
     ...(summary.author === undefined ? {} : { author: summary.author }),
     ...(summary.additions === undefined ? {} : { additions: summary.additions }),
     ...(summary.deletions === undefined ? {} : { deletions: summary.deletions }),
@@ -430,6 +432,8 @@ function snapshotFieldsEqual(left: SnapshotFields, right: SnapshotFields): boole
     left.updatedAt === right.updatedAt &&
     (left.closedAt ?? null) === (right.closedAt ?? null) &&
     (left.mergedAt ?? null) === (right.mergedAt ?? null) &&
+    (left.headSha ?? null) === (right.headSha ?? null) &&
+    (left.mergeCommitSha ?? null) === (right.mergeCommitSha ?? null) &&
     (left.author?.login ?? null) === (right.author?.login ?? null) &&
     avatarIdentity(left.author?.avatarUrl) === avatarIdentity(right.author?.avatarUrl) &&
     left.additions === right.additions &&

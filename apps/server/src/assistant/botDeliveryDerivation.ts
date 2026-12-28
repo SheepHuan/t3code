@@ -24,6 +24,7 @@ export interface BotDeliveryAttention {
   readonly canCreateMcm: boolean;
   readonly canSkipRelease: boolean;
   readonly activeMcmThreadId?: ThreadId | undefined;
+  readonly stalePlanIds?: ReadonlyArray<string> | undefined;
   readonly summary: string;
 }
 
@@ -37,8 +38,9 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
   const delivery = item.delivery;
   const { provider } = delivery.issue;
   const { scope, evidence } = delivery;
+  const releaseSkipped = isReleaseSkipped(delivery);
   const decision = decideDelivery(provider, scope, evidence, delivery.externalStateCategory, {
-    releaseSkipped: isReleaseSkipped(delivery),
+    releaseSkipped,
   });
   const syncError = delivery.syncError ?? null;
 
@@ -107,32 +109,58 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
         false,
         true,
       );
-    return attention(
-      "sync_error",
-      `Delivery status could not be synced for ${issue}: ${syncError}`,
-      false,
-      true,
+    const canManageRelease =
+      provider === "meituan" &&
+      item.status !== "done" &&
+      !releaseSkipped &&
+      (decision.progress === "awaiting_plan" ||
+        decision.progress === "awaiting_release" ||
+        decision.progress === "partially_released");
+    const activeMcmExecution = item.executions.findLast(
+      (execution) => execution.deliveryRevision === scope.revision && executionIsActive(execution),
     );
+    return {
+      ...attention(
+        "sync_error",
+        `Delivery status could not be synced for ${issue}: ${syncError}`,
+        false,
+        true,
+      ),
+      canCreateMcm: canManageRelease,
+      canSkipRelease: canManageRelease,
+      ...(canManageRelease && activeMcmExecution !== undefined
+        ? { activeMcmThreadId: activeMcmExecution.threadId }
+        : {}),
+    };
   }
 
   if (provider === "meituan" && decision.progress === "awaiting_plan") {
     const activeMcmExecution = item.executions.findLast(
       (execution) => execution.deliveryRevision === scope.revision && executionIsActive(execution),
     );
+    const stalePlans = evidence.stalePlans ?? [];
+    const stalePlanIds = stalePlans.map((entry) => String(entry.planId));
+    const deletedOrCancelled = stalePlans.filter(
+      (entry) => entry.reason === "not_found" || entry.reason === "cancelled",
+    );
+    const baseSummary =
+      activeMcmExecution === undefined
+        ? `All required pull requests for ${issue} are merged; create an MCM plan for ${changedServices} changed service${changedServices === 1 ? "" : "s"} or skip release to finish.`
+        : `An MCM plan session is running for ${issue}; open the session or skip release to finish.`;
+    const staleSummary =
+      deletedOrCancelled.length === 0
+        ? ""
+        : ` Stale MCM plan${deletedOrCancelled.length === 1 ? "" : "s"} ${deletedOrCancelled
+            .map((entry) => `#${entry.planId}`)
+            .join(", ")} ${deletedOrCancelled.length === 1 ? "was" : "were"} deleted or cancelled.`;
     return {
-      ...attention(
-        "awaiting_plan",
-        activeMcmExecution === undefined
-          ? `All required pull requests for ${issue} are merged; create an MCM plan for ${changedServices} changed service${changedServices === 1 ? "" : "s"} or skip release to finish.`
-          : `An MCM plan session is running for ${issue}; open the session or skip release to finish.`,
-        false,
-        true,
-      ),
+      ...attention("awaiting_plan", `${baseSummary}${staleSummary}`, false, true),
       canCreateMcm: item.status !== "done",
       canSkipRelease: item.status !== "done",
       ...(activeMcmExecution === undefined
         ? {}
         : { activeMcmThreadId: activeMcmExecution.threadId }),
+      ...(stalePlanIds.length === 0 ? {} : { stalePlanIds }),
     };
   }
 

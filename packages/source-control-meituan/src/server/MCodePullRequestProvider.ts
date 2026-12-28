@@ -5,12 +5,14 @@ import {
   type PullRequestProviderApi,
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { definition } from "../shared/definition.ts";
 import * as MCodeCli from "./MCodeCli.ts";
 import * as Json from "./mcodeJson.ts";
+import * as MergeCommit from "./mcodeMergeCommit.ts";
 
 const isRepositoryName = Schema.is(Json.RepositoryName);
 
@@ -34,6 +36,7 @@ const CAPABILITIES: PullRequestCapabilities = {
 
 export const make = Effect.gen(function* () {
   const cli = yield* MCodeCli.MCodeCli;
+  const sourceControlHost = yield* Effect.serviceOption(SourceControlHost.SourceControlHost);
   const failure = (cause: MCodeCli.MCodeError) =>
     new PullRequestProviderError({
       provider: definition.kind,
@@ -83,6 +86,28 @@ export const make = Effect.gen(function* () {
     );
   const getPr = (input: ProviderRepositoryRef & { readonly number: number }) =>
     read(input, "getChangeRequest", ["view", String(input.number)], Json.PullRequest);
+  const resolveMergedPullRequest = Effect.fnUntraced(function* (
+    input: ProviderRepositoryRef,
+    pr: Json.PullRequest,
+  ) {
+    const headSha = pr.fromRef.commitId.trim() || null;
+    const mergeCommitSha = Json.mergeCommitShaOf(pr);
+    const mergedAt = Json.mergedAtOf(pr);
+    if (pr.state !== "MERGED" || (mergeCommitSha !== null && mergedAt !== null)) {
+      return { headSha, mergeCommitSha, mergedAt };
+    }
+    const anchor = yield* MergeCommit.resolveLocalMergeAnchor({
+      host: Option.isSome(sourceControlHost) ? sourceControlHost.value : null,
+      cwd: input.cwd,
+      repository: input.repository,
+      pr,
+    });
+    return {
+      headSha,
+      mergeCommitSha: mergeCommitSha ?? anchor.mergeCommitSha,
+      mergedAt: mergedAt ?? anchor.mergedAt,
+    };
+  });
   const getViewer = Effect.fn("MCodePullRequestProvider.getViewer")(function* (input: {
     readonly cwd: string;
     readonly host?: string;
@@ -300,17 +325,19 @@ export const make = Effect.gen(function* () {
         continues: rows.length > offset + input.limit,
       };
     }),
-    getChangeRequestSummary: (input) =>
-      getPr(input).pipe(
-        Effect.map((pr) => {
-          const headSha = pr.fromRef.commitId.trim();
-          return {
-            ...Json.providerChangeRequest(pr),
-            ...(headSha ? { headSha } : {}),
-            hasReviewers: pr.reviewers.length > 0,
-          };
-        }),
-      ),
+    getChangeRequestSummary: Effect.fn("MCodePullRequestProvider.getChangeRequestSummary")(
+      function* (input) {
+        const pr = yield* getPr(input);
+        const details = yield* resolveMergedPullRequest(input, pr);
+        return {
+          ...Json.providerChangeRequest(pr),
+          ...(details.headSha ? { headSha: details.headSha } : {}),
+          ...(details.mergeCommitSha ? { mergeCommitSha: details.mergeCommitSha } : {}),
+          ...(details.mergedAt ? { mergedAt: details.mergedAt } : {}),
+          hasReviewers: pr.reviewers.length > 0,
+        };
+      },
+    ),
     getChangeRequestChecks: Effect.fn("MCodePullRequestProvider.getChangeRequestChecks")(
       function* (input) {
         const [pr, results] = yield* Effect.all([getPr(input), checks(input)], { concurrency: 2 });
@@ -322,13 +349,16 @@ export const make = Effect.gen(function* () {
         [getPr(input), checks(input), getViewer(input), changedFiles(input)],
         { concurrency: 4 },
       );
+      const details = yield* resolveMergedPullRequest(input, pr);
+      const summary = Json.changeRequest(pr);
       return {
         ...Json.providerChangeRequest(pr),
-        headSha: pr.fromRef.commitId || null,
+        headSha: details.headSha ?? null,
         body: pr.description,
         changedFiles: fileCount,
-        mergedAt: null,
-        closedAt: null,
+        ...(details.mergeCommitSha ? { mergeCommitSha: details.mergeCommitSha } : {}),
+        mergedAt: details.mergedAt,
+        closedAt: summary.closedAt ?? null,
         reviewers: pr.reviewers.flatMap((user) => {
           const result = Json.actor(user);
           return result ? [result] : [];

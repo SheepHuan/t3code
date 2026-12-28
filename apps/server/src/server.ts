@@ -231,6 +231,8 @@ import * as RequirementIssueService from "./sourceControl/IssueService.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as DeliverySync from "./work-items/DeliverySyncReactor.ts";
 import * as McmRelease from "./work-items/McmReleaseService.ts";
+import * as PlusRelease from "./work-items/PlusReleaseService.ts";
+import * as DeliveryCommitVerification from "./work-items/DeliveryCommitVerificationService.ts";
 import * as DeliveryAutomation from "./work-items/DeliveryAutomationService.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as Observability from "./observability/Observability.ts";
@@ -929,6 +931,19 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       McmRelease.layer.pipe(
         Layer.provide(ProcessRunner.layer),
         Layer.provide(layerMeituanExternalStatusCache),
+      ),
+    ),
+    Layer.provide(
+      PlusRelease.layer.pipe(
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(layerServerSettings),
+        Layer.provide(layerMeituanExternalStatusCache),
+      ),
+    ),
+    Layer.provide(
+      DeliveryCommitVerification.layer.pipe(
+        Layer.provide(ProcessRunner.layer),
+        Layer.provide(ProjectStore.layer),
       ),
     ),
     Layer.provide(layerMeituanExternalStatusCache),
