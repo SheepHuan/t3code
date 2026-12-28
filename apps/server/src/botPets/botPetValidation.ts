@@ -4,14 +4,21 @@ import * as NodeCrypto from "node:crypto";
 import {
   BOT_PET_MAX_FRAME_BYTES,
   BOT_PET_MAX_PACK_BYTES,
+  BOT_PET_MAX_SPRITESHEET_BYTES,
   BOT_PET_PACK_STATES,
+  BOT_PET_SPRITESHEET_MAX_HEIGHT,
+  BOT_PET_SPRITESHEET_MAX_WIDTH,
   BotPetDigest,
   BotPetError,
+  detectCodexSpriteSheetGrid,
   type BotPetPackFormat,
   type BotPetPackFrames,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
   NonNegativeInt,
 } from "@t3tools/contracts";
+
+export type BotPetBlobKey = BotPetPackState | "sheet";
 
 const MAX_WEBP_DIMENSION = 256;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -78,22 +85,23 @@ export interface ValidatedBotPetFrames {
   readonly states: ReadonlyArray<BotPetPackState>;
   readonly sizeBytes: typeof NonNegativeInt.Type;
   readonly canonicalFrames: BotPetPackFrames;
-  readonly decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>;
+  readonly decodedFrames: ReadonlyMap<BotPetBlobKey, Uint8Array>;
+  readonly spriteLayout?: BotPetSpriteSheetLayout | undefined;
 }
 
-function decodeStrictBase64(value: string, state: BotPetPackState): Uint8Array {
+function decodeStrictBase64(value: string, label: string): Uint8Array {
   const compact = value.replace(/\s+/g, "");
   if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) {
     throw new BotPetError({
       reason: "invalid",
-      message: `Frame "${state}" is not valid base64 data.`,
+      message: `Frame "${label}" is not valid base64 data.`,
     });
   }
   const buffer = Buffer.from(compact, "base64");
   if (buffer.byteLength === 0) {
     throw new BotPetError({
       reason: "invalid",
-      message: `Frame "${state}" is empty.`,
+      message: `Frame "${label}" is empty.`,
     });
   }
   return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
@@ -121,11 +129,16 @@ function asciiAt(bytes: Uint8Array, offset: number, length: number): string {
   return out;
 }
 
-function validateWebpFrame(bytes: Uint8Array, state: BotPetPackState): void {
+function validateWebpFrame(
+  bytes: Uint8Array,
+  label: string,
+  maxWidth: number = MAX_WEBP_DIMENSION,
+  maxHeight: number = MAX_WEBP_DIMENSION,
+): { readonly width: number; readonly height: number } {
   if (bytes.byteLength < 16 || asciiAt(bytes, 0, 4) !== "RIFF" || asciiAt(bytes, 8, 4) !== "WEBP") {
     throw new BotPetError({
       reason: "invalid",
-      message: `Frame "${state}" is not a valid WebP image.`,
+      message: `Frame "${label}" is not a valid WebP image.`,
     });
   }
 
@@ -140,14 +153,14 @@ function validateWebpFrame(bytes: Uint8Array, state: BotPetPackState): void {
     if (dataOffset + chunkSize > bytes.byteLength) {
       throw new BotPetError({
         reason: "invalid",
-        message: `Frame "${state}" contains a truncated WebP chunk.`,
+        message: `Frame "${label}" contains a truncated WebP chunk.`,
       });
     }
 
     if (chunkId === "ANIM" || chunkId === "ANMF") {
       throw new BotPetError({
         reason: "invalid",
-        message: `Frame "${state}" must be a static WebP image (animated WebP is not allowed).`,
+        message: `Frame "${label}" must be a static WebP image (animated WebP is not allowed).`,
       });
     }
 
@@ -156,7 +169,7 @@ function validateWebpFrame(bytes: Uint8Array, state: BotPetPackState): void {
       if ((flags & 0x02) !== 0) {
         throw new BotPetError({
           reason: "invalid",
-          message: `Frame "${state}" must be a static WebP image (animated WebP is not allowed).`,
+          message: `Frame "${label}" must be a static WebP image (animated WebP is not allowed).`,
         });
       }
       width = readUInt24LE(bytes, dataOffset + 4) + 1;
@@ -187,15 +200,16 @@ function validateWebpFrame(bytes: Uint8Array, state: BotPetPackState): void {
   if (width === null || height === null || width < 1 || height < 1) {
     throw new BotPetError({
       reason: "invalid",
-      message: `Frame "${state}" has an unreadable WebP header.`,
+      message: `Frame "${label}" has an unreadable WebP header.`,
     });
   }
-  if (width > MAX_WEBP_DIMENSION || height > MAX_WEBP_DIMENSION) {
+  if (width > maxWidth || height > maxHeight) {
     throw new BotPetError({
       reason: "invalid",
-      message: `Frame "${state}" dimensions (${width}x${height}) exceed the ${MAX_WEBP_DIMENSION}x${MAX_WEBP_DIMENSION} limit.`,
+      message: `Frame "${label}" dimensions (${width}x${height}) exceed the ${maxWidth}x${maxHeight} limit.`,
     });
   }
+  return { width, height };
 }
 
 function validateAndNormalizeSvgFrame(bytes: Uint8Array, state: BotPetPackState): Uint8Array {
@@ -244,7 +258,7 @@ function validateAndNormalizeSvgFrame(bytes: Uint8Array, state: BotPetPackState)
  */
 export function computeBotPetFramesDigest(
   format: BotPetPackFormat,
-  decodedFrames: ReadonlyMap<BotPetPackState, Uint8Array>,
+  decodedFrames: ReadonlyMap<BotPetBlobKey, Uint8Array>,
 ): BotPetDigest {
   const hash = NodeCrypto.createHash("sha256");
   hash.update(`t3-bot-pet-v1:${format}\n`);
@@ -252,6 +266,10 @@ export function computeBotPetFramesDigest(
     const bytes = decodedFrames.get(state);
     if (bytes === undefined) continue;
     hash.update(`${state}:${Buffer.from(bytes).toString("base64")}\n`);
+  }
+  const sheetBytes = decodedFrames.get("sheet");
+  if (sheetBytes !== undefined) {
+    hash.update(`sheet:${Buffer.from(sheetBytes).toString("base64")}\n`);
   }
   return BotPetDigest.make(hash.digest("hex"));
 }
@@ -264,7 +282,86 @@ export function validateBotPetPackFrames(
   format: BotPetPackFormat,
   frames: BotPetPackFrames,
 ): ValidatedBotPetFrames {
-  const decodedFrames = new Map<BotPetPackState, Uint8Array>();
+  if (format === "spritesheet") {
+    for (const extraState of ["working", "attention", "stuck", "celebrate"] as const) {
+      if (frames[extraState] !== undefined) {
+        throw new BotPetError({
+          reason: "invalid",
+          message: `Spritesheet packs only accept "idle" and "sheet" frames (unexpected "${extraState}").`,
+        });
+      }
+    }
+    if (frames.sheet === undefined) {
+      throw new BotPetError({
+        reason: "invalid",
+        message: 'Spritesheet pack must include a "sheet" WebP image.',
+      });
+    }
+    const idleBytes = decodeStrictBase64(frames.idle, "idle");
+    if (idleBytes.byteLength > BOT_PET_MAX_FRAME_BYTES) {
+      throw new BotPetError({
+        reason: "too_large",
+        message: `Frame "idle" (${idleBytes.byteLength} bytes) exceeds the ${BOT_PET_MAX_FRAME_BYTES} byte limit.`,
+      });
+    }
+    validateWebpFrame(idleBytes, "idle");
+
+    const sheetBytes = decodeStrictBase64(frames.sheet, "sheet");
+    if (sheetBytes.byteLength > BOT_PET_MAX_SPRITESHEET_BYTES) {
+      throw new BotPetError({
+        reason: "too_large",
+        message: `Frame "sheet" (${sheetBytes.byteLength} bytes) exceeds the ${BOT_PET_MAX_SPRITESHEET_BYTES} byte limit.`,
+      });
+    }
+    const { width, height } = validateWebpFrame(
+      sheetBytes,
+      "sheet",
+      BOT_PET_SPRITESHEET_MAX_WIDTH,
+      BOT_PET_SPRITESHEET_MAX_HEIGHT,
+    );
+    const spriteLayout = detectCodexSpriteSheetGrid(width, height);
+    if (spriteLayout === null) {
+      throw new BotPetError({
+        reason: "invalid",
+        message: `Sprite sheet dimensions (${width}x${height}) must match an 8×9 (v1) or 8×11 (v2) Codex pet grid.`,
+      });
+    }
+
+    const totalBytes = idleBytes.byteLength + sheetBytes.byteLength;
+    if (totalBytes > BOT_PET_MAX_PACK_BYTES) {
+      throw new BotPetError({
+        reason: "too_large",
+        message: `Custom pet pack (${totalBytes} bytes) exceeds the ${BOT_PET_MAX_PACK_BYTES} byte limit.`,
+      });
+    }
+
+    const decodedFrames = new Map<BotPetBlobKey, Uint8Array>([
+      ["idle", idleBytes],
+      ["sheet", sheetBytes],
+    ]);
+    const digest = computeBotPetFramesDigest(format, decodedFrames);
+    const canonicalFrames: BotPetPackFrames = {
+      idle: Buffer.from(idleBytes).toString("base64"),
+      sheet: Buffer.from(sheetBytes).toString("base64"),
+    };
+    return {
+      digest,
+      states: [...BOT_PET_PACK_STATES],
+      sizeBytes: NonNegativeInt.make(totalBytes),
+      canonicalFrames,
+      decodedFrames,
+      spriteLayout,
+    };
+  }
+
+  if (frames.sheet !== undefined) {
+    throw new BotPetError({
+      reason: "invalid",
+      message: 'Frame "sheet" is only allowed when format is "spritesheet".',
+    });
+  }
+
+  const decodedFrames = new Map<BotPetBlobKey, Uint8Array>();
   const states: Array<BotPetPackState> = [];
   const canonicalEntries: Array<[BotPetPackState, string]> = [];
   let totalBytes = 0;

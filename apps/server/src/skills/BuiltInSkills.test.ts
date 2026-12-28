@@ -202,7 +202,7 @@ describe("BuiltInSkills", () => {
                 desiredRelease: {
                   value: {
                     digest: inspected.digest,
-                    versionLabel: "builtin-3",
+                    versionLabel: "builtin-4",
                     changeKind: "manual",
                     updatedByEnvironmentId: state.environmentId,
                   },

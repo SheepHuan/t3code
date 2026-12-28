@@ -11,6 +11,7 @@ import {
   type BotPetDigest,
   type BotPetPackData,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
   type CustomBotPetId,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -144,6 +145,8 @@ export interface RenderedMobileBotPetPack {
   readonly digest: BotPetDigest;
   readonly format: BotPetPackData["manifest"]["format"];
   readonly byState: Readonly<Partial<Record<BotPetPackState, string>>>;
+  readonly sheet?: string | undefined;
+  readonly spriteLayout?: BotPetSpriteSheetLayout | undefined;
   /**
    * Raster data URI (`image/webp` or rasterized 72x72 `image/png` for SVG packs) usable directly
    * by iOS UIKit tab bars, native tabs, and toolbars.
@@ -185,23 +188,32 @@ function materializeMobilePack(pack: BotPetPackData): RenderedMobileBotPetPack {
     const encoded = pack.frames[state];
     if (encoded === undefined) continue;
     byState[state] =
-      pack.manifest.format === "webp"
-        ? `data:image/webp;base64,${encoded}`
-        : decodeBase64Utf8(encoded);
+      pack.manifest.format === "svg"
+        ? decodeBase64Utf8(encoded)
+        : `data:image/webp;base64,${encoded}`;
   }
+
+  const sheet =
+    pack.manifest.format === "spritesheet" && pack.frames.sheet !== undefined
+      ? `data:image/webp;base64,${pack.frames.sheet}`
+      : undefined;
 
   const idleFrame = byState.idle;
   const nativeNavIconUri =
     idleFrame === undefined
       ? null
-      : pack.manifest.format === "webp"
-        ? idleFrame
-        : rasterizeStaticSvgToPngDataUri(idleFrame, 72);
+      : pack.manifest.format === "svg"
+        ? rasterizeStaticSvgToPngDataUri(idleFrame, 72)
+        : idleFrame;
 
   const entry: RenderedMobileBotPetPack = {
     digest: pack.manifest.digest,
     format: pack.manifest.format,
     byState,
+    ...(sheet !== undefined ? { sheet } : {}),
+    ...(pack.manifest.spriteLayout !== undefined
+      ? { spriteLayout: pack.manifest.spriteLayout }
+      : {}),
     nativeNavIconUri,
   };
   renderedPackCache.set(pack.manifest.digest, entry);

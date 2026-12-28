@@ -13,6 +13,7 @@ import {
   type BotPetDigest,
   type BotPetPackData,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
   type CustomBotPetId,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -137,6 +138,8 @@ export interface RenderedBotPetPackUrls {
   readonly digest: BotPetDigest;
   readonly format: BotPetPackData["manifest"]["format"];
   readonly byState: Readonly<Partial<Record<BotPetPackState, string>>>;
+  readonly sheetUrl?: string | undefined;
+  readonly spriteLayout?: BotPetSpriteSheetLayout | undefined;
 }
 
 const MAX_OBJECT_URL_PACKS = 48;
@@ -193,8 +196,9 @@ export function createBotPetPackUrlStore(deps: {
     const existing = renderedUrlCache.get(pack.manifest.digest);
     if (existing !== undefined) return existing;
 
-    const mimeType = pack.manifest.format === "webp" ? "image/webp" : "image/svg+xml";
+    const mimeType = pack.manifest.format === "svg" ? "image/svg+xml" : "image/webp";
     const byState: Partial<Record<BotPetPackState, string>> = {};
+    let sheetUrl: string | undefined;
     try {
       for (const state of BOT_PET_PACK_STATES) {
         const encoded = pack.frames[state];
@@ -202,10 +206,15 @@ export function createBotPetPackUrlStore(deps: {
         const blob = new Blob([base64ToUint8Array(encoded)], { type: mimeType });
         byState[state] = URL.createObjectURL(blob);
       }
+      if (pack.manifest.format === "spritesheet" && pack.frames.sheet !== undefined) {
+        const sheetBlob = new Blob([base64ToUint8Array(pack.frames.sheet)], { type: "image/webp" });
+        sheetUrl = URL.createObjectURL(sheetBlob);
+      }
     } catch {
       for (const url of Object.values(byState)) {
         if (url !== undefined) URL.revokeObjectURL(url);
       }
+      if (sheetUrl !== undefined) URL.revokeObjectURL(sheetUrl);
       return null;
     }
 
@@ -213,6 +222,10 @@ export function createBotPetPackUrlStore(deps: {
       digest: pack.manifest.digest,
       format: pack.manifest.format,
       byState,
+      ...(sheetUrl !== undefined ? { sheetUrl } : {}),
+      ...(pack.manifest.spriteLayout !== undefined
+        ? { spriteLayout: pack.manifest.spriteLayout }
+        : {}),
     };
     renderedUrlCache.set(pack.manifest.digest, entry);
     while (renderedUrlCache.size > MAX_OBJECT_URL_PACKS) {
@@ -224,6 +237,7 @@ export function createBotPetPackUrlStore(deps: {
         for (const url of Object.values(evicted.byState)) {
           if (url !== undefined) URL.revokeObjectURL(url);
         }
+        if (evicted.sheetUrl !== undefined) URL.revokeObjectURL(evicted.sheetUrl);
       }
     }
     return entry;
@@ -268,6 +282,7 @@ export function createBotPetPackUrlStore(deps: {
         for (const url of Object.values(entry.byState)) {
           if (url !== undefined) URL.revokeObjectURL(url);
         }
+        if (entry.sheetUrl !== undefined) URL.revokeObjectURL(entry.sheetUrl);
       }
       renderedUrlCache.clear();
       inFlightFetches.clear();

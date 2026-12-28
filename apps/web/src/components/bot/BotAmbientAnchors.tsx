@@ -38,6 +38,7 @@ export interface BotAnchorMicroBubbleCopy {
 
 export function useBotPetHop() {
   const [hopping, setHopping] = useState(false);
+  const [hopNonce, setHopNonce] = useState(0);
   const timerRef = useRef<number | null>(null);
   const ownerWindowRef = useRef<Window | null>(null);
 
@@ -58,6 +59,7 @@ export function useBotPetHop() {
     if (timerRef.current !== null) {
       ownerWindow.clearTimeout(timerRef.current);
     }
+    setHopNonce((count) => count + 1);
     setHopping(true);
     timerRef.current = ownerWindow.setTimeout(() => {
       timerRef.current = null;
@@ -65,7 +67,7 @@ export function useBotPetHop() {
     }, BOT_PET_HOP_DURATION_MS);
   };
 
-  return { hopping, triggerHop };
+  return { hopping, hopNonce, triggerHop };
 }
 
 export function resolveBotAnchorMicroBubble(
@@ -390,7 +392,7 @@ function BotCornerPetActive({
   const chatWidth = useClientSettings((settings) => settings.chatWidth);
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: environmentId });
-  const { hopping, triggerHop } = useBotPetHop();
+  const { hopping, hopNonce, triggerHop } = useBotPetHop();
 
   if (data.activeTarget === null || data.placement !== "corner_pet") {
     return null;
@@ -445,7 +447,11 @@ function BotCornerPetActive({
           petStyle={data.effectivePetStyle}
           visualState={data.visualState}
           hideCornerCue={pendingCount > 0}
+          animated
+          interactive
+          jumpNonce={hopNonce}
           iconClassName="size-[42px]"
+          spriteIconClassName="size-16"
         />
         <BotPetCountBadge count={pendingCount} hasDanger={data.aggregated.hasDanger} />
       </button>

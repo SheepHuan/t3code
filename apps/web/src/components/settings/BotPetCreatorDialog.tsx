@@ -13,6 +13,7 @@ import {
   type BotPetPackFrames,
   type BotPetPackManifest,
   type BotPetPackState,
+  type BotPetSpriteSheetLayout,
   type BotPetStyle,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -30,6 +31,7 @@ import {
 } from "../../lib/botPetPhotoGenerator";
 import { queueBotHandoff } from "../../lib/botHandoff";
 import { useBotPetActions, useMergedBotPetCatalog } from "../../state/botPets";
+import { BotPetSprite } from "../bot/BotPetSprite";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -59,8 +61,9 @@ function estimateBase64Bytes(base64: string): number {
 function buildGeneratedPackFromSaved(
   format: BotPetPackManifest["format"],
   frames: BotPetPackFrames,
+  spriteLayout?: BotPetSpriteSheetLayout,
 ): GeneratedWebBotPetPack {
-  const mime = format === "webp" ? "image/webp" : "image/svg+xml";
+  const mime = format === "svg" ? "image/svg+xml" : "image/webp";
   const idleDataUrl = `data:${mime};base64,${frames.idle}`;
   const previewDataUrls: Record<BotPetPackState, string> = {
     idle: idleDataUrl,
@@ -74,10 +77,17 @@ function buildGeneratedPackFromSaved(
     const encoded = frames[state];
     if (encoded !== undefined) totalBytes += estimateBase64Bytes(encoded);
   }
+  if (frames.sheet !== undefined) {
+    totalBytes += estimateBase64Bytes(frames.sheet);
+  }
   return {
     format,
     frames,
     previewDataUrls,
+    ...(frames.sheet !== undefined
+      ? { sheetPreviewUrl: `data:image/webp;base64,${frames.sheet}` }
+      : {}),
+    ...(spriteLayout !== undefined ? { spriteLayout } : {}),
     totalBytes,
   };
 }
@@ -114,6 +124,8 @@ export function BotPetCreatorDialog({
   const [loadingSavedPack, setLoadingSavedPack] = useState(false);
   const [syncedEditSessionKey, setSyncedEditSessionKey] = useState("");
   const [pendingReplaceState, setPendingReplaceState] = useState<BotPetPackState | null>(null);
+  const [previewSpriteState, setPreviewSpriteState] = useState<BotPetPackState>("idle");
+  const [previewJumpNonce, setPreviewJumpNonce] = useState(0);
   const [processing, setProcessing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -137,6 +149,8 @@ export function BotPetCreatorDialog({
     setLoadingSavedPack(false);
     setSyncedEditSessionKey("");
     setPendingReplaceState(null);
+    setPreviewSpriteState("idle");
+    setPreviewJumpNonce(0);
     setProcessing(false);
     setSaving(false);
     setErrorMessage(null);
@@ -162,7 +176,7 @@ export function BotPetCreatorDialog({
     setSyncedEditSessionKey(editingPetKey);
     if (editingPet !== null && open) {
       setSourceFile(null);
-      setMode(editingPet.format === "webp" ? "sticker" : "pixel");
+      setMode(editingPet.format === "svg" ? "pixel" : "sticker");
       setName(editingPet.name);
       setCustomId(editingPet.id);
       setIdEditedManually(true);
@@ -186,7 +200,11 @@ export function BotPetCreatorDialog({
       setLoadingSavedPack(false);
       if (result._tag === "Success") {
         setGenerated(
-          buildGeneratedPackFromSaved(result.value.manifest.format, result.value.frames),
+          buildGeneratedPackFromSaved(
+            result.value.manifest.format,
+            result.value.frames,
+            result.value.manifest.spriteLayout,
+          ),
         );
       } else if (!isAtomCommandInterrupted(result)) {
         setErrorMessage(
@@ -258,7 +276,7 @@ export function BotPetCreatorDialog({
     setErrorMessage(null);
     try {
       const replacementMode: WebPetCreationMode =
-        currentGenerated.format === "webp" ? "sticker" : "pixel";
+        currentGenerated.format === "svg" ? "pixel" : "sticker";
       const freshPack = await generateBotPetPackInBrowser(file, replacementMode);
       if (encodeGenerationRef.current !== generation) return;
       if (freshPack.format !== currentGenerated.format) {
@@ -406,8 +424,10 @@ export function BotPetCreatorDialog({
                 </p>
                 <p className="text-2xs text-muted-foreground">
                   {generated !== null
-                    ? gt`${{ format: generated.format.toUpperCase() }} · 5 states · ${{ size: formatKilobytes(generated.totalBytes) }}`
-                    : gt`Best with a clear centered subject on a simple background.`}
+                    ? generated.format === "spritesheet"
+                      ? gt`Animated sprite sheet · ${{ size: formatKilobytes(generated.totalBytes) }}`
+                      : gt`${{ format: generated.format.toUpperCase() }} · 5 states · ${{ size: formatKilobytes(generated.totalBytes) }}`
+                    : gt`Upload a photo or Codex 8×9 / 8×11 sprite sheet PNG/WebP.`}
                 </p>
               </div>
               <Button
@@ -422,7 +442,7 @@ export function BotPetCreatorDialog({
               </Button>
             </div>
 
-            {!isEditMode || sourceFile !== null ? (
+            {(!isEditMode || sourceFile !== null) && generated?.format !== "spritesheet" ? (
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-medium text-foreground">{gt`Style`}</span>
                 <ToggleGroup
@@ -448,6 +468,47 @@ export function BotPetCreatorDialog({
                 <span>
                   {loadingSavedPack ? gt`Loading 5 pet states…` : gt`Generating 5 pet states…`}
                 </span>
+              </div>
+            ) : generated !== null &&
+              generated.format === "spritesheet" &&
+              generated.sheetPreviewUrl !== undefined ? (
+              <div className="flex flex-col gap-2.5 rounded-xl border border-border/60 bg-muted/20 p-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label={gt`Jump preview`}
+                    onClick={() => setPreviewJumpNonce((count) => count + 1)}
+                    className="flex size-20 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-border/60 bg-background outline-none transition-colors hover:border-border focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <BotPetSprite
+                      sheetUrl={generated.sheetPreviewUrl}
+                      layout={generated.spriteLayout}
+                      visualState={previewSpriteState}
+                      interactive
+                      jumpNonce={previewJumpNonce}
+                      className="size-16"
+                    />
+                  </button>
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {BOT_PET_PACK_STATES.map((state) => (
+                        <Button
+                          key={state}
+                          type="button"
+                          size="xs"
+                          variant={previewSpriteState === state ? "selected-outline" : "outline"}
+                          aria-pressed={previewSpriteState === state}
+                          onClick={() => setPreviewSpriteState(state)}
+                        >
+                          {stateLabels[state]}
+                        </Button>
+                      ))}
+                    </div>
+                    <p className="text-2xs text-muted-foreground">
+                      {gt`Hover to wave, click to jump, or move your cursor around while idle.`}
+                    </p>
+                  </div>
+                </div>
               </div>
             ) : generated !== null ? (
               <div className="flex flex-col gap-1.5">

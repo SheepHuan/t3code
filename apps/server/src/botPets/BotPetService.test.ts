@@ -917,4 +917,70 @@ describe("BotPetService", () => {
         ).pipe(Effect.provide(syncLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("validates, persists, reads back, and rejects invalid Codex spritesheet packs", () =>
+    Effect.gen(function* () {
+      const makeStaticWebp = (width: number, height: number, animated = false): string => {
+        const vp8x = Buffer.alloc(10);
+        vp8x[0] = animated ? 0x02 : 0x00;
+        const w = width - 1;
+        const h = height - 1;
+        vp8x[4] = w & 0xff;
+        vp8x[5] = (w >> 8) & 0xff;
+        vp8x[6] = (w >> 16) & 0xff;
+        vp8x[7] = h & 0xff;
+        vp8x[8] = (h >> 8) & 0xff;
+        vp8x[9] = (h >> 16) & 0xff;
+        const chunk = Buffer.concat([Buffer.from("VP8X"), Buffer.from([10, 0, 0, 0]), vp8x]);
+        const riffSize = Buffer.alloc(4);
+        riffSize.writeUInt32LE(4 + chunk.byteLength, 0);
+        return Buffer.concat([Buffer.from("RIFF"), riffSize, Buffer.from("WEBP"), chunk]).toString(
+          "base64",
+        );
+      };
+
+      const idleWebp = makeStaticWebp(128, 128);
+      const v2Sheet = makeStaticWebp(1536, 2288);
+      const badGridSheet = makeStaticWebp(512, 512);
+      const animatedSheet = makeStaticWebp(1536, 2288, true);
+
+      const validated = validateBotPetPackFrames("spritesheet", {
+        idle: idleWebp,
+        sheet: v2Sheet,
+      });
+      expect(validated.spriteLayout).toEqual({ cols: 8, rows: 11 });
+      expect(validated.states).toEqual(["idle", "working", "attention", "stuck", "celebrate"]);
+
+      expect(() =>
+        validateBotPetPackFrames("spritesheet", { idle: idleWebp, sheet: badGridSheet }),
+      ).toThrow(BotPetError);
+      expect(() =>
+        validateBotPetPackFrames("spritesheet", { idle: idleWebp, sheet: animatedSheet }),
+      ).toThrow(BotPetError);
+      expect(() => validateBotPetPackFrames("webp", { idle: idleWebp, sheet: v2Sheet })).toThrow(
+        BotPetError,
+      );
+
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-sprite-" });
+      const layer = makeBotPetLayer(dir);
+
+      const roundTrip = yield* Effect.gen(function* () {
+        const svc = yield* BotPetService.BotPetService;
+        const manifest = yield* svc.upsert({
+          id: CustomBotPetId.make("hakimi"),
+          name: BotPetName.make("Hakimi"),
+          format: "spritesheet",
+          frames: { idle: idleWebp, sheet: v2Sheet },
+        });
+        const loaded = yield* svc.getPack({ id: manifest.id, digest: manifest.digest });
+        return { manifest, loaded };
+      }).pipe(Effect.provide(layer));
+
+      expect(roundTrip.manifest.format).toBe("spritesheet");
+      expect(roundTrip.manifest.spriteLayout).toEqual({ cols: 8, rows: 11 });
+      expect(roundTrip.loaded.frames.idle).toBe(idleWebp);
+      expect(roundTrip.loaded.frames.sheet).toBe(v2Sheet);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
