@@ -51,6 +51,7 @@ import {
 import {
   AssetWorkspaceAssetNotFoundError,
   AuthPreviewOperateScope,
+  resolveWorkspaceCwd,
   type EditorId,
   type EnvironmentId,
   type OrchestrationV2MessageMediaSizes,
@@ -162,8 +163,8 @@ import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
 import { rightPanelHostRef, startPanelOpen, useRightPanelStore } from "../rightPanelStore";
 import { FileLinkOpenerContext } from "./files/fileLinkOpener";
-import { resolveWorkspaceRepositoryIdForPath, useDiffPanelStore } from "../diffPanelStore";
-import { findLatestTurnChangingFile } from "@t3tools/client-runtime/state/thread-checkpoints";
+import { resolveWorkspaceHostFilePath } from "@t3tools/client-runtime/workspace-file-target";
+import { resolveMarkdownOpenInDiffTarget, useDiffPanelStore } from "../diffPanelStore";
 import { useOpenIssueLink } from "../lib/openIssueLink";
 import {
   preloadIssueDetailPanel,
@@ -1085,10 +1086,17 @@ function useChatMarkdownState(
     const basenameLookup = needsWorkspaceBasenameLookup(workspaceRelativePath);
     // Search can be truncated or still scanning, so it cannot rule out the literal
     // path. A path with a folder opens as written whenever it exists.
+    const threadWorkspace = threadRef ? readThreadShell(threadRef)?.workspace : undefined;
     if (!basenameLookup) {
+      const literalPath =
+        resolveWorkspaceHostFilePath({
+          workspace: threadWorkspace,
+          workspaceRoot: cwd,
+          requestedPath: exactPath,
+        }) ?? resolveWorkspaceFilePath(exactPath, cwd);
       const metadata = await getFilesystemMetadata({
         environmentId,
-        input: { paths: [resolveWorkspaceFilePath(exactPath, cwd)] },
+        input: { paths: [literalPath] },
       });
       if (metadata._tag !== "Success" || metadata.value.entries[0] !== null) return null;
     }
@@ -1109,6 +1117,14 @@ function useChatMarkdownState(
     const own = await searchRoot(cwd);
     const ownMatch = pickWorkspaceLinkMatch(workspaceRelativePath, cwd, own.entries);
     if (ownMatch !== null) return ownMatch;
+    const workspaceResourceRoots = (threadWorkspace?.resources ?? [])
+      .map((resource) => resource.checkoutRoot)
+      .filter((root) => root !== cwd);
+    if (workspaceResourceRoots.length > 0) {
+      const resourceSearches = await Promise.all(workspaceResourceRoots.map(searchRoot));
+      const resourceMatch = pickProjectLinkMatch(workspaceRelativePath, resourceSearches);
+      if (resourceMatch !== null) return resourceMatch;
+    }
     const threadProjectId = threadRef ? readThreadShell(threadRef)?.projectId : undefined;
     const otherRoots = projects.flatMap((project) =>
       project.environmentId === environmentId &&
@@ -1166,7 +1182,9 @@ function useChatMarkdownState(
   const threadPanelRoot = (ref: ScopedThreadRef) => {
     const shell = readThreadShell(ref);
     return (
+      (shell?.workspace ? resolveWorkspaceCwd(shell.workspace) : undefined) ??
       shell?.worktreePath ??
+      shell?.projectWorkspaceRoot ??
       projects.find(
         (project) => project.environmentId === ref.environmentId && project.id === shell?.projectId,
       )?.workspaceRoot
@@ -1247,15 +1265,16 @@ function useChatMarkdownState(
     const linkPath = fileLinkMeta.workspaceRelativePath;
     if (!threadRef || linkPath === null || !cwd || cwd !== threadPanelRoot(threadRef)) return null;
     if (scopedThreadKey(rightPanelHostRef(threadRef)) !== scopedThreadKey(threadRef)) return null;
-    const found = findLatestTurnChangingFile(readThreadCheckpointSummaries(threadRef), linkPath);
+    const found = resolveMarkdownOpenInDiffTarget({
+      summaries: readThreadCheckpointSummaries(threadRef),
+      workspace: readThreadShell(threadRef)?.workspace,
+      workspaceRoot: cwd,
+      linkPath,
+    });
     if (found === null) return null;
     return () => {
-      const resourceId = resolveWorkspaceRepositoryIdForPath(
-        readThreadShell(threadRef)?.workspace,
-        cwd,
-      );
-      if (resourceId) {
-        useDiffPanelStore.getState().selectRepository(threadRef, resourceId);
+      if (found.resourceId) {
+        useDiffPanelStore.getState().selectRepository(threadRef, found.resourceId);
       }
       useDiffPanelStore.getState().selectTurn(threadRef, found.summary.runId, found.path);
       useRightPanelStore.getState().open(threadRef, "diff");
@@ -1268,12 +1287,24 @@ function useChatMarkdownState(
     // A link's own descriptive label, which then renders as the link instead of a chip.
     linkLabel?: ReactNode,
   ) => {
-    const resolveHostPath = () =>
-      resolveMarkdownFileHostPath({
+    const resolveHostPath = async () => {
+      const resolved = await resolveMarkdownFileHostPath({
         meta: fileLinkMeta,
         cwd,
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
+      if (resolved.matched || !threadRef || fileLinkMeta.workspaceRelativePath === null) {
+        return resolved;
+      }
+      const workspaceHostPath = resolveWorkspaceHostFilePath({
+        workspace: readThreadShell(threadRef)?.workspace,
+        workspaceRoot: cwd,
+        requestedPath: fileLinkMeta.workspaceRelativePath,
+      });
+      return workspaceHostPath !== null && workspaceHostPath !== resolved.absolutePath
+        ? { absolutePath: workspaceHostPath, matched: true }
+        : resolved;
+    };
     const isAppBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
     const canOpenApp =
       environmentId !== null &&

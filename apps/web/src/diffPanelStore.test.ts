@@ -1,15 +1,18 @@
 import {
   EnvironmentId,
   ExecutionResourceId,
+  RepositoryStoreId,
   RunId,
   ThreadId,
   TurnItemId,
+  WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  resolveMarkdownOpenInDiffTarget,
   resolveToolCallDiffTarget,
   selectThreadBranchBaseRef,
   selectThreadDiffPanelSelection,
@@ -212,5 +215,121 @@ describe("diffPanelStore", () => {
     store.setDefaultScope("branch");
     store.selectDefaultScope(ref);
     expect(selection(ref)).toEqual({ kind: "branch", baseRef: "origin/dev" });
+  });
+
+  it("matches repo-prefixed and basename markdown links to the owning multi-repo diff target", () => {
+    const backendId = ExecutionResourceId.make("res-backend");
+    const frontendId = ExecutionResourceId.make("res-frontend");
+    const containerPath = "/worktrees/workspace-1";
+    const workspace = {
+      containerPath,
+      resources: [
+        {
+          id: backendId,
+          storeId: RepositoryStoreId.make("store-backend"),
+          name: "beidou-dcim",
+          checkoutRoot: `${containerPath}/beidou-dcim`,
+          identity: {
+            checkoutRoot: `${containerPath}/beidou-dcim`,
+            gitDir: `${containerPath}/beidou-dcim/.git`,
+            commonDir: "/repos/beidou-dcim/.git",
+            gitDirIdentity: "git-backend",
+            commonDirIdentity: "common-backend",
+          },
+          ownership: "managed" as const,
+          generation: 1,
+        },
+        {
+          id: frontendId,
+          storeId: RepositoryStoreId.make("store-frontend"),
+          name: "power-dcim-static",
+          checkoutRoot: `${containerPath}/power-dcim-static`,
+          identity: {
+            checkoutRoot: `${containerPath}/power-dcim-static`,
+            gitDir: `${containerPath}/power-dcim-static/.git`,
+            commonDir: "/repos/power-dcim-static/.git",
+            gitDirIdentity: "git-frontend",
+            commonDirIdentity: "common-frontend",
+          },
+          ownership: "managed" as const,
+          generation: 1,
+        },
+      ],
+      bindings: [
+        {
+          rootId: WorkspaceRootId.make("root-backend"),
+          alias: "beidou-dcim",
+          description: "",
+          accessIntent: "write" as const,
+          resourceId: backendId,
+          relativeSubpath: "",
+          sourcePathAtBind: "/repos/beidou-dcim",
+          executionPath: `${containerPath}/beidou-dcim`,
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+        {
+          rootId: WorkspaceRootId.make("root-frontend"),
+          alias: "power-dcim-static",
+          description: "",
+          accessIntent: "write" as const,
+          resourceId: frontendId,
+          relativeSubpath: "",
+          sourcePathAtBind: "/repos/power-dcim-static",
+          executionPath: `${containerPath}/power-dcim-static`,
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+      ],
+    };
+    const summaries = [
+      {
+        runId: latestTurnId,
+        files: [
+          {
+            path: "src/index.ts",
+            resourceId: backendId,
+            kind: "modified",
+            additions: 1,
+            deletions: 0,
+          },
+          {
+            path: "src/views/monitor/cabinet/index.vue",
+            resourceId: frontendId,
+            kind: "modified",
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+      },
+    ];
+
+    expect(
+      resolveMarkdownOpenInDiffTarget({
+        summaries,
+        workspace,
+        workspaceRoot: containerPath,
+        linkPath: "power-dcim-static/src/views/monitor/cabinet/index.vue",
+      }),
+    ).toEqual({
+      summary: summaries[0],
+      path: "src/views/monitor/cabinet/index.vue",
+      resourceId: frontendId,
+    });
+
+    expect(
+      resolveMarkdownOpenInDiffTarget({
+        summaries,
+        workspace,
+        workspaceRoot: containerPath,
+        linkPath: "index.vue",
+      }),
+    ).toEqual({
+      summary: summaries[0],
+      path: "src/views/monitor/cabinet/index.vue",
+      resourceId: frontendId,
+    });
   });
 });

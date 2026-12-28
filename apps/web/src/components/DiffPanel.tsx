@@ -95,6 +95,8 @@ import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import { FileExplorerPane } from "./files/FileExplorerPane";
+import { qualifyWorkspaceFilePath } from "./files/filePath";
+import { useRightPanelStore } from "../rightPanelStore";
 import { diffFileTreeEntries } from "./diffs/diffFileTree.logic";
 import { getDiffHeaderClickAction, getDiffHeaderTitle } from "./diffs/diffHeaderClick";
 import { Button } from "./ui/button";
@@ -1191,6 +1193,12 @@ export default function DiffPanel({
   };
   const openDiffFile = (filePath: string) => {
     const repositoryFile = repositoryFileTarget(filePath);
+    const multiRepoTarget =
+      repositoryFile === null &&
+      repository !== undefined &&
+      (serverThread?.workspace?.resources.length ?? 0) > 1
+        ? repository
+        : undefined;
     openDiffFilePrimaryAction({
       // The file viewer reads below the thread's folder; a repository outside it opens in the editor.
       threadRef: repositoryFile?.threadPath === null ? null : panelThreadRef,
@@ -1198,7 +1206,24 @@ export default function DiffPanel({
         repositoryFile === null ? filePath : (repositoryFile.threadPath ?? repositoryFile.path),
       activeCwd: repositoryFile?.threadPath === null ? repositoryFile.cwd : activeCwd,
       repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
-      onOpenFile: repositoryFile?.threadPath === null ? undefined : onOpenFile,
+      onOpenFile:
+        repositoryFile?.threadPath === null
+          ? undefined
+          : multiRepoTarget
+            ? (workspaceFilePath) => {
+                const targetPath = qualifyWorkspaceFilePath(
+                  multiRepoTarget.checkoutRoot,
+                  workspaceFilePath,
+                );
+                if (onOpenFile) {
+                  onOpenFile(targetPath);
+                  return;
+                }
+                if (panelThreadRef) {
+                  useRightPanelStore.getState().openFile(panelThreadRef, targetPath);
+                }
+              }
+            : onOpenFile,
       openInEditor: (targetPath, options) => {
         void (async () => {
           const result = await openInPreferredEditor(targetPath, options);

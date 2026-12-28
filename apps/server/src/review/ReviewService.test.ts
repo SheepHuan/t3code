@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { EventId, ProjectId } from "@t3tools/contracts";
+import { EventId, ProjectId, WorkspaceRootId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
@@ -27,6 +27,8 @@ function layer(input: {
   readonly projectRoots?: ReadonlyArray<string> | "unavailable";
   /** Tracked by the first project. */
   readonly trackedFolders?: ReadonlyArray<string>;
+  /** Extra multi-repository workspace roots configured on the first project. */
+  readonly workspaceConfigRoots?: ReadonlyArray<string>;
   readonly threadWorktrees?: ReadonlyArray<{ worktreePath: string; deleted?: boolean }>;
 }) {
   const projectRoots = input.projectRoots ?? [];
@@ -71,6 +73,23 @@ function layer(input: {
                           path,
                           name: path,
                         })),
+                      }
+                    : {}),
+                  ...(index === 0 && input.workspaceConfigRoots !== undefined
+                    ? {
+                        workspaceConfig: {
+                          version: 1 as const,
+                          roots: [root, ...input.workspaceConfigRoots].map(
+                            (sourcePath, rootIdx) => ({
+                              id: WorkspaceRootId.make(`root-${rootIdx}`),
+                              alias: `repo-${rootIdx}`,
+                              sourcePath,
+                              description: "",
+                              defaultSelected: true,
+                              accessIntent: "write" as const,
+                            }),
+                          ),
+                        },
                       }
                     : {}),
                   defaultModelSelection: null,
@@ -234,6 +253,39 @@ describe("ReviewService", () => {
         const error = yield* review(cwd, projectRoots).pipe(Effect.flip);
         assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
       }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("allows secondary multi-repository workspace roots outside workspaceRoot", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-workspace-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-base-" });
+      const primaryRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-primary-" });
+      const secondaryRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-secondary-" });
+      const secondaryChild = `${secondaryRoot}/src/views`;
+      const outsideRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-outside-" });
+      yield* fs.makeDirectory(secondaryChild, { recursive: true });
+
+      const review = (cwd: string) =>
+        Effect.gen(function* () {
+          const service = yield* ReviewService.ReviewService;
+          return yield* service.getDiffPreview({ cwd });
+        }).pipe(
+          Effect.provide(
+            layer({
+              workspaceRoot,
+              baseDir,
+              projectRoots: [primaryRoot],
+              workspaceConfigRoots: [secondaryRoot],
+            }),
+          ),
+        );
+
+      assert.strictEqual((yield* review(secondaryRoot)).cwd, secondaryRoot);
+      assert.strictEqual((yield* review(secondaryChild)).cwd, secondaryChild);
+      const error = yield* review(outsideRoot).pipe(Effect.flip);
+      assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

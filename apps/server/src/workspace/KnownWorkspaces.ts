@@ -89,6 +89,10 @@ export const make = Effect.gen(function* () {
       const projects = yield* projectStore.listShells().pipe(Effect.orElseSucceed(() => []));
       for (const project of projects) {
         if (within(yield* resolveRoot(project.workspaceRoot))) return true;
+        for (const root of project.workspaceConfig?.roots ?? []) {
+          if (root.sourcePath === project.workspaceRoot) continue;
+          if (within(yield* resolveRoot(root.sourcePath))) return true;
+        }
       }
       // After every project folder: most tracked folders sit inside one and need no lookup.
       for (const project of projects) {
@@ -108,14 +112,25 @@ export const make = Effect.gen(function* () {
         NodeSqliteClient.readOnly,
         Effect.orElseSucceed(() => []),
       );
-      const isProjectWorktree = (projectId: string, worktreePath: string) => {
+      const isProjectWorktree = Effect.fn("KnownWorkspaces.isProjectWorktree")(function* (
+        projectId: string,
+        worktreePath: string,
+      ) {
         const project = projects.find((candidate) => candidate.id === projectId);
-        if (project === undefined) return Effect.succeed(false);
-        return git.findWorktreePath(project.workspaceRoot, worktreePath).pipe(
-          Effect.map((registered) => registered !== null),
-          Effect.orElseSucceed(() => false),
-        );
-      };
+        if (project === undefined) return false;
+        const sourceRoots = new Set([
+          project.workspaceRoot,
+          ...(project.workspaceConfig?.roots.map((root) => root.sourcePath) ?? []),
+        ]);
+        for (const sourceRoot of sourceRoots) {
+          const registered = yield* git.findWorktreePath(sourceRoot, worktreePath).pipe(
+            Effect.map((found) => found !== null),
+            Effect.orElseSucceed(() => false),
+          );
+          if (registered) return true;
+        }
+        return false;
+      });
       for (const { worktreePath, projectId } of threads) {
         // Relative paths use server cwd; managed paths still need resolution to reject symlinks elsewhere.
         if (!path.isAbsolute(worktreePath)) continue;
