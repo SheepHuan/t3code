@@ -62,6 +62,7 @@ import {
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotPetIcon } from "./BotPetIcon";
+import { formatBotAmbientMicroBriefSummary } from "./botSuperAgent.logic";
 import {
   closeBotAmbientSheet,
   setBotAmbientFilterEnvironmentId,
@@ -417,38 +418,14 @@ export function BotAmbientPanelContent({
     });
   };
 
-  const microBriefSummary =
-    pendingCount > 0
-      ? runningCount > 0
-        ? gt`${plural(
-            { count: runningCount },
-            {
-              one: part`${{ count: runningCount }} active`,
-              other: part`${{ count: runningCount }} active`,
-            },
-          )} · ${plural(
-            { count: pendingCount },
-            {
-              one: part`${{ count: pendingCount }} waiting for your call`,
-              other: part`${{ count: pendingCount }} waiting for your call`,
-            },
-          )}`
-        : gt`${plural(
-            { count: pendingCount },
-            {
-              one: part`${{ count: pendingCount }} decision waiting for your call`,
-              other: part`${{ count: pendingCount }} decisions waiting for your call`,
-            },
-          )}`
-      : runningCount > 0
-        ? gt`All clear · ${plural(
-            { count: runningCount },
-            {
-              one: part`${{ count: runningCount }} supervised thread running`,
-              other: part`${{ count: runningCount }} supervised threads running`,
-            },
-          )}`
-        : gt`All clear · ${{ name: primaryBotName }} is standing by`;
+  const microBriefSummary = formatBotAmbientMicroBriefSummary(
+    {
+      runningCount,
+      pendingCount,
+      botName: primaryBotName,
+    },
+    m,
+  );
 
   const canPopOutCompanion = mode === "sheet" && threadPopoutsSupported;
 

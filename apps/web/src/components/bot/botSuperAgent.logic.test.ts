@@ -7,6 +7,8 @@ import {
   countOpenCircuits,
   countWatchdogAttention,
   deriveBotMemoryPreviewEntries,
+  formatBotAmbientMicroBriefSummary,
+  formatBotBriefMastheadLead,
   formatRecoveryCount,
   parseLaneContract,
   rankInboxItems,
@@ -265,5 +267,37 @@ describe("watchdog ordering", () => {
       formatScopeLabel: () => "Global",
     });
     expect(emptyFallback).toEqual([]);
+  });
+
+  it("formats ambient and brief summaries without placeholder conflicts when running and pending counts differ", () => {
+    expect(
+      formatBotAmbientMicroBriefSummary({ runningCount: 2, pendingCount: 1, botName: "Bot" }),
+    ).toBe("2 active · 1 waiting for your call");
+    expect(
+      formatBotAmbientMicroBriefSummary({ runningCount: 0, pendingCount: 2, botName: "Bot" }),
+    ).toBe("2 decisions waiting for your call");
+    expect(
+      formatBotAmbientMicroBriefSummary({ runningCount: 1, pendingCount: 0, botName: "Bot" }),
+    ).toBe("All clear · 1 supervised thread running");
+    expect(
+      formatBotAmbientMicroBriefSummary({ runningCount: 0, pendingCount: 0, botName: "Dewey" }),
+    ).toBe("All clear · Dewey is standing by");
+
+    expect(
+      formatBotBriefMastheadLead({
+        runningCount: 2,
+        pendingCount: 1,
+        settledSessionCount: 0,
+        botName: "Bot",
+      }),
+    ).toBe("Moving 2 threads forward, with 1 decision waiting for your sign-off.");
+    expect(
+      formatBotBriefMastheadLead({
+        runningCount: 1,
+        pendingCount: 3,
+        settledSessionCount: 0,
+        botName: "Bot",
+      }),
+    ).toBe("Moving 1 thread forward, with 3 decisions waiting for your sign-off.");
   });
 });
