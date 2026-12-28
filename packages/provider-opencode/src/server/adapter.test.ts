@@ -946,12 +946,12 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       yield* push(ev.user(prompt), ev.status("busy"), ev.asst("msg_a", "root", prompt));
       yield* push(ev.text("t", "msg_a", "a", "root", { time: { start: 3 } }));
       yield* burst(200);
-      yield* TestClock.adjust("50 millis");
+      yield* TestClock.adjust("100 millis");
       yield* running(`a${"chunk ".repeat(200)}`);
       // A quiet window lets the flusher exit; the next burst starts another.
-      yield* TestClock.adjust("50 millis");
+      yield* TestClock.adjust("100 millis");
       yield* burst(200);
-      yield* TestClock.adjust("50 millis");
+      yield* TestClock.adjust("100 millis");
       yield* running(`a${"chunk ".repeat(400)}`);
       yield* burst(100);
       yield* push(ev.status("idle"));

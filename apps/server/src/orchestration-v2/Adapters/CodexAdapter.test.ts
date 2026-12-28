@@ -4432,7 +4432,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         });
         const turn = yield* thread.startTurn("Reply.");
         yield* Deferred.await(draftStarted);
-        yield* TestClock.adjust("50 millis");
+        yield* TestClock.adjust("100 millis");
         yield* harness.awaitEventOf(
           "turn_item.updated",
           (e) =>
@@ -4515,7 +4515,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         const turn = yield* thread.startTurn("Reply.");
         for (const gate of gates) {
           yield* Deferred.await(gate.ready);
-          yield* TestClock.adjust("50 millis");
+          yield* TestClock.adjust("100 millis");
           yield* harness.awaitEventOf(
             "turn_item.updated",
             (e) =>

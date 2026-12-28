@@ -1440,10 +1440,10 @@ describe("CursorAdapter", () => {
             runId: "native-cursor-run",
             wait: Effect.gen(function* () {
               for (const value of ["a", "b", "c"]) yield* emitDelta(text(value));
-              yield* TestClock.adjust("50 millis");
+              yield* TestClock.adjust("100 millis");
               yield* emitDelta(text("d"));
               yield* emitDelta(toolDelta("tool-call-started", "read-1", readTool("a.txt")));
-              yield* TestClock.adjust("50 millis");
+              yield* TestClock.adjust("100 millis");
               yield* emitDelta(
                 toolDelta("tool-call-completed", "read-1", readTool("a.txt", "ok\n")),
               );
