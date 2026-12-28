@@ -149,6 +149,7 @@ interface LastRead {
   readonly inFlight: boolean;
   readonly awaitingApproval: boolean;
   readonly remarksComplete: boolean;
+  readonly remarksUnavailable?: boolean;
   readonly watches: ReadonlySet<string>;
   readonly status: string | null;
   readonly remarks: string | null;
@@ -226,7 +227,7 @@ function planRead(
   now: number,
 ): ReadPlan {
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
-    return { detail: true, activity: true };
+    return { detail: true, activity: last?.remarksUnavailable !== true };
   }
   // Nothing on the host changes when the no-checks deadline passes, or when a push to another
   // branch clears a watch's answer, so either alone prompts a read.
@@ -245,12 +246,13 @@ function planRead(
       !last.remarksComplete ||
       last.fingerprint !== group.fingerprint ||
       now - last.at >= QUIET_REREAD_MS;
-    return { detail: read || checksDue, activity: read };
+    return { detail: read || checksDue, activity: read && last.remarksUnavailable !== true };
   }
   const activity =
-    last.remarks !== fingerprint.remarks ||
-    !last.remarksComplete ||
-    now - last.at >= FINGERPRINT_REREAD_MS;
+    last.remarksUnavailable !== true &&
+    (last.remarks !== fingerprint.remarks ||
+      !last.remarksComplete ||
+      now - last.at >= FINGERPRINT_REREAD_MS);
   return {
     detail:
       activity ||
@@ -1056,11 +1058,20 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         (detail.headSha !== undefined && detail.headSha !== watch.headSha) ||
         now - Date.parse(watch.pushedAt) >= PUSH_GRACE_MS,
     );
+    const remarksUnavailable = plan.activity
+      ? page !== undefined &&
+        !pending &&
+        page.nextRemarks === undefined &&
+        page.remarksUnavailable === true
+      : last?.remarksUnavailable === true;
+    const remarksComplete = plan.activity
+      ? (remarks !== null && !reread) || remarksUnavailable
+      : (last?.remarksComplete ?? false);
     lastReads.set(group.key, {
       ...(pending && { pending }),
       ...(deferredThrough !== undefined && { deferredThrough }),
       at:
-        plan.activity || last === undefined
+        plan.activity || remarksUnavailable || last === undefined
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
@@ -1071,15 +1082,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       awaitingApproval: detail.checks.some(
         (check) => check.status === "action-required" && !check.placeholder,
       ),
-      remarksComplete: plan.activity
-        ? remarks !== null && !reread
-        : (last?.remarksComplete ?? false),
+      remarksComplete,
+      ...(remarksUnavailable && { remarksUnavailable: true }),
       watches: new Set(targets.map(watchKey)),
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
     const remarksVerified = plan.activity
-      ? (remarks !== null && !reread) ||
+      ? remarksComplete ||
         (page !== undefined &&
           !pending &&
           page.nextRemarks === undefined &&

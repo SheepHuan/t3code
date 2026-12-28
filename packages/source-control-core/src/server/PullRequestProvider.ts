@@ -311,6 +311,8 @@ export interface ProviderChangeRequestActivity extends PullRequestActivity {
   readonly remarksReadAt?: number;
   /** Watches finish top-level remarks before advancing their watermark. */
   readonly nextRemarks?: ProviderRemarkCursor;
+  /** The host cannot page complete remarks; watch reads accept what it returns instead of retrying. */
+  readonly remarksUnavailable?: boolean;
 }
 
 export interface ProviderDiffSlice {

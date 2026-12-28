@@ -476,6 +476,7 @@ export const make = Effect.gen(function* () {
           // code-cli lists assignments, not the complete discussion or commit history.
           commentsTruncated: true,
           reviewThreadsTruncated: true,
+          remarksUnavailable: true,
           commits: [],
           reviewThreads: rows
             .filter((row) => row.path)

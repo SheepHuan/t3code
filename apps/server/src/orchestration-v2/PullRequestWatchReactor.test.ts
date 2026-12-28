@@ -2086,6 +2086,331 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       }),
   );
 
+  it.effect("skips remarks reads and cache invalidation for a host without complete remarks", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("project:remarks-unavailable");
+      const threadId = ThreadId.make("thread:remarks-unavailable");
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 85 };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId,
+        title: "Remarks unavailable",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: "/workspace/watch",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch`),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/85", source: "manual" },
+      });
+
+      let mergeability: PullRequestDetail["mergeability"] = "unknown";
+      let detailReads = 0;
+      let activityReads = 0;
+      let invalidations = 0;
+      const mine = (input: { readonly projectId: ProjectId; readonly number: number }) =>
+        input.projectId === projectId && input.number === key.number;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => {
+                  if (mine(input)) detailReads += 1;
+                }).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    mergeability: mine(input) ? mergeability : "mergeable",
+                    checks: [{ name: "ci", status: "success", description: null, url: null }],
+                  }),
+                ),
+              activity: (input) =>
+                Effect.sync(() => {
+                  if (mine(input)) activityReads += 1;
+                }).pipe(
+                  Effect.as({
+                    comments: [],
+                    commentCount: 0,
+                    commentsTruncated: mine(input),
+                    reviewThreadsTruncated: mine(input),
+                    ...(mine(input) && { remarksUnavailable: true }),
+                    reviewThreads: [],
+                    commits: [],
+                  }),
+                ),
+              invalidate: (input) =>
+                Effect.sync(() => {
+                  if (input.reference !== undefined && mine(input.reference)) invalidations += 1;
+                }),
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(detailReads, 1);
+      assert.equal(activityReads, 1);
+
+      // An in-flight detail rereads while the host's remarks stay settled.
+      mergeability = "mergeable";
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      assert.equal(activityReads, 1);
+
+      yield* reactor.sweep;
+      yield* TestClock.adjust("9 minutes");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      assert.equal(activityReads, 1);
+
+      yield* TestClock.adjust("1 minute");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 3);
+      assert.equal(activityReads, 1);
+      assert.equal(invalidations, 0);
+
+      // The quiet reread resets the interval instead of rereading every sweep from now on.
+      yield* TestClock.adjust("9 minutes");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 3);
+      assert.equal(activityReads, 1);
+      yield* TestClock.adjust("1 minute");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 4);
+      assert.equal(activityReads, 1);
+      assert.equal(invalidations, 0);
+    }),
+  );
+
+  it.effect("retries remarks reads after a transient failure and then stops polling them", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("project:remarks-unavailable-retry");
+      const threadId = ThreadId.make("thread:remarks-unavailable-retry");
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 86 };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId,
+        title: "Remarks unavailable retry",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: "/workspace/watch",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch`),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/86", source: "manual" },
+      });
+
+      let detailReads = 0;
+      let activityReads = 0;
+      let invalidations = 0;
+      const mine = (input: { readonly projectId: ProjectId; readonly number: number }) =>
+        input.projectId === projectId && input.number === key.number;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => {
+                  if (mine(input)) detailReads += 1;
+                }).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks: [{ name: "ci", status: "success", description: null, url: null }],
+                  }),
+                ),
+              activity: (input) => {
+                if (mine(input)) activityReads += 1;
+                return mine(input) && activityReads === 1
+                  ? Effect.fail(
+                      new PullRequestOperationError({
+                        operation: "activity",
+                        detail: "Transient host timeout",
+                      }),
+                    )
+                  : Effect.succeed({
+                      comments: [],
+                      commentCount: 0,
+                      commentsTruncated: mine(input),
+                      reviewThreadsTruncated: mine(input),
+                      ...(mine(input) && { remarksUnavailable: true }),
+                      reviewThreads: [],
+                      commits: [],
+                    });
+              },
+              invalidate: (input) =>
+                Effect.sync(() => {
+                  if (input.reference !== undefined && mine(input.reference)) invalidations += 1;
+                }),
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(detailReads, 1);
+      assert.equal(activityReads, 1);
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      assert.equal(activityReads, 2);
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      assert.equal(activityReads, 2);
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 3);
+      assert.equal(activityReads, 2);
+      assert.equal(invalidations, 1);
+    }),
+  );
+
+  it.effect("merges an auto-merge watch when remarks are unavailable", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const projectId = ProjectId.make("project:auto-merge-remarks-unavailable");
+      const threadId = ThreadId.make("thread:auto-merge-remarks-unavailable");
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 87 };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId,
+        title: "Auto-merge remarks unavailable",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: "/workspace/watch",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-arm`),
+        threadId,
+        ...key,
+        watching: true,
+        until: "merged",
+        checksPending: true,
+        headSha: "abc1234def",
+        link: { url: "https://github.com/pingdotgg/t3code/pull/87", source: "manual" },
+        autoMerge: {
+          settleOnMerge: true,
+          pinnedHeadSha: "abc1234def",
+          armedAt: now,
+        },
+      });
+
+      const mergedCalls: Array<unknown> = [];
+      let activityReads = 0;
+      let checksState: "pending" | "success" = "pending";
+      const mine = (input: { readonly projectId: ProjectId; readonly number: number }) =>
+        input.projectId === projectId && input.number === key.number;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) => {
+                const base = watchedPullRequestDetail({
+                  projectId: input.projectId,
+                  number: input.number,
+                  at: now,
+                });
+                return Effect.succeed(
+                  mine(input)
+                    ? {
+                        ...base,
+                        capabilities: {
+                          ...base.capabilities,
+                          actions: ["merge"],
+                          mergeMethods: ["merge", "squash"],
+                        },
+                        viewerPermissions: {
+                          ...base.viewerPermissions,
+                          actions: ["merge"],
+                        },
+                        checks: [{ name: "ci", status: checksState, description: null, url: null }],
+                      }
+                    : {
+                        ...base,
+                        checks: [{ name: "ci", status: "success", description: null, url: null }],
+                      },
+                );
+              },
+              activity: (input) => {
+                if (mine(input)) activityReads += 1;
+                return Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: mine(input),
+                  reviewThreadsTruncated: mine(input),
+                  ...(mine(input) && { remarksUnavailable: true }),
+                  reviewThreads: [],
+                  commits: [],
+                });
+              },
+              runAction: (input) =>
+                Effect.sync(() => {
+                  if (input.projectId === projectId && input.number === key.number) {
+                    mergedCalls.push(input);
+                  }
+                  return undefined;
+                }),
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(activityReads, 1);
+      assert.equal(mergedCalls.length, 0);
+
+      // The second read skips the settled remarks and still verifies them for the merge.
+      checksState = "success";
+      yield* reactor.sweep;
+      assert.equal(activityReads, 1);
+      assert.equal(mergedCalls.length, 1);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.pullRequests?.[0]?.autoMergeOutcome?.status, "merged");
+    }),
+  );
+
   it.effect("keeps watching instead of settling when merge enqueues into a merge queue", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
