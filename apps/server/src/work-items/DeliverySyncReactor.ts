@@ -5,7 +5,11 @@ import {
   WorkItemDelivery,
   WorkItemId,
   RequirementIssueError,
+  ProjectId,
+  issueSourceScopeKey,
+  normalizeGithubIssueSource,
   type OrchestrationV2ThreadShell,
+  type ServerSettings,
   type WorkItemMutationResult,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -66,6 +70,28 @@ const evidencePrKey = (delivery: WorkItemDelivery): string =>
 // missing dependency, so it keeps the bounded backoff, as does a disabled integration.
 const isNonRetryableForVersion = (cause: unknown): boolean =>
   isMcmError(cause) && cause.reason === "invalid-plan";
+
+// Missing or removed project issue sources only heal when the project's configured sources
+// change, so the backoff is parked against that configuration signature rather than the item
+// version alone.
+const isNonRetryableIssueTarget = (cause: unknown): boolean =>
+  isIssueError(cause) && cause.reason === "invalid-target";
+
+const issueProjectSourcesSignature = (
+  saved: Pick<ServerSettings, "issueProjectSources">,
+  projectId: ProjectId,
+): string =>
+  (saved.issueProjectSources[projectId] ?? [])
+    .map((source) => {
+      const normalized = normalizeGithubIssueSource(source);
+      return JSON.stringify([
+        normalized.provider,
+        normalized.host,
+        issueSourceScopeKey(normalized.provider, normalized.scope),
+      ]);
+    })
+    .sort()
+    .join("|");
 
 type RefreshOutcome =
   | { readonly kind: "skipped" }
@@ -509,6 +535,7 @@ export const layer = Layer.effect(
       readonly consecutiveTerminalMcmAttempts: number;
       readonly nextAttemptAtMs: number;
       readonly version: number;
+      readonly issueSourcesSignature?: string;
     };
     type SteadyPollEntry = {
       readonly version: number;
@@ -523,6 +550,7 @@ export const layer = Layer.effect(
 
     const recordFailureBackoff = Effect.fnUntraced(function* (
       id: WorkItemId,
+      projectId: ProjectId,
       initialVersion: number,
       currentVersion: number,
       backoff: SyncFailureBackoff | undefined,
@@ -544,6 +572,20 @@ export const layer = Layer.effect(
           consecutiveTerminalMcmAttempts,
           nextAttemptAtMs: Number.POSITIVE_INFINITY,
           version: currentVersion,
+        });
+        return;
+      }
+      if (isNonRetryableIssueTarget(cause)) {
+        const issueSourcesSignature = yield* settings.getSettings.pipe(
+          Effect.map((saved) => issueProjectSourcesSignature(saved, projectId)),
+          Effect.orElseSucceed(() => ""),
+        );
+        failureBackoffByItemId.set(id, {
+          attempts,
+          consecutiveTerminalMcmAttempts,
+          nextAttemptAtMs: Number.POSITIVE_INFINITY,
+          version: currentVersion,
+          issueSourcesSignature,
         });
         return;
       }
@@ -705,6 +747,9 @@ export const layer = Layer.effect(
           .withPermits(1)(
             Effect.gen(function* () {
               const deadline = (yield* Clock.currentTimeMillis) + 30_000;
+              const savedSettings = yield* settings.getSettings.pipe(
+                Effect.orElseSucceed((): ServerSettings | null => null),
+              );
               const rows = yield* sql<{
                 id: WorkItemId;
               }>`SELECT id FROM work_items WHERE json_extract(item_json, '$.delivery') IS NOT NULL AND json_extract(item_json, '$.archived') = 0 ORDER BY id`;
@@ -749,12 +794,15 @@ export const layer = Layer.effect(
                       if (item.delivery === undefined || item.archived) continue;
                       const now = yield* Clock.currentTimeMillis;
                       const backoff = failureBackoffByItemId.get(item.id);
-                      if (
-                        backoff !== undefined &&
-                        backoff.version === item.version &&
-                        now < backoff.nextAttemptAtMs
-                      ) {
-                        continue;
+                      if (backoff !== undefined && backoff.version === item.version) {
+                        const issueSourcesChanged =
+                          backoff.issueSourcesSignature !== undefined &&
+                          savedSettings !== null &&
+                          issueProjectSourcesSignature(savedSettings, item.projectId) !==
+                            backoff.issueSourcesSignature;
+                        if (!issueSourcesChanged && now < backoff.nextAttemptAtMs) {
+                          continue;
+                        }
                       }
                       failureBackoffByItemId.delete(item.id);
                       let previousSteady: SteadyPollEntry | undefined;
@@ -834,6 +882,7 @@ export const layer = Layer.effect(
                                 }
                                 yield* recordFailureBackoff(
                                   item.id,
+                                  item.projectId,
                                   item.version,
                                   current.version,
                                   backoff,
@@ -850,6 +899,7 @@ export const layer = Layer.effect(
                             if (current.version === attempt.item.version) {
                               yield* recordFailureBackoff(
                                 item.id,
+                                item.projectId,
                                 item.version,
                                 current.version,
                                 backoff,
@@ -893,6 +943,7 @@ export const layer = Layer.effect(
                   }
                   yield* recordFailureBackoff(
                     id,
+                    initial.projectId,
                     initial.version,
                     current.value.version,
                     previousBackoff,
@@ -908,6 +959,7 @@ export const layer = Layer.effect(
               if (current.version === attempt.item.version) {
                 yield* recordFailureBackoff(
                   id,
+                  initial.projectId,
                   initial.version,
                   current.version,
                   previousBackoff,
