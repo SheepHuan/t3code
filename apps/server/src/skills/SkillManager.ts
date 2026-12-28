@@ -4831,25 +4831,23 @@ const make = Effect.gen(function* () {
     function* (input: ApplyRemoteDefinitionsInput) {
       const outcome = yield* syncLock.withPermits(1)(
         Effect.gen(function* () {
-          let clockSkewWarnings = 0;
-          // Per-field clock observation shares the enclosing applyRemoteDefinitions span.
-          const observeIncomingClock = Effect.fnUntraced(function* (
-            clock: SkillDefinition["meta"]["clock"],
-          ) {
-            const observed = yield* syncStore.observeClock(clock, environmentId);
-            if (observed.clockSkewWarning) clockSkewWarnings += 1;
-          });
-
+          const incomingClocks: Array<SkillDefinition["meta"]["clock"]> = [];
           for (const def of input.definitions) {
-            yield* observeIncomingClock(def.meta.clock);
-            yield* observeIncomingClock(def.desiredRelease.clock);
-            yield* observeIncomingClock(def.propagation.clock);
-            yield* observeIncomingClock(def.scope.clock);
-            yield* observeIncomingClock(def.deleted.clock);
+            incomingClocks.push(
+              def.meta.clock,
+              def.desiredRelease.clock,
+              def.propagation.clock,
+              def.scope.clock,
+              def.deleted.clock,
+            );
           }
           for (const revocation of input.revocations ?? []) {
-            yield* observeIncomingClock(revocation.clock);
+            incomingClocks.push(revocation.clock);
           }
+          const { clockSkewWarnings } = yield* syncStore.observeClocks(
+            incomingClocks,
+            environmentId,
+          );
 
           const localBefore = yield* syncStore.listDefinitions;
           const localById = new Map(localBefore.map((def) => [def.id, def] as const));
