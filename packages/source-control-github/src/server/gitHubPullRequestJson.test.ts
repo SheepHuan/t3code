@@ -512,6 +512,35 @@ describe("pull request detail decoding", () => {
     expect(detail.checksState).toBe("pending");
   });
 
+  it("treats a concluded check run as finished even when GitHub leaves status IN_PROGRESS", () => {
+    const detail = detailOf([
+      check({
+        name: "Changes",
+        status: "IN_PROGRESS",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-28T17:23:38Z",
+        completedAt: "2026-12-28T17:23:46Z",
+      }),
+      check({
+        name: "Rust",
+        status: "QUEUED",
+        conclusion: "SKIPPED",
+      }),
+      check({
+        name: "Lint",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+      }),
+    ]);
+
+    expect(detail.checks.map((entry) => [entry.name, entry.status])).toEqual([
+      ["Changes", "success"],
+      ["Rust", "skipped"],
+      ["Lint", "success"],
+    ]);
+    expect(detail.checksState).toBe("passing");
+  });
+
   it("keeps a check pending while another run of it on the same commit is still going", () => {
     const finished = {
       name: "check",

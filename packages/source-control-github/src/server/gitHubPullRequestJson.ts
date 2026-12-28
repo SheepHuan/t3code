@@ -655,11 +655,16 @@ function hasTeamReviewRequest(raw: ReadonlyArray<ReviewRequestFields> | undefine
 }
 
 function toCheckStatus(raw: CheckFields): PullRequestCheckStatus {
-  const status = raw.status?.trim().toUpperCase();
-  if (status !== undefined && status !== "COMPLETED" && status !== "") {
-    return "pending";
+  const conclusion = raw.conclusion?.trim().toUpperCase();
+  // GitHub GraphQL can leave CheckRun.status at IN_PROGRESS after recording a terminal conclusion
+  // while statusCheckRollup already counts the run as concluded.
+  if (!conclusion) {
+    const status = raw.status?.trim().toUpperCase();
+    if (status !== undefined && status !== "COMPLETED" && status !== "") {
+      return "pending";
+    }
   }
-  switch ((raw.conclusion ?? raw.state)?.trim().toUpperCase()) {
+  switch (conclusion || raw.state?.trim().toUpperCase()) {
     case "SUCCESS":
       return "success";
     case "ACTION_REQUIRED":
