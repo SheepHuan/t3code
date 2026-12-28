@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProcessRunner from "../processRunner.ts";
 import { MEITUAN_OIDC_AUDIENCE_MCM, MeituanOidcService } from "../meituan/MeituanOidcService.ts";
@@ -364,6 +365,106 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("caches resolved ones2 and code-cli commands while keeping per-call args and env", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "win32") return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const bin = path.join(cwd, "bin");
+    yield* fs.makeDirectory(bin);
+    const ones2 = path.join(bin, "ones2");
+    const codeCli = path.join(bin, "code-cli");
+    const nodeScript = "#!/usr/bin/env node\nconsole.log('ok');\n";
+    yield* fs.writeFileString(ones2, nodeScript);
+    yield* fs.writeFileString(codeCli, nodeScript);
+    yield* fs.chmod(ones2, 0o755);
+    yield* fs.chmod(codeCli, 0o755);
+    const resolveMCodeCommand = yield* makeResolveMCodeCommand;
+    const resolve = (input: {
+      readonly operation: string;
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly cwd: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => resolveMCodeCommand(input).pipe(Effect.provideService(HostProcess.IsExecutable, false));
+    const makeInput = (
+      command: string,
+      args: ReadonlyArray<string>,
+      env: NodeJS.ProcessEnv = { PATH: bin },
+    ) => ({ operation: "test.mcode", command, args, cwd, env });
+
+    // A missing executable is not cached: creating it later resolves on the next call.
+    const laterBin = path.join(cwd, "later");
+    yield* fs.makeDirectory(laterBin);
+    const missingInput = makeInput("ones2", ["workitem", "list"], { PATH: laterBin });
+    expect(yield* resolve(missingInput)).toBe(missingInput);
+    const laterOnes2 = path.join(laterBin, "ones2");
+    yield* fs.writeFileString(laterOnes2, nodeScript);
+    yield* fs.chmod(laterOnes2, 0o755);
+    const resolvedLater = yield* resolve(missingInput);
+    expect(resolvedLater.command).not.toBe("ones2");
+    expect(resolvedLater.args.slice(-2)).toEqual(["workitem", "list"]);
+
+    // Concurrent cold resolves of the same command share one lookup without sharing args.
+    const concurrent = yield* Effect.all(
+      {
+        onesA: resolve(makeInput("ones2", ["workitem", "detail", "a"])),
+        onesB: resolve(makeInput("ones2", ["workitem", "detail", "b"])),
+        cliA: resolve(makeInput("code-cli", ["pr", "view", "a"])),
+        cliB: resolve(makeInput("code-cli", ["pr", "view", "b"])),
+      },
+      { concurrency: "unbounded" },
+    );
+    expect(concurrent.onesA.args.slice(-3)).toEqual(["workitem", "detail", "a"]);
+    expect(concurrent.onesB.args.slice(-3)).toEqual(["workitem", "detail", "b"]);
+    expect(concurrent.onesA.command).toBe(concurrent.onesB.command);
+    expect(concurrent.cliA.args.slice(-3)).toEqual(["pr", "view", "a"]);
+    expect(concurrent.cliB.args.slice(-3)).toEqual(["pr", "view", "b"]);
+    expect(concurrent.cliA.command).toBe(concurrent.cliB.command);
+
+    // Repeated resolves share the cached template but keep each call's args and env overrides.
+    const firstOnes2 = yield* resolve(
+      makeInput("ones2", ["workitem", "info", "1"], { PATH: bin, MCODE_FORCE_MOA: "1" }),
+    );
+    const secondOnes2 = yield* resolve(makeInput("ones2", ["workitem", "info", "2"]));
+    expect(firstOnes2.command).toBe(secondOnes2.command);
+    expect(firstOnes2.args.slice(-3)).toEqual(["workitem", "info", "1"]);
+    expect(secondOnes2.args.slice(-3)).toEqual(["workitem", "info", "2"]);
+    expect(firstOnes2.env?.MCODE_FORCE_MOA).toBe("1");
+    expect(secondOnes2.env?.MCODE_FORCE_MOA).toBeUndefined();
+    expect(firstOnes2.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(secondOnes2.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+
+    const refreshCli = yield* resolve(makeInput("code-cli", ["pr", "list"]));
+    const logoutCli = yield* resolve(
+      makeInput("code-cli", ["auth", "logout"], { PATH: bin, MCODE_FORCE_MOA: "1" }),
+    );
+    expect(refreshCli.command).toBe(logoutCli.command);
+    expect(refreshCli.args.slice(-2)).toEqual(["pr", "list"]);
+    expect(logoutCli.args.slice(-2)).toEqual(["auth", "logout"]);
+    expect(refreshCli.args[1]).not.toBe(logoutCli.args[1]);
+    expect(logoutCli.env?.MCODE_FORCE_MOA).toBe("1");
+    expect(logoutCli.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+
+    // Changing a script does not affect resolved calls until the five-minute TTL expires.
+    const nonNodeScript = "#!/bin/sh\necho broken\n";
+    yield* fs.writeFileString(ones2, nonNodeScript);
+    yield* fs.writeFileString(codeCli, nonNodeScript);
+    expect((yield* resolve(makeInput("ones2", ["workitem", "list"]))).command).toBe(
+      firstOnes2.command,
+    );
+    expect((yield* resolve(makeInput("code-cli", ["pr", "list"]))).command).toBe(
+      refreshCli.command,
+    );
+    yield* TestClock.adjust("5 minutes");
+    const expiredOnes2 = makeInput("ones2", ["workitem", "list"]);
+    expect(yield* resolve(expiredOnes2)).toBe(expiredOnes2);
+    const expiredCodeCli = makeInput("code-cli", ["pr", "list"]);
+    expect(yield* resolve(expiredCodeCli)).toBe(expiredCodeCli);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
