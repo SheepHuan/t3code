@@ -2190,6 +2190,25 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           "https://github.com/owner/repo.git",
         ]);
 
+        const wtAGitDir = (yield* runGit(worktreeA, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        const wtBGitDir = (yield* runGit(worktreeB, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        const sparseCheckoutConfig =
+          "[core]\n\tsparseCheckout = true\n\tsparseCheckoutCone = true\n";
+        yield* Effect.forEach(
+          [
+            NodePath.join(mainCwd, ".git", "config.worktree"),
+            NodePath.join(wtAGitDir, "config.worktree"),
+            NodePath.join(wtBGitDir, "config.worktree"),
+          ],
+          (configPath) => fs.writeFileString(configPath, sparseCheckoutConfig),
+        );
+
         const { manager } = yield* makeManager({
           providerScenario: {
             prListByHeadSelector: {
@@ -2253,14 +2272,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(spanCount("GitManager.branchPullRequest.remotes")).toBe(2);
         expect(spanCount("GitManager.branchPullRequest.localBranchRefs")).toBe(2);
 
-        // Switching a worktree to an isolated config.worktree scope and invalidating it must still
-        // purge its previous shared commonDir cache so sibling worktrees re-read fresh git state,
-        // and the isolated worktree must not share the freshly repopulated commonDir cache.
-        const wtBGitDir = (yield* runGit(worktreeB, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        yield* fs.writeFileString(NodePath.join(wtBGitDir, "config.worktree"), "");
+        // A worktree config overriding a repository remote must isolate worktreeB from the shared
+        // commonDir scope while invalidating it still purges the previous shared cache so sibling
+        // worktrees re-read fresh git state.
+        yield* fs.writeFileString(
+          NodePath.join(wtBGitDir, "config.worktree"),
+          '[remote "origin"]\n\turl = https://github.com/owner/repo.git\n',
+        );
         yield* manager.invalidateStatus(worktreeB);
         expect(
           (yield* manager

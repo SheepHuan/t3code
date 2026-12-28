@@ -1398,7 +1398,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
   );
 
   it.effect(
-    "paces scheduled sweeps for already-linked terminal branch PRs while keeping open PRs and turn events immediate",
+    "paces scheduled sweeps for linked terminal and steady open branch PRs while keeping turn events immediate",
     () =>
       Effect.gen(function* () {
         const mergedRef = {
@@ -1485,12 +1485,12 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           expect(lookupsByBranch.get("feature/merged")).toBe(1);
           expect(lookupsByBranch.get("feature/open")).toBe(1);
 
-          // Next 1-minute sweep skips the already-linked merged PR but keeps checking the open PR.
+          // Next 1-minute sweep skips the already-linked merged PR and the steady open PR.
           yield* TestClock.adjust("1 minute");
           yield* Queue.take(sweeps);
           yield* service.drain;
           expect(lookupsByBranch.get("feature/merged")).toBe(1);
-          expect(lookupsByBranch.get("feature/open")).toBe(2);
+          expect(lookupsByBranch.get("feature/open")).toBe(1);
 
           // A turn completion on the merged-PR thread still refreshes immediately and unpaces if a new open PR appears.
           mergedBranchCurrent = {
@@ -1521,6 +1521,180 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           yield* Queue.take(sweeps);
           yield* service.drain;
           expect(lookupsByBranch.get("feature/merged")).toBe(4);
+
+          // The steady open PR backs off to its 5-minute recheck while the newer open PR stays paced.
+          for (let minute = 0; minute < 3; minute++) {
+            yield* TestClock.adjust("1 minute");
+            yield* Queue.take(sweeps);
+            yield* service.drain;
+          }
+          expect(lookupsByBranch.get("feature/open")).toBe(2);
+          expect(lookupsByBranch.get("feature/merged")).toBe(4);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect(
+    "backs off steady open PR sweeps from 5m to 15m while rechecking immediately on thread changes",
+    () =>
+      Effect.gen(function* () {
+        const startMs = DateTime.toEpochMillis(NOW);
+        yield* TestClock.setTime(startMs);
+        const openRef = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/project",
+          number: 44,
+          url: "https://github.com/acme/project/pull/44",
+        };
+        const baseThread = makeThread("steady-open-thread", {
+          createdAt: NOW,
+          updatedAt: NOW,
+          branch: "feature/steady",
+          branchPullRequest: openRef,
+        });
+        const project = defaultProject({ id: openRef.projectId });
+        const openDetection: GitManager.GitBranchPullRequest = {
+          number: 44,
+          title: "Steady work",
+          url: openRef.url,
+          baseRef: "main",
+          headRef: "feature/steady",
+          state: "open",
+          repositoryKey: "github.com/acme/project",
+          updatedAt: "2026-09-20T00:00:00.000Z",
+          closedAt: null,
+          mergedAt: null,
+        };
+        const mergedDetection: GitManager.GitBranchPullRequest = {
+          ...openDetection,
+          title: "Steady work merged",
+          state: "merged",
+          updatedAt: "2026-09-20T01:00:00.000Z",
+          mergedAt: "2026-09-20T01:00:00.000Z",
+        };
+        const activation = yield* Deferred.make<void>();
+        const sweeps = yield* Queue.unbounded<void>();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        let currentThreads: ReadonlyArray<OrchestrationV2AppThread> = [baseThread];
+        let detected = openDetection;
+        let branchLookups = 0;
+        let rewindToMs: number | null = null;
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [baseThread],
+          domainEvents: Stream.fromQueue(domainEvents),
+          getPullRequestSnapshot: () =>
+            Effect.gen(function* () {
+              if (rewindToMs !== null) {
+                const target = rewindToMs;
+                rewindToMs = null;
+                yield* TestClock.setTime(target);
+              }
+              yield* Queue.offer(sweeps, undefined);
+              return { snapshotSequence: 1, threads: currentThreads };
+            }),
+          onDispatch: (command) => {
+            commands.push(command);
+          },
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return detected;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(true),
+          },
+          activation: Deferred.await(activation),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          const takeSweep = Effect.gen(function* () {
+            yield* Queue.take(sweeps);
+            yield* service.drain;
+          });
+          const advanceSweeps = (count: number) =>
+            Effect.gen(function* () {
+              for (let index = 0; index < count; index++) {
+                yield* TestClock.adjust("1 minute");
+                yield* takeSweep;
+              }
+            });
+          yield* takeSweep;
+          expect(branchLookups).toBe(1);
+
+          // Steady open PR sweeps back off 5m -> 10m -> 15m.
+          yield* advanceSweeps(4);
+          expect(branchLookups).toBe(1);
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(2);
+          yield* advanceSweeps(9);
+          expect(branchLookups).toBe(2);
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(3);
+          yield* advanceSweeps(14);
+          expect(branchLookups).toBe(3);
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(4);
+          yield* advanceSweeps(14);
+          expect(branchLookups).toBe(4);
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(5);
+
+          yield* Queue.offer(domainEvents, runCompletedEvent(baseThread));
+          yield* takeSweep;
+          expect(branchLookups).toBe(6);
+
+          const updatedThread = {
+            ...baseThread,
+            updatedAt: DateTime.add(NOW, { minutes: 46 }),
+          };
+          currentThreads = [updatedThread];
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(7);
+
+          const joinedThread = makeThread("steady-open-joined-thread", {
+            createdAt: NOW,
+            updatedAt: DateTime.add(NOW, { minutes: 47 }),
+            branch: "feature/steady",
+            branchPullRequest: openRef,
+          });
+          currentThreads = [updatedThread, joinedThread];
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(8);
+          currentThreads = [updatedThread];
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(9);
+
+          const linkedThread = { ...updatedThread, linkedPullRequest: openRef };
+          currentThreads = [linkedThread];
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(10);
+
+          // A clock rollback forces one recheck, then the schedule resumes.
+          rewindToMs = startMs + 40 * 60_000;
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(11);
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(11);
+
+          // Switching open -> terminal drops the open record and terminal backoff takes over.
+          detected = mergedDetection;
+          yield* Queue.offer(
+            domainEvents,
+            runCompletedEvent(linkedThread, null, { id: RunId.make("run-2") }),
+          );
+          yield* takeSweep;
+          expect(branchLookups).toBe(12);
+          expect(commands).toEqual([]);
+
+          yield* advanceSweeps(1);
+          expect(branchLookups).toBe(12);
         }).pipe(Effect.provide(dependencies));
       }),
   );

@@ -63,6 +63,42 @@ const isUnsafeCommonConfig = (configText: string): boolean => {
   return false;
 };
 
+// Sparse-checkout settings in config.worktree do not affect repository-wide PR lookup state; any
+// other key, subsection, or syntax we cannot parse fails closed to isolated per-worktree state.
+const isWorktreeConfigNeutralForPrLookup = (configText: string): boolean => {
+  const normalized = configText.startsWith("\uFEFF") ? configText.slice(1) : configText;
+  let currentSection: "core" | "index" | null = null;
+  for (const rawLine of normalized.split(/\r?\n/)) {
+    if (rawLine.includes("\\")) return false;
+    const line = rawLine.trim();
+    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) continue;
+    let content = line;
+    if (line.startsWith("[")) {
+      const closeIndex = line.indexOf("]");
+      if (closeIndex === -1) return false;
+      const section = line.slice(1, closeIndex).trim().toLowerCase();
+      if (section !== "core" && section !== "index") return false;
+      currentSection = section;
+      content = line.slice(closeIndex + 1).trim();
+      if (content.length === 0) continue;
+    }
+    if (/[[\]"\\]/.test(content)) return false;
+    if (currentSection === null) return false;
+    const withoutComment = content.replace(/[#;].*$/, "").trim();
+    if (withoutComment.length === 0) continue;
+    const eqIndex = withoutComment.indexOf("=");
+    const key = (eqIndex === -1 ? withoutComment : withoutComment.slice(0, eqIndex))
+      .trim()
+      .toLowerCase();
+    const allowed =
+      currentSection === "core"
+        ? key === "sparsecheckout" || key === "sparsecheckoutcone"
+        : key === "sparse";
+    if (!allowed) return false;
+  }
+  return true;
+};
+
 export interface LinkedWorktreeFastPathResult {
   readonly checkoutRoot: string;
   readonly gitDir: string;
@@ -140,6 +176,22 @@ const isOptionalConfigFileSafe = Effect.fnUntraced(function* (
   const text = yield* fileSystem.readFileString(configPath);
   return !isUnsafeCommonConfig(text);
 });
+
+// Shared by enclosing VCS/workspace inspection spans without emitting per-repository child spans.
+const isOptionalWorktreeConfigNeutralForPrLookup = Effect.fnUntraced(
+  function* (fileSystem: FileSystem.FileSystem, configPath: string) {
+    const info = yield* fileSystem
+      .lstat(configPath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (info === null) return true;
+    if (info.type !== "File" || Number(info.size) > MAX_POINTER_FILE_BYTES) {
+      return false;
+    }
+    const text = yield* fileSystem.readFileString(configPath);
+    return isWorktreeConfigNeutralForPrLookup(text);
+  },
+  Effect.orElseSucceed(() => false),
+);
 
 // Shared by enclosing VCS/workspace inspection spans without emitting per-repository child spans.
 export const isCommonDirSafeForLinkedWorktreeFastPath = Effect.fnUntraced(
@@ -436,7 +488,8 @@ export const resolveWorktreeHeadFastPath = Effect.fnUntraced(
 /**
  * Resolves the shared `<commonDir>` for a standard main checkout or linked worktree so PR lookup
  * git state (remotes, refs, branch configs) can be shared across worktrees of the same repository.
- * Returns `null` if git env overrides, unsafe repo config, or any `config.worktree` file is present.
+ * Returns `null` if git env overrides, unsafe repo config, or a `config.worktree` carries
+ * overrides beyond sparse-checkout settings.
  */
 // Shared by enclosing GitManager PR lookup spans without emitting per-file child spans.
 export const resolveSharedGitCommonDirForPrLookup = Effect.fnUntraced(
@@ -449,11 +502,17 @@ export const resolveSharedGitCommonDirForPrLookup = Effect.fnUntraced(
     const path = yield* Path.Path;
     const linked = yield* resolveLinkedWorktreeFastPath(physicalCheckoutRoot);
     if (linked !== null) {
-      const [hasWorktreeConfig, hasCommonWorktreeConfig] = yield* Effect.all([
-        fileSystem.exists(path.join(linked.gitDir, "config.worktree")),
-        fileSystem.exists(path.join(linked.commonDir, "config.worktree")),
+      const [worktreeConfigNeutral, commonWorktreeConfigNeutral] = yield* Effect.all([
+        isOptionalWorktreeConfigNeutralForPrLookup(
+          fileSystem,
+          path.join(linked.gitDir, "config.worktree"),
+        ),
+        isOptionalWorktreeConfigNeutralForPrLookup(
+          fileSystem,
+          path.join(linked.commonDir, "config.worktree"),
+        ),
       ]);
-      if (hasWorktreeConfig || hasCommonWorktreeConfig) {
+      if (!worktreeConfigNeutral || !commonWorktreeConfigNeutral) {
         return null;
       }
       return linked.commonDir;
@@ -464,17 +523,21 @@ export const resolveSharedGitCommonDirForPrLookup = Effect.fnUntraced(
       return null;
     }
     const commonDir = yield* fileSystem.realPath(dotGitPath);
-    const [headContent, hasCommonDirPointer, hasWorktreeConfig, commonDirSafe] = yield* Effect.all([
-      readSmallSingleLineFile(fileSystem, path.join(commonDir, "HEAD")),
-      fileSystem.exists(path.join(commonDir, "commondir")),
-      fileSystem.exists(path.join(commonDir, "config.worktree")),
-      isCommonDirSafeForLinkedWorktreeFastPath(commonDir),
-    ]);
+    const [headContent, hasCommonDirPointer, worktreeConfigNeutral, commonDirSafe] =
+      yield* Effect.all([
+        readSmallSingleLineFile(fileSystem, path.join(commonDir, "HEAD")),
+        fileSystem.exists(path.join(commonDir, "commondir")),
+        isOptionalWorktreeConfigNeutralForPrLookup(
+          fileSystem,
+          path.join(commonDir, "config.worktree"),
+        ),
+        isCommonDirSafeForLinkedWorktreeFastPath(commonDir),
+      ]);
     if (
       headContent === null ||
       !VALID_HEAD_PATTERN.test(headContent) ||
       hasCommonDirPointer ||
-      hasWorktreeConfig ||
+      !worktreeConfigNeutral ||
       !commonDirSafe
     ) {
       return null;
