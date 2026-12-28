@@ -165,39 +165,33 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/general",
       "/settings/appearance",
-      "/settings/chat",
       "/settings/keybindings",
       "/settings/voice",
     ],
   },
   {
+    heading: msg("Conversations"),
+    paths: ["/settings/chat", "/settings/threads", "/settings/scheduled-tasks"],
+  },
+  {
     heading: msg("Agents"),
-    paths: [
-      "/settings/bot",
-      "/settings/providers",
-      "/settings/agents",
-      "/settings/skills",
-      "/settings/tools",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
-    ],
+    paths: ["/settings/bot", "/settings/providers", "/settings/agents"],
+  },
+  {
+    heading: msg("Tools"),
+    paths: ["/settings/skills", "/settings/tools", "/settings/browser", "/settings/devices"],
   },
   {
     heading: msg("Code"),
-    paths: [
-      "/settings/projects",
-      "/settings/tags",
-      "/settings/requirements",
-      "/settings/source-control",
-      "/settings/diffs",
-      "/settings/worktrees",
-    ],
+    paths: ["/settings/projects", "/settings/tags", "/settings/worktrees", "/settings/diffs"],
   },
   {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/meituan", "/settings/access", "/settings/secrets"],
+    heading: msg("Integrations"),
+    paths: ["/settings/source-control", "/settings/requirements", "/settings/meituan"],
+  },
+  {
+    heading: msg("Connections & security"),
+    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
     heading: msg("More"),

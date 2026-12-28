@@ -8697,6 +8697,8 @@
   "6ee680ce140df035": "Known only through a link",
   "6eec45bef8f0e62d": ["Goes in ", ["root"]],
   "6eefc4a4a2fea182": "Code",
+  "d35254d57d471af6": "Integrations",
+  "bcd6ffc168f3f723": "Connections & security",
   "6ef66fb46a69b476": "Always requires your approval",
   "6efe47ed9a984825": "Transcript cleanup failed",
   "6f06b922ea9c03e7": "Machine not in this app",
@@ -13446,6 +13448,8 @@
   "ab997b43212e2afa": "This device host no longer exists.",
   "ab9e1df2e5b6ad0b": "T3 Connect is on, but other devices cannot reach this environment.",
   "aba29d437ae25c42": "Preferences",
+  "6d2537bcb225589c": "Conversations",
+  "6d094f19f872ffda": "Tools",
   "aba2a272447af3df": "Interface font size",
   "aba2fe3ecdb4e1ed": [
     [
@@ -14087,7 +14091,6 @@
   "b32f1d30675e8d63": "Remote fingerprint (rebuilding a container or reusing an IP changes its key)",
   "b32fc56bbecf4451": [["provider"], " Workspace"],
   "b333695edbedd54d": "Waiting for the T3 Connect sign-in to load.",
-  "b35682794f0edef1": "Connections",
   "b35acd3b0669c043": "No supervised threads, active deliveries, or queued todos right now.",
   "b35f3e01cce70c76": "Reset",
   "b37109831b42ad8c": "failed",

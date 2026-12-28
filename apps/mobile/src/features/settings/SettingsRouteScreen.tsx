@@ -195,8 +195,6 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const query = useWorkspaceTabsSelector((state) => state.tabs.settings.query) ?? "";
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections();
-  const { selectedTargets } = useSettingsEnvironmentFilter();
-  const hasMeituanIntegration = hasMeituanIntegrationForScope(selectedTargets);
   const sections = filterSettingsSections(
     [
       { rows: overflowRows },
@@ -204,20 +202,10 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
         title: gt`Connections`,
         rows: [
           ...props.connections,
-          ...(hasMeituanIntegration
-            ? [
-                {
-                  id: "SettingsMeituan",
-                  icon: "cube",
-                  label: t("Meituan integration"),
-                  target: "SettingsMeituan",
-                } satisfies SettingsListRow,
-              ]
-            : []),
           {
             id: "SettingsAccess",
             icon: "person.2",
-            label: gt`Pairing & access`,
+            label: gt`Paired devices`,
             target: "SettingsAccess",
           },
           {
@@ -281,6 +269,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
+  const t = useUiTranslation();
   const { themeVariables } = useAppearancePreferences();
   const { availableTargets, selectedTargets, projectGroups, selectedProjectKey } =
     useSettingsEnvironmentFilter();
@@ -310,6 +299,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
   ): SettingsListRow => ({ id: target, icon, label, target, ...extra });
   const serverPage = (target: SettingsPageTarget, icon: SettingsListRow["icon"], label: string) =>
     page(target, icon, label, { disabled: noServerTargets });
+  const hasMeituanIntegration = hasMeituanIntegrationForScope(selectedTargets);
   const botTarget =
     selectedTargets.find((target) => target.serverConfig.settings.botEnabled === true) ??
     selectedTargets[0] ??
@@ -317,16 +307,23 @@ function useSettingsIndexSections(): SettingsListSection[] {
   // The same pages and groups as Settings on web, minus what mobile has no setting for.
   return [
     {
-      title: Platform.OS === "android" ? gt`Preferences` : undefined,
+      title: gt`Preferences`,
       rows: [
         page("SettingsOrganization", "gearshape", gt`General`),
         page("SettingsAppearance", "paintbrush", gt`Appearance`),
-        page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
-        page("SettingsThreadMenu", "ellipsis.circle", gt`Thread menu`),
-        page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
         page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
+      ],
+    },
+    {
+      title: gt`Conversations`,
+      rows: [
+        page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
+        serverPage("SettingsThreads", "text.bubble", gt`Threads`),
+        page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
+        page("SettingsThreadMenu", "ellipsis.circle", gt`Thread menu`),
+        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
       ],
     },
     {
@@ -356,10 +353,13 @@ function useSettingsIndexSections(): SettingsListSection[] {
             ]
           : []),
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
+      ],
+    },
+    {
+      title: gt`Tools`,
+      rows: [
         serverPage("SettingsSkills", "doc.text", gt`Skills`),
-        serverPage("SettingsThreads", "text.bubble", gt`Threads`),
-        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-        serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`),
+        serverPage("SettingsTools", "wrench.and.screwdriver", gt`MCP servers`),
       ],
     },
     {
@@ -372,16 +372,23 @@ function useSettingsIndexSections(): SettingsListSection[] {
           selectedProjectKey !== null ? { value: projectLabel } : undefined,
         ),
         page("SettingsTagsAndRepositories", "tag", gt`Tags & Repositories`),
-        serverPage("SettingsEnvironmentSourceControl", "arrow.triangle.branch", gt`Source control`),
         serverPage("SettingsWorktrees", "square.on.square", gt`Worktrees`),
       ],
     },
     {
-      title: Platform.OS === "android" ? gt`Application` : undefined,
+      title: gt`Integrations`,
+      rows: [
+        serverPage("SettingsEnvironmentSourceControl", "arrow.triangle.branch", gt`Source control`),
+        ...(hasMeituanIntegration
+          ? [page("SettingsMeituan", "cube", t("Meituan integration"))]
+          : []),
+      ],
+    },
+    {
+      title: gt`Application`,
       rows: [
         serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Maintenance`),
         page("SettingsAbout", "info.circle", gt`About`),
-        page("SettingsArchive", "archivebox", gt`Archive`),
       ],
     },
   ];

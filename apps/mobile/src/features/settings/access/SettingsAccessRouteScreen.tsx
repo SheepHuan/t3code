@@ -108,7 +108,7 @@ export function SettingsAccessRouteScreen({
     });
   return (
     <SettingsScreen
-      title={gt`Pairing & access`}
+      title={gt`Paired devices`}
       menus={requested === null ? [environmentMenu] : undefined}
     >
       <ScreenScrollView

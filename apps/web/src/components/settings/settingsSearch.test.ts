@@ -119,6 +119,27 @@ describe("searchSettings", () => {
     expect(ids("Language")).toEqual(["language", "speech-language", "dictation"]);
   });
 
+  it("groups the settings pages into conversations, agents, tools, code and integrations", () => {
+    expect(
+      settingsNavGroups(true, false, true).map((group) => [group.heading, group.paths]),
+    ).toEqual([
+      [
+        "Preferences",
+        ["/settings/general", "/settings/appearance", "/settings/keybindings", "/settings/voice"],
+      ],
+      ["Conversations", ["/settings/chat", "/settings/threads", "/settings/scheduled-tasks"]],
+      ["Agents", ["/settings/bot", "/settings/providers", "/settings/agents"]],
+      ["Tools", ["/settings/skills", "/settings/tools", "/settings/browser", "/settings/devices"]],
+      ["Code", ["/settings/projects", "/settings/tags", "/settings/worktrees", "/settings/diffs"]],
+      ["Integrations", ["/settings/source-control", "/settings/requirements", "/settings/meituan"]],
+      [
+        "Connections & security",
+        ["/settings/connections", "/settings/access", "/settings/secrets"],
+      ],
+      ["More", ["/settings/maintenance", "/settings/labs", "/settings/about"]],
+    ]);
+  });
+
   it("shows the Secrets page in nav and search only when an environment enables secret providers", () => {
     const availability = {
       hasCloudPublicConfig: false,
@@ -214,14 +235,14 @@ describe("searchSettings", () => {
     const enabledNavPaths = settingsNavGroups(false, false, true).flatMap((group) => group.paths);
     expect(disabledNavPaths).not.toContain("/settings/meituan");
     expect(enabledNavPaths).toContain("/settings/meituan");
-    expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/connections") + 1]).toBe(
+    expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/requirements") + 1]).toBe(
       "/settings/meituan",
     );
     expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/meituan") + 1]).toBe(
-      "/settings/access",
+      "/settings/connections",
     );
-    expect(disabledNavPaths[disabledNavPaths.indexOf("/settings/connections") + 1]).toBe(
-      "/settings/access",
+    expect(disabledNavPaths[disabledNavPaths.indexOf("/settings/requirements") + 1]).toBe(
+      "/settings/connections",
     );
 
     const disabledSearchPaths = searchSettings(

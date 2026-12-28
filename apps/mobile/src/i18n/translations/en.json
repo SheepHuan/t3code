@@ -4619,6 +4619,7 @@
     ]
   ],
   "5fc39e81d8249875": "Environments",
+  "30bbb898c5cfde05": "Paired devices",
   "5fd3e9d8430ef53c": "Queued",
   "5fd60ee78c90ba20": "Its other sessions here end too.",
   "5fd976cf4c845daa": "Awaiting merge",
@@ -4849,7 +4850,6 @@
   ],
   "64fc680292b5ee66": "Force stop the agent?",
   "65094c2d07c1d8c8": "Handing back…",
-  "6517d4f18876ca63": "Pairing & access",
   "6522a7e905640488": "Interrupt what the agent is doing",
   "6523120a122f473a": "Too much context",
   "652b56316179c8ac": "Every week",
@@ -5452,6 +5452,7 @@
   "6ed54762d4e20404": "Could not regenerate title",
   "6ed794c5b109c48f": "Lookup repository",
   "6eefc4a4a2fea182": "Code",
+  "d35254d57d471af6": "Integrations",
   "6f083128b9828423": "Deselect all",
   "6f0b0faf488b3b8f": "Viewed files are hidden from this review.",
   "6f1c7414253a4eeb": "Un-settling...",
@@ -8994,6 +8995,7 @@
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "ab976ceff43cea22": "Outdated",
   "aba29d437ae25c42": "Preferences",
+  "6d2537bcb225589c": "Conversations",
   "aba2fe3ecdb4e1ed": [
     [
       "count",

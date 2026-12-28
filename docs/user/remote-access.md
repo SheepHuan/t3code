@@ -75,7 +75,7 @@ Use a trusted pairing link to verify the host key independently on first use.
 
 On the host, run `t3 auth connect-device noise-pin`. Transfer the link directly to
 your signed-in client through a trusted channel. In your own web build or desktop app,
-open **Settings → Connections → Add environment** and paste the link into **Host**.
+open **Settings → Environments → Add environment** and paste the link into **Host**.
 Use a web origin you trust to deliver the application code. In the Android app, open **Add
 environment**, select **Use a trusted pairing link**, paste the link, and tap **Connect with
 end-to-end encryption**. Compare the code in the environment’s connection status
@@ -147,7 +147,7 @@ token lets the destination authenticate its caller. The laptop’s file has this
 
 On the builder, swap the two origins and enter the laptop's ID and public key
 with the same token. Restrict both files to the host account and restart both
-hosts. Create an environment link in **Settings → Connections** at the configured
+hosts. Create an environment link in **Settings → Environments** at the configured
 origin using a pairing code from the destination. Each link still has its own
 access level. Removing a link revokes its session. Remove the peer entry and
 restart to revoke the host's transport access. Generate a different shared
