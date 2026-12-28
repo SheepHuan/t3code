@@ -123,6 +123,13 @@ export class SkillSyncStore extends Context.Service<
       { readonly next: SkillClock; readonly clockSkewWarning: boolean },
       SkillManagerError
     >;
+    readonly observeClocks: (
+      remotes: ReadonlyArray<SkillClock>,
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<
+      { readonly next: SkillClock | null; readonly clockSkewWarnings: number },
+      SkillManagerError
+    >;
     readonly migrateLegacyCatalogIfNeeded: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<MigrateLegacyCatalogResult, SkillManagerError>;
@@ -317,13 +324,68 @@ const make = Effect.gen(function* () {
               );
               return result;
             }
-            yield* writeHlcState(result.next);
+            if (
+              last === null ||
+              result.next.physicalMs !== last.physicalMs ||
+              result.next.logical !== last.logical
+            ) {
+              yield* writeHlcState(result.next);
+            }
             return result;
           }),
         ),
       );
     },
     Effect.mapError(mapStorageError("observeClock")),
+  );
+
+  const observeClocks = Effect.fn("SkillSyncStore.observeClocks")(
+    function* (remotes: ReadonlyArray<SkillClock>, environmentId: EnvironmentId) {
+      if (remotes.length === 0) {
+        return { next: null, clockSkewWarnings: 0 };
+      }
+      return yield* clockLock.withPermits(1)(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const initial = yield* readHlcState(environmentId);
+            const nowMs = yield* Clock.currentTimeMillis;
+            let current = initial;
+            let acceptedAny = false;
+            let clockSkewWarnings = 0;
+            for (const remote of remotes) {
+              const result = observeRemoteSkillClock(current, remote, nowMs, environmentId);
+              if (result.clockSkewWarning) {
+                clockSkewWarnings += 1;
+                yield* Effect.logWarning(
+                  "SkillSyncStore rejected remote HLC physical time exceeding 24h clock skew",
+                ).pipe(
+                  Effect.annotateLogs({
+                    event: "clock-skew-warning",
+                    remoteEnvironmentId: remote.environmentId,
+                    remotePhysicalMs: remote.physicalMs,
+                    localNowMs: nowMs,
+                  }),
+                );
+                continue;
+              }
+              acceptedAny = true;
+              current = result.next;
+            }
+            if (
+              acceptedAny &&
+              current !== null &&
+              (initial === null ||
+                current.physicalMs !== initial.physicalMs ||
+                current.logical !== initial.logical)
+            ) {
+              yield* writeHlcState(current);
+            }
+            return { next: current, clockSkewWarnings };
+          }),
+        ),
+      );
+    },
+    Effect.mapError(mapStorageError("observeClocks")),
   );
 
   const migrateLegacyCatalogIfNeeded = Effect.fn("SkillSyncStore.migrateLegacyCatalogIfNeeded")(
@@ -531,6 +593,7 @@ const make = Effect.gen(function* () {
     deleteInstallation,
     advanceClock,
     observeClock,
+    observeClocks,
     migrateLegacyCatalogIfNeeded,
     listRevokedCleanupSkillIds,
     markRevokedForCleanup,

@@ -27,9 +27,12 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -343,6 +346,7 @@ const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapab
   peer.capabilities.mcpModeLimitHeader === true && peer.capabilities.linkFence === true;
 
 const make = Effect.gen(function* () {
+  const peerScope = yield* Effect.scope;
   const sql = yield* SqlClient.SqlClient;
   const linkEventsPubSub = yield* PubSub.unbounded<EnvironmentId>();
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -578,6 +582,94 @@ const make = Effect.gen(function* () {
     const found = yield* probe(url, bridgeToken, retryDelay).pipe(Effect.option);
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
+
+  type AnsweredPeer = Option.Option<{
+    readonly url: string;
+    readonly peer: Option.Option.Value<Effect.Success<ReturnType<typeof answersAs>>>;
+  }>;
+  interface InFlightPeerRace {
+    readonly deferred: Deferred.Deferred<AnsweredPeer>;
+    readonly fiber: Fiber.Fiber<void, never>;
+    waiters: number;
+    readonly isSettled: () => boolean;
+    readonly markSettled: () => void;
+  }
+  const inFlightPeerRaces = new Map<string, InFlightPeerRace>();
+
+  // Coalesce concurrent live resolve probes for the same peer/URL set without caching past settlement.
+  const raceAnsweringPeer = (
+    environmentId: EnvironmentId,
+    urls: ReadonlyArray<string>,
+    bridgeSecretName: string | null,
+    bridgeToken: string | undefined,
+  ): Effect.Effect<AnsweredPeer> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const key = `${environmentId}\0${bridgeSecretName ?? ""}\0${bridgeToken !== undefined ? "1" : "0"}\0${urls.join("\0")}`;
+        let active = inFlightPeerRaces.get(key);
+        if (active === undefined) {
+          const deferred = Deferred.makeUnsafe<AnsweredPeer>();
+          let settled = false;
+          const race = Effect.raceAll(
+            urls.map((url) =>
+              answersAs(url, environmentId, bridgeToken).pipe(
+                Effect.flatMap(Effect.fromOption),
+                Effect.map((peer) => ({ url, peer })),
+              ),
+            ),
+          ).pipe(Effect.option);
+          const fiber = yield* race.pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                settled = true;
+                if (inFlightPeerRaces.get(key)?.deferred === deferred) {
+                  inFlightPeerRaces.delete(key);
+                }
+              }).pipe(
+                Effect.andThen(
+                  Exit.isSuccess(exit)
+                    ? Deferred.succeed(deferred, exit.value)
+                    : Deferred.failCause(deferred, exit.cause),
+                ),
+                Effect.ignore,
+              ),
+            ),
+            Effect.asVoid,
+            Effect.forkIn(peerScope),
+          );
+          active = {
+            deferred,
+            fiber,
+            waiters: 1,
+            isSettled: () => settled,
+            markSettled: () => {
+              settled = true;
+            },
+          };
+          if (!settled) {
+            inFlightPeerRaces.set(key, active);
+          }
+        } else {
+          active.waiters += 1;
+        }
+        const entry = active;
+        return yield* restore(Deferred.await(entry.deferred)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.suspend(() => {
+              entry.waiters -= 1;
+              if (entry.waiters <= 0 && !entry.isSettled()) {
+                entry.markSettled();
+                if (inFlightPeerRaces.get(key) === entry) {
+                  inFlightPeerRaces.delete(key);
+                }
+                return Fiber.interrupt(entry.fiber);
+              }
+              return Effect.void;
+            }),
+          ),
+        );
+      }),
+    );
 
   const toLink = Effect.fn("PeerLinks.toLink")(function* (row: PeerLinkRow) {
     const rawUrls = yield* decodeUrls(row.urls_json);
@@ -1272,14 +1364,12 @@ const make = Effect.gen(function* () {
       const answered =
         link.urls.length === 0
           ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId, bridgeToken).pipe(
-                  Effect.flatMap(Effect.fromOption),
-                  Effect.map((peer) => ({ url, peer })),
-                ),
-              ),
-            ).pipe(Effect.option);
+          : yield* raceAnsweringPeer(
+              environmentId,
+              link.urls,
+              row.value.bridge_secret_name,
+              bridgeToken,
+            );
       if (Option.isNone(answered)) {
         return yield* link.urls.length === 0
           ? new PeerLinkError({ reason: "unreachable", message: NOISE_LINK_POLICY_BLOCKED })

@@ -1033,6 +1033,83 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "coalesces concurrent resolve probes without caching sequential resolves or cancelling other waiters",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const described = yield* HttpClient.get(`${b.url}/.well-known/t3/environment`).pipe(
+          Effect.flatMap((response) => response.text),
+          Effect.provide(FetchHttpClient.layer),
+        );
+        const requested = yield* Queue.unbounded<void>();
+        let wake = yield* Deferred.make<void>();
+        let probeCount = 0;
+        const origin = yield* serveRaw(() =>
+          Effect.gen(function* () {
+            probeCount += 1;
+            yield* Queue.offer(requested, undefined);
+            yield* Deferred.await(wake);
+            return HttpServerResponse.text(described, { contentType: "application/json" });
+          }),
+        );
+        yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
+
+        const secrets = new Map<string, Uint8Array>();
+        let secretReads = 0;
+        const threeSecretReads = yield* Deferred.make<void>();
+        const secretStore = Layer.succeed(ServerSecretStore.ServerSecretStore, {
+          get: (name) =>
+            Effect.gen(function* () {
+              secretReads += 1;
+              if (secretReads === 3) {
+                yield* Deferred.succeed(threeSecretReads, undefined);
+              }
+              return Option.fromNullishOr(secrets.get(name));
+            }),
+          set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+          create: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+          getOrCreateRandom: () => Effect.die("unused in this test"),
+          remove: (name) => Effect.sync(() => void secrets.delete(name)),
+        });
+        const a = yield* makeA(laptop, secretStore);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+        yield* a.sql`
+          UPDATE peer_environment_links SET urls_json = ${JSON.stringify([origin])}
+          WHERE environment_id = ${box.environmentId}
+        `;
+
+        const first = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+        yield* Queue.take(requested);
+        const second = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+        const third = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+        yield* Deferred.await(threeSecretReads);
+        yield* TestClock.adjust(Duration.zero);
+
+        // Interrupting the initiating caller keeps the shared probe alive for remaining waiters.
+        yield* Fiber.interrupt(first);
+        yield* Deferred.succeed(wake, undefined);
+        const [resolvedSecond, resolvedThird] = yield* Effect.all([
+          Fiber.join(second),
+          Fiber.join(third),
+        ]);
+        expect(resolvedSecond.url).toBe(origin);
+        expect(resolvedThird.url).toBe(origin);
+        expect(probeCount).toBe(1);
+
+        // After settlement, a subsequent resolve probes live again rather than serving stale state.
+        wake = yield* Deferred.make<void>();
+        const sequential = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+        yield* Queue.take(requested);
+        yield* Deferred.succeed(wake, undefined);
+        expect((yield* Fiber.join(sequential)).url).toBe(origin);
+        expect(probeCount).toBe(2);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("tells the agent to link again once the peer revokes the link or it expires", () =>
   Effect.scoped(
     Effect.gen(function* () {

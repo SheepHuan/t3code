@@ -206,6 +206,45 @@ describe("SkillSyncStore", () => {
     }).pipe(Effect.provide(makeLayer)),
   );
 
+  it.effect("batches remote HLC observations into one update and counts skewed clocks", () =>
+    Effect.gen(function* () {
+      const baseNow = 1_700_000_000_000;
+      yield* TestClock.setTime(baseNow);
+      const warnings: Array<string> = [];
+      const logger = Logger.make((options) => {
+        if (options.logLevel === "Warn") warnings.push(String(options.message));
+      });
+      const store = yield* SkillSyncStore.SkillSyncStore;
+      yield* store.advanceClock(envA);
+
+      const empty = yield* store.observeClocks([], envA);
+      expect(empty).toEqual({ next: null, clockSkewWarnings: 0 });
+
+      const batch = yield* store
+        .observeClocks(
+          [
+            { physicalMs: baseNow + 2_000, logical: 1, environmentId: envB },
+            {
+              physicalMs: baseNow + SKILL_CLOCK_MAX_SKEW_MS + 3_600_000,
+              logical: 9,
+              environmentId: envB,
+            },
+            { physicalMs: baseNow + 5_000, logical: 2, environmentId: envB },
+            { physicalMs: baseNow + 5_000, logical: 4, environmentId: envB },
+            { physicalMs: baseNow + 1_000, logical: 99, environmentId: envB },
+          ],
+          envA,
+        )
+        .pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+      expect(batch.clockSkewWarnings).toBe(1);
+      expect(batch.next).toEqual({ physicalMs: baseNow + 5_000, logical: 4, environmentId: envA });
+      expect(warnings).toHaveLength(1);
+
+      const next = yield* store.advanceClock(envA);
+      expect(next).toEqual({ physicalMs: baseNow + 5_000, logical: 5, environmentId: envA });
+    }).pipe(Effect.provide(makeLayer)),
+  );
+
   it.effect(
     "idempotently migrates legacy skill_catalog entries with safe propagation defaults and cliExports",
     () =>
