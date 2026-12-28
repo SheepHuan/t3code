@@ -13201,21 +13201,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             let quietSince = yield* Clock.currentTimeMillis;
             // Armed even without a command yet: a pending reply can still start one.
             yield* Effect.gen(function* () {
-              while (!context.finalized) {
+              while (!context.finalized && !context.interrupted && context.promptSettled) {
                 quietSince = Math.max(quietSince, context.lastProgressAt);
                 const sliceStartedAt = yield* Clock.currentTimeMillis;
                 const remaining = quietSince + timeoutMillis - sliceStartedAt;
                 if (remaining > 0) {
                   const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
                   yield* Effect.sleep(Duration.millis(slice));
+                  if (context.finalized || context.interrupted || !context.promptSettled) return;
                   const now = yield* Clock.currentTimeMillis;
                   if (now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) {
                     quietSince = now;
                   }
-                  continue;
-                }
-                if (!context.promptSettled || context.interrupted) {
-                  quietSince = sliceStartedAt;
                   continue;
                 }
                 const runningCommandOnly =

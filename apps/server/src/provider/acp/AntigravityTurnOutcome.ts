@@ -567,10 +567,8 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     if (options?.ignoreRetryableAttempt === true && step?.type === ERROR_STEP_TYPE) {
       const attemptText =
         protobufErrorMessage(step.payload) ??
-        HARNESS_API_ERROR.exec(
-          new TextDecoder().decode(step.payload ?? new Uint8Array()),
-        )?.[0].trim();
-      if (attemptText !== undefined && RETRYABLE_ATTEMPT_API_ERROR.test(attemptText)) {
+        new TextDecoder().decode(step.payload ?? new Uint8Array()).trimStart();
+      if (RETRYABLE_ATTEMPT_API_ERROR.test(attemptText)) {
         return undefined;
       }
     }

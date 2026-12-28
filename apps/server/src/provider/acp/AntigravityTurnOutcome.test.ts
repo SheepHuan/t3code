@@ -440,6 +440,26 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: true,
         },
       );
+      // A raw terminal banner quoting an earlier attempt string mid-body must not be suppressed.
+      assert.deepInclude(
+        (yield* turn(
+          [
+            [USER_INPUT, input],
+            [
+              ERROR_MESSAGE,
+              Buffer.from(
+                "There was a network issue connecting to the server, please try again. Last: API error (attempt 8): stream reading error: unexpected EOF",
+              ),
+            ],
+          ],
+          { stopReason: "end_turn" },
+          { ignoreRetryableAttempt: true },
+        ))?.failure,
+        {
+          class: "transport_error",
+          retryable: true,
+        },
+      );
       // The harness error text leads the payload, but the 16 KiB read cuts off a long Go stack
       // trace after it. The error string must still decode and auto-resume.
       const transport =
