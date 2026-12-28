@@ -268,6 +268,17 @@ const startMockRemoteServer = Effect.acquireRelease(
           );
           return;
         }
+        if (req.url === "/peer/bot-memory/sync" && req.method === "POST") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              appliedCount: 0,
+              snapshot: { records: [] },
+              nextAfterId: null,
+            }),
+          );
+          return;
+        }
         if (req.url === "/api/auth/session") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
@@ -861,6 +872,20 @@ it.live(
           });
           assert.strictEqual(peerMcpRes.status, 200);
 
+          const peerBotMemorySyncRes = yield* send(
+            `${buildSshBridgePathPrefix(added.id)}/peer/bot-memory/sync`,
+            {
+              method: "POST",
+              headers: {
+                [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${peerPairing.bridgeToken}`,
+                authorization: "Bearer b-mcp-token",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ records: [] }),
+            },
+          );
+          assert.strictEqual(peerBotMemorySyncRes.status, 200);
+
           const peerBlockedRes = yield* send(
             `${buildSshBridgePathPrefix(added.id)}/api/auth/session`,
             {
@@ -955,6 +980,11 @@ it.live(
           // Verify Noise peer route matching and asset path-ticket observability redaction.
           assert.strictEqual(
             isPeerRoute("POST", `${buildSshBridgePathPrefix(added.id)}/mcp`),
+            true,
+          );
+          assert.strictEqual(isPeerRoute("POST", "/peer/bot-memory/sync"), true);
+          assert.strictEqual(
+            isPeerRoute("POST", `${buildSshBridgePathPrefix(added.id)}/peer/bot-memory/sync`),
             true,
           );
           assert.strictEqual(

@@ -43,6 +43,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -54,6 +55,7 @@ import * as BotMemoryEmbeddingService from "./BotMemoryEmbeddingService.ts";
 import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
 import * as BotMemoryService from "./BotMemoryService.ts";
 import * as BotMemoryStore from "./BotMemoryStore.ts";
+import * as BotMemorySyncService from "./BotMemorySyncService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
 import {
@@ -3969,6 +3971,73 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
             [subagentChildThreadId, workerThreadId].toSorted(),
           );
         }).pipe(Effect.provide(reactorLayer));
+      }),
+  );
+
+  it.effect(
+    "BotMemorySyncService treats plain HTTP 403/401 bridge rejections as non-retryable authorization rejections",
+    () =>
+      Effect.gen(function* () {
+        const peerEnvId = EnvironmentId.make("env-peer-bridge-403");
+        const firstAttempt = yield* Deferred.make<void>();
+        const requestUrls: Array<string> = [];
+        const recordedErrors: Array<string | null> = [];
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            requestUrls.push(request.url);
+            yield* Deferred.succeed(firstAttempt, undefined);
+            return HttpClientResponse.fromWeb(request, new Response("Forbidden", { status: 403 }));
+          }),
+        );
+
+        const peerLinksStub = Layer.succeed(PeerLinks.PeerLinks, {
+          names: Effect.succeed([{ environmentId: peerEnvId, name: "Peer Bridge" }]),
+          resolve: () =>
+            Effect.succeed({
+              environmentId: peerEnvId,
+              url: "https://relay.example.test/api/ssh-bridge/bridge1234",
+              accessToken: "peer-access-token",
+              bridgeToken: "t3br_peer_token",
+              link: { access: "full-access" },
+            }),
+          recordOutcome: (_id: EnvironmentId, outcome: { readonly error: string | null }) =>
+            Effect.sync(() => {
+              recordedErrors.push(outcome.error);
+            }),
+        } as unknown as PeerLinks.PeerLinks["Service"]);
+
+        const envStub = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(ENV_ID),
+          getDescriptor: Effect.succeed({ environmentId: ENV_ID }),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const syncLayer = BotMemorySyncService.layer.pipe(
+          Layer.provideMerge(
+            makeTestLayers({
+              settings: { botMemorySyncEnabled: true },
+            }),
+          ),
+          Layer.provideMerge(peerLinksStub),
+          Layer.provideMerge(envStub),
+          Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, mockHttpClient)),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const sync = yield* BotMemorySyncService.BotMemorySyncService;
+            yield* sync.start;
+            yield* Deferred.await(firstAttempt);
+            // Advance past all retry delays (3s, 10s, 30s); plain HTTP 403 must not retry or pollute peer link health.
+            yield* TestClock.adjust("60 seconds");
+            assert.strictEqual(requestUrls.length, 1);
+            assert.strictEqual(
+              requestUrls[0],
+              "https://relay.example.test/api/ssh-bridge/bridge1234/peer/bot-memory/sync",
+            );
+            assert.deepStrictEqual(recordedErrors, []);
+          }),
+        ).pipe(Effect.provide(syncLayer));
       }),
   );
 });

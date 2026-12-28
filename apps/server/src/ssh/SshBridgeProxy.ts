@@ -79,6 +79,7 @@ const PEER_LINK_POST_PATHS = new Set<string>([
   "/mcp",
   "/api/peer-link/client-pairing",
   "/peer/tags/sync",
+  "/peer/bot-memory/sync",
   "/peer/skills/sync",
   "/peer/bot-pets/sync",
 ]);
