@@ -442,7 +442,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           const skillFileName = sortedEntries.find(
             ({ name }) => name.toLowerCase() === "skill.md",
           )?.name;
-          if (skillFileName === undefined) {
+          if (skillFileName === undefined || !skillFileName.endsWith(".md")) {
             return {
               kind: "directory",
               directory: childDirectory,

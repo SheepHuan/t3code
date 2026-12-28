@@ -301,6 +301,25 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       }),
   );
 
+  it.effect("ignores child skill files whose .md extension is not lowercase", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const input = yield* makeWorkspace();
+      const root = path.join(input.cwd, ".agents", "skills");
+      const upperDirectory = path.join(root, "upper");
+      yield* fileSystem.makeDirectory(upperDirectory, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(upperDirectory, "SKILL.MD"),
+        "---\nname: upper\n---\n",
+      );
+      const okPath = yield* writeSkill(path.join(root, "ok"), "---\nname: ok\n---\n");
+      assert.deepEqual(yield* discoverAntigravitySkills(input), [
+        { name: "ok", path: okPath, scope: "project", enabled: true },
+      ]);
+    }),
+  );
+
   // Root reads any file, and Windows ignores the mode, so neither can make a skill unreadable.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
     "keeps the other skills when a built-in skill cannot be read",
