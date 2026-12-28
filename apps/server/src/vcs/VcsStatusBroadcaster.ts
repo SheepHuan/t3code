@@ -981,6 +981,8 @@ export const make = Effect.gen(function* () {
             yield* Ref.set(inputsAtLocalRead, null);
             if (!refreshedLocal) yield* refreshLocalStatusCore(cwd);
             yield* Ref.set(inputsAtLocalRead, inputStamp === null ? null : { stamp: inputStamp });
+          } else if (previous.watch !== undefined) {
+            yield* Ref.set(inputsAtLocalRead, { stamp: inputStamp });
           }
         }
         return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
