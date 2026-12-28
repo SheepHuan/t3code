@@ -2200,6 +2200,190 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     }),
   );
 
+  it.effect("backs off a quiet Meituan pull request whose mergeability stays unknown", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("project:meituan-unknown-mergeability");
+      const threadId = ThreadId.make("thread:meituan-unknown-mergeability");
+      const kind = SourceControlProviderKind.make("meituan");
+      const url = "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/87/overview";
+      const key = {
+        host: "git.sankuai.com",
+        repository: "SA/Web",
+        number: 87,
+        target: { provider: kind, origin: "https://git.sankuai.com" },
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId,
+        title: "Meituan unknown mergeability",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: "/workspace/watch",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch`),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url, source: "manual" },
+      });
+
+      let detailReads = 0;
+      let activityReads = 0;
+      const mine = (input: { readonly projectId: ProjectId; readonly number: number }) =>
+        input.projectId === projectId && input.number === key.number;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => {
+                  if (mine(input)) detailReads += 1;
+                }).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    provider: kind,
+                    url,
+                    mergeability: "unknown" as const,
+                    checks: [{ name: "ci", status: "success", description: null, url: null }],
+                  }),
+                ),
+              activity: (input) => {
+                if (mine(input)) activityReads += 1;
+                return Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: mine(input),
+                  reviewThreadsTruncated: mine(input),
+                  ...(mine(input) && { remarksUnavailable: true }),
+                  reviewThreads: [],
+                  commits: [],
+                });
+              },
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(detailReads, 1);
+      assert.equal(activityReads, 1);
+
+      yield* TestClock.adjust("9 minutes");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 1);
+      assert.equal(activityReads, 1);
+
+      yield* TestClock.adjust("1 minute");
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      assert.equal(activityReads, 1);
+    }),
+  );
+
+  it.effect("still rereads a Meituan pull request while a check is pending", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("project:meituan-pending-check");
+      const threadId = ThreadId.make("thread:meituan-pending-check");
+      const kind = SourceControlProviderKind.make("meituan");
+      const url = "https://dev.sankuai.com/code/repo-detail/SA/Web/pr/88/overview";
+      const key = {
+        host: "git.sankuai.com",
+        repository: "SA/Web",
+        number: 88,
+        target: { provider: kind, origin: "https://git.sankuai.com" },
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId,
+        title: "Meituan pending check",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature",
+        worktreePath: "/workspace/watch",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch`),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url, source: "manual" },
+      });
+
+      let detailReads = 0;
+      let activityReads = 0;
+      const mine = (input: { readonly projectId: ProjectId; readonly number: number }) =>
+        input.projectId === projectId && input.number === key.number;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                Effect.sync(() => {
+                  if (mine(input)) detailReads += 1;
+                }).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId: input.projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    provider: kind,
+                    url,
+                    mergeability: "unknown" as const,
+                    checks: [{ name: "ci", status: "pending", description: null, url: null }],
+                  }),
+                ),
+              activity: (input) => {
+                if (mine(input)) activityReads += 1;
+                return Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: mine(input),
+                  reviewThreadsTruncated: mine(input),
+                  ...(mine(input) && { remarksUnavailable: true }),
+                  reviewThreads: [],
+                  commits: [],
+                });
+              },
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(detailReads, 1);
+      yield* reactor.sweep;
+      assert.equal(detailReads, 2);
+      yield* reactor.sweep;
+      assert.equal(detailReads, 3);
+      assert.equal(activityReads, 1);
+    }),
+  );
+
   it.effect("retries remarks reads after a transient failure and then stops polling them", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
