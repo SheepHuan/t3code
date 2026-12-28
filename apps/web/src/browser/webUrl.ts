@@ -43,6 +43,8 @@ export function parseStandaloneWebUrl(raw: string): string | null {
   }
 }
 
+const TRAILING_SELECTION_PUNCTUATION = /[.,;:!?。，；：！？、））」』】]+$/u;
+
 export function extractSelectedWebUrl(raw: string): string | null {
   let candidate = raw.trim().replace(/[.,;:!?。，；：！？、]+$/u, "");
   if (candidate.length === 0) return null;
@@ -58,12 +60,16 @@ export function extractSelectedWebUrl(raw: string): string | null {
     }
   }
   if (!/^https?:\/\//i.test(candidate)) return null;
-  candidate = candidate.replace(/[.,;:!?。，；：！？、））」』】]+$/u, "");
-  while (
-    candidate.endsWith(")") &&
-    (candidate.match(/\)/g)?.length ?? 0) > (candidate.match(/\(/g)?.length ?? 0)
-  ) {
-    candidate = candidate.slice(0, -1);
+  let previous = "";
+  while (candidate !== previous) {
+    previous = candidate;
+    candidate = candidate.replace(TRAILING_SELECTION_PUNCTUATION, "");
+    while (
+      candidate.endsWith(")") &&
+      (candidate.match(/\)/g)?.length ?? 0) > (candidate.match(/\(/g)?.length ?? 0)
+    ) {
+      candidate = candidate.slice(0, -1);
+    }
   }
   return parseStandaloneWebUrl(candidate);
 }

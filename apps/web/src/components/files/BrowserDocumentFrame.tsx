@@ -209,14 +209,16 @@ export function BrowserDocumentFrame(props: {
       actions={props.pdfActions}
     />
   ) : props.htmlRender ? (
-    <HtmlRenderDocument
-      key={key}
-      src={props.src}
-      title={props.title}
-      threadRef={props.threadRef}
-      className="min-h-0 flex-1"
-      {...(props.onComplete ? { onComplete: props.onComplete } : {})}
-    />
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <HtmlRenderDocument
+        key={key}
+        src={props.src}
+        title={props.title}
+        threadRef={props.threadRef}
+        className="min-h-0 flex-1"
+        {...(props.onComplete ? { onComplete: props.onComplete } : {})}
+      />
+    </div>
   ) : (
     <FileDocument
       key={props.documentId ?? key}
@@ -685,6 +687,7 @@ export function HtmlRenderDocument(props: {
                     button: event.button,
                   };
                   setSelection(null);
+                  props.onSelectionHandled?.();
                   void openLink(selectedLinkUrl, { event: clickEvent }).catch((cause: unknown) =>
                     console.error(cause),
                   );

@@ -952,6 +952,101 @@ function useChatMarkdownState(
       return result;
     });
   };
+  const canOpenWebLinksInPreview =
+    canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+  const openWebLinkClick = (event: ReactMouseEvent<HTMLAnchorElement>, href: string) => {
+    if (
+      resolveLinkTarget({
+        url: href,
+        event,
+        preference: linkTargetPreference,
+        canOpenInApp: canOpenWebLinksInPreview,
+      }) !== "app"
+    ) {
+      // Open desktop Alt-clicks before Chromium downloads them so link routers can read the held key.
+      // Editor links also go over IPC: the desktop popup handler only passes web links.
+      // Localhost links too, on every client: the environment's loopback may be another machine's.
+      if (
+        (isElectron && (event.altKey || isLocalEditorFileHref(href))) ||
+        loopbackWebPort(href) !== null
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        void openExternalLink(href);
+      }
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void openExternalLinkInPreview(href).then((result) => {
+      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+      reportMarkdownActionFailure(
+        { operation: "open-link-in-preview", target: href },
+        result.cause,
+      );
+      if (isBrowserSettingsReadError(squashAtomCommandFailure(result))) return;
+      void openExternalLink(href);
+    });
+  };
+  const openWebLinkContextMenu = (
+    event: ReactMouseEvent<HTMLAnchorElement>,
+    href: string,
+    includeThreadLinkAction = false,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const api = readLocalApi();
+    if (!api) return;
+    const source = contextMenuSourceOf(event);
+    const threadLinkAction =
+      !includeThreadLinkAction || !canOperateHost
+        ? undefined
+        : linkedThreadPullRequestFor(href) !== null
+          ? "unlink-from-thread"
+          : resolveThreadPullRequest(href) === null
+            ? undefined
+            : "link-to-thread";
+    void showExternalLinkContextMenu({
+      t,
+      href,
+      canOpenInPreview: canOpenWebLinksInPreview,
+      threadLinkAction,
+      position: { x: event.clientX, y: event.clientY },
+      showContextMenu: (items, position) => api.contextMenu.show(items, position, source),
+      openInPreview: async (target) => {
+        const result = await openExternalLinkInPreview(target);
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          reportMarkdownActionFailure({ operation: "open-link-in-preview", target }, result.cause);
+        }
+      },
+      openExternal: (target) => openExternalLink(target),
+      copyLink: (target) =>
+        writeTextToClipboard(target, {
+          target: "link",
+          unavailableMessage: msg("Clipboard API is unavailable while copying link."),
+          failureMessage: msg("Failed to copy link to the clipboard."),
+        }),
+      ...(includeThreadLinkAction ? { updateThreadLink: updateThreadPullRequestLink } : {}),
+      reportFailure: (operation, cause) => {
+        reportMarkdownActionFailure({ operation, target: href }, cause);
+        if (
+          operation === "link-pull-request-to-thread" ||
+          operation === "unlink-pull-request-from-thread"
+        ) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title:
+                operation === "link-pull-request-to-thread"
+                  ? gt`Unable to link pull request`
+                  : gt`Unable to unlink pull request`,
+              description: thrownErrorMessage(cause, messages) ?? gt`The request failed.`,
+            }),
+          );
+        }
+      },
+    });
+  };
   const openMarkdownFileInPreview = (path: string) => {
     const preparedConnection = threadRef ? readPreparedConnection(threadRef.environmentId) : null;
     if (!threadRef || !canOperatePreview || preparedConnection === null) {
@@ -1318,22 +1413,20 @@ function useChatMarkdownState(
     openIssueLink,
     openDeferredMarkdownLink,
     openExternalLink,
-    openExternalLinkInPreview,
+    openWebLinkClick,
+    openWebLinkContextMenu,
     openMarkdownMedia,
     projects,
     issueProjects,
     issueProjectSources,
     githubIssueSourcePorts,
     issueTrackers,
-    linkedThreadPullRequestFor,
-    resolveThreadPullRequest,
     resolvedTheme,
     pullRequestsEnabled,
     pullRequestWebTargets,
     issuesEnabled,
     skills,
     threadRef,
-    updateThreadPullRequestLink,
     windowsDrivePaths,
     userMessage: extensions?.userMessage === true,
   };
@@ -1406,19 +1499,16 @@ function MarkdownCode({
   ...props
 }: ComponentProps<"code"> & { node?: HastElement | undefined }) {
   const gt = useGT();
-  const t = useUiTranslation();
   const inMarkdownLink = use(MarkdownLinkContext);
   const {
-    canOperatePreview,
     cwd,
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
     fileLinkChip,
-    linkTargetPreference,
     openExternalLink,
-    openExternalLinkInPreview,
-    threadRef,
+    openWebLinkClick,
+    openWebLinkContextMenu,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
   if (node?.properties?.dataInlineCode != null) {
@@ -1440,8 +1530,6 @@ function MarkdownCode({
     }
     const inlineCodeUrl = inMarkdownLink ? null : parseStandaloneWebUrl(codeText);
     if (inlineCodeUrl !== null) {
-      const canOpenInPreview =
-        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
       const trailingChar = Array.from(codeText).at(-1) ?? "";
       const leadingText = trailingChar ? codeText.slice(0, -trailingChar.length) : codeText;
       return (
@@ -1459,76 +1547,14 @@ function MarkdownCode({
                   aria-label={gt`Open in browser`}
                   className="ms-1 inline-block cursor-pointer rounded-xs px-0.5 opacity-60 transition-opacity hover:bg-foreground/10 hover:opacity-100 focus-visible:bg-foreground/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   onDoubleClick={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    if (
-                      resolveLinkTarget({
-                        url: inlineCodeUrl,
-                        event,
-                        preference: linkTargetPreference,
-                        canOpenInApp: canOpenInPreview,
-                      }) !== "app"
-                    ) {
-                      if ((isElectron && event.altKey) || loopbackWebPort(inlineCodeUrl) !== null) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        void openExternalLink(inlineCodeUrl);
-                      }
-                      return;
-                    }
-                    event.preventDefault();
-                    event.stopPropagation();
-                    void openExternalLinkInPreview(inlineCodeUrl).then((result) => {
-                      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-                      reportMarkdownActionFailure(
-                        { operation: "open-link-in-preview", target: inlineCodeUrl },
-                        result.cause,
-                      );
-                      if (isBrowserSettingsReadError(squashAtomCommandFailure(result))) return;
-                      void openExternalLink(inlineCodeUrl);
-                    });
-                  }}
+                  onClick={(event) => openWebLinkClick(event, inlineCodeUrl)}
                   onAuxClick={(event) => {
                     if (event.button !== 1 || loopbackWebPort(inlineCodeUrl) === null) return;
                     event.preventDefault();
                     void openExternalLink(inlineCodeUrl);
                   }}
                   onKeyDown={(event) => openContextMenuFromKeyboard(event)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const api = readLocalApi();
-                    if (!api) return;
-                    const source = contextMenuSourceOf(event);
-                    void showExternalLinkContextMenu({
-                      t,
-                      href: inlineCodeUrl,
-                      canOpenInPreview,
-                      position: { x: event.clientX, y: event.clientY },
-                      showContextMenu: (items, position) =>
-                        api.contextMenu.show(items, position, source),
-                      openInPreview: async (target) => {
-                        const result = await openExternalLinkInPreview(target);
-                        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                          reportMarkdownActionFailure(
-                            { operation: "open-link-in-preview", target },
-                            result.cause,
-                          );
-                        }
-                      },
-                      openExternal: (target) => openExternalLink(target),
-                      copyLink: (target) =>
-                        writeTextToClipboard(target, {
-                          target: "link",
-                          unavailableMessage: msg(
-                            "Clipboard API is unavailable while copying link.",
-                          ),
-                          failureMessage: msg("Failed to copy link to the clipboard."),
-                        }),
-                      reportFailure: (operation, cause) => {
-                        reportMarkdownActionFailure({ operation, target: inlineCodeUrl }, cause);
-                      },
-                    });
-                  }}
+                  onContextMenu={(event) => openWebLinkContextMenu(event, inlineCodeUrl)}
                 />
               }
               label={gt`Open in browser`}
@@ -1671,12 +1697,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   a: function MarkdownAnchor({ node, href, children, title: _title, ...props }) {
-    const m = useMessages();
-    const t = useUiTranslation();
     const gt = useGT();
     const {
-      canOperateHost,
-      canOperatePreview,
       cwd,
       environmentId,
       homeDirectory,
@@ -1688,20 +1710,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
       startDeferredLinkOpen,
       openIssueLink,
       openDeferredMarkdownLink,
-      linkTargetPreference,
       openExternalLink,
-      openExternalLinkInPreview,
+      openWebLinkClick,
+      openWebLinkContextMenu,
       projects,
       issueProjects,
       issueProjectSources,
       githubIssueSourcePorts,
       issueTrackers,
-      linkedThreadPullRequestFor,
-      resolveThreadPullRequest,
       pullRequestsEnabled,
       pullRequestWebTargets,
       issuesEnabled,
-      updateThreadPullRequestLink,
       fileLinkChip,
       renderContextReference,
       windowsDrivePaths,
@@ -1834,8 +1853,6 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   if (target !== null) preloadPullRequestDetailPanel();
                 }
               : undefined;
-      const canOpenInPreview =
-        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
       const link = (
         <a
@@ -1898,38 +1915,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
               return;
             }
             if (event.defaultPrevented) return;
-            if (
-              resolveLinkTarget({
-                url: href,
-                event,
-                preference: linkTargetPreference,
-                canOpenInApp: canOpenInPreview,
-              }) !== "app"
-            ) {
-              // Open desktop Alt-clicks before Chromium downloads them so link routers can read the held key.
-              // Editor links also go over IPC: the desktop popup handler only passes web links.
-              // Localhost links too, on every client: the environment's loopback may be another machine's.
-              if (
-                (isElectron && (event.altKey || isLocalEditorFileHref(href))) ||
-                loopbackWebPort(href) !== null
-              ) {
-                event.preventDefault();
-                event.stopPropagation();
-                void openExternalLink(href);
-              }
-              return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
-            void openExternalLinkInPreview(href).then((result) => {
-              if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-              reportMarkdownActionFailure(
-                { operation: "open-link-in-preview", target: href },
-                result.cause,
-              );
-              if (isBrowserSettingsReadError(squashAtomCommandFailure(result))) return;
-              void openExternalLink(href);
-            });
+            openWebLinkClick(event, href);
           }}
           onAuxClick={(event) => {
             // A middle-click raises no click event, and the desktop popup handler only passes web links.
@@ -1947,61 +1933,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           }}
           onContextMenu={(event) => {
             if (!href || !faviconHost) return;
-            event.preventDefault();
-            event.stopPropagation();
-            const api = readLocalApi();
-            if (!api) return;
-            const source = contextMenuSourceOf(event);
-            const threadLinkAction = !canOperateHost
-              ? undefined
-              : linkedThreadPullRequestFor(href) !== null
-                ? "unlink-from-thread"
-                : resolveThreadPullRequest(href) === null
-                  ? undefined
-                  : "link-to-thread";
-            void showExternalLinkContextMenu({
-              t,
-              href,
-              canOpenInPreview,
-              threadLinkAction,
-              position: { x: event.clientX, y: event.clientY },
-              showContextMenu: (items, position) => api.contextMenu.show(items, position, source),
-              openInPreview: async (target) => {
-                const result = await openExternalLinkInPreview(target);
-                if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                  reportMarkdownActionFailure(
-                    { operation: "open-link-in-preview", target },
-                    result.cause,
-                  );
-                }
-              },
-              openExternal: (target) => openExternalLink(target),
-              copyLink: (target) =>
-                writeTextToClipboard(target, {
-                  target: "link",
-                  unavailableMessage: msg("Clipboard API is unavailable while copying link."),
-                  failureMessage: msg("Failed to copy link to the clipboard."),
-                }),
-              updateThreadLink: updateThreadPullRequestLink,
-              reportFailure: (operation, cause) => {
-                reportMarkdownActionFailure({ operation, target: href }, cause);
-                if (
-                  operation === "link-pull-request-to-thread" ||
-                  operation === "unlink-pull-request-from-thread"
-                ) {
-                  toastManager.add(
-                    stackedThreadToast({
-                      type: "error",
-                      title:
-                        operation === "link-pull-request-to-thread"
-                          ? gt`Unable to link pull request`
-                          : gt`Unable to unlink pull request`,
-                      description: thrownErrorMessage(cause, m) ?? gt`The request failed.`,
-                    }),
-                  );
-                }
-              },
-            });
+            openWebLinkContextMenu(event, href, true);
           }}
         >
           {faviconHost && hasText && !isPullRequestAutolink ? (
