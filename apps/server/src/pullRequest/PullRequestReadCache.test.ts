@@ -7,6 +7,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Hash from "effect/Hash";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 
@@ -147,5 +148,73 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
         assert.strictEqual(yield* restarted.get("second", lookup, ["repo", "pr-2"]), "5");
         assert.strictEqual(yield* restarted.get("third", lookup, ["other-project", "pr-3"]), "3");
       }),
+  );
+
+  it.effect("locks reads and invalidations by exact scope instead of a shared stripe", () =>
+    Effect.gen(function* () {
+      const cache = yield* PullRequestReadCache.make;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const read = yield* cache
+        .get(
+          "summary",
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as("old"),
+          ),
+          ["project", "pr-a"],
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      const stripe = (scope: string) => (Hash.string(scope) >>> 0) % 64;
+      const collidingScope = Array.from(
+        { length: 128 },
+        (_, index) => `pr-collision-${index}`,
+      ).find((scope) => stripe(scope) === stripe("pr-a"));
+      assert.isDefined(collidingScope);
+      const unrelated = yield* cache
+        .invalidateMany([collidingScope!])
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      assert.isDefined(unrelated.pollUnsafe());
+      yield* Fiber.join(unrelated);
+      const invalidateShared = yield* cache
+        .invalidate("pr-a")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      assert.isUndefined(invalidateShared.pollUnsafe());
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(read);
+      yield* Fiber.join(invalidateShared);
+    }).pipe(Effect.provide(KeyValueStore.layerMemory)),
+  );
+
+  it.effect("does not wedge a scope when waiting reads or invalidations are interrupted", () =>
+    Effect.gen(function* () {
+      const cache = yield* PullRequestReadCache.make;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const read = yield* cache
+        .get(
+          "summary",
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as("old"),
+          ),
+          ["pr"],
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      const invalidate = yield* cache
+        .invalidate("pr")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const queuedRead = yield* cache
+        .get("other", Effect.succeed("queued"), ["pr"])
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Fiber.interrupt(invalidate);
+      yield* Fiber.interrupt(queuedRead);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(read);
+      yield* cache.invalidate("pr");
+      assert.strictEqual(yield* cache.get("summary", Effect.succeed("fresh"), ["pr"]), "fresh");
+    }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
 });
