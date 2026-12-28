@@ -10,6 +10,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -40,6 +41,8 @@ const PEER_BOT_MEMORY_SYNC_RETRY_DELAYS = [
   Duration.seconds(10),
   Duration.seconds(30),
 ] as const;
+const PEER_BOT_MEMORY_SYNC_REJECTED_COOLDOWN = Duration.minutes(15);
+const MAX_REJECTED_PEER_COOLDOWN_ENTRIES = 256;
 
 const extractHttpStatus = (err: object): number | null => {
   const record = err as {
@@ -290,7 +293,21 @@ const make = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const inFlightPeers = new Set<EnvironmentId>();
     const dirtyPeers = new Set<EnvironmentId>();
+    const resetPendingPeers = new Set<EnvironmentId>();
     const retryAttemptByPeer = new Map<EnvironmentId, number>();
+    const rejectedUntilByPeer = new Map<EnvironmentId, number>();
+
+    const recordPeerRejection = (peerEnvironmentId: EnvironmentId, nowMs: number) => {
+      rejectedUntilByPeer.delete(peerEnvironmentId);
+      if (rejectedUntilByPeer.size >= MAX_REJECTED_PEER_COOLDOWN_ENTRIES) {
+        const oldest = rejectedUntilByPeer.keys().next().value;
+        if (oldest !== undefined) rejectedUntilByPeer.delete(oldest);
+      }
+      rejectedUntilByPeer.set(
+        peerEnvironmentId,
+        nowMs + Duration.toMillis(PEER_BOT_MEMORY_SYNC_REJECTED_COOLDOWN),
+      );
+    };
 
     const schedulePeerSync = Effect.fn("BotMemorySyncService.schedulePeerSync")(function* (
       peerEnvironmentId: EnvironmentId,
@@ -300,9 +317,19 @@ const make = Effect.gen(function* () {
       if (!(yield* isSyncEnabled())) return;
       if (resetRetries) {
         retryAttemptByPeer.delete(peerEnvironmentId);
+        rejectedUntilByPeer.delete(peerEnvironmentId);
+      } else {
+        const rejectedUntil = rejectedUntilByPeer.get(peerEnvironmentId);
+        if (rejectedUntil !== undefined) {
+          if ((yield* Clock.currentTimeMillis) < rejectedUntil) return;
+          rejectedUntilByPeer.delete(peerEnvironmentId);
+        }
       }
       if (inFlightPeers.has(peerEnvironmentId)) {
         dirtyPeers.add(peerEnvironmentId);
+        if (resetRetries) {
+          resetPendingPeers.add(peerEnvironmentId);
+        }
         return;
       }
       inFlightPeers.add(peerEnvironmentId);
@@ -310,8 +337,23 @@ const make = Effect.gen(function* () {
         try {
           while (true) {
             dirtyPeers.delete(peerEnvironmentId);
+            resetPendingPeers.delete(peerEnvironmentId);
             const outcome = yield* syncWithPeerOutcome(peerEnvironmentId, undefined, true);
-            if (outcome === "synced" || outcome === "skipped" || outcome === "rejected") {
+            if (outcome === "rejected") {
+              retryAttemptByPeer.delete(peerEnvironmentId);
+              if (resetPendingPeers.delete(peerEnvironmentId)) {
+                continue;
+              }
+              recordPeerRejection(peerEnvironmentId, yield* Clock.currentTimeMillis);
+              // Drop dirty triggers queued while this attempt ran so a rejecting peer is not
+              // immediately probed again with a duplicate 403/401 request.
+              dirtyPeers.delete(peerEnvironmentId);
+              break;
+            }
+            if (outcome === "synced" || outcome === "skipped") {
+              if (outcome === "synced") {
+                rejectedUntilByPeer.delete(peerEnvironmentId);
+              }
               retryAttemptByPeer.delete(peerEnvironmentId);
               if (!dirtyPeers.has(peerEnvironmentId)) break;
               continue;
@@ -327,6 +369,7 @@ const make = Effect.gen(function* () {
           }
         } finally {
           inFlightPeers.delete(peerEnvironmentId);
+          resetPendingPeers.delete(peerEnvironmentId);
         }
       }).pipe(
         Effect.catchCause((cause) =>
@@ -351,7 +394,12 @@ const make = Effect.gen(function* () {
     });
 
     yield* memoryService.syncChanges.pipe(
-      Stream.runForEach((event) => scheduleAllPeers(event.sourcePeerEnvironmentId, false)),
+      Stream.runForEach((event) => {
+        if (event.sourcePeerEnvironmentId !== undefined) {
+          rejectedUntilByPeer.delete(event.sourcePeerEnvironmentId);
+        }
+        return scheduleAllPeers(event.sourcePeerEnvironmentId, false);
+      }),
       Effect.catchCause((cause) =>
         Effect.logDebug("Bot memory sync gossip stream stopped", { cause }),
       ),
