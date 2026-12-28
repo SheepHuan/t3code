@@ -1077,7 +1077,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           : last.at,
       fingerprint: group.fingerprint,
       inFlight:
-        detail.mergeability === "unknown" ||
+        // Meituan reports unknown while a pull request is not mergeable yet, including while it
+        // awaits approval, which is a lasting state rather than a pending computation.
+        (detail.provider !== "meituan" && detail.mergeability === "unknown") ||
         detail.checks.some((check) => check.status === "pending"),
       // GitHub's rollup can miss approval changes until the workflow creates jobs.
       awaitingApproval: detail.checks.some(
