@@ -593,7 +593,12 @@ describe("pullRequestRepositoryReviewers", () => {
 
         let detailCalls = 0;
         let viewerCalls = 0;
+        let checksCalls = 0;
         let lastDetailRef: PullRequestRef | undefined;
+        let checksValue: {
+          readonly state: PullRequestDetail["state"];
+          readonly checks: ReadonlyArray<PullRequestCheck>;
+        } | null = null;
         const assigned: Array<ReadonlyArray<string>> = [];
         let detailValue = makeDetail({
           provider: github,
@@ -613,6 +618,11 @@ describe("pullRequestRepositoryReviewers", () => {
               detailCalls += 1;
               lastDetailRef = ref;
               return detailValue;
+            }),
+          readChecks: () =>
+            Effect.sync(() => {
+              checksCalls += 1;
+              return checksValue;
             }),
           viewerOf: () =>
             Effect.sync(() => {
@@ -736,7 +746,88 @@ describe("pullRequestRepositoryReviewers", () => {
         assert.isUndefined(lastDetailRef?.allowStale);
         assert.deepEqual(assigned, [["bob"]]);
 
-        // 5. Invalid Meituan MIS login is rejected on save, and schema enforces entry count & length bounds.
+        // 5. Summaries without checksState (Meituan) consult checks-only reads before fetching detail.
+        detailValue = makeDetail({
+          provider: github,
+          repository: "acme/web",
+          number: 8,
+          headSha: "sha-gh-8",
+          checks: [makeCheck("CI", "success")],
+          reviewDecision: "review-required",
+        });
+        const summaryWithoutChecks = {
+          ...baseSummary,
+          number: 8,
+          headSha: "sha-gh-8",
+          reviewDecision: "review-required" as const,
+          checksState: undefined,
+        };
+        const ref8: PullRequestRef = { ...ref, number: 8 };
+        checksValue = { state: "open", checks: [makeCheck("CI", "pending")] };
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref8,
+            summary: summaryWithoutChecks,
+          }),
+        );
+        assert.equal(checksCalls, 1);
+        assert.equal(detailCalls, 1);
+        assert.equal(assigned.length, 1);
+
+        checksValue = { state: "open", checks: [makeCheck("CI", "failure")] };
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref8,
+            summary: summaryWithoutChecks,
+          }),
+        );
+        assert.equal(checksCalls, 2);
+        assert.equal(detailCalls, 1);
+        assert.equal(assigned.length, 1);
+
+        checksValue = { state: "closed", checks: [makeCheck("CI", "success")] };
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref8,
+            summary: summaryWithoutChecks,
+          }),
+        );
+        assert.equal(checksCalls, 3);
+        assert.equal(detailCalls, 1);
+        assert.equal(assigned.length, 1);
+
+        checksValue = { state: "open", checks: [makeCheck("CI", "success")] };
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref8,
+            summary: summaryWithoutChecks,
+          }),
+        );
+        assert.equal(checksCalls, 4);
+        assert.equal(detailCalls, 2);
+        assert.deepEqual(assigned, [["bob"], ["bob"]]);
+
+        // Providers without a checks-only read still fall back to full detail.
+        detailValue = makeDetail({
+          provider: github,
+          repository: "acme/web",
+          number: 9,
+          headSha: "sha-gh-9",
+          checks: [makeCheck("CI", "success")],
+          reviewDecision: "review-required",
+        });
+        checksValue = null;
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: { ...ref, number: 9 },
+            summary: { ...summaryWithoutChecks, number: 9, headSha: "sha-gh-9" },
+          }),
+        );
+        assert.equal(checksCalls, 5);
+        assert.equal(detailCalls, 3);
+        assert.deepEqual(assigned, [["bob"], ["bob"], ["bob"]]);
+
+        // 6. Invalid Meituan MIS login is rejected on save, and schema enforces entry count & length bounds.
         const invalidResult = yield* service
           .updateRepositoryReviewers({
             provider: meituan,
