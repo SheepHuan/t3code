@@ -174,6 +174,13 @@ export interface Dependencies {
     ref: PullRequestRef,
   ) => Effect.Effect<SupportedProject, PullRequestError>;
   readonly readDetail: (ref: PullRequestRef) => Effect.Effect<PullRequestDetail, PullRequestError>;
+  readonly readChecks?: (ref: PullRequestRef) => Effect.Effect<
+    {
+      readonly state: PullRequestDetail["state"];
+      readonly checks: ReadonlyArray<PullRequestCheck>;
+    } | null,
+    PullRequestError
+  >;
   readonly viewerOf: (project: SupportedProject) => Effect.Effect<string | null>;
   readonly requestReviewers: (input: {
     readonly project: SupportedProject;
@@ -201,6 +208,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     listImportedProjects,
     requireProject,
     readDetail,
+    readChecks,
     viewerOf,
     requestReviewers,
     notifyReaders,
@@ -833,6 +841,20 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           }
           verifiedViewer = viewer;
           yield* maybeTriggerSwrRefresh(project, preResolved.record, policy);
+          // Meituan summaries omit checksState, so consult checks-only reads before paying for a
+          // full detail fetch that would re-run the expensive change-request reads.
+          if (input.summary.checksState === undefined && readChecks !== undefined) {
+            const checks = yield* readChecks(input.reference).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (
+              checks !== null &&
+              (checks.state !== "open" ||
+                !evaluateChecksForAutoAssign(checks.checks, preResolved.ignoredChecks).ready)
+            ) {
+              return false;
+            }
+          }
         }
 
         const detail =

@@ -1,4 +1,8 @@
-import type { PullRequestCapabilities, PullRequestViewerPermissions } from "@t3tools/contracts";
+import type {
+  PullRequestCapabilities,
+  PullRequestCheck,
+  PullRequestViewerPermissions,
+} from "@t3tools/contracts";
 import {
   PullRequestProviderError,
   type ProviderViewerPermissions,
@@ -171,6 +175,53 @@ export const make = Effect.gen(function* () {
         ]
       : results;
   });
+  const CHANGED_FILES_CACHE_LIMIT = 256;
+  type ChangedFilesEntry = {
+    readonly fromCommitId: string;
+    readonly toCommitId: string;
+    readonly additions: number;
+    readonly deletions: number;
+    readonly count: number;
+  };
+  const changedFilesByPr = new Map<string, ChangedFilesEntry>();
+  const changedFilesCacheKey = (input: ProviderRepositoryRef & { readonly number: number }) =>
+    `${input.repository.toLowerCase()}\u0000${input.number}`;
+  const readCachedChangedFiles = (key: string): ChangedFilesEntry | undefined => {
+    const held = changedFilesByPr.get(key);
+    if (held === undefined) return undefined;
+    changedFilesByPr.delete(key);
+    changedFilesByPr.set(key, held);
+    return held;
+  };
+  const matchesChangedFiles = (entry: ChangedFilesEntry, pr: Json.PullRequest): boolean =>
+    entry.fromCommitId === pr.fromRef.commitId.trim() &&
+    entry.toCommitId === pr.toRef.commitId.trim() &&
+    entry.additions === pr.additions &&
+    entry.deletions === pr.deletions;
+  const recordChangedFiles = (key: string, pr: Json.PullRequest, count: number) => {
+    const fromCommitId = pr.fromRef.commitId.trim();
+    const toCommitId = pr.toRef.commitId.trim();
+    // Meituan returns 0/0/0 while a new PR's diff is still being computed.
+    if (
+      fromCommitId === "" ||
+      toCommitId === "" ||
+      !(count > 0 || pr.additions > 0 || pr.deletions > 0)
+    )
+      return;
+    changedFilesByPr.delete(key);
+    changedFilesByPr.set(key, {
+      fromCommitId,
+      toCommitId,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      count,
+    });
+    while (changedFilesByPr.size > CHANGED_FILES_CACHE_LIMIT) {
+      const oldest = changedFilesByPr.keys().next().value;
+      if (oldest === undefined) break;
+      changedFilesByPr.delete(oldest);
+    }
+  };
   const changedFiles = Effect.fn("MCodePullRequestProvider.changedFiles")(function* (
     input: ProviderRepositoryRef & { readonly number: number },
   ) {
@@ -287,11 +338,13 @@ export const make = Effect.gen(function* () {
       unauthenticated: "Run code-cli auth login on the server, then retry.",
     },
     readsPublicHostWithoutCheckout: true,
-    forgetChangeRequestReads: (scope) =>
-      cli.invalidate(
+    forgetChangeRequestReads: (scope) => {
+      if (scope === undefined) changedFilesByPr.clear();
+      return cli.invalidate(
         scope?.repository,
         scope?.preserveAuth === true ? { preserveAuth: true } : undefined,
-      ),
+      );
+    },
     getViewer,
     listChangeRequests: Effect.fn("MCodePullRequestProvider.listChangeRequests")(function* (input) {
       const offset = input.cursor?.delivered ?? 0;
@@ -345,10 +398,29 @@ export const make = Effect.gen(function* () {
       },
     ),
     getChangeRequest: Effect.fn("MCodePullRequestProvider.getChangeRequest")(function* (input) {
-      const [pr, results, viewer, fileCount] = yield* Effect.all(
-        [getPr(input), checks(input), getViewer(input), changedFiles(input)],
-        { concurrency: 4 },
-      );
+      const cacheKey = changedFilesCacheKey(input);
+      const cachedFiles = readCachedChangedFiles(cacheKey);
+      let pr: Json.PullRequest;
+      let results: ReadonlyArray<PullRequestCheck>;
+      let viewer: string;
+      let fileCount: number;
+      if (cachedFiles === undefined) {
+        [pr, results, viewer, fileCount] = yield* Effect.all(
+          [getPr(input), checks(input), getViewer(input), changedFiles(input)],
+          { concurrency: 4 },
+        );
+        recordChangedFiles(cacheKey, pr, fileCount);
+      } else {
+        [pr, results, viewer] = yield* Effect.all([getPr(input), checks(input), getViewer(input)], {
+          concurrency: 3,
+        });
+        if (matchesChangedFiles(cachedFiles, pr)) {
+          fileCount = cachedFiles.count;
+        } else {
+          fileCount = yield* changedFiles(input);
+          recordChangedFiles(cacheKey, pr, fileCount);
+        }
+      }
       const details = yield* resolveMergedPullRequest(input, pr);
       const summary = Json.changeRequest(pr);
       return {

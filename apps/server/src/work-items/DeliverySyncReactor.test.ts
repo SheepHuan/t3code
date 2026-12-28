@@ -112,7 +112,11 @@ interface SetupOptions {
   };
   readonly issueProjectSources?: Record<
     string,
-    ReadonlyArray<{ readonly provider: "meituan"; readonly host: string; readonly scope: string }>
+    ReadonlyArray<{
+      readonly provider: "github" | "meituan";
+      readonly host: string;
+      readonly scope: string;
+    }>
   >;
   readonly issueService?: (deps: {
     readonly cacheLayer: Layer.Layer<MeituanExternalStatusCache.MeituanExternalStatusCache>;
@@ -204,6 +208,8 @@ function setup(
   let onReadHandler: (() => Effect.Effect<void>) | undefined;
   let onMcmReadHandler: (() => Effect.Effect<void>) | undefined;
   let onRecordHandler: ((item: WorkItem) => Effect.Effect<void>) | undefined;
+  let issueProjectSources = options.issueProjectSources;
+  let issueReadFailure: RequirementIssueError["reason"] | undefined;
   let detail: RequirementIssueDetail = {
     id: "1",
     url: item.delivery!.issue.url,
@@ -225,9 +231,7 @@ function setup(
       ...DEFAULT_SERVER_SETTINGS,
       meituanIntegrationEnabled: true,
       [setting]: enabled,
-      ...(options.issueProjectSources === undefined
-        ? {}
-        : { issueProjectSources: options.issueProjectSources }),
+      ...(issueProjectSources === undefined ? {} : { issueProjectSources }),
     })),
   });
   const deps = Layer.unwrap(
@@ -241,15 +245,21 @@ function setup(
         ? options.issueService({ cacheLayer, settingsLayer })
         : Layer.mock(Issues.IssueService)({
             read: (input) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 reads++;
                 readTransitions.push(input.includeTransitions ?? true);
                 issueReadCalls.push({
                   includeTransitions: input.includeTransitions ?? true,
                   ...(input.forceRefresh === undefined ? {} : { forceRefresh: input.forceRefresh }),
                 });
+                if (issueReadFailure !== undefined)
+                  return yield* new RequirementIssueError({
+                    operation: "resolve",
+                    reason: issueReadFailure,
+                  });
+                if (onReadHandler) yield* onReadHandler();
                 return detail;
-              }).pipe(Effect.tap(() => (onReadHandler ? onReadHandler() : Effect.void))),
+              }),
             setState: (input) =>
               failWrite
                 ? Effect.fail(
@@ -446,6 +456,15 @@ function setup(
     },
     recoverMcm: () => {
       mcmFailure = undefined;
+    },
+    failIssueRead: (reason: RequirementIssueError["reason"]) => {
+      issueReadFailure = reason;
+    },
+    recoverIssueRead: () => {
+      issueReadFailure = undefined;
+    },
+    setIssueProjectSources: (sources: SetupOptions["issueProjectSources"]) => {
+      issueProjectSources = sources;
     },
     edit: () =>
       Effect.gen(function* () {
@@ -1019,6 +1038,57 @@ it.effect(
       test.publish(2);
       yield* test.setPlanIds(["123"]);
       yield* sync.drain();
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "parks a version when the issue target is invalid until the project issue sources change",
+  () => {
+    const test = setup("github", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failIssueRead("invalid-target");
+
+      yield* sync.drain();
+      expect(test.reads()).toBe(1);
+      expect(test.item().delivery?.syncError).toContain("invalid-target");
+      const parkedVersion = test.item().version;
+
+      // Sources stay unconfigured, so the same item version stops polling entirely.
+      yield* TestClock.adjust("1 hour");
+      yield* sync.drain();
+      expect(test.reads()).toBe(1);
+      expect(test.item().version).toBe(parkedVersion);
+
+      // Updating the project's issue sources invalidates the parked signature without bumping
+      // the item version, so the next drain probes again.
+      test.setIssueProjectSources({
+        [test.item().projectId]: [{ provider: "github", host: "github.com", scope: "acme/app" }],
+      });
+      yield* sync.drain();
+      expect(test.reads()).toBe(2);
+      expect(test.item().delivery?.syncError).toContain("invalid-target");
+
+      // The failed probe re-parks against the new signature.
+      yield* TestClock.adjust("1 hour");
+      yield* sync.drain();
+      expect(test.reads()).toBe(2);
+
+      // Once the read succeeds after another source change, synchronization completes.
+      test.recoverIssueRead();
+      test.setIssueProjectSources({
+        [test.item().projectId]: [{ provider: "github", host: "github.com", scope: "acme/other" }],
+      });
+      yield* sync.drain();
+      // One probe read plus the post-completion verification read.
+      expect(test.reads()).toBe(4);
       expect(test.closed()).toBe(1);
       expect(test.item().delivery?.syncError).toBeNull();
     }).pipe(Effect.provide(test.layer), Effect.scoped);

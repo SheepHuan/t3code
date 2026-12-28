@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
@@ -35,7 +36,8 @@ const MAX_SCAN_BYTES = 8_000_000;
 const MAX_SCAN_ENTRIES = 10_000;
 const MAX_INHERIT_DEPTH = 10;
 // Typical frontmatter fits in one chunk, so most skills cost about this much of the scan budget.
-const SKILL_READ_CHUNK_BYTES = 1024;
+const SKILL_READ_CHUNK_BYTES = 4096;
+const CHILD_SCAN_CONCURRENCY = 8;
 
 const SkillFrontmatter = Schema.Struct({
   name: Schema.optional(Schema.NullOr(Schema.String)),
@@ -184,35 +186,67 @@ function makeFrontmatterEndFinder() {
   };
 }
 
+interface SkillFrontmatterRead {
+  readonly contents: string;
+  readonly bytesRead: number;
+  readonly frontmatterEnd: number | undefined;
+}
+
+/** Reads through the frontmatter only, leaving budget accounting to the caller. */
+const readSkillFrontmatterWithin = Effect.fn("readAntigravitySkillWithin", {
+  attributes: routineSpan,
+})(function* (
+  skillPath: string,
+  byteLimit: number,
+): Effect.fn.Return<
+  SkillFrontmatterRead | undefined,
+  AntigravitySkillsProbeError,
+  FileSystem.FileSystem
+> {
+  if (byteLimit < 0) {
+    return { contents: "", bytesRead: 0, frontmatterEnd: undefined };
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const info = yield* readIfPresent(fileSystem.stat(skillPath), skillPath);
+  if (info?.type !== "File") return undefined;
+
+  const findFrontmatterEnd = makeFrontmatterEndFinder();
+  let frontmatterEnd: number | undefined;
+  const chunks = yield* readIfPresent(
+    fileSystem
+      .stream(skillPath, {
+        bytesToRead: Math.max(0, byteLimit + 1),
+        chunkSize: SKILL_READ_CHUNK_BYTES,
+      })
+      .pipe(
+        Stream.takeUntil((chunk) => (frontmatterEnd = findFrontmatterEnd(chunk)) !== undefined),
+        Stream.runCollect,
+      ),
+    skillPath,
+  );
+  if (chunks === undefined) return undefined;
+  const bytes = Buffer.concat(chunks);
+  return {
+    contents: bytes.toString("utf8", 0, frontmatterEnd),
+    bytesRead: bytes.byteLength,
+    frontmatterEnd,
+  };
+});
+
 /** Reads through the frontmatter only, so skill bodies do not spend the scan budget. */
 const readSkillFrontmatter = Effect.fn("readAntigravitySkill", { attributes: routineSpan })(
   function* (skillPath: string, budget: ScanBudget) {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const info = yield* readIfPresent(fileSystem.stat(skillPath), skillPath);
-    if (info?.type !== "File") return undefined;
-
     const byteLimit = Math.min(MAX_SKILL_BYTES, budget.remainingBytes);
-    const findFrontmatterEnd = makeFrontmatterEndFinder();
-    let frontmatterEnd: number | undefined;
-    const chunks = yield* readIfPresent(
-      fileSystem
-        .stream(skillPath, { bytesToRead: byteLimit + 1, chunkSize: SKILL_READ_CHUNK_BYTES })
-        .pipe(
-          Stream.takeUntil((chunk) => (frontmatterEnd = findFrontmatterEnd(chunk)) !== undefined),
-          Stream.runCollect,
-        ),
-      skillPath,
-    );
-    if (chunks === undefined) return undefined;
-    const bytes = Buffer.concat(chunks);
-    budget.remainingBytes -= bytes.byteLength;
-    if ((frontmatterEnd ?? bytes.byteLength) > byteLimit) {
+    const read = yield* readSkillFrontmatterWithin(skillPath, byteLimit);
+    if (read === undefined) return undefined;
+    budget.remainingBytes -= read.bytesRead;
+    if ((read.frontmatterEnd ?? read.bytesRead) > byteLimit) {
       return yield* new AntigravitySkillsProbeError({
         reason: "scan-budget-exhausted",
         path: skillPath,
       });
     }
-    return bytes.toString("utf8", 0, frontmatterEnd);
+    return read.contents;
   },
 );
 
@@ -390,15 +424,92 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           .sort((left, right) =>
             left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0,
           );
-        for (const { name, type } of children) {
-          yield* scanDirectory(
-            path.join(directory, name),
-            scope,
-            "child",
-            EMPTY_SKILL_FILTER,
-            pluginName,
-            type,
+        const readChild = Effect.fn("readAntigravitySkillChild", {
+          attributes: routineSpan,
+        })(function* (child: { readonly name: string; readonly type: FileSystem.File.Type }) {
+          const childDirectory = path.join(directory, child.name);
+          const type = yield* readIfPresent(
+            resolveEntryType(fileSystem, childDirectory, child.type),
+            childDirectory,
           );
+          if (type !== "Directory") return { kind: "skip" } as const;
+          const entries = yield* readIfPresent(
+            fileSystem.readDirectoryEntries(childDirectory),
+            childDirectory,
+          );
+          if (entries === undefined) return { kind: "skip" } as const;
+          const sortedEntries = entries.toSorted(compareEntryNames);
+          const skillFileName = sortedEntries.find(
+            ({ name }) => name.toLowerCase() === "skill.md",
+          )?.name;
+          if (
+            skillFileName === undefined ||
+            !skillFileName.endsWith(".md") ||
+            entries.length > budget.remainingEntries
+          ) {
+            return {
+              kind: "directory",
+              directory: childDirectory,
+              entryCount: entries.length,
+              skill: null,
+            } as const;
+          }
+          const skillPath = path.join(childDirectory, skillFileName);
+          const byteLimit = Math.min(MAX_SKILL_BYTES, budget.remainingBytes);
+          const read = yield* readSkillFrontmatterWithin(skillPath, byteLimit).pipe(Effect.result);
+          return {
+            kind: "directory",
+            directory: childDirectory,
+            entryCount: entries.length,
+            skill: { path: skillPath, read },
+          } as const;
+        });
+        for (let offset = 0; offset < children.length; offset += CHILD_SCAN_CONCURRENCY) {
+          const batch = children.slice(offset, offset + CHILD_SCAN_CONCURRENCY);
+          const results = yield* Effect.forEach(
+            batch,
+            (child) => readChild(child).pipe(Effect.result),
+            { concurrency: CHILD_SCAN_CONCURRENCY },
+          );
+          for (const result of results) {
+            if (Result.isFailure(result)) return yield* result.failure;
+            const read = result.success;
+            if (read.kind === "skip") continue;
+            if (read.entryCount > budget.remainingEntries) {
+              return yield* new AntigravitySkillsProbeError({
+                reason: "scan-budget-exhausted",
+                path: read.directory,
+              });
+            }
+            budget.remainingEntries -= read.entryCount;
+            if (read.skill === null) continue;
+            const byteLimit = Math.min(MAX_SKILL_BYTES, budget.remainingBytes);
+            if (byteLimit < 0) {
+              return yield* new AntigravitySkillsProbeError({
+                reason: "scan-budget-exhausted",
+                path: read.skill.path,
+              });
+            }
+            if (Result.isFailure(read.skill.read)) return yield* read.skill.read.failure;
+            const skillRead = read.skill.read.success;
+            if (skillRead === undefined) continue;
+            budget.remainingBytes -= Math.min(skillRead.bytesRead, byteLimit + 1);
+            if ((skillRead.frontmatterEnd ?? skillRead.bytesRead) > byteLimit) {
+              return yield* new AntigravitySkillsProbeError({
+                reason: "scan-budget-exhausted",
+                path: read.skill.path,
+              });
+            }
+            const skill = parseSkillFrontmatter(skillRead.contents, path.basename(read.skill.path));
+            if (!skill || skillsByName.has(skill.name)) continue;
+            skillsByName.set(skill.name, {
+              ...skill,
+              path: read.skill.path,
+              scope,
+              enabled: true,
+              ...(pluginName === undefined ? {} : { displayName: `${pluginName}:${skill.name}` }),
+            });
+          }
         }
       }
     },

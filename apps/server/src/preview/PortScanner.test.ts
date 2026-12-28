@@ -1470,6 +1470,149 @@ effectIt.live("stops an agent's server through its job's group, and only a liste
     ),
   ),
 );
+effectIt.effect(
+  "skips sibling listeners in the same process group after stopping the first one",
+  () => {
+    const pids = [4242, 4243, 4244, 4245];
+    const agentEnvironment = `PATH=/usr/bin\0T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`;
+    const missing = FileSystem.makeNoop({});
+    const lsofStdout = pids
+      .map((pid, index) => `p${pid}\ncnode\nn127.0.0.1:${43140 + index}\n`)
+      .join("");
+    const processTable = [
+      "4240 1 4240",
+      "4300 1 4300",
+      ...pids.map((pid) => `${pid} 4300 4240`),
+    ].join("\n");
+    let lsofCalls = 0;
+    let processTableReads = 0;
+    const layer = layerScanner().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          FileSystem.layerNoop({
+            readFileString: (path) => {
+              if (/^\/proc\/\d+\/environ$/.test(path)) return Effect.succeed(agentEnvironment);
+              if (/^\/proc\/\d+\/cmdline$/.test(path)) return Effect.succeed("node\0server.js\0");
+              const stat = /^\/proc\/(\d+)\/stat$/.exec(path);
+              if (stat !== null) {
+                const pid = Number(stat[1]);
+                return Effect.succeed(
+                  pid === 4240 ? "4240 (bash) S 1 4240 4240 0" : `${pid} (node) S 4300 4240 4240 0`,
+                );
+              }
+              return missing.readFileString(path);
+            },
+          }),
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === "lsof") {
+                lsofCalls += 1;
+                return Effect.succeed(processOutput(lsofStdout));
+              }
+              if (input.command === "ps" && input.args.includes("-A")) {
+                processTableReads += 1;
+                return Effect.succeed(processOutput(processTable));
+              }
+              return Effect.die(`unexpected ${input.command} ${input.args.join(" ")}`);
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "linux"),
+          FetchHttpClient.layer.pipe(
+            Layer.provide(Layer.succeed(FetchHttpClient.Fetch, () => Promise.reject(new Error()))),
+          ),
+        ),
+      ),
+    );
+    const signal = makeMissingSignal();
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      expect(yield* scanner.scan()).toHaveLength(4);
+      expect(lsofCalls).toBe(1);
+
+      yield* scanner.stopThreadServers({
+        threadId: ThreadId.make("thread-agent"),
+        shouldStop: Effect.succeed(true),
+        mode: "removed",
+      });
+
+      // Stopping the first listener reports every exited sibling in the group, so the remaining
+      // snapshot entries are skipped without another lsof, ps table, or signal.
+      // Baseline scan, stopThreadServers' fresh scan, and one signal recheck; no sibling rescans.
+      expect(signal).toHaveBeenCalledExactlyOnceWith(4240, "SIGTERM");
+      expect(lsofCalls).toBe(3);
+      expect(processTableReads).toBe(1);
+    }).pipe(Effect.provide(layer), Effect.provideService(PortScanner.ProcessGroupSignaler, signal));
+  },
+);
+
+effectIt.effect(
+  "treats a Linux settled environment read as exited when the process no longer exists",
+  () => {
+    const agentEnvironment = `PATH=/usr/bin\0T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`;
+    const missing = FileSystem.makeNoop({});
+    let environmentGone = false;
+    const layer = layerScanner().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          FileSystem.layerNoop({
+            readFileString: (path) => {
+              if (path === "/proc/4242/environ") {
+                return environmentGone
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "NotFound",
+                        module: "FileSystem",
+                        method: "readFileString",
+                      }),
+                    )
+                  : Effect.succeed(agentEnvironment);
+              }
+              if (path === "/proc/4242/cmdline") return Effect.succeed("node\0server.js\0");
+              if (path === "/proc/4242/stat")
+                return Effect.succeed("4242 (node) S 4300 4242 4242 0");
+              return missing.readFileString(path);
+            },
+          }),
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === "lsof") {
+                return Effect.succeed(processOutput("p4242\ncnode\nn127.0.0.1:43140\n"));
+              }
+              if (input.command === "ps" && input.args.includes("-A")) {
+                return Effect.succeed(processOutput("4242 4300 4242\n4300 1 4300\n"));
+              }
+              return Effect.die(`unexpected ${input.command} ${input.args.join(" ")}`);
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "linux"),
+          FetchHttpClient.layer.pipe(
+            Layer.provide(Layer.succeed(FetchHttpClient.Fetch, () => Promise.reject(new Error()))),
+          ),
+        ),
+      ),
+    );
+    const signal = vi.fn((_pgid: number, _signal: "SIGTERM" | "SIGKILL") => {});
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      scanner.trackAgent();
+      expect(yield* scanner.scan()).toHaveLength(1);
+
+      // The listener exits between the scan snapshot and the settle-time environment read.
+      environmentGone = true;
+      yield* scanner.stopThreadServers({
+        threadId: ThreadId.make("thread-agent"),
+        shouldStop: Effect.succeed(true),
+        mode: "settled",
+      });
+      expect(signal).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      Effect.provideService(PortScanner.ProcessGroupSignaler, signal),
+    );
+  },
+);
+
 effectIt.effect.each(["linux-proc", "linux-lsof", "darwin", "win32"] as const)(
   "detects per-PID agent servers on %s even across shared ports and refreshes reused PIDs while retained",
   (mode) => {

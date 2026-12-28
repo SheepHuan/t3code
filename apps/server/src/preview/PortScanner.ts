@@ -1684,6 +1684,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     input: PreviewStopLocalServerInput & {
       readonly threadId?: ThreadId;
       readonly shouldStop?: Effect.Effect<boolean>;
+      readonly ignoreNotFound?: boolean;
     },
   ) {
     // A socket can outlive its cached owner. Wait for any in-flight scan before invalidating
@@ -1711,12 +1712,16 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
           server.terminal?.threadId === input.threadId ||
           server.agent?.threadId === input.threadId),
     );
-    if (!listed) return yield* new PreviewStopLocalServerError({ reason: "not-found" });
+    if (!listed) {
+      if (input.ignoreNotFound === true) return [];
+      return yield* new PreviewStopLocalServerError({ reason: "not-found" });
+    }
     const table = yield* readProcessTable;
     // It exited after the scan, so there is nothing left to stop.
-    if (!table.has(input.pid)) return;
+    if (!table.has(input.pid)) return [input.pid];
     const group = stoppableProcessGroup(table, input.pid, process.pid, yield* processLauncher.pids);
     if (group === null) return yield* new PreviewStopLocalServerError({ reason: "shared-group" });
+    const members = [...table.values()].filter((row) => row.pgid === group).map((row) => row.pid);
     const signalGroupFn = yield* ProcessGroupSignaler;
     // False when the whole group already exited.
     const signalGroup = (signal: "SIGTERM" | "SIGKILL") =>
@@ -1730,7 +1735,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
             : Effect.fail(new PreviewStopLocalServerError({ reason: "signal-failed", cause }));
         }
       });
-    if (input.shouldStop && !(yield* input.shouldStop)) return;
+    if (input.shouldStop && !(yield* input.shouldStop)) return [];
     // Told before the signal, since the CLI can report the exit before a later step runs.
     const commandStops = yield* agentCommandStops(table.get(group));
     yield* Effect.forEach(commandStops, ({ watcher, command }) => watcher.onStop(command), {
@@ -1741,13 +1746,16 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
       ({ watcher, command }) => watcher.onStopAbandoned(command),
       { discard: true },
     );
-    if (input.shouldStop && !(yield* input.shouldStop)) return yield* abandonCommandStops;
+    if (input.shouldStop && !(yield* input.shouldStop)) {
+      yield* abandonCommandStops;
+      return [];
+    }
     if (!(yield* signalGroup("SIGTERM").pipe(Effect.tapError(() => abandonCommandStops)))) {
-      return yield* abandonCommandStops;
+      yield* abandonCommandStops;
+      return members;
     }
     // While one of the group's original members is still in it, the group has not been reused,
     // so SIGKILL goes only to the job that ignored SIGTERM.
-    const members = [...table.values()].filter((row) => row.pgid === group).map((row) => row.pid);
     const jobRunning = readProcessTable.pipe(
       Effect.map((current) => members.some((pid) => current.get(pid)?.pgid === group)),
       Effect.orElseSucceed(() => false),
@@ -1755,17 +1763,29 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     const deadline = (yield* Clock.currentTimeMillis) + STOP_GRACE_MS;
     while ((yield* Clock.currentTimeMillis) < deadline) {
       yield* Effect.sleep(STOP_POLL_INTERVAL);
-      if (!(yield* jobRunning)) return;
+      if (!(yield* jobRunning)) return members;
     }
     yield* signalGroup("SIGKILL");
+    return [];
+  });
+
+  const stopServerInternal = Effect.fn("PortDiscovery.stopServerInternal")(function* (
+    input: PreviewStopLocalServerInput & {
+      readonly threadId?: ThreadId;
+      readonly shouldStop?: Effect.Effect<boolean>;
+      readonly ignoreNotFound?: boolean;
+    },
+  ) {
+    // Subscribers see the server leave now rather than on the next poll.
+    const stopped = yield* signalUntilStopped(input).pipe(
+      Effect.ensuring(Effect.sync(invalidateAgentScanSnapshot)),
+    );
+    yield* pollIfRetained;
+    return stopped;
   });
 
   const stopServer: PortDiscovery["Service"]["stopServer"] = (input) =>
-    // Subscribers see the server leave now rather than on the next poll.
-    signalUntilStopped(input).pipe(
-      Effect.ensuring(Effect.sync(invalidateAgentScanSnapshot)),
-      Effect.andThen(pollIfRetained),
-    );
+    stopServerInternal(input).pipe(Effect.asVoid);
 
   const stopThreadServers = Effect.fn("PortDiscovery.stopThreadServers")(function* ({
     threadId,
@@ -1809,7 +1829,17 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
                         new PreviewStopLocalServerError({ reason: "signal-failed", cause }),
                     ),
                   );
-          const environment = yield* readEnvironment;
+          const environment = yield* readEnvironment.pipe(
+            Effect.catchIf(
+              (error) =>
+                hostPlatform === "linux" &&
+                PlatformError.isPlatformError(error.cause) &&
+                error.cause.reason._tag === "NotFound",
+              () => Effect.succeed(null),
+            ),
+          );
+          // The process exited before its environment could be read.
+          if (environment === null) return;
           const registrations = (yield* Ref.get(stateRef)).terminalProcesses.values();
           const protectedRoles = new Set(
             [...registrations]
@@ -1824,17 +1854,14 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
           );
           if (environment.split(/\s+|\0/).some((entry) => protectedRoles.has(entry))) return;
         }
-        return yield* stopServer({
+        const stopped = yield* stopServerInternal({
           pid,
           port: server.port,
           threadId,
+          ignoreNotFound: true,
           ...(shouldStop ? { shouldStop } : {}),
-        }).pipe(
-          Effect.catchIf(
-            (error) => error.reason === "not-found",
-            () => Effect.void,
-          ),
-        );
+        });
+        for (const stoppedPid of stopped) seen.add(stoppedPid);
       }),
     );
     const [failure] = failures;
