@@ -30,6 +30,7 @@ import {
   type ServerProvider,
   type ServerSettings,
   ThreadId,
+  type ThreadPullRequestLink,
   CommandId,
   WorkItemError,
   IsoDateTime,
@@ -77,7 +78,15 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
+import { isProjectPullRequest } from "../pullRequest/pullRequestTarget.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import {
+  threadPullRequestKeyOf,
+  threadPullRequestKeysEqual,
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
 import * as TrackerIssues from "../issue/IssueService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
@@ -86,7 +95,14 @@ import * as WorkItems from "../work-items/WorkItemService.ts";
 import { BotIssueTriageService, canonicalizeIssueUrl } from "./BotIssueTriageService.ts";
 import { BotLaneStateStore } from "./BotLaneStateStore.ts";
 import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
-import { isSettledThreadShell, prFaultCardDedupeKeyPrefixes } from "./botSupervisionReconcile.ts";
+import {
+  backgroundWorkHoldsMilestoneCompletion,
+  isHandedBackOpenPullRequest,
+  isPullRequestWatchAwaitingWork,
+  isSettledThreadShell,
+  openNonDraftPullRequests,
+  prFaultCardDedupeKeyPrefixes,
+} from "./botSupervisionReconcile.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
 import { resolveBotWorkspaceDir } from "./botCharter.ts";
 
@@ -94,6 +110,9 @@ const MAX_INBOX_ITEMS = 100;
 const MAX_DELIVERY_BLOCKERS = 20;
 const MAX_DELIVERY_PREVIEW_ITEMS = 6;
 const MAX_LANE_ESCALATION_TOKENS = 500;
+const MAX_PERSISTED_MILESTONE_TOKENS = 500;
+const MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS = 500;
+const MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS = 500;
 const INBOX_STATE_VERSION = 1;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
@@ -116,9 +135,17 @@ const PersistedInboxEntry = Schema.Struct({
 });
 type PersistedInboxEntry = typeof PersistedInboxEntry.Type;
 
+const PersistedMilestoneToken = Schema.Struct({
+  key: Schema.String,
+  token: Schema.String,
+});
+
 const InboxState = Schema.Struct({
   version: Schema.Literal(INBOX_STATE_VERSION),
   entries: Schema.Array(PersistedInboxEntry),
+  notifiedMilestoneTokens: Schema.optional(Schema.Array(PersistedMilestoneToken)),
+  botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
+  suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
 });
 type InboxState = typeof InboxState.Type;
 
@@ -242,6 +269,38 @@ export interface BotLaneEscalateResult {
   readonly message: string;
 }
 
+export interface BotPullRequestHandoffPullRequest {
+  readonly url: string;
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly target?: ThreadPullRequestLink["target"];
+  readonly projectId?: ProjectId | undefined;
+}
+
+export interface BotPullRequestHandoffInput {
+  readonly sourceThreadId: ThreadId;
+  readonly pullRequests?: ReadonlyArray<BotPullRequestHandoffPullRequest> | undefined;
+  readonly reason: "milestone_ready" | "unwatch" | "run_completed";
+}
+
+export interface BotPullRequestHandoffResult {
+  readonly handedOffCount: number;
+  readonly handedOffUrls: ReadonlyArray<string>;
+}
+
+export interface BotRecordBotLaunchedThreadInput {
+  readonly threadId: ThreadId;
+  readonly suppressCompletionWake?: boolean | undefined;
+  readonly notifiedRunId?: RunId | null | undefined;
+}
+
+export interface BotNotifyBotLaunchedMilestoneInput {
+  readonly targetThreadId: ThreadId;
+  readonly runId: RunId;
+  readonly summary?: string | undefined;
+}
+
 export class BotSupervisionLaneService extends Context.Service<
   BotSupervisionLaneService,
   {
@@ -297,6 +356,18 @@ export class BotSupervisionLaneService extends Context.Service<
     ) => Effect.Effect<BotRouterActOnTriageResult>;
     /** Aligns existing supervision lanes to the Bot thread's current healthy model selection. */
     readonly syncLaneModels: (targetThreadId?: ThreadId) => Effect.Effect<void>;
+    /** Hands open pull requests from a supervised thread to the Bot router's own watch. */
+    readonly handoffOpenPullRequestsToBot: (
+      input: BotPullRequestHandoffInput,
+    ) => Effect.Effect<BotPullRequestHandoffResult>;
+    /** Records that the Bot (or one of its lanes) launched a thread and how its completion is handled. */
+    readonly recordBotLaunchedThread: (
+      input: BotRecordBotLaunchedThreadInput,
+    ) => Effect.Effect<void>;
+    /** Wakes the Bot router once for a completed Bot-launched thread's milestone. */
+    readonly notifyBotLaunchedMilestone: (
+      input: BotNotifyBotLaunchedMilestoneInput,
+    ) => Effect.Effect<boolean>;
     readonly notifyOverviewChanged: () => Effect.Effect<void>;
     readonly subscribeOverviewRefreshes: Stream.Stream<typeof NonNegativeInt.Type>;
   }
@@ -396,6 +467,9 @@ const make = Effect.gen(function* () {
   const triage = yield* Effect.serviceOption(BotIssueTriageService);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+  const pullRequestWatches = yield* Effect.serviceOption(
+    PullRequestWatchService.PullRequestWatchService,
+  );
 
   // Serializes async lane launch/bind I/O only; pure in-memory inbox/lane mutations execute inside
   // synchronous steps so streamDomainEvents and overview reads never stall behind lane launches.
@@ -407,6 +481,12 @@ const make = Effect.gen(function* () {
   const lanes = new Map<ThreadId, LaneState>();
   const lastEscalatedByKey = new Map<string, string>();
   const laneEscalationsInFlight = new Set<string>();
+  const lastNotifiedMilestoneByKey = new Map<string, string>();
+  const botLaunchedThreadIds = new Set<ThreadId>();
+  const suppressedCompletionWakeThreadIds = new Set<ThreadId>();
+  const notifiedLaunchRunIds = new Map<ThreadId, RunId>();
+  const milestoneWakeInFlight = new Set<string>();
+  const prHandoffInFlight = new Set<string>();
   const inbox: Array<InboxEntry> = [];
   let inboxLoaded = false;
   let inboxPersistDirty = false;
@@ -419,6 +499,23 @@ const make = Effect.gen(function* () {
   const laneSyncInFlight = new Set<ThreadId>();
   const overviewRefreshes = yield* PubSub.sliding<typeof NonNegativeInt.Type>(1);
   let overviewRefreshRevision = 0;
+
+  const rememberBoundedSetValue = <A>(set: Set<A>, value: A, max: number) => {
+    set.delete(value);
+    set.add(value);
+    if (set.size > max) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  };
+  const rememberBoundedMapValue = <K, V>(map: Map<K, V>, key: K, value: V, max: number) => {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > max) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  };
 
   const notifyOverviewChanged = Effect.sync(() => {
     overviewRefreshRevision += 1;
@@ -485,6 +582,28 @@ const make = Effect.gen(function* () {
         for (const entry of entries) {
           inboxMutationSeq = Math.max(inboxMutationSeq, entry.updatedSeq);
         }
+        for (const milestoneToken of decoded.notifiedMilestoneTokens ?? []) {
+          rememberBoundedMapValue(
+            lastNotifiedMilestoneByKey,
+            milestoneToken.key,
+            milestoneToken.token,
+            MAX_PERSISTED_MILESTONE_TOKENS,
+          );
+        }
+        for (const threadId of decoded.botLaunchedThreadIds ?? []) {
+          rememberBoundedSetValue(
+            botLaunchedThreadIds,
+            threadId,
+            MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+          );
+        }
+        for (const threadId of decoded.suppressedCompletionWakeThreadIds ?? []) {
+          rememberBoundedSetValue(
+            suppressedCompletionWakeThreadIds,
+            threadId,
+            MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
+          );
+        }
         inboxPersistedSeq = inboxMutationSeq;
         inboxLoaded = true;
       }),
@@ -520,9 +639,26 @@ const make = Effect.gen(function* () {
             ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
             ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
           }));
+        const notifiedMilestoneTokens = [...lastNotifiedMilestoneByKey]
+          .slice(-MAX_PERSISTED_MILESTONE_TOKENS)
+          .map(([key, token]) => ({ key, token }));
+        const botLaunchedIds = [...botLaunchedThreadIds].slice(
+          -MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+        );
+        const suppressedIds = [...suppressedCompletionWakeThreadIds].slice(
+          -MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
+        );
         const written = yield* writeFileStringAtomically({
           filePath,
-          contents: `${encodeInboxState({ version: INBOX_STATE_VERSION, entries })}\n`,
+          contents: `${encodeInboxState({
+            version: INBOX_STATE_VERSION,
+            entries,
+            ...(notifiedMilestoneTokens.length === 0 ? {} : { notifiedMilestoneTokens }),
+            ...(botLaunchedIds.length === 0 ? {} : { botLaunchedThreadIds: botLaunchedIds }),
+            ...(suppressedIds.length === 0
+              ? {}
+              : { suppressedCompletionWakeThreadIds: suppressedIds }),
+          })}\n`,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
@@ -2081,6 +2217,499 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const readShellSafe = (threadId: ThreadId) =>
+    projections
+      .getThreadShell(threadId)
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+        ),
+      );
+
+  const readActiveWatchedLinksSafe = Effect.fnUntraced(function* (
+    extraShells: ReadonlyArray<OrchestrationV2ThreadShell | null>,
+  ) {
+    const links: Array<ThreadPullRequestLink> = [];
+    const seenThreadIds = new Set<ThreadId>();
+    const addShell = (shell: OrchestrationV2ThreadShell | null) => {
+      if (
+        shell === null ||
+        seenThreadIds.has(shell.id) ||
+        shell.deletedAt !== null ||
+        shell.archivedAt !== null ||
+        isSettledTarget(shell)
+      ) {
+        return;
+      }
+      seenThreadIds.add(shell.id);
+      links.push(...threadPullRequestsOf(shell));
+    };
+    for (const shell of extraShells) addShell(shell);
+    const watchedThreads =
+      typeof projections.getThreadsWithPullRequests === "function"
+        ? yield* projections
+            .getThreadsWithPullRequests(undefined, { watchedOnly: true })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+              ),
+            )
+        : null;
+    if (watchedThreads !== null) {
+      for (const thread of watchedThreads) {
+        if (seenThreadIds.has(thread.id) || isSettledTarget(thread)) continue;
+        seenThreadIds.add(thread.id);
+        links.push(...threadPullRequestsOf(thread));
+      }
+      return links;
+    }
+    const snapshot = yield* projections
+      .getShellSnapshot({ location: "active" })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+        ),
+      );
+    if (snapshot !== null) {
+      for (const shell of snapshot.threads) addShell(shell);
+    }
+    return links;
+  });
+
+  const isPullRequestActivelyWatchedOn = (
+    candidate: BotPullRequestHandoffPullRequest,
+    links: ReadonlyArray<ThreadPullRequestLink>,
+  ): boolean =>
+    links.some(
+      (link) =>
+        link.source !== "stack-dismissed" &&
+        link.watch !== undefined &&
+        threadPullRequestKeysEqual(link, candidate),
+    );
+
+  const openPullRequestLinksFor = (
+    shells: ReadonlyArray<OrchestrationV2ThreadShell | null>,
+  ): ReadonlyArray<ThreadPullRequestLink> => {
+    const merged = new Map<string, ThreadPullRequestLink>();
+    for (const shell of shells) {
+      if (shell === null) continue;
+      for (const link of visibleThreadPullRequests(threadPullRequestsOf(shell))) {
+        const key = threadPullRequestKeyOf(link);
+        if (!merged.has(key)) merged.set(key, link);
+      }
+    }
+    return openNonDraftPullRequests([...merged.values()]);
+  };
+
+  const isBotLaunchedThread = Effect.fnUntraced(function* (
+    targetShell: Pick<OrchestrationV2ThreadShell, "id" | "createdBy">,
+    botThreadId: ThreadId,
+  ) {
+    yield* loadInbox();
+    if (suppressedCompletionWakeThreadIds.has(targetShell.id)) return false;
+    if (botLaunchedThreadIds.has(targetShell.id)) return true;
+    if (targetShell.createdBy !== "agent") return false;
+    if (typeof projections.getThreadRecords !== "function") return false;
+    const records = yield* projections
+      .getThreadRecords(targetShell.id, ["messages"], { messageRoles: ["user"] })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+        ),
+      );
+    if (records === null) return false;
+    const firstUser = records.messages
+      .filter((message) => message.role === "user")
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      )[0];
+    const senderThreadId = firstUser?.senderThreadId;
+    if (
+      senderThreadId === undefined ||
+      (senderThreadId !== botThreadId && !isBotLaneThreadId(senderThreadId))
+    ) {
+      return false;
+    }
+    rememberBoundedSetValue(
+      botLaunchedThreadIds,
+      targetShell.id,
+      MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+    );
+    yield* schedulePersistInbox();
+    return true;
+  });
+
+  const dispatchMilestoneRouterWake = Effect.fnUntraced(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly targetThreadId: ThreadId;
+    readonly targetTitle: string;
+    readonly summary: string;
+    readonly detail?: string | undefined;
+    readonly openPullRequests: ReadonlyArray<ThreadPullRequestLink>;
+    readonly runId: RunId | null;
+    readonly commandPrefix: string;
+  }) {
+    const environmentId = Option.isSome(serverEnvironment)
+      ? yield* serverEnvironment.value.getEnvironmentId
+      : null;
+    const threadLink = formatThreadLink(
+      { environmentId, threadId: input.targetThreadId },
+      input.targetTitle,
+    );
+    const lines = [
+      "Milestone ready:",
+      "",
+      `- Thread: ${threadLink} (${String(input.targetThreadId)})`,
+      `- Summary: ${input.summary}`,
+      ...(input.openPullRequests.length > 0
+        ? ["- Open pull requests:", ...input.openPullRequests.map((pr) => `  - ${pr.url}`)]
+        : []),
+      ...(input.detail === undefined ? [] : [`- Detail: ${truncate(input.detail, 600)}`]),
+      "",
+      "Report this milestone concisely to the user with the thread link and end your turn immediately. Do not wake the supervision lane again and do not auto-merge any pull request.",
+    ];
+    const suffix = yield* randomId();
+    return yield* threadManagement
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(
+          `server:${input.commandPrefix}:${input.targetThreadId}:${suffix}`,
+        ),
+        threadId: input.botThreadId,
+        messageId: MessageId.make(
+          `message:${input.commandPrefix}:${input.targetThreadId}:${suffix}`,
+        ),
+        text: lines.join("\n"),
+        notification: {
+          source: {
+            kind: "monitor",
+            ...(input.runId === null
+              ? {}
+              : { completedRuns: [{ threadId: input.targetThreadId, runId: input.runId }] }),
+          },
+          outcome: "completed",
+          summary: TrimmedNonEmptyString.make(input.summary),
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot milestone wake dispatch failed", {
+                targetThreadId: input.targetThreadId,
+                cause,
+              }).pipe(Effect.as(false)),
+        ),
+      );
+  });
+
+  const handoffOpenPullRequestsToBot: BotSupervisionLaneService["Service"]["handoffOpenPullRequestsToBot"] =
+    Effect.fn("BotSupervisionLaneService.handoffOpenPullRequestsToBot")(function* (input) {
+      const emptyResult: BotPullRequestHandoffResult = { handedOffCount: 0, handedOffUrls: [] };
+      if (Option.isNone(pullRequestWatches)) return emptyResult;
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
+        return emptyResult;
+      }
+      const botThreadId = settings.botThreadId;
+      const targetThreadId = targetThreadIdOf(input.sourceThreadId);
+      if (targetThreadId === botThreadId) return emptyResult;
+      const botShell = yield* readShellSafe(botThreadId);
+      if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
+        return emptyResult;
+      }
+      const sourceShell = yield* readShellSafe(targetThreadId);
+      if (
+        sourceShell === null ||
+        !isSupervisedTarget(sourceShell, settings) ||
+        isSettledTarget(sourceShell)
+      ) {
+        return emptyResult;
+      }
+      const laneShell = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+
+      const candidates: Array<BotPullRequestHandoffPullRequest> = [];
+      if (input.pullRequests !== undefined) {
+        const sourceLinks = [
+          ...threadPullRequestsOf(sourceShell),
+          ...(laneShell === null ? [] : threadPullRequestsOf(laneShell)),
+        ];
+        for (const pr of input.pullRequests) {
+          const matching = sourceLinks.filter((link) => threadPullRequestKeysEqual(link, pr));
+          const excluded = (link: ThreadPullRequestLink) =>
+            link.source === "stack-dismissed" ||
+            (link.snapshot !== null &&
+              (link.snapshot.state !== "open" || link.snapshot.isDraft === true));
+          if (matching.length > 0 && matching.every(excluded)) continue;
+          candidates.push(pr);
+        }
+      } else {
+        const merged = new Map<string, ThreadPullRequestLink>();
+        for (const shell of [sourceShell, laneShell]) {
+          if (shell === null) continue;
+          for (const link of visibleThreadPullRequests(threadPullRequestsOf(shell))) {
+            const key = threadPullRequestKeyOf(link);
+            if (!merged.has(key)) merged.set(key, link);
+          }
+        }
+        const links = [...merged.values()];
+        const eligible =
+          input.reason === "run_completed"
+            ? links.filter(isHandedBackOpenPullRequest)
+            : openNonDraftPullRequests(links);
+        for (const link of eligible) {
+          candidates.push({
+            url: link.url,
+            host: link.host,
+            repository: link.repository,
+            number: link.number,
+            ...(link.target === undefined ? {} : { target: link.target }),
+            projectId: sourceShell.projectId,
+          });
+        }
+      }
+      if (candidates.length === 0) return emptyResult;
+
+      const activeLinks = yield* readActiveWatchedLinksSafe([botShell, sourceShell, laneShell]);
+      const botLinks = threadPullRequestsOf(botShell);
+      const projectServiceForLists =
+        Option.isSome(projectService) && typeof projectService.value.listShells === "function"
+          ? projectService.value
+          : null;
+      const knownProjects =
+        projectServiceForLists === null
+          ? null
+          : yield* projectServiceForLists.listShells().pipe(Effect.orElseSucceed(() => []));
+      const resolveProjectId = (candidate: BotPullRequestHandoffPullRequest) => {
+        const fallback = candidate.projectId ?? sourceShell.projectId;
+        if (knownProjects === null || knownProjects.length === 0) return fallback;
+        const matched = knownProjects.find((project) => isProjectPullRequest(project, candidate));
+        if (matched !== undefined) return matched.id;
+        const sourceProject = knownProjects.find((project) => project.id === sourceShell.projectId);
+        if (
+          sourceProject !== undefined &&
+          sourceProject.repositoryIdentity != null &&
+          !isProjectPullRequest(sourceProject, candidate)
+        ) {
+          return undefined;
+        }
+        return fallback;
+      };
+      const handedOffUrls: Array<string> = [];
+      for (const candidate of candidates) {
+        const prKey = threadPullRequestKeyOf(candidate);
+        if (prHandoffInFlight.has(prKey)) continue;
+        if (isPullRequestActivelyWatchedOn(candidate, activeLinks)) continue;
+        if (
+          botLinks.some(
+            (link) =>
+              threadPullRequestKeysEqual(link, candidate) &&
+              (link.source === "stack-dismissed" || link.endedWatch !== undefined),
+          )
+        ) {
+          continue;
+        }
+        const resolvedProjectId = resolveProjectId(candidate);
+        prHandoffInFlight.add(prKey);
+        const verifyStillEligible = Effect.fnUntraced(function* () {
+          const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          if (latest === null || !latest.botEnabled || latest.botThreadId !== botThreadId) {
+            return false;
+          }
+          const freshBot = yield* readShellSafe(botThreadId);
+          if (freshBot === null || freshBot.deletedAt !== null || freshBot.archivedAt !== null) {
+            return false;
+          }
+          const freshSource = yield* readShellSafe(targetThreadId);
+          if (
+            freshSource === null ||
+            !isSupervisedTarget(freshSource, latest) ||
+            isSettledTarget(freshSource)
+          ) {
+            return false;
+          }
+          const freshLane = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+          const currentWatchedLinks = yield* readActiveWatchedLinksSafe([
+            freshBot,
+            freshSource,
+            freshLane,
+          ]);
+          return !isPullRequestActivelyWatchedOn(candidate, currentWatchedLinks);
+        });
+        const registered = yield* pullRequestWatches.value
+          .setWatching({
+            threadId: botThreadId,
+            projectId: resolvedProjectId,
+            target: {
+              url: candidate.url,
+              host: candidate.host,
+              repository: candidate.repository,
+              number: candidate.number,
+              ...(candidate.target === undefined ? {} : { target: candidate.target }),
+            },
+            watching: true,
+            until: "merged",
+            skipIfPreviouslyWatched: true,
+            verifyStillEligible,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Bot pull request handoff failed", {
+                    sourceThreadId: targetThreadId,
+                    prUrl: candidate.url,
+                    reason: input.reason,
+                    cause,
+                  }).pipe(Effect.as(null)),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                prHandoffInFlight.delete(prKey);
+              }),
+            ),
+          );
+        if (
+          registered !== null &&
+          registered.watching === true &&
+          !registered.wasWatching &&
+          registered.state === undefined
+        ) {
+          handedOffUrls.push(registered.url);
+        }
+      }
+      return { handedOffCount: handedOffUrls.length, handedOffUrls };
+    });
+
+  const recordBotLaunchedThread: BotSupervisionLaneService["Service"]["recordBotLaunchedThread"] =
+    Effect.fn("BotSupervisionLaneService.recordBotLaunchedThread")(function* (input) {
+      yield* loadInbox();
+      yield* Effect.sync(() => {
+        if (input.suppressCompletionWake === true) {
+          rememberBoundedSetValue(
+            suppressedCompletionWakeThreadIds,
+            input.threadId,
+            MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
+          );
+          botLaunchedThreadIds.delete(input.threadId);
+        } else {
+          rememberBoundedSetValue(
+            botLaunchedThreadIds,
+            input.threadId,
+            MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+          );
+          suppressedCompletionWakeThreadIds.delete(input.threadId);
+        }
+        if (input.notifiedRunId !== undefined) {
+          if (input.notifiedRunId === null) {
+            notifiedLaunchRunIds.delete(input.threadId);
+          } else {
+            rememberBoundedMapValue(
+              notifiedLaunchRunIds,
+              input.threadId,
+              input.notifiedRunId,
+              MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+            );
+          }
+        }
+      });
+      yield* persistInboxNow();
+    });
+
+  const notifyBotLaunchedMilestone: BotSupervisionLaneService["Service"]["notifyBotLaunchedMilestone"] =
+    Effect.fn("BotSupervisionLaneService.notifyBotLaunchedMilestone")(function* (input) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
+        return false;
+      }
+      const botThreadId = settings.botThreadId;
+      if (botThreadId === input.targetThreadId) return false;
+      const botShell = yield* readShellSafe(botThreadId);
+      if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
+        return false;
+      }
+      const targetShell = yield* readShellSafe(input.targetThreadId);
+      if (
+        targetShell === null ||
+        !isSupervisedTarget(targetShell, settings) ||
+        isSettledTarget(targetShell)
+      ) {
+        return false;
+      }
+      if (
+        targetShell.activeRunId !== null ||
+        targetShell.latestRunId !== input.runId ||
+        backgroundWorkHoldsMilestoneCompletion(targetShell) ||
+        monitorHoldsWakeCompletion(targetShell) ||
+        (targetShell.runningSubagentCount ?? 0) > 0 ||
+        targetShell.blockedOnThreadWait === true
+      ) {
+        return false;
+      }
+      if (!(yield* isBotLaunchedThread(targetShell, botThreadId))) return false;
+      if (notifiedLaunchRunIds.get(input.targetThreadId) === input.runId) return false;
+
+      const dedupeBase = `${String(input.targetThreadId)}\0milestone_ready`;
+      const token = String(input.runId);
+      const inFlightKey = `${dedupeBase}\0${token}`;
+      const duplicate = yield* Effect.sync(() => {
+        if (
+          lastNotifiedMilestoneByKey.get(dedupeBase) === token ||
+          milestoneWakeInFlight.has(inFlightKey)
+        ) {
+          return true;
+        }
+        milestoneWakeInFlight.add(inFlightKey);
+        return false;
+      });
+      if (duplicate) return false;
+      const summaryText =
+        truncate(input.summary ?? "", 280) || `Run completed on "${targetShell.title}"`;
+      return yield* Effect.gen(function* () {
+        const laneShell = yield* readShellSafe(botLaneThreadIdFor(input.targetThreadId));
+        const awaitsPullRequestWork =
+          visibleThreadPullRequests(threadPullRequestsOf(targetShell)).some(
+            isPullRequestWatchAwaitingWork,
+          ) ||
+          (laneShell !== null &&
+            visibleThreadPullRequests(threadPullRequestsOf(laneShell)).some(
+              isPullRequestWatchAwaitingWork,
+            ));
+        if (awaitsPullRequestWork) return false;
+        const openPrs = openPullRequestLinksFor([targetShell, laneShell]);
+        const dispatched = yield* dispatchMilestoneRouterWake({
+          botThreadId,
+          targetThreadId: input.targetThreadId,
+          targetTitle: targetShell.title,
+          summary: summaryText,
+          openPullRequests: openPrs,
+          runId: input.runId,
+          commandPrefix: "bot-launched-milestone",
+        });
+        if (!dispatched) return false;
+        rememberBoundedMapValue(
+          lastNotifiedMilestoneByKey,
+          dedupeBase,
+          token,
+          MAX_PERSISTED_MILESTONE_TOKENS,
+        );
+        yield* persistInboxNow();
+        return true;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            milestoneWakeInFlight.delete(inFlightKey);
+          }),
+        ),
+      );
+    });
+
   const escalateFromLane: BotSupervisionLaneService["Service"]["escalateFromLane"] = Effect.fn(
     "BotSupervisionLaneService.escalateFromLane",
   )(function* (input) {
@@ -2159,7 +2788,7 @@ const make = Effect.gen(function* () {
         (effectiveRunId !== null &&
           targetShell.latestRunId !== null &&
           targetShell.latestRunId !== effectiveRunId) ||
-        backgroundWorkHoldsCompletion(targetShell.pendingBackgroundTasks ?? []) ||
+        backgroundWorkHoldsMilestoneCompletion(targetShell) ||
         monitorHoldsWakeCompletion(targetShell) ||
         (targetShell.runningSubagentCount ?? 0) > 0 ||
         targetShell.blockedOnThreadWait === true;
@@ -2199,13 +2828,17 @@ const make = Effect.gen(function* () {
     if (input.kind === "milestone_ready") {
       return yield* Effect.gen(function* () {
         rememberLaneEscalation(dedupeBase, token);
+        yield* handoffOpenPullRequestsToBot({
+          sourceThreadId: targetThreadId,
+          reason: "milestone_ready",
+        }).pipe(Effect.ignore);
         // A verified milestone supersedes stale lane-attention cards for this target.
         yield* resolveInboxItems({
           targetThreadId,
           kinds: ["lane_attention"],
           excludeDedupeKeyPrefixes: prFaultCardDedupeKeyPrefixes(targetThreadId),
         });
-        yield* recordEscalation({
+        yield* recordEscalationDurable({
           kind: "milestone_ready",
           targetThreadId,
           targetTitle: targetShell.title,
@@ -2217,7 +2850,71 @@ const make = Effect.gen(function* () {
                 ? truncate(input.detail, 600)
                 : null,
           dedupeKey: `${String(targetThreadId)}\0milestone_ready`,
-        });
+        }).pipe(Effect.ignore);
+        const freshSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const freshBot = yield* readShellSafe(botThreadId);
+        const freshTarget = yield* readShellSafe(targetThreadId);
+        const laneShell = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+        const freshTargetValid =
+          freshSettings !== null &&
+          freshSettings.botEnabled &&
+          freshSettings.botThreadId === botThreadId &&
+          freshBot !== null &&
+          freshBot.deletedAt === null &&
+          freshBot.archivedAt === null &&
+          freshTarget !== null &&
+          freshTarget.deletedAt === null &&
+          freshTarget.archivedAt === null &&
+          isSupervisedTarget(freshTarget, freshSettings) &&
+          !isSettledTarget(freshTarget) &&
+          freshTarget.activeRunId === null &&
+          (effectiveRunId === null ||
+            freshTarget.latestRunId === null ||
+            freshTarget.latestRunId === effectiveRunId) &&
+          !backgroundWorkHoldsMilestoneCompletion(freshTarget) &&
+          !monitorHoldsWakeCompletion(freshTarget) &&
+          (freshTarget.runningSubagentCount ?? 0) === 0 &&
+          freshTarget.blockedOnThreadWait !== true;
+        if (freshTarget !== null && freshTargetValid) {
+          const openPrs = openPullRequestLinksFor([freshTarget, laneShell]);
+          const botLaunched = yield* isBotLaunchedThread(freshTarget, botThreadId);
+          if (
+            (botLaunched || openPrs.length > 0) &&
+            lastNotifiedMilestoneByKey.get(dedupeBase) !== token &&
+            (effectiveRunId === null ||
+              notifiedLaunchRunIds.get(targetThreadId) !== effectiveRunId) &&
+            !milestoneWakeInFlight.has(inFlightKey)
+          ) {
+            milestoneWakeInFlight.add(inFlightKey);
+            const dispatched = yield* dispatchMilestoneRouterWake({
+              botThreadId,
+              targetThreadId,
+              targetTitle: freshTarget.title,
+              summary: summaryText,
+              ...(input.detail === undefined ? {} : { detail: input.detail }),
+              openPullRequests: openPrs,
+              runId: effectiveRunId,
+              commandPrefix: "bot-milestone",
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  milestoneWakeInFlight.delete(inFlightKey);
+                }),
+              ),
+            );
+            if (dispatched) {
+              rememberBoundedMapValue(
+                lastNotifiedMilestoneByKey,
+                dedupeBase,
+                token,
+                MAX_PERSISTED_MILESTONE_TOKENS,
+              );
+              yield* persistInboxNow();
+            }
+          }
+        }
         return {
           escalated: true,
           reason: "escalated",
@@ -2295,7 +2992,7 @@ const make = Effect.gen(function* () {
         kinds: ["lane_attention"],
         dedupeKeyPrefixes: [botLaneDispatchFailedDedupeKey(targetThreadId)],
       });
-      yield* recordEscalation({
+      yield* recordEscalationDurable({
         kind: "lane_attention",
         targetThreadId,
         targetTitle: targetShell.title,
@@ -2306,7 +3003,7 @@ const make = Effect.gen(function* () {
             ? String(effectiveRunId)
             : null,
         dedupeKey: `${String(targetThreadId)}\0lane_blocker\0${token}`,
-      });
+      }).pipe(Effect.ignore);
       return {
         escalated: true,
         reason: "escalated",
@@ -2761,6 +3458,16 @@ const make = Effect.gen(function* () {
           ) {
             missingLookupIds.add(botThreadId);
           }
+          for (const entry of inbox) {
+            if (
+              entry.resolvedAtMs === null &&
+              entry.targetThreadId !== null &&
+              entry.targetThreadId !== botThreadId &&
+              !byId.has(entry.targetThreadId)
+            ) {
+              missingLookupIds.add(entry.targetThreadId);
+            }
+          }
           if (missingLookupIds.size > 0) {
             const extraSnapshot = yield* projections
               .getShellSnapshot({ location: "active", threadIds: [...missingLookupIds] })
@@ -2769,6 +3476,8 @@ const make = Effect.gen(function* () {
               for (const shell of extraSnapshot.threads) {
                 byId.set(shell.id, shell);
               }
+            } else {
+              snapshotLoaded = false;
             }
           }
         }
@@ -2780,7 +3489,7 @@ const make = Effect.gen(function* () {
     const activeTargetIds =
       snapshotLoaded && settings !== null
         ? new Set(
-            threads
+            [...byId.values()]
               .filter((shell) => isSupervisedTarget(shell, settings) && !isSettledTarget(shell))
               .map((shell) => String(shell.id)),
           )
@@ -3032,6 +3741,9 @@ const make = Effect.gen(function* () {
     executeIssueCreateProposal,
     actOnTriageProposal,
     syncLaneModels,
+    handoffOpenPullRequestsToBot,
+    recordBotLaunchedThread,
+    notifyBotLaunchedMilestone,
     notifyOverviewChanged: Effect.fn("BotSupervisionLaneService.notifyOverviewChanged")(
       function* () {
         yield* notifyOverviewChanged;

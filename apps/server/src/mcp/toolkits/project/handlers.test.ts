@@ -5,12 +5,14 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
   type ModelSelection,
+  type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
   type ProjectWorkspaceConfig,
   type RuntimeMode,
@@ -21,6 +23,7 @@ import {
   type UsageLimitSourceSnapshots,
   WorkspaceRootId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -28,6 +31,8 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -72,6 +77,19 @@ const clientLaunchHarness = (input: {
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
+  readonly botSettings?:
+    | {
+        readonly botEnabled?: boolean;
+        readonly botThreadId?: ThreadId;
+      }
+    | undefined;
+  readonly laneService?: BotSupervisionLaneService.BotSupervisionLaneService["Service"] | undefined;
+  readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"] | undefined;
+  readonly onDispatch?: ((command: OrchestrationV2Command) => Effect.Effect<void>) | undefined;
+  readonly waitForThread?:
+    | ThreadManagement.ThreadManagementService["Service"]["waitForThread"]
+    | undefined;
+  readonly launchRunId?: RunId | undefined;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -93,6 +111,7 @@ const clientLaunchHarness = (input: {
     },
     settings: {
       fallbackModelSelection: input.fallbackModel ?? null,
+      ...input.botSettings,
       ...(input.providerInstances === undefined
         ? {}
         : { providerInstances: input.providerInstances }),
@@ -163,6 +182,20 @@ const clientLaunchHarness = (input: {
                 },
           );
         },
+        ...(input.onDispatch === undefined
+          ? {}
+          : {
+              dispatch: (
+                command: Parameters<
+                  ThreadManagement.ThreadManagementService["Service"]["dispatch"]
+                >[0],
+              ) =>
+                Effect.gen(function* () {
+                  yield* input.onDispatch?.(command as OrchestrationV2Command) ?? Effect.void;
+                  return { sequence: 1, storedEvents: [] } as never;
+                }),
+            }),
+        ...(input.waitForThread === undefined ? {} : { waitForThread: input.waitForThread }),
       }),
     ),
   ).pipe(Layer.provide(layerSupport));
@@ -193,17 +226,35 @@ const clientLaunchHarness = (input: {
             );
           }
           const launchedThreadId = launch.threadId ?? ThreadId.make("thread:launched");
+          const projection = idleThreadProjection({
+            ...liveThreadShell(launchedThreadId, {
+              runtimeMode: launch.runtimeMode,
+              interactionMode: launch.interactionMode,
+            }),
+            projectId: launch.projectId,
+            title: launch.title,
+            modelSelection: launch.modelSelection ?? modelSelection,
+          });
           return Effect.succeed({
             threadId: launchedThreadId,
-            projection: idleThreadProjection({
-              ...liveThreadShell(launchedThreadId, {
-                runtimeMode: launch.runtimeMode,
-                interactionMode: launch.interactionMode,
-              }),
-              projectId: launch.projectId,
-              title: launch.title,
-              modelSelection: launch.modelSelection ?? modelSelection,
-            }),
+            projection:
+              input.launchRunId === undefined
+                ? projection
+                : ({
+                    ...projection,
+                    runs: [
+                      {
+                        id: input.launchRunId,
+                        threadId: launchedThreadId,
+                        ordinal: 1,
+                        providerInstanceId: (launch.modelSelection ?? modelSelection).instanceId,
+                        modelSelection: launch.modelSelection ?? modelSelection,
+                        userMessageId:
+                          launch.initialMessage?.messageId ?? MessageId.make("msg:launched"),
+                        status: "running",
+                      },
+                    ],
+                  } as never),
             resumed: false,
           });
         },
@@ -275,6 +326,22 @@ const clientLaunchHarness = (input: {
     layerWrappedProjects,
     layerWrappedManagedFolders,
     layerWrappedImport,
+    ...(input.laneService === undefined
+      ? []
+      : [
+          Layer.succeed(
+            BotSupervisionLaneService.BotSupervisionLaneService,
+            BotSupervisionLaneService.BotSupervisionLaneService.of(input.laneService),
+          ),
+        ]),
+    ...(input.peerForwarding === undefined
+      ? []
+      : [
+          Layer.succeed(
+            PeerForwarding.PeerForwarding,
+            PeerForwarding.PeerForwarding.of(input.peerForwarding),
+          ),
+        ]),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId,
       requestNamespace: "client:session-1",
@@ -1499,4 +1566,192 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
     }),
   ),
+);
+
+it.effect("a Bot thread launch records Bot-launched tracking and respects notifyOnCompletion", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const recorded: Array<BotSupervisionLaneService.BotRecordBotLaunchedThreadInput> = [];
+      const dispatched: Array<OrchestrationV2Command> = [];
+      const launchNotice = yield* Deferred.make<void>();
+      const callerId = ThreadId.make("thread:bot-launcher");
+      const launchRunId = RunId.make("run:bot-launch");
+      const laneService = {
+        recordBotLaunchedThread: (
+          record: BotSupervisionLaneService.BotRecordBotLaunchedThreadInput,
+        ) =>
+          Effect.sync(() => {
+            recorded.push(record);
+          }),
+      } as unknown as BotSupervisionLaneService.BotSupervisionLaneService["Service"];
+      const callerThread = {
+        ...liveThreadShell(callerId, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          activeRunId: RunId.make("run:bot-caller"),
+        }),
+        projectId: ProjectId.make("project:client-target"),
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+      };
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        callerThread,
+        botSettings: { botEnabled: true, botThreadId: callerId },
+        laneService,
+        onDispatch: (command) =>
+          Effect.gen(function* () {
+            dispatched.push(command);
+            if (command.type === "message.dispatch" && command.threadId === callerId) {
+              yield* Deferred.succeed(launchNotice, undefined);
+            }
+          }),
+        waitForThread: () =>
+          Effect.succeed({ timedOut: false, run: { status: "completed" } } as never),
+        launchRunId,
+      });
+      const launch = (notifyOnCompletion?: boolean) =>
+        call("t3_thread_launch", {
+          projectId,
+          title: "Bot launched",
+          modelSelection,
+          message: "Go",
+          ...(notifyOnCompletion === undefined ? {} : { notifyOnCompletion }),
+        });
+
+      yield* launch();
+      expect(recorded).toEqual([
+        {
+          threadId: launched[0]?.threadId,
+          suppressCompletionWake: false,
+          notifiedRunId: null,
+        },
+      ]);
+
+      yield* launch(false);
+      expect(recorded[1]).toEqual({
+        threadId: launched[1]?.threadId,
+        suppressCompletionWake: true,
+        notifiedRunId: null,
+      });
+
+      yield* launch(true);
+      expect(recorded[2]).toEqual({
+        threadId: launched[2]?.threadId,
+        suppressCompletionWake: false,
+        notifiedRunId: launchRunId,
+      });
+      yield* Deferred.await(launchNotice);
+      expect(dispatched.some((command) => command.type === "message.dispatch")).toBe(true);
+    }),
+  ),
+);
+
+it.effect(
+  "a forwarded Bot launch notifies the caller by default unless notifyOnCompletion is false",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project:client-target");
+        const callerId = ThreadId.make("thread:bot-forwarder");
+        const remoteEnvironment = EnvironmentId.make("environment-remote");
+        const fakeThreadId = ThreadId.make("thread:remote-launched");
+        const modelSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        };
+        const callerThread = {
+          ...liveThreadShell(callerId, {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            activeRunId: RunId.make("run:bot-caller"),
+          }),
+          projectId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection,
+        };
+
+        const runCase = (notifyOnCompletion?: boolean) =>
+          Effect.gen(function* () {
+            const forwarded: Array<{ readonly environmentId: EnvironmentId }> = [];
+            const waitCalls: Array<EnvironmentId> = [];
+            const dispatched: Array<OrchestrationV2Command> = [];
+            const launchNotice = yield* Deferred.make<void>();
+            const peerForwarding = {
+              call: (
+                _scope: unknown,
+                _tool: unknown,
+                environmentId: EnvironmentId,
+                _params: unknown,
+              ) =>
+                Effect.sync(() => {
+                  forwarded.push({ environmentId });
+                  return {
+                    threadId: fakeThreadId,
+                    link: `[Remote](t3-thread://v2/${environmentId}/${fakeThreadId})`,
+                    projectId,
+                    modelSelection,
+                    runId: RunId.make("run:remote"),
+                    status: "running",
+                  };
+                }),
+              waitForThread: (_scope: unknown, environmentId: EnvironmentId) =>
+                Effect.sync(() => {
+                  waitCalls.push(environmentId);
+                  return { timedOut: false, resultRun: { status: "completed" } };
+                }),
+              readThread: () => Effect.succeed({} as never),
+              interruptThread: () => Effect.succeed({} as never),
+              links: () => Effect.succeed({} as never),
+            } as unknown as PeerForwarding.PeerForwarding["Service"];
+            const { call } = yield* clientLaunchHarness({
+              runtimeModeCeiling: "full-access",
+              launched: [],
+              callerThread,
+              botSettings: { botEnabled: true, botThreadId: callerId },
+              peerForwarding,
+              onDispatch: (command) =>
+                Effect.gen(function* () {
+                  dispatched.push(command);
+                  if (command.type === "message.dispatch" && command.threadId === callerId) {
+                    yield* Deferred.succeed(launchNotice, undefined);
+                  }
+                }),
+            });
+            const result = yield* call("t3_thread_launch", {
+              environmentId: remoteEnvironment,
+              projectId,
+              title: "Remote work",
+              modelSelection,
+              message: "Go",
+              ...(notifyOnCompletion === undefined ? {} : { notifyOnCompletion }),
+            });
+            expect(result.at(-1)?.result).toMatchObject({
+              threadId: fakeThreadId,
+              projectId,
+            });
+            expect(forwarded).toEqual([{ environmentId: remoteEnvironment }]);
+            if (notifyOnCompletion === false) {
+              yield* Effect.yieldNow;
+              expect(waitCalls).toEqual([]);
+              expect(dispatched).toEqual([]);
+            } else {
+              yield* Deferred.await(launchNotice);
+              expect(waitCalls).toEqual([remoteEnvironment]);
+              const notice = dispatched.find((command) => command.type === "message.dispatch");
+              expect(notice?.type === "message.dispatch" ? notice.text : "").toContain(
+                String(fakeThreadId),
+              );
+            }
+          });
+
+        yield* runCase();
+        yield* runCase(false);
+      }),
+    ),
 );

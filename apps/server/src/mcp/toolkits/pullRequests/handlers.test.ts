@@ -51,9 +51,15 @@ import * as ServerConfig from "../../../config.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as BotLaneStateStore from "../../../assistant/BotLaneStateStore.ts";
+import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import { withListingProvider } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
@@ -178,9 +184,125 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly laneServiceLayer?:
+    | Layer.Layer<BotSupervisionLaneService.BotSupervisionLaneService>
+    | undefined;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
+
+const makeHandoffLaneLayer = (input: {
+  readonly botThreadId: ThreadId;
+  readonly sourceThreadId: ThreadId;
+  readonly sourceLink: ThreadPullRequestLink;
+  readonly watchCalls: Array<{
+    readonly threadId: ThreadId;
+    readonly url: string | undefined;
+    readonly until: "checks" | "merged" | undefined;
+  }>;
+}): Layer.Layer<BotSupervisionLaneService.BotSupervisionLaneService> => {
+  const botShell = {
+    ...v2PullRequestThread(makeThread([])),
+    id: input.botThreadId,
+    title: "Router",
+    pullRequests: [],
+  };
+  const sourceShell = {
+    ...v2PullRequestThread(makeThread([input.sourceLink])),
+    id: input.sourceThreadId,
+    title: "Worker",
+    pullRequests: [input.sourceLink],
+  };
+  return BotSupervisionLaneService.layer.pipe(
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-pr-lane-" })),
+    Layer.provide(
+      Layer.succeed(
+        ProjectionStore.ProjectionStoreV2,
+        ProjectionStore.ProjectionStoreV2.of({
+          getThreadShell: (id: ThreadId) =>
+            Effect.succeed(
+              id === input.botThreadId
+                ? botShell
+                : id === input.sourceThreadId
+                  ? sourceShell
+                  : null,
+            ),
+          getShellSnapshot: () =>
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads: [botShell, sourceShell],
+              archivedThreads: [],
+            }),
+        } as never),
+      ),
+    ),
+    Layer.provide(
+      ServerSettings.layerTest({
+        botEnabled: true,
+        botThreadId: input.botThreadId,
+        botGlobalSupervision: true,
+        botAutoRemediate: true,
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        ThreadLaunchService.ThreadLaunchService,
+        ThreadLaunchService.ThreadLaunchService.of({} as never),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        ThreadManagement.ThreadManagementService,
+        ThreadManagement.ThreadManagementService.of({} as never),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        ProviderRegistry.ProviderRegistry,
+        ProviderRegistry.ProviderRegistry.of({} as never),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        ManagedProjectFolders.ManagedProjectFolders,
+        ManagedProjectFolders.ManagedProjectFolders.of({
+          namedProjectsRoot: "/projects",
+          scratchRoot: Effect.succeedNone,
+        } as never),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        BotLaneStateStore.BotLaneStateStore,
+        BotLaneStateStore.BotLaneStateStore.of({} as never),
+      ),
+    ),
+    Layer.provide(NodeServices.layer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(
+      Layer.succeed(
+        PullRequestWatchService.PullRequestWatchService,
+        PullRequestWatchService.PullRequestWatchService.of({
+          setWatching: (
+            watchInput: Parameters<
+              PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+            >[0],
+          ) =>
+            Effect.sync(() => {
+              input.watchCalls.push({
+                threadId: watchInput.threadId,
+                url: watchInput.target.url,
+                until: watchInput.until,
+              });
+              return { ...watchInput.target, watching: true, wasWatching: false } as never;
+            }),
+        } as never),
+      ),
+    ),
+    Layer.orDie,
+  );
+};
 
 const layerBaseSupport = WorkspaceFolders.layer.pipe(
   Layer.provideMerge(
@@ -213,7 +335,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       readonly options: { readonly includeHeadShaWithoutGuide?: boolean } | undefined;
     }>
   >([]);
-  const thread = options.thread ?? makeThread([]);
+  let thread = options.thread ?? makeThread([]);
   const project = options.project ?? makeProject();
   const workspaceThread = { ...workspaceThreadFixture(options.workspace), id: THREAD_ID };
   const threadShell = (): ReturnType<typeof v2PullRequestThread> => ({
@@ -230,6 +352,27 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
           commandType: command.type,
           cause: rejection,
         });
+      if (command.type === "thread.pull-request.watch") {
+        const current = thread.pullRequests ?? [];
+        const matching = current.find(
+          (link) =>
+            link.host === command.host &&
+            link.repository === command.repository &&
+            link.number === command.number,
+        );
+        if (matching !== undefined) {
+          const nextLink = command.watching
+            ? matching
+            : (() => {
+                const { watch: _watch, ...rest } = matching;
+                return { ...rest, endedWatch: matching.watch ?? matching.endedWatch };
+              })();
+          thread = {
+            ...thread,
+            pullRequests: current.map((link) => (link === matching ? nextLink : link)),
+          };
+        }
+      }
       yield* Ref.update(commands, (recorded) => [...recorded, command]);
       return { sequence: 1, storedEvents: [] };
     });
@@ -405,6 +548,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     ServerSettings.layerTest({}, options.managedPolicy),
     layerWorkspaceAccess,
     layerThreads,
+    ...(options.laneServiceLayer === undefined ? [] : [options.laneServiceLayer]),
   );
   const layerWithWatchService = PullRequestWatchService.layer.pipe(
     Layer.provideMerge(layerDependencies),
@@ -433,7 +577,15 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         McpInvocationContext.McpInvocationContext,
         invocation(capabilities, inThread),
       ),
-      Effect.provide(layerDependencies),
+      Effect.provide(
+        Layer.merge(
+          layerDependencies,
+          Layer.succeed(
+            PullRequestWatchService.PullRequestWatchService,
+            PullRequestWatchService.PullRequestWatchService.of({} as never),
+          ),
+        ),
+      ),
     );
   return { commands, guideRequests, guideReadCalls, call };
 });
@@ -2694,6 +2846,111 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           { type: "thread.pull-request.unlink", repository: "contributor/web", number: 7 },
         ]);
       }),
+    );
+
+    it.effect(
+      "unwatch_pull_request hands off active watches to the Bot router and skips ended, already-unwatched, or Bot-self unwatches",
+      () =>
+        Effect.gen(function* () {
+          const activeWatch = {
+            startedAt: "2026-08-20T00:00:00.000Z",
+            headSha: "abc123",
+            failedChecks: [],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: "2026-08-20T00:00:00.000Z",
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          };
+          const botThreadId = ThreadId.make("bot:unwatch-handoff");
+          const activeSourceLink = makeLink(77, { headBranch: "feat/77", watch: activeWatch });
+          const sourceLink = makeLink(77, { headBranch: "feat/77" });
+          const watchCalls: Array<{
+            readonly threadId: ThreadId;
+            readonly url: string | undefined;
+            readonly until: "checks" | "merged" | undefined;
+          }> = [];
+          const harness = yield* makeHarness({
+            thread: makeThread([activeSourceLink]),
+            laneServiceLayer: makeHandoffLaneLayer({
+              botThreadId,
+              sourceThreadId: THREAD_ID,
+              sourceLink,
+              watchCalls,
+            }),
+          });
+          const result = yield* harness.call("unwatch_pull_request", {
+            url: "https://github.com/t3tools/t3code/pull/77",
+          });
+          expect(result.watching).toBe(false);
+          expect(watchCalls).toEqual([
+            { threadId: botThreadId, url: activeSourceLink.url, until: "merged" },
+          ]);
+
+          const activeOpenLink78 = makeLink(78, { headBranch: "feat/78", watch: activeWatch });
+          const openLink78 = makeLink(78, { headBranch: "feat/78" });
+          const mergedSnapshot = (link: ThreadPullRequestLink): ThreadPullRequestLink => ({
+            ...link,
+            snapshot:
+              link.snapshot === null
+                ? null
+                : { ...link.snapshot, state: "merged", mergedAt: "2026-08-27T00:00:00.000Z" },
+          });
+          const activeMergedLink = mergedSnapshot(activeOpenLink78);
+          const mergedLink = mergedSnapshot(openLink78);
+          const mergedCalls: typeof watchCalls = [];
+          const mergedHarness = yield* makeHarness({
+            thread: makeThread([activeMergedLink]),
+            laneServiceLayer: makeHandoffLaneLayer({
+              botThreadId,
+              sourceThreadId: THREAD_ID,
+              sourceLink: mergedLink,
+              watchCalls: mergedCalls,
+            }),
+          });
+          const mergedResult = yield* mergedHarness.call("unwatch_pull_request", {
+            url: "https://github.com/t3tools/t3code/pull/78",
+          });
+          expect(mergedResult.watching).toBe(false);
+          expect(mergedCalls).toEqual([]);
+
+          const activeSelfLink = makeLink(79, { headBranch: "feat/79", watch: activeWatch });
+          const selfLink = makeLink(79, { headBranch: "feat/79" });
+          const selfCalls: typeof watchCalls = [];
+          const selfHarness = yield* makeHarness({
+            thread: makeThread([activeSelfLink]),
+            laneServiceLayer: makeHandoffLaneLayer({
+              botThreadId: THREAD_ID,
+              sourceThreadId: THREAD_ID,
+              sourceLink: selfLink,
+              watchCalls: selfCalls,
+            }),
+          });
+          const selfResult = yield* selfHarness.call("unwatch_pull_request", {
+            url: "https://github.com/t3tools/t3code/pull/79",
+          });
+          expect(selfResult.watching).toBe(false);
+          expect(selfCalls).toEqual([]);
+
+          const alreadyUnwatchedLink = makeLink(80, { headBranch: "feat/80" });
+          const alreadyUnwatchedCalls: typeof watchCalls = [];
+          const alreadyUnwatchedHarness = yield* makeHarness({
+            thread: makeThread([alreadyUnwatchedLink]),
+            laneServiceLayer: makeHandoffLaneLayer({
+              botThreadId,
+              sourceThreadId: THREAD_ID,
+              sourceLink: alreadyUnwatchedLink,
+              watchCalls: alreadyUnwatchedCalls,
+            }),
+          });
+          const alreadyUnwatchedResult = yield* alreadyUnwatchedHarness.call(
+            "unwatch_pull_request",
+            { url: alreadyUnwatchedLink.url },
+          );
+          expect(alreadyUnwatchedResult.watching).toBe(false);
+          expect(alreadyUnwatchedCalls).toEqual([]);
+        }),
     );
   });
 });

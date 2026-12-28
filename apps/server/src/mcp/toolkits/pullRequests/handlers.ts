@@ -29,6 +29,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../../config.ts";
+import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
@@ -536,6 +537,32 @@ const make = Effect.gen(function* () {
         until: input.until,
       })
       .pipe(
+        Effect.tap((result) =>
+          !watching && result.wasWatching && result.watching === false && result.state === undefined
+            ? Effect.gen(function* () {
+                const laneService = yield* Effect.serviceOption(
+                  BotSupervisionLaneService.BotSupervisionLaneService,
+                );
+                if (Option.isNone(laneService)) return;
+                if (typeof laneService.value.handoffOpenPullRequestsToBot !== "function") return;
+                yield* laneService.value
+                  .handoffOpenPullRequestsToBot({
+                    sourceThreadId: threadId,
+                    pullRequests: [
+                      {
+                        url: result.url,
+                        host: result.host,
+                        repository: result.repository,
+                        number: result.number,
+                        ...(result.target === undefined ? {} : { target: result.target }),
+                      },
+                    ],
+                    reason: "unwatch",
+                  })
+                  .pipe(Effect.ignore);
+              })
+            : Effect.void,
+        ),
         Effect.map((result) =>
           result.state !== undefined
             ? { ...result, next: alreadyEndedWatchNext(result.state) }

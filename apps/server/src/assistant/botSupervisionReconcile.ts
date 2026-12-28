@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2ThreadShell,
+  PullRequestListEntry,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -7,6 +8,7 @@ import { ThreadId as ThreadIdSchema } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
+  pullRequestWatchTaskId,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Effect from "effect/Effect";
@@ -137,6 +139,108 @@ export function isAutoWatchableOpenPullRequest(link: ThreadPullRequestLink): boo
     link.snapshot.isDraft !== true &&
     link.watch === undefined &&
     link.endedWatch === undefined
+  );
+}
+
+/**
+ * A watched PR whose checks already finished is merely kept alive for a human merge when nothing
+ * else needs agent work, so it must not hold the thread's milestone completion.
+ */
+export function isPullRequestWatchAwaitingWork(link: ThreadPullRequestLink): boolean {
+  if (
+    link.source === "stack-dismissed" ||
+    link.watch === undefined ||
+    link.endedWatch !== undefined
+  ) {
+    return false;
+  }
+  return (
+    link.watch.autoMerge !== undefined ||
+    link.snapshot?.state === "merged" ||
+    link.watch.checksPending !== false ||
+    link.watch.awaitingBaseline !== undefined ||
+    link.snapshot?.checksState === "pending" ||
+    (link.watch.awaitingApproval?.length ?? 0) > 0 ||
+    extractOpenPullRequestFaults(link).length > 0
+  );
+}
+
+export function backgroundWorkHoldsMilestoneCompletion(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "pendingBackgroundTasks" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+  >,
+): boolean {
+  const linksByTaskId = new Map<string, ThreadPullRequestLink>();
+  for (const link of visibleThreadPullRequests(threadPullRequestsOf(shell))) {
+    linksByTaskId.set(pullRequestWatchTaskId(link), link);
+  }
+  for (const task of shell.pendingBackgroundTasks ?? []) {
+    if (!isPullRequestWatchTask(task)) {
+      if (backgroundWorkHoldsCompletion([task])) return true;
+      continue;
+    }
+    const link = linksByTaskId.get(task.taskId);
+    if (link === undefined) {
+      if (backgroundWorkHoldsCompletion([task])) return true;
+      continue;
+    }
+    if (task.awaited === true && isPullRequestWatchAwaitingWork(link)) return true;
+  }
+  return false;
+}
+
+export function openNonDraftPullRequests(
+  links: ReadonlyArray<ThreadPullRequestLink>,
+): ReadonlyArray<ThreadPullRequestLink> {
+  return links.filter(
+    (link) =>
+      link.source !== "stack-dismissed" &&
+      link.snapshot !== null &&
+      link.snapshot.state === "open" &&
+      link.snapshot.isDraft !== true,
+  );
+}
+
+export function isHandedBackOpenPullRequest(link: ThreadPullRequestLink): boolean {
+  return (
+    link.source !== "stack-dismissed" &&
+    link.watch === undefined &&
+    link.endedWatch !== undefined &&
+    link.snapshot !== null &&
+    link.snapshot.state === "open" &&
+    link.snapshot.isDraft !== true &&
+    link.snapshot.checksState !== "failing" &&
+    link.snapshot.mergeability !== "conflicting" &&
+    link.snapshot.reviewDecision !== "changes-requested" &&
+    (link.snapshot.checksState === "passing" || link.endedWatch.passed === true)
+  );
+}
+
+/**
+ * Reclaims an open PR that regressed to conflicting after its watch was explicitly ended while
+ * clean, without reopening PRs the user unwatched while already conflicting or on the Bot itself.
+ */
+export function isPostUnwatchConflictCandidate(input: {
+  readonly pr: Pick<PullRequestListEntry, "state" | "isDraft" | "mergeability">;
+  readonly activeThreadLinks: ReadonlyArray<ThreadPullRequestLink>;
+  readonly botThreadLinks: ReadonlyArray<ThreadPullRequestLink>;
+}): boolean {
+  const { pr, activeThreadLinks, botThreadLinks } = input;
+  if (pr.state !== "open" || pr.isDraft === true || pr.mergeability !== "conflicting") {
+    return false;
+  }
+  const allLinks = [...activeThreadLinks, ...botThreadLinks];
+  if (allLinks.some((link) => link.source !== "stack-dismissed" && link.watch !== undefined)) {
+    return false;
+  }
+  if (allLinks.some((link) => link.source === "stack-dismissed")) return false;
+  if (botThreadLinks.some((link) => link.endedWatch !== undefined)) return false;
+  return (
+    activeThreadLinks.some((link) => link.endedWatch !== undefined) &&
+    !activeThreadLinks.some(
+      (link) => link.endedWatch !== undefined && link.endedWatch.conflicting === true,
+    )
   );
 }
 

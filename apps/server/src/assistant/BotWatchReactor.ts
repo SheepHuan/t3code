@@ -95,12 +95,15 @@ import {
   encodeSupervisionReconcileState,
   evaluatePrFaultAction,
   extractOpenPullRequestFaults,
+  backgroundWorkHoldsMilestoneCompletion,
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
   isExplicitlyUnwatchedPullRequest,
+  isHandedBackOpenPullRequest,
   isPullRequestFaultDimensionResolved,
   isPullRequestFaultKind,
   isPullRequestFaultResolved,
+  isPullRequestWatchAwaitingWork,
   isSettledThreadShell,
   isThreadActivelyRunning,
   mergeUnresolvedFaultDimensions,
@@ -360,7 +363,7 @@ function formatWakeItem(item: PendingWakeItem, threadLink: string, autoRemediate
 
 /** A watched pull request whose watch has not ended still needs CI/review follow-up. */
 function hasUnresolvedPullRequestFollowUp(shell: OrchestrationV2ThreadShell): boolean {
-  return threadPullRequestsOf(shell).some((link) => link.watch != null && link.endedWatch == null);
+  return threadPullRequestsOf(shell).some(isPullRequestWatchAwaitingWork);
 }
 
 function hasUnresolvedPullRequestFollowUpLinks(
@@ -369,7 +372,7 @@ function hasUnresolvedPullRequestFollowUpLinks(
 ): boolean {
   return links.some(
     (link) =>
-      (link.watch != null && link.endedWatch == null) ||
+      isPullRequestWatchAwaitingWork(link) ||
       (autoWatchEnabled && isAutoWatchableOpenPullRequest(link)),
   );
 }
@@ -387,7 +390,7 @@ function isRunCompletionSupersededOrHeld(
   runId: RunId,
 ): boolean {
   return (
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) ||
+    backgroundWorkHoldsMilestoneCompletion(thread) ||
     monitorHoldsWakeCompletion(thread) ||
     (thread.runningSubagentCount ?? 0) > 0 ||
     thread.blockedOnThreadWait === true ||
@@ -403,7 +406,7 @@ function isRunCompletionHeldOnlyByPullRequestWatch(
     thread.latestRunId === runId &&
     !isThreadActivelyRunning(thread) &&
     !monitorHoldsWakeCompletion(thread) &&
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+    backgroundWorkHoldsMilestoneCompletion(thread)
   );
 }
 
@@ -511,6 +514,21 @@ function readOptionalServiceMember<A>(read: () => A | null | undefined): A | nul
   } catch {
     return null;
   }
+}
+
+function recordMilestoneEscalationDurable(
+  lane: Pick<
+    BotSupervisionLaneService.BotSupervisionLaneService["Service"],
+    "recordEscalation" | "recordEscalationDurable"
+  >,
+  input: BotSupervisionLaneService.BotSupervisionRecordEscalationInput,
+) {
+  const recordEscalationDurable = readOptionalServiceMember(() => lane.recordEscalationDurable);
+  return (
+    recordEscalationDurable !== null
+      ? recordEscalationDurable(input)
+      : lane.recordEscalation(input).pipe(Effect.as(true))
+  ).pipe(Effect.ignore);
 }
 
 function overlaySyncedPullRequestShell(
@@ -2348,16 +2366,14 @@ const make = Effect.gen(function* () {
             Option.isSome(pullRequestWatches),
           )
         ) {
-          yield* laneService.value
-            .recordEscalation({
-              kind: "milestone_ready",
-              targetThreadId,
-              targetTitle: freshShell.title,
-              summary: `Run completed on "${freshShell.title}"`,
-              detail: String(forwardedCompletedEvent.runId),
-              dedupeKey: runSettledMilestoneDedupeKey(targetThreadId),
-            })
-            .pipe(Effect.ignore);
+          yield* recordMilestoneEscalationDurable(laneService.value, {
+            kind: "milestone_ready",
+            targetThreadId,
+            targetTitle: freshShell.title,
+            summary: `Run completed on "${freshShell.title}"`,
+            detail: String(forwardedCompletedEvent.runId),
+            dedupeKey: runSettledMilestoneDedupeKey(targetThreadId),
+          });
         }
       }
       if (forwardedCompletedStillValid && forwardedCompletedEvent !== undefined) {
@@ -4289,6 +4305,18 @@ const make = Effect.gen(function* () {
         const visibleLinks = merged.visibleLinks;
         yield* clearTerminalAndVanishedPullRequestFaults(thread.id, visibleLinks);
         if (!isActiveEpoch()) return;
+        if (visibleLinks.some(isHandedBackOpenPullRequest)) {
+          const handoffOpenPullRequestsToBot = readOptionalServiceMember(
+            () => laneService.value.handoffOpenPullRequestsToBot,
+          );
+          if (handoffOpenPullRequestsToBot !== null) {
+            yield* handoffOpenPullRequestsToBot({
+              sourceThreadId: thread.id,
+              reason: "run_completed",
+            }).pipe(Effect.ignore);
+          }
+        }
+        if (!isActiveEpoch()) return;
         let hasAutoWatchableOpenPr = false;
         for (const link of visibleLinks) {
           if (!isAutoWatchableOpenPullRequest(link)) continue;
@@ -4319,8 +4347,7 @@ const make = Effect.gen(function* () {
         yield* clearHealthyPullRequestFaults(thread.id, visibleLinks);
         if (!isActiveEpoch()) return;
         const hasUnresolvedPr =
-          visibleLinks.some((link) => link.watch != null && link.endedWatch == null) ||
-          hasAutoWatchableOpenPr;
+          visibleLinks.some(isPullRequestWatchAwaitingWork) || hasAutoWatchableOpenPr;
         const recordMilestoneCard = () =>
           hasUnresolvedPr
             ? Effect.void
@@ -4337,16 +4364,15 @@ const make = Effect.gen(function* () {
                   })
                   .pipe(Effect.ignore);
                 if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
-                yield* laneService.value
-                  .recordEscalation({
-                    kind: "milestone_ready",
-                    targetThreadId: thread.id,
-                    targetTitle: freshTarget.title,
-                    summary: `Run completed on "${freshTarget.title}"`,
-                    detail: String(event.runId),
-                    dedupeKey: runSettledMilestoneDedupeKey(thread.id),
-                  })
-                  .pipe(Effect.ignore);
+                const escalationInput = {
+                  kind: "milestone_ready" as const,
+                  targetThreadId: thread.id,
+                  targetTitle: freshTarget.title,
+                  summary: `Run completed on "${freshTarget.title}"`,
+                  detail: String(event.runId),
+                  dedupeKey: runSettledMilestoneDedupeKey(thread.id),
+                };
+                yield* recordMilestoneEscalationDurable(laneService.value, escalationInput);
               });
         const activeLaneExists = yield* hasActiveLane(thread.id);
         if (!isActiveEpoch()) return;
@@ -4376,6 +4402,17 @@ const make = Effect.gen(function* () {
             }
           }
           yield* recordMilestoneCard();
+          const notifyBotLaunchedMilestone = readOptionalServiceMember(
+            () => laneService.value.notifyBotLaunchedMilestone,
+          );
+          if (notifyBotLaunchedMilestone !== null && !hasUnresolvedPr) {
+            if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
+            yield* notifyBotLaunchedMilestone({
+              targetThreadId: thread.id,
+              runId: event.runId,
+              summary: `Run completed on "${freshTarget.title}"`,
+            }).pipe(Effect.ignore);
+          }
           return;
         }
         const laneCircuitOpen =
@@ -4932,20 +4969,23 @@ const make = Effect.gen(function* () {
               event.type === "pr.watch_wake"
                 ? event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ")
                 : "";
-            yield* laneService.value
-              .recordEscalation({
-                kind: event.type === "thread.needs_input" ? event.kind : "milestone_ready",
-                targetThreadId,
-                targetTitle: targetShell.title,
-                summary,
-                requestId: event.type === "thread.needs_input" ? event.requestId : null,
-                detail: prRefs.length === 0 ? null : prRefs,
-                dedupeKey:
-                  event.type === "thread.needs_input"
-                    ? `${String(targetThreadId)}\0${event.kind}\0${String(event.requestId)}`
-                    : `${String(targetThreadId)}\0milestone_ready\0${event.id}`,
-              })
-              .pipe(Effect.ignore);
+            const escalationInput = {
+              kind: event.type === "thread.needs_input" ? event.kind : ("milestone_ready" as const),
+              targetThreadId,
+              targetTitle: targetShell.title,
+              summary,
+              requestId: event.type === "thread.needs_input" ? event.requestId : null,
+              detail: prRefs.length === 0 ? null : prRefs,
+              dedupeKey:
+                event.type === "thread.needs_input"
+                  ? `${String(targetThreadId)}\0${event.kind}\0${String(event.requestId)}`
+                  : `${String(targetThreadId)}\0milestone_ready\0${event.id}`,
+            };
+            if (event.type === "thread.needs_input") {
+              yield* laneService.value.recordEscalation(escalationInput).pipe(Effect.ignore);
+            } else {
+              yield* recordMilestoneEscalationDurable(laneService.value, escalationInput);
+            }
           }
         }
       }
@@ -5117,16 +5157,15 @@ const make = Effect.gen(function* () {
         }
         const prs = event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ");
         if (event.outcome === "completed") {
-          yield* lane
-            .recordEscalation({
-              kind: "milestone_ready",
-              targetThreadId: thread.id,
-              targetTitle: thread.title,
-              summary: event.summary.trim() || `Watched pull request ready on "${thread.title}"`,
-              detail: prs.length === 0 ? null : prs,
-              dedupeKey: `${String(thread.id)}\0milestone_ready\0${event.id}`,
-            })
-            .pipe(Effect.ignore);
+          const escalationInput = {
+            kind: "milestone_ready" as const,
+            targetThreadId: thread.id,
+            targetTitle: thread.title,
+            summary: event.summary.trim() || `Watched pull request ready on "${thread.title}"`,
+            detail: prs.length === 0 ? null : prs,
+            dedupeKey: `${String(thread.id)}\0milestone_ready\0${event.id}`,
+          };
+          yield* recordMilestoneEscalationDurable(lane, escalationInput);
           return;
         }
         if (event.outcome === "failed") {

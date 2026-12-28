@@ -14,6 +14,7 @@ import {
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
   effectiveBotName,
+  botLaneThreadIdFor,
   isBotLaneThreadId,
 } from "@t3tools/contracts";
 import { modelSelectionCommandType, modelSelectionsEqual } from "@t3tools/shared/model";
@@ -61,7 +62,12 @@ import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
-import { isAutoWatchableOpenPullRequest, isSettledThreadShell } from "./botSupervisionReconcile.ts";
+import {
+  isAutoWatchableOpenPullRequest,
+  isPostUnwatchConflictCandidate,
+  isSettledThreadShell,
+  isThreadActivelyRunning,
+} from "./botSupervisionReconcile.ts";
 
 const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
 const PR_SWEEP_INTERVAL_MS = 10 * 60_000;
@@ -109,6 +115,7 @@ interface ActionableOrphanPullRequest {
   readonly project: OrchestrationProjectShell;
   readonly pr: PullRequestListEntry;
   readonly issues: ReadonlyArray<string>;
+  readonly thread?: OrchestrationV2ThreadShell | undefined;
 }
 
 interface StaleThreadCandidate {
@@ -182,14 +189,18 @@ function formatOrphanPrWake(
   botName: string,
   items: ReadonlyArray<ActionableOrphanPullRequest>,
   autoRemediate: boolean,
+  environmentId: Parameters<typeof formatThreadLink>[0]["environmentId"],
 ): string {
   const guidance = autoRemediate
     ? "Launch or reuse a worktree thread on the PR branch (`t3_thread_launch` / `t3_thread_send`) to inspect and remediate these issues, then report back to the user."
     : "Inspect the PR with `pull_request_read` and report the issues to the user for direction.";
-  const lines = items.map(
-    ({ project, pr, issues }) =>
-      `- ${pr.repository}#${pr.number} "${pr.title}" (${pr.url}, projectId: ${project.id}, branch: \`${pr.headBranch}\`): ${issues.join(", ")}.`,
-  );
+  const lines = items.map(({ project, pr, issues, thread }) => {
+    const threadPart =
+      thread === undefined
+        ? ""
+        : `, thread: ${formatThreadLink({ environmentId, threadId: thread.id }, thread.title)}`;
+    return `- ${pr.repository}#${pr.number} "${pr.title}" (${pr.url}, projectId: ${project.id}, branch: \`${pr.headBranch}\`${threadPart}): ${issues.join(", ")}.`;
+  });
   return [
     `${effectiveBotName(botName)} PR auto-discovery found authored pull request(s) needing attention (now watched):`,
     "",
@@ -963,6 +974,208 @@ const make = Effect.gen(function* () {
               };
               const prKey = threadPullRequestKeyOf(prIdentity);
 
+              if (isPullRequestWatched(prIdentity)) {
+                continue;
+              }
+              const activeLinksForPr = allActiveThreads
+                .filter((thread) => thread.id !== botThreadId)
+                .flatMap((thread) =>
+                  threadPullRequestsOf(thread).filter((link) =>
+                    threadPullRequestKeysEqual(link, pr),
+                  ),
+                );
+              const botLinksForPr = threadPullRequestsOf(botShell).filter((link) =>
+                threadPullRequestKeysEqual(link, pr),
+              );
+              const postUnwatchConflict = isPostUnwatchConflictCandidate({
+                pr,
+                activeThreadLinks: activeLinksForPr,
+                botThreadLinks: botLinksForPr,
+              });
+              if (postUnwatchConflict) {
+                const supervisedActiveThreads = activeThreads.filter((thread) =>
+                  isSupervisedTopLevelThread(thread, settings),
+                );
+                const byMostRecentlyUpdated = (
+                  left: OrchestrationV2ThreadShell,
+                  right: OrchestrationV2ThreadShell,
+                ) => (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0);
+                const laneShellFor = (thread: OrchestrationV2ThreadShell) =>
+                  allActiveThreads.find(
+                    (candidate) => candidate.id === botLaneThreadIdFor(thread.id),
+                  );
+                const matchingThread =
+                  supervisedActiveThreads
+                    .filter(
+                      (thread) =>
+                        projectIds.has(thread.projectId) && thread.branch === pr.headBranch,
+                    )
+                    .toSorted(byMostRecentlyUpdated)[0] ??
+                  supervisedActiveThreads
+                    .filter((thread) => {
+                      if (
+                        visibleThreadPullRequests(threadPullRequestsOf(thread)).some((link) =>
+                          threadPullRequestKeysEqual(link, pr),
+                        )
+                      ) {
+                        return true;
+                      }
+                      const laneShell = laneShellFor(thread);
+                      return (
+                        laneShell !== undefined &&
+                        visibleThreadPullRequests(threadPullRequestsOf(laneShell)).some((link) =>
+                          threadPullRequestKeysEqual(link, pr),
+                        )
+                      );
+                    })
+                    .toSorted(byMostRecentlyUpdated)[0];
+                // An excluded or settled thread's ended watch must never be hijacked onto the Bot.
+                if (matchingThread === undefined) continue;
+                if (!(yield* isSupervisedTargetStillEligible(matchingThread.id))) continue;
+                const verifyStillEligible = Effect.fnUntraced(function* () {
+                  if (!(yield* isSupervisedTargetStillEligible(matchingThread.id))) return false;
+                  const botShellRead = yield* readThreadShellChecked(botThreadId);
+                  if (
+                    !botShellRead.ok ||
+                    botShellRead.shell === null ||
+                    botShellRead.shell.deletedAt !== null ||
+                    botShellRead.shell.archivedAt !== null
+                  ) {
+                    return false;
+                  }
+                  const latestSettingsForBot = yield* serverSettings.getSettings.pipe(
+                    Effect.orElseSucceed(() => null),
+                  );
+                  if (
+                    latestSettingsForBot === null ||
+                    !latestSettingsForBot.botEnabled ||
+                    latestSettingsForBot.botThreadId !== botThreadId
+                  ) {
+                    return false;
+                  }
+                  if (typeof projections.getShellSnapshot === "function") {
+                    const snapshotNow = yield* projections
+                      .getShellSnapshot({ location: "active" })
+                      .pipe(Effect.orElseSucceed(() => null));
+                    if (
+                      snapshotNow !== null &&
+                      snapshotNow.threads.some(
+                        (thread) =>
+                          thread.id !== botThreadId &&
+                          threadPullRequestsOf(thread).some(
+                            (link) =>
+                              link.source !== "stack-dismissed" &&
+                              link.watch !== undefined &&
+                              link.endedWatch === undefined &&
+                              threadPullRequestKeysEqual(link, pr),
+                          ),
+                      )
+                    ) {
+                      return false;
+                    }
+                  }
+                  return true;
+                });
+                const reattachedResult = yield* pullRequestWatches
+                  .setWatching({
+                    threadId: botThreadId,
+                    projectId: project.id,
+                    target: {
+                      url: pr.url,
+                      host: pr.host,
+                      repository: pr.repository,
+                      number: pr.number,
+                      ...(pr.target === undefined ? {} : { target: pr.target }),
+                    },
+                    watching: true,
+                    until: "merged",
+                    skipIfPreviouslyWatched: true,
+                    verifyStillEligible,
+                  })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (
+                  reattachedResult === null ||
+                  reattachedResult.watching !== true ||
+                  reattachedResult.wasWatching ||
+                  reattachedResult.state !== undefined
+                ) {
+                  continue;
+                }
+                rememberWatchedPullRequest(prIdentity);
+                const readEligibleFreshTarget = Effect.fnUntraced(function* () {
+                  const latestSettings = yield* serverSettings.getSettings.pipe(
+                    Effect.orElseSucceed(() => null),
+                  );
+                  if (
+                    latestSettings === null ||
+                    !latestSettings.botEnabled ||
+                    latestSettings.botThreadId !== botThreadId
+                  ) {
+                    return null;
+                  }
+                  const latestTargetRead = yield* readThreadShellChecked(matchingThread.id);
+                  if (!latestTargetRead.ok || latestTargetRead.shell === null) return null;
+                  if (
+                    !isSupervisedTopLevelThread(latestTargetRead.shell, latestSettings) ||
+                    isThreadActivelyRunning(latestTargetRead.shell)
+                  ) {
+                    return null;
+                  }
+                  return { settings: latestSettings, shell: latestTargetRead.shell };
+                });
+                const freshState = yield* readEligibleFreshTarget();
+                if (freshState === null) continue;
+                const freshTarget = freshState.shell;
+                const issues = actionableIssuesForPullRequest(pr);
+                const prLabel = `${pr.repository}#${pr.number}`;
+                if (freshState.settings.botAutoRemediate && Option.isSome(laneService)) {
+                  const dispatched = yield* laneService.value
+                    .dispatchToLane({
+                      targetThreadId: freshTarget.id,
+                      summary: `Pull request ${prLabel} has merge conflicts on "${freshTarget.title}"`,
+                      formatSummary: (targetTitle) =>
+                        `Pull request ${prLabel} has merge conflicts on "${targetTitle}"`,
+                      outcome: "failed",
+                      autoRemediate: true,
+                      requiresAutoRemediate: true,
+                      text: `Pull request ${prLabel} "${pr.title}" (${pr.url}) became conflicting after its watch ended. Inspect it with \`pull_request_read\`, resolve the conflict in the coding thread, push the branch, and verify checks.`,
+                      formatEventText: (autoRemediate, targetTitle) =>
+                        [
+                          `Pull request ${prLabel} "${pr.title}" (${pr.url}) became conflicting after its watch ended${targetTitle === undefined ? "" : ` on "${targetTitle}"`}.`,
+                          "",
+                          autoRemediate
+                            ? "Inspect it with `pull_request_read`, resolve the conflict in the coding thread, push the branch, and verify checks."
+                            : "Inspect it with `pull_request_read` and report the conflict to the user for direction.",
+                        ].join("\n"),
+                    })
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Cause.hasInterruptsOnly(cause)
+                          ? Effect.interrupt
+                          : Effect.logWarning("Bot sweeper conflict remediation failed", {
+                              targetThreadId: freshTarget.id,
+                              pullRequest: prLabel,
+                              cause,
+                            }).pipe(Effect.as(false)),
+                      ),
+                    );
+                  if (!dispatched) {
+                    const postDispatchState = yield* readEligibleFreshTarget();
+                    if (postDispatchState !== null) {
+                      actionableOrphanPrs.push({
+                        project,
+                        pr,
+                        issues,
+                        thread: postDispatchState.shell,
+                      });
+                    }
+                  }
+                } else {
+                  actionableOrphanPrs.push({ project, pr, issues, thread: freshTarget });
+                }
+                continue;
+              }
+
               // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
               const alreadyHandled = activeThreads.some((thread) =>
                 threadPullRequestsOf(thread).some(
@@ -973,9 +1186,6 @@ const make = Effect.gen(function* () {
                 ),
               );
               if (alreadyHandled) {
-                continue;
-              }
-              if (isPullRequestWatched(prIdentity)) {
                 continue;
               }
               if (
@@ -1091,19 +1301,31 @@ const make = Effect.gen(function* () {
       );
 
       if (actionableOrphanPrs.length > 0) {
+        const freshWakeSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (
+          freshWakeSettings === null ||
+          !freshWakeSettings.botEnabled ||
+          freshWakeSettings.botThreadId !== botThreadId
+        ) {
+          return;
+        }
         const summary =
           actionableOrphanPrs.length === 1
             ? `Discovered PR ${actionableOrphanPrs[0]!.pr.repository}#${actionableOrphanPrs[0]!.pr.number} needing attention`
             : `Discovered ${actionableOrphanPrs.length} authored PRs needing attention`;
+        const environmentId = yield* environment.getEnvironmentId;
         yield* dispatchMonitorWake({
           botThreadId,
           kind: "pr-discovery",
           outcome: "failed",
           summary,
           text: formatOrphanPrWake(
-            settings.botName,
+            freshWakeSettings.botName,
             actionableOrphanPrs,
-            settings.botAutoRemediate,
+            freshWakeSettings.botAutoRemediate,
+            environmentId,
           ),
         });
       }

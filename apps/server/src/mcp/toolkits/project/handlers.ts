@@ -52,6 +52,7 @@ import * as Repositories from "../../../sourceControl/SourceControlRepositorySer
 import * as BranchIssueService from "../../../sourceControl/BranchIssueService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
+import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
@@ -89,6 +90,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { resolveImportedModelSelection } from "./importModelSelection.ts";
+import { watchBotLaunchedThreadInSettings } from "../botSupervisionLists.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -1122,32 +1124,40 @@ const launchesThread = McpToolAccess.startsThreads(
             ),
           );
       }
+      const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       if (scope.thread !== undefined) {
         const settingsService = yield* ServerSettings.ServerSettingsService;
-        yield* settingsService.getSettings.pipe(
-          Effect.flatMap((settings) => {
-            if (
-              !settings.botEnabled ||
-              (settings.botThreadId !== scope.thread?.threadId &&
-                !(scope.thread !== undefined && isBotLaneThreadId(scope.thread.threadId)))
-            ) {
-              return Effect.void;
-            }
-            const nextWatched = settings.botWatchedThreadIds.includes(thread.id)
-              ? settings.botWatchedThreadIds
-              : [...settings.botWatchedThreadIds, thread.id];
-            const nextExcluded = settings.botExcludedThreadIds.filter((id) => id !== thread.id);
-            return settingsService
-              .updateSettings({
-                botWatchedThreadIds: nextWatched,
-                botExcludedThreadIds: nextExcluded,
-              })
-              .pipe(Effect.asVoid);
-          }),
-          Effect.ignore,
+        const currentSettings = yield* settingsService.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
         );
+        const callerThreadId = scope.thread.threadId;
+        if (
+          currentSettings !== null &&
+          currentSettings.botEnabled &&
+          (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+        ) {
+          yield* watchBotLaunchedThreadInSettings({
+            settingsService,
+            currentSettings,
+            threadId: thread.id,
+          });
+          const laneService = yield* Effect.serviceOption(
+            BotSupervisionLaneService.BotSupervisionLaneService,
+          );
+          if (
+            Option.isSome(laneService) &&
+            typeof laneService.value.recordBotLaunchedThread === "function"
+          ) {
+            yield* laneService.value
+              .recordBotLaunchedThread({
+                threadId: thread.id,
+                suppressCompletionWake: input.notifyOnCompletion === false,
+                notifiedRunId: input.notifyOnCompletion === true ? (run?.id ?? null) : null,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
       }
-      const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
         yield* notifyWhenLaunchEnds({
@@ -1194,7 +1204,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     (input, environmentId, launched) =>
       Effect.gen(function* () {
         const { caller } = yield* loadCaller();
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        const settings =
+          caller === undefined
+            ? null
+            : yield* ServerSettings.ServerSettingsService.pipe(
+                Effect.flatMap((service) => service.getSettings),
+                Effect.orElseSucceed(() => null),
+              );
+        const callerIsBot =
+          caller !== undefined &&
+          settings !== null &&
+          settings.botEnabled &&
+          (caller.id === settings.botThreadId || isBotLaneThreadId(caller.id));
+        const shouldNotify =
+          caller !== undefined &&
+          (input.notifyOnCompletion === true ||
+            (input.notifyOnCompletion !== false && callerIsBot));
+        if (shouldNotify && launched.runId !== null)
           yield* notifyWhenLaunchEnds(
             {
               callerId: caller.id,

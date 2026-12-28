@@ -820,6 +820,7 @@ const layerBotLaneServices = Layer.mergeAll(
   Layer.provide(layerIssueServiceWithSourceControl),
   Layer.provide(layerSourceControlRepositoryService),
   Layer.provide(layerThreadIssueService),
+  Layer.provide(layerPullRequestWatchService),
 );
 
 const layerBotWatchdogServices = BotWatchdogService.layer.pipe(

@@ -48,6 +48,10 @@ import { readBotStatus } from "../../../assistant/botStatus.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import {
+  readOptionalUpdateBotSupervisionLists,
+  watchBotLaunchedThreadInSettings,
+} from "../botSupervisionLists.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -68,20 +72,6 @@ function cutQueuedText(text: string, limit: number) {
     starts.push(index);
   }
   return { text, truncated: false };
-}
-
-type UpdateBotSupervisionLists =
-  ServerSettings.ServerSettingsService["Service"]["updateBotSupervisionLists"];
-
-function readOptionalUpdateBotSupervisionLists(service: {
-  readonly updateBotSupervisionLists: UpdateBotSupervisionLists;
-}): UpdateBotSupervisionLists | null {
-  try {
-    const method = service.updateBotSupervisionLists;
-    return typeof method === "function" && !Effect.isEffect(method) ? method : null;
-  } catch {
-    return null;
-  }
 }
 
 export function queueEntry(
@@ -1051,6 +1041,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
                 initialMessage: {
                   messageId: MessageId.make(`mcp:todo:${commandId}`),
+                  senderThreadId: context.caller.id,
                   text,
                   attachments: [],
                 },
@@ -1058,6 +1049,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(unavailable));
+            const settingsServiceOption = yield* Effect.serviceOption(
+              ServerSettings.ServerSettingsService,
+            );
+            if (Option.isSome(settingsServiceOption)) {
+              yield* watchBotLaunchedThreadInSettings({
+                settingsService: settingsServiceOption.value,
+                threadId: launched.threadId,
+              });
+            }
+            const lane = yield* Effect.serviceOption(
+              BotSupervisionLaneService.BotSupervisionLaneService,
+            );
+            if (Option.isSome(lane) && typeof lane.value.recordBotLaunchedThread === "function") {
+              yield* lane.value
+                .recordBotLaunchedThread({ threadId: launched.threadId })
+                .pipe(Effect.ignore);
+            }
             const updated = yield* service
               .attachTodoThread({
                 id: item.id,
