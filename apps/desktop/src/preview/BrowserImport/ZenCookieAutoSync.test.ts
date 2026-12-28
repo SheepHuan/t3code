@@ -2065,8 +2065,16 @@ describe("ZenCookieAutoSync", () => {
 
               const defaultDatabase = `${fixture.home}/Library/Application Support/zen/Profiles/zen.default/cookies.sqlite`;
               const workDatabase = `${fixture.home}/Library/Application Support/zen/Profiles/zen.work/cookies.sqlite`;
+
+              // Move past the idle window first so file writes do not race with active watcher timers.
+              now = 6 * 60_000;
+              const defaultNavIdleSkip = nextBackgroundSync();
               yield* insertCookies(defaultDatabase, [{ name: "default_nav", value: "v1" }]);
+              yield* defaultNavIdleSkip;
+              const workNavIdleSkip = nextBackgroundSync();
               yield* insertCookies(workDatabase, [{ name: "work_nav", value: "v1" }]);
+              yield* workNavIdleSkip;
+              assert.deepEqual(copiedProfiles, []);
 
               yield* service.syncBeforeNavigate(defaultScope, "env-a");
               assert.deepEqual(copiedProfiles, ["default"]);
@@ -2079,14 +2087,14 @@ describe("ZenCookieAutoSync", () => {
                 "work_nav",
               );
 
-              // After both mappings go idle, activity on the default partition catches up only default.
+              // After default goes idle again, activity on the default partition catches up only default.
               copiedProfiles.length = 0;
-              now = 6 * 60_000;
+              now = 12 * 60_000;
               const defaultIdleSkip = nextBackgroundSync();
-              const workIdleSkip = nextBackgroundSync();
               yield* insertCookies(defaultDatabase, [{ name: "default_idle", value: "v2" }]);
-              yield* insertCookies(workDatabase, [{ name: "work_idle", value: "v2" }]);
               yield* defaultIdleSkip;
+              const workIdleSkip = nextBackgroundSync();
+              yield* insertCookies(workDatabase, [{ name: "work_idle", value: "v2" }]);
               yield* workIdleSkip;
               assert.deepEqual(copiedProfiles, []);
 
@@ -2109,6 +2117,10 @@ describe("ZenCookieAutoSync", () => {
               yield* service.noteActivity(workScope);
               yield* workResumed;
               assert.deepEqual(copiedProfiles, ["work"]);
+              assert.include(
+                workSession.written.map((cookie) => cookie.name),
+                "work_nav",
+              );
               assert.include(
                 workSession.written.map((cookie) => cookie.name),
                 "work_idle",
