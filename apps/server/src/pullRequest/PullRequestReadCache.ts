@@ -26,8 +26,6 @@ import { detachStackFrame } from "../git/detachStackFrame.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONCURRENT_READS = 512;
-/** Invalidation excludes only reads whose scopes share its stripe, not every PR read. */
-const SCOPE_STRIPES = 64;
 // Entry filenames are the URI-encoded `<storeId>:<key>`; the scope revisions file has
 // no store id. Effect before 4.1 wrote `<storeId><key>`, still pruned here.
 const STORE_ID = "pr-v2";
@@ -90,10 +88,41 @@ export const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   let enabled = true;
   const lock = yield* Semaphore.make(CONCURRENT_READS);
-  const stripes = yield* Effect.forEach(Array.from({ length: SCOPE_STRIPES }), () =>
-    Semaphore.make(CONCURRENT_READS),
-  );
-  const stripeOf = (scope: string) => (Hash.string(scope) >>> 0) % SCOPE_STRIPES;
+  const scopeLocks = new Map<
+    string,
+    { readonly semaphore: Semaphore.Semaphore; readonly users: number }
+  >();
+  const acquireScope = Effect.fnUntraced(function* (scope: string) {
+    const candidate = yield* Semaphore.make(CONCURRENT_READS);
+    return yield* Effect.sync(() => {
+      const existing = scopeLocks.get(scope);
+      const semaphore = existing?.semaphore ?? candidate;
+      scopeLocks.set(scope, { semaphore, users: (existing?.users ?? 0) + 1 });
+      return semaphore;
+    });
+  });
+  const releaseScope = (scope: string) =>
+    Effect.sync(() => {
+      const existing = scopeLocks.get(scope);
+      if (existing === undefined) return;
+      if (existing.users <= 1) {
+        scopeLocks.delete(scope);
+      } else {
+        scopeLocks.set(scope, { ...existing, users: existing.users - 1 });
+      }
+    });
+  const withScopeLocks =
+    (scopes: ReadonlyArray<string>, permits: number) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      [...new Set(scopes)].toSorted().reduceRight(
+        (inner, scope) =>
+          Effect.acquireUseRelease(
+            acquireScope(scope),
+            (semaphore) => semaphore.withPermits(permits)(inner),
+            () => releaseScope(scope),
+          ),
+        effect,
+      );
   const revisionWrites = yield* Semaphore.make(1);
   const digest = (key: string) =>
     digester.digest(Digest.sha256, new TextEncoder().encode(key)).pipe(Effect.map(Hex.encode));
@@ -147,9 +176,6 @@ export const make = Effect.gen(function* () {
   const invalidateScopes = (scopes: ReadonlyArray<string>) => {
     const uniqueScopes = [...new Set(scopes)];
     if (uniqueScopes.length === 0) return Effect.void;
-    const affectedStripes = [...new Set(uniqueScopes.map(stripeOf))].toSorted(
-      (left, right) => left - right,
-    );
     return Effect.gen(function* () {
       const now = clock.currentTimeMillisUnsafe();
       const current = yield* Cache.get(revisions, undefined);
@@ -169,11 +195,7 @@ export const make = Effect.gen(function* () {
       }),
       Effect.uninterruptible,
       revisionWrites.withPermits(1),
-      (effect) =>
-        affectedStripes.reduceRight(
-          (inner, stripe) => stripes[stripe]!.withPermits(CONCURRENT_READS)(inner),
-          effect,
-        ),
+      withScopeLocks(uniqueScopes, CONCURRENT_READS),
       detachStackFrame,
     );
   };
@@ -205,10 +227,7 @@ export const make = Effect.gen(function* () {
         }),
         // A read stores its result under the revisions it started with, so an invalidation of
         // one of its scopes must wait for it; reads of other scopes run on.
-        (effect) =>
-          [...new Set(scopes.map(stripeOf))]
-            .toSorted((left, right) => left - right)
-            .reduceRight((inner, stripe) => stripes[stripe]!.withPermits(1)(inner), effect),
+        withScopeLocks(scopes, 1),
         lock.withPermits(1),
       );
     }, detachStackFrame),

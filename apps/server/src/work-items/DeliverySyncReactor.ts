@@ -873,18 +873,47 @@ export const layer = Layer.effect(
       function* (id: WorkItemId) {
         yield* serial.withPermits(1)(
           Effect.gen(function* () {
+            const previousBackoff = failureBackoffByItemId.get(id);
             failureBackoffByItemId.delete(id);
             steadyPollByItemId.delete(id);
-            const attempt = { item: yield* items.get(id) };
+            const initial = yield* items.get(id);
+            const attempt = { item: initial };
             const outcome: RefreshOutcome = yield* refresh(
               attempt.item,
               (written) => {
                 attempt.item = written;
               },
               { forceRefresh: true },
+            ).pipe(
+              Effect.tapError((cause) =>
+                Effect.gen(function* () {
+                  const current = yield* items.get(id).pipe(Effect.option);
+                  if (Option.isNone(current) || current.value.version !== attempt.item.version) {
+                    return;
+                  }
+                  yield* recordFailureBackoff(
+                    id,
+                    initial.version,
+                    current.value.version,
+                    previousBackoff,
+                    cause,
+                  );
+                }),
+              ),
             );
             if (outcome.kind === "synced") {
               yield* recordSteadyPoll(attempt.item);
+            } else if (outcome.kind === "partial_missing_plans") {
+              const current = yield* items.get(id);
+              if (current.version === attempt.item.version) {
+                yield* recordFailureBackoff(
+                  id,
+                  initial.version,
+                  current.version,
+                  previousBackoff,
+                  outcome.error,
+                );
+              }
             }
           }),
         );

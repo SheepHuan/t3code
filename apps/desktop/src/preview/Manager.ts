@@ -1129,6 +1129,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     return wc;
   });
 
+  const resolveLiveWebContents = Effect.fnUntraced(function* (tabId: string) {
+    const tabs = yield* SynchronizedRef.get(tabsRef);
+    const tab = tabs.get(tabId);
+    if (!tab) {
+      return yield* new PreviewTabNotFoundError({ tabId });
+    }
+    if (tab.webContentsId == null) return null;
+    const wc = webContents.fromId(tab.webContentsId);
+    return !wc || wc.isDestroyed() ? null : wc;
+  });
+
   const resolveArtifactPath = (artifactPath: string) =>
     attempt({ operation: "resolveArtifactPath", artifactPath }, () => {
       const resolvedPath = path.resolve(artifactPath);
@@ -2511,7 +2522,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       readonly canLeave?: (wc: Electron.WebContents) => boolean;
     },
   ) {
-    const wc = yield* requireWebContents(tabId);
+    const wc = yield* resolveLiveWebContents(tabId);
+    if (!wc) return;
     if (options?.canLeave && !options.canLeave(wc)) return;
     yield* leaveBusyPage(wc);
     if (options?.syncCookies) yield* syncCookiesBeforeNavigation;
@@ -2549,7 +2561,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       wc.reload();
     }).pipe(Effect.ignore);
   });
-  const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
+  const stopLoading = Effect.fn("PreviewManager.stopLoading")(function* (tabId: string) {
+    const wc = yield* resolveLiveWebContents(tabId);
+    if (!wc) return;
+    yield* attempt({ operation: "stopLoading", tabId, webContentsId: wc.id }, () => wc.stop());
+  });
   const hardReload = (tabId: string) =>
     leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache(), { syncCookies: true });
   const findInPage = (
