@@ -928,6 +928,25 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect("treats page navigation on an unmounted preview webview as a no-op", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        yield* manager.createTab("tab_pending_webview");
+        yield* manager.refresh("tab_pending_webview");
+        yield* manager.hardReload("tab_pending_webview");
+        yield* manager.goBack("tab_pending_webview");
+        yield* manager.goForward("tab_pending_webview");
+        yield* manager.stopLoading("tab_pending_webview");
+
+        const missing = yield* Effect.flip(manager.refresh("tab_missing")).pipe(Effect.orDie);
+        expect(missing).toMatchObject({
+          _tag: "PreviewTabNotFoundError",
+          tabId: "tab_missing",
+        });
+      }),
+    ),
+  );
+
   effectIt.effect("keeps mouse back and forward buttons inside the preview tab", () =>
     withManager((manager) =>
       Effect.gen(function* () {
