@@ -1,5 +1,6 @@
 import {
   WorkItemError,
+  type DeliveryStalePlan,
   type WorkItem,
   type WorkItemCommandInput,
   type WorkItemExecution,
@@ -92,6 +93,69 @@ export function decideWorkItem(input: {
     case "release_plans":
     case "unlink_issue_thread": {
       if (item.delivery === undefined) return invalid("Link an external issue first.");
+      const releasePlans =
+        command.type === "release_plans"
+          ? (() => {
+              const previousPlanIds = item.delivery!.evidence.planIds;
+              const nextPlanIds = [
+                ...new Set(
+                  command.planIds
+                    .map((planId) => planId.trim())
+                    .filter((planId) => planId.length > 0),
+                ),
+              ];
+              const dismissStale = new Set(
+                (command.dismissStalePlanIds ?? [])
+                  .map((planId) => planId.trim())
+                  .filter((planId) => planId.length > 0),
+              );
+              const nextPlanSet = new Set(nextPlanIds);
+              const removedPlanIds = new Set(
+                previousPlanIds.filter((planId) => !nextPlanSet.has(planId)),
+              );
+              const stale = new Map<string, DeliveryStalePlan>();
+              for (const entry of item.delivery!.evidence.stalePlans ?? []) {
+                if (nextPlanSet.has(entry.planId) || dismissStale.has(entry.planId)) continue;
+                stale.set(entry.planId, entry);
+              }
+              for (const planId of removedPlanIds) {
+                if (dismissStale.has(planId) || stale.has(planId)) continue;
+                stale.set(planId, { planId, reason: "unbound", detectedAt: now });
+              }
+              const releases =
+                item.delivery!.syncedRevision === undefined
+                  ? item.delivery!.evidence.releases.filter(
+                      (release) => !removedPlanIds.has(release.planId),
+                    )
+                  : item.delivery!.evidence.releases;
+              const planIdsChanged =
+                removedPlanIds.size > 0 ||
+                nextPlanIds.some((planId) => !previousPlanIds.includes(planId));
+              return {
+                planIds: nextPlanIds,
+                releases,
+                stalePlans: [...stale.values()],
+                planIdsChanged,
+              };
+            })()
+          : null;
+      const evidence =
+        releasePlans === null
+          ? {
+              ...item.delivery.evidence,
+              ...(command.type === "delivery_exception" ? { anomaly: command.reason } : {}),
+            }
+          : (() => {
+              const { stalePlans: _previousStalePlans, ...baseEvidence } = item.delivery!.evidence;
+              return {
+                ...baseEvidence,
+                planIds: releasePlans.planIds,
+                releases: releasePlans.releases,
+                ...(releasePlans.stalePlans.length > 0
+                  ? { stalePlans: releasePlans.stalePlans }
+                  : {}),
+              };
+            })();
       return {
         ...item,
         ...(command.type === "delivery_exception" &&
@@ -113,11 +177,8 @@ export function decideWorkItem(input: {
                 ],
               }
             : {}),
-          evidence: {
-            ...item.delivery.evidence,
-            ...(command.type === "release_plans" ? { planIds: [...new Set(command.planIds)] } : {}),
-            ...(command.type === "delivery_exception" ? { anomaly: command.reason } : {}),
-          },
+          ...(releasePlans?.planIdsChanged ? { syncError: null } : {}),
+          evidence,
         },
         version: item.version + 1,
         updatedAt: now,

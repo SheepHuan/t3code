@@ -553,8 +553,18 @@ export const layer = Layer.effect(
             }),
       ),
     );
-    const mcmAssignment = (itemId: string, issueUrl: string, scopeJson: string) =>
-      `Use the mcm-cli skill to find or create draft MCM plans for ${issueUrl}. Delivery scope: ${scopeJson}. All necessary PRs have merged. Only create plans; do not submit, approve or execute them. First check existing plans covering these exact PRs and services. Reuse matching plans. If a creation result is uncertain, investigate before retrying. Ask the user for missing information. Report plan IDs using work_item_report_release for work item ${itemId}, reading its latest version first. Do not edit code or expand the delivery scope.`;
+    const mcmAssignment = (
+      itemId: string,
+      issueUrl: string,
+      scopeJson: string,
+      stalePlanIds: ReadonlyArray<string> = [],
+    ) => {
+      const base = `Use the mcm-cli skill to find or create draft MCM plans for ${issueUrl}. Delivery scope: ${scopeJson}. All necessary PRs have merged. Only create plans; do not submit, approve or execute them. First check existing plans covering these exact PRs and services. Reuse matching plans. If a creation result is uncertain, investigate before retrying. Ask the user for missing information. Report plan IDs using work_item_report_release for work item ${itemId}, reading its latest version first. Do not edit code or expand the delivery scope.`;
+      if (stalePlanIds.length === 0) return base;
+      return `${base} Stale MCM plans (deleted, cancelled, or superseded; do not reuse): ${stalePlanIds
+        .map((planId) => `#${planId}`)
+        .join(", ")}.`;
+    };
     const createMcmPlan = Effect.fn("DeliveryAutomationService.createMcmPlan")(
       function* (input: WorkItemCreateMcmPlanInput) {
         return yield* mcmSerial.withPermits(1)(
@@ -613,6 +623,12 @@ export const layer = Layer.effect(
             const deliveryExecutions = item.executions.filter(
               (execution) => execution.deliveryRevision === scope.revision,
             );
+            const stalePlans = delivery.evidence.stalePlans ?? [];
+            const stalePlanIds = stalePlans.map((entry) => String(entry.planId));
+            const syncErrorNeedsFreshSession =
+              delivery.syncError !== null &&
+              delivery.syncError !== undefined &&
+              /MCM plan|\breverted\b/iu.test(delivery.syncError);
             const activeExecution = deliveryExecutions.findLast(executionIsActive);
             if (activeExecution !== undefined)
               return { item, threadId: activeExecution.threadId, reused: true } as const;
@@ -662,7 +678,7 @@ export const layer = Layer.effect(
               participants: [
                 {
                   ...participant,
-                  assignment: mcmAssignment(item.id, delivery.issue.url, scopeJson),
+                  assignment: mcmAssignment(item.id, delivery.issue.url, scopeJson, stalePlanIds),
                 },
               ],
             });
@@ -673,8 +689,20 @@ export const layer = Layer.effect(
             let command: WorkItemCommandInput;
             if (latest !== undefined) {
               if (latest.status === "completed") {
+                const staleDetectedAfterLatest = stalePlans.some((entry) => {
+                  const detectedAt = Date.parse(entry.detectedAt);
+                  const createdAt = Date.parse(latest.createdAt);
+                  return Number.isFinite(detectedAt) && Number.isFinite(createdAt)
+                    ? detectedAt >= createdAt
+                    : true;
+                });
                 const thread = yield* threads.getThreadShell(latest.threadId);
-                if (thread !== null && thread.deletedAt === null)
+                if (
+                  !staleDetectedAfterLatest &&
+                  !syncErrorNeedsFreshSession &&
+                  thread !== null &&
+                  thread.deletedAt === null
+                )
                   return { item, threadId: latest.threadId, reused: true } as const;
               }
               const scopeJson = yield* encodeScopeJson(scope);

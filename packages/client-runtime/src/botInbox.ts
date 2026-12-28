@@ -288,6 +288,14 @@ export function resolveBotInboxPrimaryKind(
   }
   if (item.kind === "delivery_attention" && item.delivery !== undefined) {
     if (item.delivery.canConfirmScope && permissions.canMutateWorkItem) return "confirm_scope";
+    // A sync error is fixed by refreshing delivery first; creating an MCM plan stays secondary.
+    if (
+      item.delivery.reason === "sync_error" &&
+      item.delivery.canRefreshDelivery &&
+      permissions.canRefreshDelivery
+    ) {
+      return "refresh_delivery";
+    }
     if (
       item.delivery.activeMcmThreadId !== undefined ||
       (item.delivery.canCreateMcm === true &&
@@ -503,6 +511,16 @@ export function formatBotInboxSummary(item: BotRouterInboxItem, resolve: M = mSo
               return resolve(
                 msg`An MCM plan session is running for #${{ issueId }}; open the session or skip release to finish.`,
               );
+            }
+            {
+              const stalePlanIds = delivery.stalePlanIds ?? [];
+              if (stalePlanIds.length > 0) {
+                const staleCount = stalePlanIds.length;
+                const plans = stalePlanIds.map((id) => `#${id}`).join(", ");
+                return resolve(
+                  msg`The previous MCM ${plural({ count: staleCount }, { one: "plan", other: "plans" })} ${{ plans }} for #${{ issueId }} ${plural({ count: staleCount }, { one: "is", other: "are" })} no longer active; create or bind a replacement MCM plan, or skip release to finish.`,
+                );
+              }
             }
             return resolve(
               msg`All required PRs for #${{ issueId }} are merged; create an MCM plan for ${plural(

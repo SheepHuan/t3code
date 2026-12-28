@@ -8737,6 +8737,7 @@
   "6f99299bcc321604": "This environment's T3 server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server.",
   "6fb2b44eca359ee3": "The draft changed while restoring attachments. Try rewinding again.",
   "6fbcac56e675481b": "Delivery needs your attention before finishing",
+  "1308b7b85edc95ac": "Create or bind an MCM release plan?",
   "6fc38d4f0413a5d5": "Too many machines are waiting for this address.",
   "6fc4482855a523db": "Failed to copy terminal selection to the clipboard.",
   "6fd57036eedbeb0e": "Search memories…",
@@ -14617,6 +14618,10 @@
   "bb0d67d8a5ab1fad": "Closed & archived",
   "bb13948928f4ce11": "Installing…",
   "bb1792be5466e101": "Could not load the ledger.",
+  "1f44492dd825b079": "Release skipped",
+  "f80b51902f739522": ["Via MCM #", ["id"]],
+  "e62b06e9a472deea": ["Verified live (", ["sha"], ")"],
+  "6b5a66379d2600cf": "Verified live",
   "bb2db27d3ed868e3": "Map to a different model.",
   "bb351f81dd72771f": [["label"], ": Limited. ", ["message"]],
   "bb3c0629dd10fa7b": "Could not copy update command",
@@ -17235,6 +17240,31 @@
     "An MCM plan session is running for #",
     ["issueId"],
     "; open the session or skip release to finish."
+  ],
+  "d597db43dbe4b44b": [
+    "The previous MCM ",
+    [
+      "count",
+      "plural",
+      {
+        "one": "plan",
+        "other": "plans"
+      }
+    ],
+    " ",
+    ["plans"],
+    " for #",
+    ["issueId"],
+    " ",
+    [
+      "count",
+      "plural",
+      {
+        "one": "is",
+        "other": "are"
+      }
+    ],
+    " no longer active; create or bind a replacement MCM plan, or skip release to finish."
   ],
   "dbf65348c52b51c2": [["count"], " machines are low on memory"],
   "dbfe853f1c951250": "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",

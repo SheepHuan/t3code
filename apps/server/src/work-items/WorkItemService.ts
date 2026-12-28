@@ -2,9 +2,11 @@ import {
   CommandId,
   RuntimeMode,
   ProviderInteractionMode,
+  NonNegativeInt,
   isRuntimeModeAbove,
   MessageId,
   type ModelSelection,
+  type DeliveryReleaseVerificationSource,
   type NodeId,
   type OrchestrationV2ThreadProjection,
   type RunId,
@@ -175,6 +177,35 @@ const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkIte
     (execution) =>
       execution.deliveryRevision === delivery.scope.revision && executionIsActive(execution),
   );
+  const coveringReleases = delivery.evidence.releases.filter(
+    (release) =>
+      release.completed &&
+      delivery.scope.changedServices.some(
+        (service) =>
+          service.appkey === release.appkey &&
+          service.target === release.target &&
+          service.revision === release.revision,
+      ),
+  );
+  const releaseVerificationSource = ["superseded_mcm", "plus_live_commit", "direct_mcm"].find(
+    (source) => coveringReleases.some((release) => release.verificationSource === source),
+  ) as DeliveryReleaseVerificationSource | undefined;
+  const verifiedCommitSha =
+    coveringReleases.find(
+      (release) =>
+        Boolean(release.verifiedCommitSha) &&
+        (release.verificationSource === "superseded_mcm" ||
+          release.verificationSource === "plus_live_commit"),
+    )?.verifiedCommitSha ??
+    coveringReleases.find((release) => Boolean(release.verifiedCommitSha))?.verifiedCommitSha;
+  const stalePlans = delivery.evidence.stalePlans ?? [];
+  const supersededByPlanIds = [
+    ...new Set(
+      coveringReleases
+        .filter((release) => release.verificationSource === "superseded_mcm")
+        .map((release) => release.planId),
+    ),
+  ];
   return {
     revision: delivery.scope.revision,
     progress: decision.progress,
@@ -196,6 +227,10 @@ const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkIte
     error: delivery.syncError ?? delivery.evidence.anomaly ?? null,
     ...(releaseSkipped ? { releaseSkipped: true } : {}),
     ...(activeMcmExecution !== undefined ? { activeMcmThreadId: activeMcmExecution.threadId } : {}),
+    ...(releaseVerificationSource === undefined ? {} : { releaseVerificationSource }),
+    ...(supersededByPlanIds.length === 0 ? {} : { supersededByPlanIds }),
+    ...(verifiedCommitSha ? { verifiedCommitSha } : {}),
+    ...(stalePlans.length === 0 ? {} : { stalePlanCount: NonNegativeInt.make(stalePlans.length) }),
   };
 };
 

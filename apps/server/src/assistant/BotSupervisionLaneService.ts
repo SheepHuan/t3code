@@ -2877,6 +2877,13 @@ const make = Effect.gen(function* () {
             ...(attention.activeMcmThreadId === undefined
               ? {}
               : { activeMcmThreadId: attention.activeMcmThreadId }),
+            ...(attention.stalePlanIds === undefined || attention.stalePlanIds.length === 0
+              ? {}
+              : {
+                  stalePlanIds: attention.stalePlanIds
+                    .slice(0, MAX_DELIVERY_PREVIEW_ITEMS)
+                    .map((planId) => TrimmedNonEmptyString.make(planId)),
+                }),
             pullRequests: item
               .delivery!.scope.requiredPullRequests.slice(0, MAX_DELIVERY_PREVIEW_ITEMS)
               .map((url) => ({

@@ -1,5 +1,6 @@
 import {
   isMeituanServiceEnabled,
+  PullRequestSummary,
   WorkItem,
   WorkItemError,
   WorkItemDelivery,
@@ -8,10 +9,16 @@ import {
   ProjectId,
   issueSourceScopeKey,
   normalizeGithubIssueSource,
+  type DeliveryEvidence,
+  type DeliveryPullRequestEvidence,
+  type DeliveryReleaseEvidence,
+  type DeliveryScope,
+  type DeliveryStalePlan,
   type OrchestrationV2ThreadShell,
   type ServerSettings,
   type WorkItemMutationResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -36,6 +43,8 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as WorkItems from "./WorkItemService.ts";
 import * as Mcm from "./McmReleaseService.ts";
+import * as PlusRelease from "./PlusReleaseService.ts";
+import * as DeliveryCommitVerification from "./DeliveryCommitVerificationService.ts";
 import {
   decideDelivery,
   isReleaseSkipped,
@@ -56,6 +65,7 @@ const isWorkItemError = Schema.is(WorkItemError);
 const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
 const isIssueError = Schema.is(RequirementIssueError);
 const isMcmError = Schema.is(Mcm.McmReleaseError);
+const decodePullRequestSummaryJson = Schema.decodeEffect(Schema.fromJsonString(PullRequestSummary));
 
 const evidencePrKey = (delivery: WorkItemDelivery): string =>
   delivery.scope.requiredPullRequests
@@ -66,8 +76,8 @@ const evidencePrKey = (delivery: WorkItemDelivery): string =>
     )
     .join("");
 
-// Only a locally invalid plan id is unfixable at this version. A remote "not found" may be a
-// missing dependency, so it keeps the bounded backoff, as does a disabled integration.
+// Only a locally invalid plan id is unfixable at this version. A remote "not found" is handled as
+// a stale plan, and other failures keep bounded backoff, as does a disabled integration.
 const isNonRetryableForVersion = (cause: unknown): boolean =>
   isMcmError(cause) && cause.reason === "invalid-plan";
 
@@ -93,22 +103,19 @@ const issueProjectSourcesSignature = (
     .sort()
     .join("|");
 
-type RefreshOutcome =
-  | { readonly kind: "skipped" }
-  | { readonly kind: "synced" }
-  | {
-      readonly kind: "partial_missing_plans";
-      readonly error: Mcm.McmReleaseError;
-    };
+type RefreshOutcome = { readonly kind: "skipped" } | { readonly kind: "synced" };
 
-// A missing or unauthorized plan may be a transient lookup or a stale dependency, so it retries a
-// few times. A plan that stays missing or forbidden is unlikely to recover without a new version
-// or an explicit refresh, so this version is parked once the threshold is reached.
+// A forbidden plan is unlikely to recover without a new version or an explicit refresh, so this
+// version is parked once the threshold is reached.
 const MAX_TERMINAL_MCM_FAILURE_ATTEMPTS = 3;
 const MISSING_COMPLETION_STATE_SYNC_ERROR = "Choose the completed state for this ONES workflow.";
+const REVERT_VERIFICATION_ERROR = /^Could not verify deployment of PR #\d+:/u;
 
 const isConfirmableTerminalMcmFailure = (cause: unknown): boolean =>
-  isMcmError(cause) && (cause.reason === "not-found" || cause.reason === "forbidden");
+  isMcmError(cause) && cause.reason === "forbidden";
+
+const isRevertVerificationError = (error: string | null | undefined): boolean =>
+  typeof error === "string" && REVERT_VERIFICATION_ERROR.test(error);
 
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
@@ -119,6 +126,199 @@ const syncErrorMessage = (error: unknown): string => {
   if (isWorkItemError(error)) return `Could not synchronize delivery: work item ${error.code}.`;
   return "Could not synchronize delivery. Check access to PRs, MCM and the issue platform.";
 };
+
+const pickNonEmpty = (...values: Array<string | null | undefined>): string | null => {
+  for (const value of values) {
+    const trimmed = value?.trim() ?? "";
+    if (trimmed.length > 0) return trimmed;
+  }
+  return null;
+};
+
+type PullRequestSnapshotLike = {
+  readonly title?: string | null | undefined;
+  readonly headSha?: string | null | undefined;
+  readonly mergeCommitSha?: string | null | undefined;
+  readonly baseBranch?: string | null | undefined;
+  readonly mergedAt?: string | null | undefined;
+};
+
+const buildPullRequestEvidence = (input: {
+  readonly url: string;
+  readonly merged: boolean;
+  readonly existing?: DeliveryPullRequestEvidence | undefined;
+  readonly snapshot?: PullRequestSnapshotLike | null;
+  readonly summary?: PullRequestSummary | null;
+}): DeliveryPullRequestEvidence => {
+  const { url, merged, existing, snapshot, summary } = input;
+  const snapshotBaseBranch =
+    snapshot?.headSha || snapshot?.mergeCommitSha || snapshot?.mergedAt
+      ? snapshot.baseBranch
+      : null;
+  const mergeCommitSha = pickNonEmpty(
+    summary?.mergeCommitSha,
+    snapshot?.mergeCommitSha,
+    existing?.mergeCommitSha,
+  );
+  const headSha = pickNonEmpty(summary?.headSha, snapshot?.headSha, existing?.headSha);
+  const baseBranch = pickNonEmpty(summary?.baseBranch, snapshotBaseBranch, existing?.baseBranch);
+  const mergedAt = pickNonEmpty(summary?.mergedAt, snapshot?.mergedAt, existing?.mergedAt);
+  return {
+    url,
+    merged,
+    ...(mergeCommitSha === null ? {} : { mergeCommitSha }),
+    ...(headSha === null ? {} : { headSha }),
+    ...(baseBranch === null ? {} : { baseBranch }),
+    ...(mergedAt === null ? {} : { mergedAt }),
+  };
+};
+
+const samePullRequestEvidence = (
+  left: DeliveryPullRequestEvidence,
+  right: DeliveryPullRequestEvidence,
+): boolean =>
+  left.url === right.url &&
+  left.merged === right.merged &&
+  (left.mergeCommitSha ?? null) === (right.mergeCommitSha ?? null) &&
+  (left.headSha ?? null) === (right.headSha ?? null) &&
+  (left.baseBranch ?? null) === (right.baseBranch ?? null) &&
+  (left.mergedAt ?? null) === (right.mergedAt ?? null);
+
+const findPullRequestSnapshot = (
+  sourceThreads: ReadonlyArray<OrchestrationV2ThreadShell | null>,
+  url: string,
+): PullRequestSnapshotLike | null => {
+  const matching = sourceThreads.flatMap((thread) =>
+    thread === null
+      ? []
+      : (thread.pullRequests ?? []).filter((link) => pullRequestUrlMatchesLink(url, link)),
+  );
+  return (
+    matching.find((link) => link.snapshot?.state === "merged")?.snapshot ??
+    matching.find((link) => link.snapshot !== null)?.snapshot ??
+    null
+  );
+};
+
+const needsCommitVerification = (delivery: WorkItemDelivery, releaseSkipped: boolean): boolean => {
+  if (releaseSkipped) return false;
+  const releases = delivery.evidence.releases;
+  if (
+    releases.some(
+      (release) =>
+        release.verificationSource === "superseded_mcm" ||
+        release.verificationSource === "plus_live_commit",
+    )
+  )
+    return true;
+  return delivery.scope.changedServices.some((service) => {
+    const covering = releases.find((release) => releaseCoversService(release, service));
+    return (
+      covering === undefined ||
+      covering.verificationSource === "superseded_mcm" ||
+      covering.verificationSource === "plus_live_commit"
+    );
+  });
+};
+
+const releaseCoversService = (
+  release: DeliveryReleaseEvidence,
+  service: DeliveryScope["changedServices"][number],
+): boolean =>
+  release.completed &&
+  release.appkey === service.appkey &&
+  release.target === service.target &&
+  release.revision === service.revision;
+
+const isSuccessfulPipeline = (pipeline: PlusRelease.PlusPipeline): boolean =>
+  pipeline.status?.toLowerCase() === "success" &&
+  pipeline.state?.toLowerCase() === "finished" &&
+  pipeline.finished === true;
+
+const liveDeploymentForProbe = (
+  probe: PlusRelease.PlusLiveRelease,
+): {
+  readonly commits: ReadonlyArray<string>;
+  readonly pipelineId: string | null;
+  readonly verifiedCommitSha: string;
+} | null => {
+  if (probe.kind !== "live") return null;
+  if (probe.inUsePackages.length > 0) {
+    if (!probe.hasConfirmedDeploySuccess) return null;
+    const totalPercentage = probe.inUsePackages.reduce((sum, pkg) => sum + pkg.percentage, 0);
+    if (totalPercentage < 99.5) return null;
+    if (probe.inUsePackages.some((pkg) => pkg.commitSha === null)) return null;
+    const commits = [
+      ...new Set(probe.inUsePackages.flatMap((pkg) => (pkg.commitSha ? [pkg.commitSha] : []))),
+    ];
+    if (commits.length === 0) return null;
+    const matchedPipeline =
+      probe.latestSuccessfulPipeline !== null &&
+      probe.latestSuccessfulPipeline.commitSha !== null &&
+      commits.includes(probe.latestSuccessfulPipeline.commitSha)
+        ? probe.latestSuccessfulPipeline
+        : (probe.recentPipelines.find(
+            (pipeline) =>
+              isSuccessfulPipeline(pipeline) &&
+              pipeline.commitSha !== null &&
+              commits.includes(pipeline.commitSha),
+          ) ?? null);
+    return {
+      commits,
+      pipelineId: matchedPipeline?.id ?? null,
+      verifiedCommitSha: matchedPipeline?.commitSha ?? commits[0]!,
+    };
+  }
+  if (probe.releaseType?.toLowerCase() === "web" && probe.latestSuccessfulPipeline !== null) {
+    const pipeline = probe.latestSuccessfulPipeline;
+    if (pipeline.commitSha === null) return null;
+    return {
+      commits: [pipeline.commitSha],
+      pipelineId: pipeline.id,
+      verifiedCommitSha: pipeline.commitSha,
+    };
+  }
+  return null;
+};
+
+const liveCommitShasForRollbackCheck = (
+  probe: PlusRelease.PlusLiveRelease,
+): ReadonlyArray<string> => {
+  if (probe.kind !== "live") return [];
+  if (probe.inUsePackages.length > 0) {
+    return [
+      ...new Set(probe.inUsePackages.flatMap((pkg) => (pkg.commitSha ? [pkg.commitSha] : []))),
+    ];
+  }
+  if (probe.releaseType?.toLowerCase() === "web" && probe.latestSuccessfulPipeline?.commitSha) {
+    return [probe.latestSuccessfulPipeline.commitSha];
+  }
+  return [];
+};
+
+type PullRequestRead = {
+  readonly evidence: DeliveryPullRequestEvidence;
+  readonly parsed: ReturnType<typeof sourceControlDefinitions.parseChangeRequestUrl>;
+  readonly title: string | null;
+};
+
+type PlanReadEntry =
+  | {
+      readonly kind: "active";
+      readonly planId: string;
+      readonly releases: DeliveryEvidence["releases"];
+    }
+  | {
+      readonly kind: "keep_existing";
+      readonly planId: string;
+      readonly releases: DeliveryEvidence["releases"];
+    }
+  | {
+      readonly kind: "stale";
+      readonly planId: string;
+      readonly reason: "not_found" | "cancelled";
+      readonly releases: [];
+    };
 
 export const layer = Layer.effect(
   DeliverySyncReactor,
@@ -133,11 +333,15 @@ export const layer = Layer.effect(
     const meituanCache = yield* Effect.serviceOption(
       MeituanExternalStatusCache.MeituanExternalStatusCache,
     );
+    const plusRelease = yield* Effect.serviceOption(PlusRelease.PlusReleaseService);
+    const commitVerification = yield* Effect.serviceOption(
+      DeliveryCommitVerification.DeliveryCommitVerificationService,
+    );
     const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
     const serial = yield* Semaphore.make(1);
     const drainSerial = yield* Semaphore.make(1);
 
-    const cachedMeituanPrMerged = Effect.fnUntraced(function* (link: {
+    const cachedMeituanPr = Effect.fnUntraced(function* (link: {
       readonly host: string;
       readonly repository: string;
       readonly number: number;
@@ -152,10 +356,51 @@ export const layer = Layer.effect(
             ? MeituanExternalStatusCache.MEITUAN_PR_CLOSED_TTL_MS
             : MeituanExternalStatusCache.MEITUAN_PR_OPEN_TTL_MS,
       });
-      return Option.isSome(cached) ? cached.value.state === "merged" : null;
+      if (Option.isNone(cached)) return null;
+      const decoded = yield* decodePullRequestSummaryJson(cached.value.payloadJson).pipe(
+        Effect.option,
+      );
+      return {
+        merged: cached.value.state === "merged",
+        summary: Option.isSome(decoded) ? decoded.value : null,
+      };
     });
 
-    const resolveRequiredPullRequestMerged = Effect.fnUntraced(function* (
+    const cachedMeituanPrMerged = Effect.fnUntraced(function* (link: {
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    }) {
+      const cached = yield* cachedMeituanPr(link);
+      return cached === null ? null : cached.merged;
+    });
+
+    const inspectPlusLive = Effect.fnUntraced(function* (input: {
+      readonly appkey: string;
+      readonly target: string;
+      readonly repository: string;
+      readonly forceRefresh: boolean;
+    }) {
+      if (Option.isNone(plusRelease)) return null;
+      return yield* plusRelease.value
+        .inspectLiveRelease({
+          appkey: input.appkey,
+          target: input.target,
+          repository: input.repository,
+          ...(input.forceRefresh ? { forceRefresh: true } : {}),
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("delivery.plus-probe-failed", {
+              appkey: input.appkey,
+              target: input.target,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+    });
+
+    const resolveRequiredPullRequestState = Effect.fnUntraced(function* (
       item: WorkItem,
       sourceThreads: ReadonlyArray<OrchestrationV2ThreadShell | null>,
       url: string,
@@ -170,13 +415,29 @@ export const layer = Layer.effect(
               .map((link) => ({ thread, link })),
       );
       const mergedInThread = matching.some(({ link }) => link.snapshot?.state === "merged");
-      if (!forceRefresh && mergedInThread) return true;
       const parsed = sourceControlDefinitions.parseChangeRequestUrl(url);
-      if (!forceRefresh && parsed !== null && parsed.definition.kind === "meituan") {
-        const cached = yield* cachedMeituanPrMerged(parsed.link);
-        if (cached !== null) return cached;
+      const meituanLink =
+        parsed !== null && parsed.definition.kind === "meituan" ? parsed.link : null;
+      if (!forceRefresh && mergedInThread)
+        return {
+          merged: true as boolean | null,
+          summary: null as PullRequestSummary | null,
+          cachedSummary: null as PullRequestSummary | null,
+          parsed,
+        };
+      let cachedSummary: PullRequestSummary | null = null;
+      if (!forceRefresh && meituanLink !== null) {
+        const cached = yield* cachedMeituanPr(meituanLink);
+        if (cached !== null)
+          return {
+            merged: cached.merged as boolean | null,
+            summary: null as PullRequestSummary | null,
+            cachedSummary: cached.summary,
+            parsed,
+          };
       }
-      if (localOnly) return null;
+      if (localOnly)
+        return { merged: null as boolean | null, summary: null, cachedSummary, parsed };
       const needsProvider =
         forceRefresh ||
         matching.every(
@@ -201,10 +462,20 @@ export const layer = Layer.effect(
               }).pipe(Effect.as(null)),
             ),
           );
-        return summary === null ? null : summary.state === "merged";
+        return {
+          merged: summary === null ? null : summary.state === "merged",
+          summary,
+          cachedSummary,
+          parsed,
+        };
       }
-      if (!needsProvider) return mergedInThread;
-      return matching.some(({ link }) => link.snapshot !== null) ? mergedInThread : null;
+      if (!needsProvider) return { merged: mergedInThread, summary: null, cachedSummary, parsed };
+      return {
+        merged: matching.some(({ link }) => link.snapshot !== null) ? mergedInThread : null,
+        summary: null,
+        cachedSummary,
+        parsed,
+      };
     });
 
     const refresh = Effect.fn("DeliverySyncReactor.refresh")(function* (
@@ -234,27 +505,33 @@ export const layer = Layer.effect(
         const pullRequests = yield* Effect.forEach(
           scope.requiredPullRequests,
           (url) =>
-            resolveRequiredPullRequestMerged(
-              item,
-              sourceThreads,
-              url,
-              forceRefresh,
-              !forceRefresh,
-            ).pipe(
-              Effect.map((merged) => {
-                const previousMerged =
-                  delivery.evidence.pullRequests.find((pr) => pullRequestUrlsMatch(pr.url, url))
-                    ?.merged ?? false;
-                return { url, merged: merged ?? previousMerged };
-              }),
-            ),
+            Effect.gen(function* () {
+              const existing = delivery.evidence.pullRequests.find((pr) =>
+                pullRequestUrlsMatch(pr.url, url),
+              );
+              const state = yield* resolveRequiredPullRequestState(
+                item,
+                sourceThreads,
+                url,
+                forceRefresh,
+                !forceRefresh,
+              );
+              const snapshot = findPullRequestSnapshot(sourceThreads, url);
+              return buildPullRequestEvidence({
+                url,
+                merged: state.merged ?? existing?.merged ?? false,
+                existing,
+                snapshot,
+                summary: state.summary ?? state.cachedSummary,
+              });
+            }),
           { concurrency: 2 },
         );
         const evidenceChanged =
           pullRequests.length !== delivery.evidence.pullRequests.length ||
           pullRequests.some((pr, index) => {
             const current = delivery.evidence.pullRequests[index];
-            return current === undefined || current.url !== pr.url || current.merged !== pr.merged;
+            return current === undefined || !samePullRequestEvidence(current, pr);
           });
         const clearSyncError = delivery.syncError !== undefined && delivery.syncError !== null;
         if (evidenceChanged || clearSyncError) {
@@ -320,83 +597,516 @@ export const layer = Layer.effect(
         onWritten?.(item);
         return { kind: "synced" } as const;
       }
+      const readOnePlan = Effect.fnUntraced(function* (
+        planId: string,
+      ): Effect.fn.Return<PlanReadEntry, Mcm.McmReleaseError> {
+        const priorForPlan = delivery.evidence.releases.filter(
+          (release) => release.planId === planId,
+        );
+        const fallback = mcm
+          .read(planId, scope.changedServices, { forceRefresh })
+          .pipe(Effect.map((releases): PlanReadEntry => ({ kind: "active", planId, releases })));
+        const inspectMethod = mcm.inspect;
+        const inspected =
+          inspectMethod === undefined
+            ? fallback
+            : inspectMethod(planId, scope.changedServices, { forceRefresh }).pipe(
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) => {
+                    const failure = Cause.findErrorOption(cause);
+                    if (Option.isSome(failure) && isMcmError(failure.value))
+                      return Effect.fail(failure.value);
+                    return fallback;
+                  },
+                ),
+              );
+        const result = yield* inspected;
+        if ("cancelled" in result) {
+          if (result.cancelled) {
+            if (priorForPlan.length > 0)
+              return { kind: "keep_existing", planId, releases: priorForPlan };
+            return { kind: "stale", planId, reason: "cancelled", releases: [] };
+          }
+          return { kind: "active", planId, releases: result.releases };
+        }
+        return result;
+      });
       const readPlanResults = releaseSkipped
-        ? Effect.succeed([])
+        ? Effect.succeed([] as ReadonlyArray<PlanReadEntry>)
         : Effect.forEach(
             delivery.evidence.planIds,
             (planId) =>
-              mcm.read(planId, scope.changedServices, { forceRefresh }).pipe(
-                Effect.map((releases) => ({
-                  releases,
-                  missing: null as {
-                    readonly planId: string;
-                    readonly error: Mcm.McmReleaseError;
-                  } | null,
-                })),
-                Effect.catchIf(
-                  (cause) => isMcmError(cause) && cause.reason === "not-found",
-                  (cause) =>
-                    Effect.logWarning("delivery.mcm-plan-not-found", {
-                      id: item.id,
-                      planId,
-                      cause,
-                    }).pipe(
-                      Effect.as({
-                        releases: delivery.evidence.releases.filter(
-                          (release) => release.planId === planId,
-                        ),
-                        missing: { planId, error: cause },
-                      }),
-                    ),
-                ),
+              readOnePlan(planId).pipe(
+                Effect.catchTags({
+                  McmReleaseError: (cause) =>
+                    cause.reason === "not-found"
+                      ? Effect.gen(function* () {
+                          const priorForPlan = delivery.evidence.releases.filter(
+                            (release) => release.planId === planId,
+                          );
+                          if (priorForPlan.length > 0)
+                            return {
+                              kind: "keep_existing" as const,
+                              planId,
+                              releases: priorForPlan,
+                            };
+                          yield* Effect.logWarning("delivery.mcm-plan-not-found", {
+                            id: item.id,
+                            planId,
+                            cause,
+                          });
+                          return {
+                            kind: "stale" as const,
+                            planId,
+                            reason: "not_found" as const,
+                            releases: [] as [],
+                          };
+                        })
+                      : Effect.fail(cause),
+                }),
               ),
             { concurrency: 2 },
           );
+      const sourceThreadsForPullRequests = yield* Effect.forEach(item.sources, (source) =>
+        threads.getThreadShell(source.threadId),
+      );
+      const worktreePaths = sourceThreadsForPullRequests.flatMap((thread) => {
+        const path = thread?.worktreePath;
+        return typeof path === "string" && path.trim().length > 0 ? [path.trim()] : [];
+      });
       const readPullRequests = Effect.gen(function* () {
-        if (scope.requiredPullRequests.length === 0) return [];
-        const sourceThreads = yield* Effect.forEach(item.sources, (source) =>
-          threads.getThreadShell(source.threadId),
-        );
+        if (scope.requiredPullRequests.length === 0) return [] as Array<PullRequestRead>;
         return yield* Effect.forEach(
           scope.requiredPullRequests,
           (url) =>
-            resolveRequiredPullRequestMerged(item, sourceThreads, url, forceRefresh).pipe(
-              Effect.map((merged) => ({
+            Effect.gen(function* () {
+              const existing = delivery.evidence.pullRequests.find((pr) =>
+                pullRequestUrlsMatch(pr.url, url),
+              );
+              const state = yield* resolveRequiredPullRequestState(
+                item,
+                sourceThreadsForPullRequests,
                 url,
-                merged:
-                  merged ??
-                  delivery.evidence.pullRequests.find((pr) => pr.url === url)?.merged ??
-                  false,
-              })),
-            ),
+                forceRefresh,
+              );
+              const snapshot = findPullRequestSnapshot(sourceThreadsForPullRequests, url);
+              const merged = state.merged ?? existing?.merged ?? false;
+              let evidence = buildPullRequestEvidence({
+                url,
+                merged,
+                existing,
+                snapshot,
+                summary: state.summary ?? state.cachedSummary,
+              });
+              let title =
+                state.summary?.title ?? state.cachedSummary?.title ?? snapshot?.title ?? null;
+              if (
+                merged &&
+                state.parsed !== null &&
+                state.parsed.definition.kind === "meituan" &&
+                Option.isSome(commitVerification) &&
+                needsCommitVerification(delivery, releaseSkipped)
+              ) {
+                const link = state.parsed.link;
+                let summary = state.summary ?? state.cachedSummary;
+                const needsSummaryRefresh =
+                  Option.isSome(pullRequestsService) &&
+                  summary === null &&
+                  (!evidence.headSha ||
+                    !evidence.baseBranch ||
+                    !evidence.mergeCommitSha ||
+                    !evidence.mergedAt);
+                const needsLegacySummaryUpgrade =
+                  Option.isSome(pullRequestsService) &&
+                  state.summary === null &&
+                  state.cachedSummary !== null &&
+                  !evidence.mergeCommitSha &&
+                  !evidence.headSha;
+                if (needsSummaryRefresh || needsLegacySummaryUpgrade) {
+                  summary = yield* pullRequestsService.value
+                    .summary(
+                      { projectId: item.projectId, ...link },
+                      {
+                        bypassCache: needsLegacySummaryUpgrade ? true : forceRefresh,
+                        recoverTransientFailure: false,
+                      },
+                    )
+                    .pipe(
+                      Effect.catch((cause) =>
+                        Effect.logWarning("Failed to resolve pull request anchor for delivery", {
+                          projectId: item.projectId,
+                          number: link.number,
+                          cause,
+                        }).pipe(Effect.as(null)),
+                      ),
+                    );
+                  if (summary !== null) {
+                    evidence = buildPullRequestEvidence({
+                      url,
+                      merged,
+                      existing,
+                      snapshot,
+                      summary,
+                    });
+                    title = summary.title ?? title;
+                  }
+                }
+                if (!evidence.mergeCommitSha) {
+                  const resolved = yield* commitVerification.value.resolveMergedPullRequestAnchor({
+                    projectId: item.projectId,
+                    sourceWorktreePaths: worktreePaths,
+                    repository: link.repository,
+                    prNumber: link.number,
+                    headSha: evidence.headSha ?? summary?.headSha ?? null,
+                    baseBranch: evidence.baseBranch ?? summary?.baseBranch ?? null,
+                    prTitle: summary?.title ?? title ?? null,
+                    createdAt: null,
+                    forceRefresh,
+                  });
+                  evidence = {
+                    ...evidence,
+                    ...(resolved.mergeCommitSha && !evidence.mergeCommitSha
+                      ? { mergeCommitSha: resolved.mergeCommitSha }
+                      : {}),
+                    ...(resolved.mergedAt && !evidence.mergedAt
+                      ? { mergedAt: resolved.mergedAt }
+                      : {}),
+                    ...(resolved.headSha && !evidence.headSha ? { headSha: resolved.headSha } : {}),
+                    ...(resolved.baseBranch && !evidence.baseBranch
+                      ? { baseBranch: resolved.baseBranch }
+                      : {}),
+                  };
+                }
+              }
+              return { evidence, parsed: state.parsed, title } satisfies PullRequestRead;
+            }),
           { concurrency: 2 },
         );
       });
       // Issue, MCM plan, and PR state reads are independent on the normal confirmed path.
-      const [initialDetail, planResults, pullRequests] = yield* Effect.all(
+      const [initialDetail, planReads, prReads] = yield* Effect.all(
         [readIssueBasic(), readPlanResults, readPullRequests],
         { concurrency: "unbounded" },
       );
       let detail = initialDetail;
-      const releases = releaseSkipped
-        ? delivery.evidence.releases
-        : planResults.flatMap((entry) => entry.releases);
-      const missingPlans = releaseSkipped
-        ? []
-        : planResults.flatMap((entry) => (entry.missing === null ? [] : [entry.missing]));
+      const pullRequests = prReads.map((read) => read.evidence);
+      const findPrRead = (url: string) =>
+        prReads.find((read) => pullRequestUrlsMatch(read.evidence.url, url));
+      const findPrEvidence = (url: string) =>
+        pullRequests.find((pr) => pullRequestUrlsMatch(pr.url, url));
+      let releases: Array<DeliveryReleaseEvidence>;
+      let finalPlanIds: ReadonlyArray<string>;
+      let stalePlans: ReadonlyArray<DeliveryStalePlan>;
+      let syncErrorFromProbe: string | null = null;
+      let hadInconclusiveProbe = false;
+      let newlyVerified = false;
+      if (releaseSkipped) {
+        releases = [...delivery.evidence.releases];
+        finalPlanIds = delivery.evidence.planIds;
+        stalePlans = delivery.evidence.stalePlans ?? [];
+      } else {
+        const detectedAt = DateTime.formatIso(yield* DateTime.now);
+        const activePlanIds: Array<string> = [];
+        const newlyStalePlans: Array<{
+          readonly planId: string;
+          readonly reason: "not_found" | "cancelled";
+        }> = [];
+        delivery.evidence.planIds.forEach((planId, index) => {
+          const entry = planReads[index];
+          if (entry?.kind === "stale") newlyStalePlans.push({ planId, reason: entry.reason });
+          else activePlanIds.push(planId);
+        });
+        const staleById = new Map<string, DeliveryStalePlan>();
+        for (const entry of delivery.evidence.stalePlans ?? []) {
+          if (activePlanIds.includes(entry.planId)) continue;
+          staleById.set(entry.planId, entry);
+        }
+        for (const stale of newlyStalePlans) {
+          if (!staleById.has(stale.planId))
+            staleById.set(stale.planId, {
+              planId: stale.planId,
+              reason: stale.reason,
+              detectedAt,
+            });
+        }
+        releases = planReads.flatMap((entry) =>
+          entry.kind === "stale" ? [] : [...entry.releases],
+        );
+        const providerIsMeituan = delivery.issue.provider === "meituan";
+        const services = scope.changedServices;
+        const previousVerifiedReleases = delivery.evidence.releases.filter(
+          (release) =>
+            release.verificationSource === "superseded_mcm" ||
+            release.verificationSource === "plus_live_commit",
+        );
+        const rollbackCheckedServiceKeys = new Set<string>();
+        const serviceVerificationKey = (
+          service: DeliveryScope["changedServices"][number],
+        ): string => `${service.appkey}\0${service.target}\0${service.revision}`;
+        if (providerIsMeituan) {
+          for (const release of previousVerifiedReleases) {
+            const service = services.find((candidate) => releaseCoversService(release, candidate));
+            if (service === undefined) continue;
+            if (releases.some((candidate) => releaseCoversService(candidate, service))) continue;
+            let preserve = true;
+            if (
+              Option.isSome(plusRelease) &&
+              Option.isSome(commitVerification) &&
+              release.verifiedCommitSha
+            ) {
+              const parsed = sourceControlDefinitions.parseChangeRequestUrl(service.revision);
+              if (parsed !== null && parsed.definition.kind === "meituan") {
+                const prEvidence = findPrEvidence(service.revision);
+                const prRead = findPrRead(service.revision);
+                const probe = yield* inspectPlusLive({
+                  appkey: service.appkey,
+                  target: service.target,
+                  repository: parsed.link.repository,
+                  forceRefresh,
+                });
+                if (probe === null || probe.kind !== "live") {
+                  hadInconclusiveProbe = true;
+                } else {
+                  const liveCommits = liveCommitShasForRollbackCheck(probe);
+                  if (liveCommits.length === 0) {
+                    hadInconclusiveProbe = true;
+                  } else {
+                    const verification = yield* commitVerification.value.verifyCommitDeployed({
+                      projectId: item.projectId,
+                      sourceWorktreePaths: worktreePaths,
+                      repository: parsed.link.repository,
+                      prCommitSha:
+                        prEvidence?.mergeCommitSha ??
+                        prEvidence?.headSha ??
+                        release.verifiedCommitSha,
+                      headSha: prEvidence?.headSha ?? null,
+                      prNumber: parsed.link.number,
+                      prTitle: prRead?.title ?? null,
+                      baseBranch: prEvidence?.baseBranch ?? null,
+                      prodCommitShas: liveCommits,
+                      forceRefresh,
+                    });
+                    if (verification.status === "unverifiable") {
+                      hadInconclusiveProbe = true;
+                    } else if (verification.status === "reverted") {
+                      preserve = false;
+                      rollbackCheckedServiceKeys.add(serviceVerificationKey(service));
+                      if (syncErrorFromProbe === null) {
+                        const shortSha = verification.revertCommitSha.slice(0, 7);
+                        syncErrorFromProbe = `Could not verify deployment of PR #${parsed.link.number}: commit ${shortSha} reverted it (${verification.revertSubject}). Confirm whether to redeploy or reopen the issue.`;
+                      }
+                    } else if (verification.status === "not_deployed") {
+                      preserve = false;
+                      rollbackCheckedServiceKeys.add(serviceVerificationKey(service));
+                    }
+                  }
+                }
+              }
+            }
+            if (preserve) releases.push(release);
+          }
+          const allRequiredMerged = scope.requiredPullRequests.every((url) =>
+            pullRequests.some((pr) => pullRequestUrlsMatch(pr.url, url) && pr.merged),
+          );
+          const canProbe =
+            Option.isSome(plusRelease) &&
+            Option.isSome(commitVerification) &&
+            (allRequiredMerged || staleById.size > 0);
+          if (canProbe) {
+            const probeOutcomes = yield* Effect.forEach(
+              services,
+              (service) =>
+                Effect.gen(function* () {
+                  if (rollbackCheckedServiceKeys.has(serviceVerificationKey(service))) return null;
+                  if (releases.some((release) => releaseCoversService(release, service)))
+                    return null;
+                  const prEvidence = findPrEvidence(service.revision);
+                  if (prEvidence === undefined || !prEvidence.merged) return null;
+                  const parsed = sourceControlDefinitions.parseChangeRequestUrl(service.revision);
+                  if (parsed === null || parsed.definition.kind !== "meituan") return null;
+                  const link = parsed.link;
+                  const probe = yield* inspectPlusLive({
+                    appkey: service.appkey,
+                    target: service.target,
+                    repository: link.repository,
+                    forceRefresh,
+                  });
+                  if (probe === null) {
+                    hadInconclusiveProbe = true;
+                    return { kind: "skipped" as const };
+                  }
+                  if (probe.kind !== "live") return { kind: "skipped" as const };
+                  const deployment = liveDeploymentForProbe(probe);
+                  if (deployment === null) return { kind: "not_deployed" as const };
+                  const prCommitSha = prEvidence.mergeCommitSha ?? prEvidence.headSha ?? null;
+                  if (prCommitSha === null) return { kind: "not_deployed" as const };
+                  const prRead = findPrRead(service.revision);
+                  const verification = yield* commitVerification.value.verifyCommitDeployed({
+                    projectId: item.projectId,
+                    sourceWorktreePaths: worktreePaths,
+                    repository: link.repository,
+                    prCommitSha,
+                    headSha: prEvidence.headSha ?? null,
+                    prNumber: link.number,
+                    prTitle: prRead?.title ?? null,
+                    baseBranch: prEvidence.baseBranch ?? null,
+                    prodCommitShas: deployment.commits,
+                    forceRefresh,
+                  });
+                  if (verification.status === "unverifiable") {
+                    hadInconclusiveProbe = true;
+                    return { kind: "skipped" as const };
+                  }
+                  if (verification.status === "reverted") {
+                    const shortSha = verification.revertCommitSha.slice(0, 7);
+                    return {
+                      kind: "reverted" as const,
+                      message: `Could not verify deployment of PR #${link.number}: commit ${shortSha} reverted it (${verification.revertSubject}). Confirm whether to redeploy or reopen the issue.`,
+                    };
+                  }
+                  if (verification.status !== "deployed") return { kind: "not_deployed" as const };
+                  let supersededPlanId: string | null = null;
+                  const findPlan = mcm.findPlanByPipelineId;
+                  if (deployment.pipelineId !== null && findPlan !== undefined) {
+                    supersededPlanId = yield* findPlan({
+                      appkey: service.appkey,
+                      target: service.target,
+                      pipelineId: deployment.pipelineId,
+                      ...(forceRefresh ? { forceRefresh: true } : {}),
+                    }).pipe(
+                      Effect.catchCauseIf(
+                        (cause) => !Cause.hasInterruptsOnly(cause),
+                        () => Effect.succeed(null),
+                      ),
+                    );
+                  }
+                  const verificationSource =
+                    supersededPlanId !== null
+                      ? ("superseded_mcm" as const)
+                      : ("plus_live_commit" as const);
+                  const planId =
+                    supersededPlanId ??
+                    (deployment.pipelineId !== null
+                      ? `plus:${deployment.pipelineId}`
+                      : `plus:${deployment.verifiedCommitSha.slice(0, 7)}`);
+                  return {
+                    kind: "released" as const,
+                    release: {
+                      ...service,
+                      planId,
+                      completed: true,
+                      verificationSource,
+                      verifiedCommitSha: deployment.verifiedCommitSha,
+                      ...(deployment.pipelineId === null
+                        ? {}
+                        : { pipelineId: deployment.pipelineId }),
+                      verifiedAt: detectedAt,
+                    } satisfies DeliveryReleaseEvidence,
+                  };
+                }),
+              { concurrency: 1 },
+            );
+            for (const outcome of probeOutcomes) {
+              if (outcome === null) continue;
+              if (outcome.kind === "released") {
+                releases.push(outcome.release);
+                newlyVerified = true;
+              } else if (outcome.kind === "reverted" && syncErrorFromProbe === null)
+                syncErrorFromProbe = outcome.message;
+            }
+          }
+        }
+        const allServicesCovered =
+          services.length > 0 &&
+          services.every((service) =>
+            releases.some((release) => releaseCoversService(release, service)),
+          );
+        const supersededRelease = releases.find(
+          (release) => release.verificationSource === "superseded_mcm",
+        );
+        const plusLiveRelease = releases.find(
+          (release) => release.verificationSource === "plus_live_commit",
+        );
+        const directRelease =
+          releases.find(
+            (release) =>
+              release.verificationSource === "direct_mcm" &&
+              services.some((service) => releaseCoversService(release, service)),
+          ) ?? releases.find((release) => release.verificationSource === "direct_mcm");
+        const annotation = !allServicesCovered
+          ? null
+          : supersededRelease !== undefined
+            ? {
+                supersededByPlanId: supersededRelease.planId as string | null,
+                verifiedCommitSha: supersededRelease.verifiedCommitSha ?? null,
+              }
+            : plusLiveRelease !== undefined
+              ? {
+                  supersededByPlanId: null as string | null,
+                  verifiedCommitSha: plusLiveRelease.verifiedCommitSha ?? null,
+                }
+              : directRelease !== undefined
+                ? {
+                    supersededByPlanId: directRelease.planId as string | null,
+                    verifiedCommitSha: null as string | null,
+                  }
+                : null;
+        let staleList = [...staleById.values()];
+        if (annotation !== null) {
+          staleList = staleList.map((entry) =>
+            entry.reason === "unbound"
+              ? entry
+              : {
+                  ...entry,
+                  supersededByPlanId:
+                    annotation.supersededByPlanId ?? entry.supersededByPlanId ?? null,
+                  verifiedCommitSha:
+                    annotation.verifiedCommitSha ?? entry.verifiedCommitSha ?? null,
+                },
+          );
+        }
+        let nextPlanIds = [...activePlanIds];
+        if (allServicesCovered) {
+          const coveringPlanIds = new Set(
+            releases.filter((release) => release.completed).map((release) => release.planId),
+          );
+          const remainingDrafts = nextPlanIds.filter((planId) => !coveringPlanIds.has(planId));
+          if (remainingDrafts.length > 0) {
+            nextPlanIds = nextPlanIds.filter((planId) => coveringPlanIds.has(planId));
+            const staleIds = new Set(staleList.map((entry) => entry.planId));
+            for (const planId of remainingDrafts) {
+              if (staleIds.has(planId)) continue;
+              staleList.push({
+                planId,
+                reason: "superseded",
+                detectedAt,
+                ...(annotation === null
+                  ? {}
+                  : {
+                      supersededByPlanId: annotation.supersededByPlanId,
+                      verifiedCommitSha: annotation.verifiedCommitSha,
+                    }),
+              });
+            }
+          }
+        }
+        finalPlanIds = nextPlanIds;
+        stalePlans = staleList;
+      }
       const hadCompleteRelease = delivery.evidence.releases.length > 0;
-      const evidence = {
-        ...delivery.evidence,
-        pullRequests,
-        releases,
-      };
+      const {
+        stalePlans: _previousStalePlans,
+        anomaly: previousAnomaly,
+        ...evidenceBase
+      } = delivery.evidence;
+      let anomaly = previousAnomaly;
       if (
         delivery.syncedRevision !== undefined &&
         hadCompleteRelease &&
-        missingPlans.length === 0 &&
-        evidence.releases.length < delivery.evidence.releases.length
+        releases.length < delivery.evidence.releases.length
       )
-        evidence.anomaly =
+        anomaly =
           "A previously completed deployment no longer covers this delivery. Confirm whether to reopen the issue.";
       const wasExternallyCompleted =
         delivery.syncedRevision !== undefined ||
@@ -409,8 +1119,15 @@ export const layer = Layer.effect(
             { releaseSkipped },
           ).progress === "delivery_complete");
       if (wasExternallyCompleted && detail.stateCategory !== "done")
-        evidence.anomaly =
-          "The external issue was reopened. Confirm before resuming automatic completion.";
+        anomaly = "The external issue was reopened. Confirm before resuming automatic completion.";
+      const evidence: DeliveryEvidence = {
+        ...evidenceBase,
+        anomaly,
+        pullRequests,
+        releases,
+        planIds: [...finalPlanIds],
+        ...(stalePlans.length > 0 ? { stalePlans } : {}),
+      };
       const decision = decideDelivery(
         delivery.issue.provider,
         scope,
@@ -444,13 +1161,13 @@ export const layer = Layer.effect(
         (state === undefined ||
           (delivery.issue.provider === "meituan" &&
             !completedTransitions.some((transition) => transition.value === state)));
-      const missingPlanIds = missingPlans.map((plan) => plan.planId);
-      const missingPlanSyncError =
-        missingPlanIds.length > 0 && decision.progress !== "delivery_complete"
-          ? missingPlanIds.length === 1
-            ? `Could not synchronize delivery: MCM plan #${missingPlanIds[0]} was not found. Check the plan identifier.`
-            : `Could not synchronize delivery: MCM plans ${missingPlanIds.map((id) => `#${id}`).join(", ")} were not found. Check the plan identifiers.`
-          : null;
+      const preserveRevertWarning =
+        decision.nextAction === "none" &&
+        syncErrorFromProbe === null &&
+        hadInconclusiveProbe &&
+        isRevertVerificationError(delivery.syncError) &&
+        !newlyVerified &&
+        decision.progress !== "delivery_complete";
       const updated = {
         ...delivery,
         evidence,
@@ -458,11 +1175,13 @@ export const layer = Layer.effect(
         externalStateCategory: detail.stateCategory,
         syncError: missingCompletionState
           ? MISSING_COMPLETION_STATE_SYNC_ERROR
-          : missingPlanSyncError !== null
-            ? missingPlanSyncError
+          : syncErrorFromProbe !== null
+            ? syncErrorFromProbe
             : decision.nextAction !== "none" && delivery.syncedRevision === undefined
               ? (delivery.syncError ?? null)
-              : null,
+              : preserveRevertWarning
+                ? (delivery.syncError ?? null)
+                : null,
       };
       if (
         !sameDelivery(updated, delivery) ||
@@ -472,8 +1191,6 @@ export const layer = Layer.effect(
         item = yield* items.recordDelivery(item.id, item.version, delivery);
         onWritten?.(item);
       }
-      if (missingPlans.length > 0 && decision.progress !== "delivery_complete")
-        return { kind: "partial_missing_plans", error: missingPlans[0]!.error } as const;
       if (decision.nextAction === "complete_external" && delivery.syncedRevision === undefined) {
         if (detail.stateCategory === "done") {
           item = yield* items.recordDelivery(item.id, item.version, {
@@ -560,9 +1277,8 @@ export const layer = Layer.effect(
       const consecutiveTerminalMcmAttempts = isConfirmableTerminalMcmFailure(cause)
         ? (backoff?.version === initialVersion ? backoff.consecutiveTerminalMcmAttempts : 0) + 1
         : 0;
-      // Only a new item version can fix a permanently invalid plan, and an MCM plan that stays
-      // missing or forbidden is unlikely to recover on its own, so park this version instead of
-      // polling it forever.
+      // Only a new item version can fix a permanently invalid plan, and a forbidden plan is
+      // unlikely to recover on its own, so park this version instead of polling it forever.
       if (
         isNonRetryableForVersion(cause) ||
         consecutiveTerminalMcmAttempts >= MAX_TERMINAL_MCM_FAILURE_ATTEMPTS
@@ -642,14 +1358,16 @@ export const layer = Layer.effect(
         return;
       }
       const awaitingCompletionState = delivery.syncError === MISSING_COMPLETION_STATE_SYNC_ERROR;
-      if (Boolean(delivery.syncError) && !awaitingCompletionState) {
+      const revertWarning = isRevertVerificationError(delivery.syncError);
+      if (Boolean(delivery.syncError) && !awaitingCompletionState && !revertWarning) {
         return;
       }
       const scope = delivery.scope;
       const now = yield* Clock.currentTimeMillis;
-      // Consecutive unchanged polls back off (settled 15m -> 30m -> 60m; awaiting_merge and
-      // awaiting_release 5m -> 10m -> 15m) so idle items do not spawn CLI reads indefinitely;
-      // edits, PR merge progress, or manual refresh reset the cadence.
+      // Consecutive unchanged polls back off (settled 15m -> 30m -> 60m; awaiting_merge,
+      // awaiting_plan, awaiting_release and revert warnings 5m -> 10m -> 15m) so idle items do
+      // not spawn CLI reads indefinitely; edits, PR merge progress, or manual refresh reset the
+      // cadence.
       const nextBackoffEntry = (
         kind: SteadyPollEntry["kind"],
         baseIntervalMs: number,
@@ -894,18 +1612,6 @@ export const layer = Layer.effect(
                           );
                           if (outcome.kind === "synced") {
                             yield* recordSteadyPoll(attempt.item, previousSteady);
-                          } else if (outcome.kind === "partial_missing_plans") {
-                            const current = yield* items.get(WorkItemId.make(item.id));
-                            if (current.version === attempt.item.version) {
-                              yield* recordFailureBackoff(
-                                item.id,
-                                item.projectId,
-                                item.version,
-                                current.version,
-                                backoff,
-                                outcome.error,
-                              );
-                            }
                           }
                         }).pipe(Effect.ignoreCause({ log: true })),
                       { concurrency: 2 },
@@ -954,18 +1660,6 @@ export const layer = Layer.effect(
             );
             if (outcome.kind === "synced") {
               yield* recordSteadyPoll(attempt.item);
-            } else if (outcome.kind === "partial_missing_plans") {
-              const current = yield* items.get(id);
-              if (current.version === attempt.item.version) {
-                yield* recordFailureBackoff(
-                  id,
-                  initial.projectId,
-                  initial.version,
-                  current.version,
-                  previousBackoff,
-                  outcome.error,
-                );
-              }
             }
           }),
         );

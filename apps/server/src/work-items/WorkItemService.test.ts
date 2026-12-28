@@ -4149,3 +4149,403 @@ it.effect("rejects creating MCM plans outside eligible Meituan delivery states",
     if (missing._tag === "Failure") assert.equal(missing.failure.code, "not_found");
   }).pipe(Effect.provide(layer), Effect.scoped);
 });
+
+it.effect(
+  "createMcmPlan starts a new session when stale plans appeared after the completed run",
+  () => {
+    const { test, layer } = meituanAutomationSetup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+      const sourceId = ThreadId.make("mcm-stale-source");
+      test.projections.set(sourceId, projection(sourceId));
+      const merged = yield* createMeituanDelivery(service, "mcm-stale", {
+        issueId: "1",
+        sources: [{ threadId: sourceId, title: "Source" }],
+      });
+      const first = yield* automation.createMcmPlan({ id: merged.item.id });
+      assert.isFalse(first.reused);
+      const firstExecution = first.item.executions[0]!;
+      yield* service.drain();
+      test.projections.set(firstExecution.threadId, projection(firstExecution.threadId));
+      const current = yield* service.get(merged.item.id);
+      const completed: WorkItem = {
+        ...current,
+        version: current.version + 1,
+        executions: current.executions.map((entry) =>
+          entry.id === firstExecution.id ? { ...entry, status: "completed" as const } : entry,
+        ),
+      };
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE work_items SET item_json = ${yield* encodeWorkItemForTest(completed)} WHERE id = ${completed.id}`;
+      const withStale = yield* service.recordDelivery(merged.item.id, completed.version, {
+        ...completed.delivery!,
+        evidence: {
+          ...completed.delivery!.evidence,
+          stalePlans: [
+            {
+              planId: "1139273",
+              reason: "not_found",
+              detectedAt: "9999-12-31T00:00:00.000Z",
+            },
+          ],
+        },
+      });
+      const second = yield* automation.createMcmPlan({ id: merged.item.id });
+      assert.isFalse(second.reused);
+      assert.equal(second.item.executions.length, 2);
+      assert.notEqual(second.threadId, firstExecution.threadId);
+      const secondExecution = second.item.executions.at(-1)!;
+      assert.isTrue(secondExecution.assignment.includes("Stale MCM plans"));
+      assert.isTrue(secondExecution.assignment.includes("#1139273"));
+      assert.equal(withStale.delivery?.evidence.stalePlans?.length, 1);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "release_plans unbinds, rebinds, and dismisses stale plans while clearing sync errors",
+  () => {
+    const { layer } = meituanAutomationSetup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const merged = yield* createMeituanDelivery(service, "release-plans", {
+        issueId: "1",
+        planIds: ["111", "222"],
+      });
+      const withState = yield* service.recordDelivery(merged.item.id, merged.item.version, {
+        ...merged.item.delivery!,
+        syncError: "Could not verify deployment of PR #1: commit abcdef1 reverted it.",
+        evidence: {
+          ...merged.item.delivery!.evidence,
+          releases: [
+            {
+              appkey: "acme.api",
+              target: "prod",
+              revision: merged.pr,
+              planId: "111",
+              completed: true,
+            },
+            {
+              appkey: "acme.api",
+              target: "prod",
+              revision: merged.pr,
+              planId: "222",
+              completed: true,
+            },
+          ],
+          stalePlans: [
+            { planId: "333", reason: "not_found", detectedAt: "2026-11-09T01:00:00.000Z" },
+            { planId: "444", reason: "cancelled", detectedAt: "2026-11-09T01:00:00.000Z" },
+          ],
+        },
+      });
+
+      const unbound = yield* service.mutate({
+        type: "release_plans",
+        commandId: command("release-plans-unbind"),
+        id: merged.item.id,
+        expectedVersion: withState.version,
+        planIds: ["111"],
+        dismissStalePlanIds: ["333"],
+      });
+      assert.deepEqual(unbound.item.delivery?.evidence.planIds, ["111"]);
+      assert.equal(unbound.item.delivery?.syncError, null);
+      assert.deepEqual(
+        unbound.item.delivery?.evidence.releases.map((release) => release.planId),
+        ["111"],
+      );
+      const unboundStale = unbound.item.delivery?.evidence.stalePlans ?? [];
+      assert.deepEqual(
+        unboundStale.map((entry) => [entry.planId, entry.reason]),
+        [
+          ["444", "cancelled"],
+          ["222", "unbound"],
+        ],
+      );
+      const unboundEntry = unboundStale.find((entry) => entry.planId === "222");
+      assert.notEqual(unboundEntry?.detectedAt, "2026-11-09T01:00:00.000Z");
+
+      const rebound = yield* service.mutate({
+        type: "release_plans",
+        commandId: command("release-plans-rebind"),
+        id: merged.item.id,
+        expectedVersion: unbound.item.version,
+        planIds: [" 111 ", "222", "111"],
+      });
+      assert.deepEqual(rebound.item.delivery?.evidence.planIds, ["111", "222"]);
+      assert.deepEqual(
+        (rebound.item.delivery?.evidence.stalePlans ?? []).map((entry) => entry.planId),
+        ["444"],
+      );
+
+      const dismissed = yield* service.mutate({
+        type: "release_plans",
+        commandId: command("release-plans-dismiss"),
+        id: merged.item.id,
+        expectedVersion: rebound.item.version,
+        planIds: ["111", "222"],
+        dismissStalePlanIds: ["444"],
+      });
+      assert.isUndefined(dismissed.item.delivery?.evidence.stalePlans);
+      assert.equal(dismissed.item.delivery?.syncError, null);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "delivery summaries derive superseded plan ids, verification source priority, and verified commit from releases",
+  () => {
+    const { layer } = meituanAutomationSetup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+
+      const staleAndSuperseded = yield* createMeituanDelivery(service, "summary-stale", {
+        issueId: "1",
+      });
+      yield* service.recordDelivery(staleAndSuperseded.item.id, staleAndSuperseded.item.version, {
+        ...staleAndSuperseded.item.delivery!,
+        evidence: {
+          ...staleAndSuperseded.item.delivery!.evidence,
+          releases: [
+            {
+              appkey: "acme.api",
+              target: "prod",
+              revision: staleAndSuperseded.pr,
+              planId: "1139671",
+              completed: true,
+              verificationSource: "superseded_mcm",
+              verifiedCommitSha: "abc1234",
+            },
+          ],
+          stalePlans: [
+            {
+              planId: "1139273",
+              reason: "not_found",
+              detectedAt: "2026-11-09T01:00:00.000Z",
+              supersededByPlanId: "1139671",
+              verifiedCommitSha: "abc1234",
+            },
+          ],
+        },
+      });
+      const staleSummary = (yield* service.list({ projectId, id: staleAndSuperseded.item.id }))
+        .items[0]?.deliverySummary;
+      assert.deepEqual(staleSummary?.supersededByPlanIds, ["1139671"]);
+      assert.equal(staleSummary?.stalePlanCount, 1);
+      assert.equal(staleSummary?.releaseVerificationSource, "superseded_mcm");
+      assert.equal(staleSummary?.verifiedCommitSha, "abc1234");
+
+      const piggybacked = yield* createMeituanDelivery(service, "summary-piggyback", {
+        issueId: "2",
+      });
+      yield* service.recordDelivery(piggybacked.item.id, piggybacked.item.version, {
+        ...piggybacked.item.delivery!,
+        evidence: {
+          ...piggybacked.item.delivery!.evidence,
+          releases: [
+            {
+              appkey: "acme.api",
+              target: "prod",
+              revision: piggybacked.pr,
+              planId: "1139671",
+              completed: true,
+              verificationSource: "superseded_mcm",
+            },
+          ],
+        },
+      });
+      const piggybackedSummary = (yield* service.list({ projectId, id: piggybacked.item.id }))
+        .items[0]?.deliverySummary;
+      assert.deepEqual(piggybackedSummary?.supersededByPlanIds, ["1139671"]);
+      assert.isUndefined(piggybackedSummary?.stalePlanCount);
+
+      const created = yield* service.mutate({
+        type: "create",
+        commandId: command("summary-mixed-create"),
+        projectId,
+        title: "Deliver mixed services",
+        description: "Ship it",
+        constraints: [],
+        acceptanceCriteria: [],
+        priority: "P1",
+        sources: [],
+      });
+      const linked = yield* service.mutate({
+        type: "link_issue",
+        commandId: command("summary-mixed-link"),
+        id: created.item.id,
+        expectedVersion: created.item.version,
+        issue: {
+          provider: "meituan",
+          repository: "123",
+          id: "3",
+          url: "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/3",
+        },
+      });
+      const pr = "https://github.com/acme/app/pull/1";
+      const scoped = yield* service.mutate({
+        type: "delivery_scope",
+        commandId: command("summary-mixed-scope"),
+        id: created.item.id,
+        expectedVersion: linked.item.version,
+        requiredPullRequests: [pr],
+        changedServices: [
+          { appkey: "acme.api", target: "prod", revision: pr },
+          { appkey: "acme.web", target: "prod", revision: pr },
+        ],
+      });
+      const confirmed = yield* service.mutate({
+        type: "confirm_scope",
+        commandId: command("summary-mixed-confirm"),
+        id: created.item.id,
+        expectedVersion: scoped.item.version,
+        scopeRevision: scoped.item.delivery!.scope.revision,
+      });
+      yield* service.recordDelivery(created.item.id, confirmed.item.version, {
+        ...confirmed.item.delivery!,
+        evidence: {
+          ...confirmed.item.delivery!.evidence,
+          pullRequests: [{ url: pr, merged: true }],
+          releases: [
+            {
+              appkey: "acme.api",
+              target: "prod",
+              revision: pr,
+              planId: "111",
+              completed: true,
+              verificationSource: "direct_mcm",
+            },
+            {
+              appkey: "acme.web",
+              target: "prod",
+              revision: pr,
+              planId: "222",
+              completed: true,
+              verificationSource: "plus_live_commit",
+              verifiedCommitSha: "def5678",
+            },
+          ],
+        },
+      });
+      const mixedSummary = (yield* service.list({ projectId, id: created.item.id })).items[0]
+        ?.deliverySummary;
+      assert.equal(mixedSummary?.releaseVerificationSource, "plus_live_commit");
+      assert.equal(mixedSummary?.verifiedCommitSha, "def5678");
+      assert.isUndefined(mixedSummary?.supersededByPlanIds);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect("PR-only deliveries ignore leftover prior releases when summarizing", () => {
+  const { layer } = meituanAutomationSetup();
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const created = yield* service.mutate({
+      type: "create",
+      commandId: command("summary-pr-only-create"),
+      projectId,
+      title: "Deliver pull request only",
+      description: "Ship it",
+      constraints: [],
+      acceptanceCriteria: [],
+      priority: "P1",
+      sources: [],
+    });
+    const linked = yield* service.mutate({
+      type: "link_issue",
+      commandId: command("summary-pr-only-link"),
+      id: created.item.id,
+      expectedVersion: created.item.version,
+      issue: {
+        provider: "meituan",
+        repository: "123",
+        id: "4",
+        url: "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/4",
+      },
+    });
+    const pr = "https://github.com/acme/app/pull/1";
+    const scoped = yield* service.mutate({
+      type: "delivery_scope",
+      commandId: command("summary-pr-only-scope"),
+      id: created.item.id,
+      expectedVersion: linked.item.version,
+      requiredPullRequests: [pr],
+      changedServices: [],
+    });
+    const confirmed = yield* service.mutate({
+      type: "confirm_scope",
+      commandId: command("summary-pr-only-confirm"),
+      id: created.item.id,
+      expectedVersion: scoped.item.version,
+      scopeRevision: scoped.item.delivery!.scope.revision,
+    });
+    yield* service.recordDelivery(created.item.id, confirmed.item.version, {
+      ...confirmed.item.delivery!,
+      evidence: {
+        ...confirmed.item.delivery!.evidence,
+        pullRequests: [{ url: pr, merged: true }],
+        releases: [
+          {
+            appkey: "acme.api",
+            target: "prod",
+            revision: pr,
+            planId: "1139671",
+            completed: true,
+            verificationSource: "superseded_mcm",
+            verifiedCommitSha: "abc1234",
+          },
+        ],
+        stalePlans: [
+          {
+            planId: "1139273",
+            reason: "not_found",
+            detectedAt: "2026-11-09T01:00:00.000Z",
+            supersededByPlanId: "1139671",
+            verifiedCommitSha: "abc1234",
+          },
+        ],
+      },
+    });
+    const summary = (yield* service.list({ projectId, id: created.item.id })).items[0]
+      ?.deliverySummary;
+    assert.equal(summary?.changedServices, 0);
+    assert.isUndefined(summary?.releaseVerificationSource);
+    assert.isUndefined(summary?.supersededByPlanIds);
+    assert.isUndefined(summary?.verifiedCommitSha);
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
+
+it.effect("release_plans keeps syncError when only stale plans are dismissed", () => {
+  const { layer } = meituanAutomationSetup();
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const merged = yield* createMeituanDelivery(service, "release-plans-dismiss-only", {
+      issueId: "1",
+      planIds: ["111"],
+    });
+    const withState = yield* service.recordDelivery(merged.item.id, merged.item.version, {
+      ...merged.item.delivery!,
+      syncError: "Could not verify deployment of PR #1: commit abcdef1 reverted it.",
+      evidence: {
+        ...merged.item.delivery!.evidence,
+        stalePlans: [
+          { planId: "333", reason: "not_found", detectedAt: "2026-11-09T01:00:00.000Z" },
+        ],
+      },
+    });
+    const dismissed = yield* service.mutate({
+      type: "release_plans",
+      commandId: command("release-plans-dismiss-only-cmd"),
+      id: merged.item.id,
+      expectedVersion: withState.version,
+      planIds: ["111"],
+      dismissStalePlanIds: ["333"],
+    });
+    assert.isUndefined(dismissed.item.delivery?.evidence.stalePlans);
+    assert.equal(
+      dismissed.item.delivery?.syncError,
+      "Could not verify deployment of PR #1: commit abcdef1 reverted it.",
+    );
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});

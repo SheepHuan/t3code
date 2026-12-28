@@ -1,8 +1,10 @@
 import type { ScopedBotRouterInboxItem } from "@t3tools/client-runtime/bot-inbox";
 import {
   EnvironmentId,
+  ProjectId,
   RuntimeRequestId,
   ThreadId,
+  WorkItemId,
   type BotRouterInboxItem,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -81,6 +83,90 @@ function makeApprovalScopedItem(input: {
     key: scopedInboxKey(input.environmentId, input.id),
     environmentId: input.environmentId,
     environmentLabel: input.environmentLabel,
+    item,
+  };
+}
+
+function makeDeliverySyncErrorScopedItem(): ScopedBotRouterInboxItem {
+  const item: BotRouterInboxItem = {
+    id: "delivery-sync-error",
+    kind: "delivery_attention",
+    targetThreadId: null,
+    targetTitle: "Deliver feature",
+    laneThreadId: null,
+    summary: "Delivery sync failed",
+    detail: "Could not verify deployment of PR #22: commit abcdef1 reverted it.",
+    requestId: null,
+    createdAt: "2026-12-27T01:00:00.000Z",
+    resolvedAt: null,
+    delivery: {
+      workItemId: WorkItemId.make("wi-1"),
+      projectId: ProjectId.make("project-1"),
+      workItemVersion: 2,
+      scopeRevision: 1,
+      provider: "meituan",
+      issueId: "1",
+      issueUrl: "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/1",
+      repository: "123",
+      reason: "sync_error",
+      progress: "awaiting_plan",
+      requiredPullRequests: 1,
+      mergedPullRequests: 1,
+      changedServices: 1,
+      releasedServices: 0,
+      canConfirmScope: false,
+      canRefreshDelivery: true,
+      canCreateMcm: true,
+      canSkipRelease: false,
+      errorDetail: "Could not verify deployment of PR #22: commit abcdef1 reverted it.",
+    },
+  };
+  return {
+    key: scopedInboxKey(ENV_A, item.id),
+    environmentId: ENV_A,
+    environmentLabel: "Mac Studio",
+    item,
+  };
+}
+
+function makeDeliveryAwaitingPlanScopedItem(): ScopedBotRouterInboxItem {
+  const item: BotRouterInboxItem = {
+    id: "delivery-awaiting-plan",
+    kind: "delivery_attention",
+    targetThreadId: null,
+    targetTitle: "Deliver feature",
+    laneThreadId: null,
+    summary: "All pull requests merged",
+    detail: "Create or bind an MCM release plan to release the changed services.",
+    requestId: null,
+    createdAt: "2026-12-27T01:00:00.000Z",
+    resolvedAt: null,
+    delivery: {
+      workItemId: WorkItemId.make("wi-2"),
+      projectId: ProjectId.make("project-1"),
+      workItemVersion: 3,
+      scopeRevision: 1,
+      provider: "meituan",
+      issueId: "2",
+      issueUrl: "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/2",
+      repository: "123",
+      reason: "awaiting_plan",
+      progress: "awaiting_plan",
+      requiredPullRequests: 1,
+      mergedPullRequests: 1,
+      changedServices: 1,
+      releasedServices: 0,
+      canConfirmScope: false,
+      canRefreshDelivery: true,
+      canCreateMcm: true,
+      canSkipRelease: false,
+      errorDetail: null,
+    },
+  };
+  return {
+    key: scopedInboxKey(ENV_A, item.id),
+    environmentId: ENV_A,
+    environmentLabel: "Mac Studio",
     item,
   };
 }
@@ -251,5 +337,58 @@ describe("BotDecisionItem safety and multi-machine guardrails", () => {
     expect(
       screen.container.querySelector('[data-bot-settled-receipt-key="env-mac:guarded-a"]'),
     ).not.toBeNull();
+  });
+
+  it("clicking the secondary Create MCM action on a sync_error delivery card calls createMcm", async () => {
+    const scopedItem = makeDeliverySyncErrorScopedItem();
+    const actions = makeActions({
+      resolvePrimaryAction: vi.fn(() => ({
+        kind: "refresh_delivery" as const,
+        label: "Refresh delivery",
+        busy: false,
+        disabled: false,
+        run: vi.fn(),
+      })),
+    });
+
+    await using screen = await render(
+      <BotDecisionItem
+        scopedItem={scopedItem}
+        index={0}
+        actions={actions}
+        existingLaneKeys={new Set()}
+        projectTitle="t3code"
+        branch="main"
+        showEnvironment
+        density="compact"
+      />,
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Refresh delivery" })).toBeVisible();
+    const createMcmButton = screen.getByRole("button", { name: "Create MCM" });
+    await expect.element(createMcmButton).toBeVisible();
+    await userEvent.click(createMcmButton);
+    expect(actions.createMcm).toHaveBeenCalledTimes(1);
+    expect(actions.createMcm).toHaveBeenCalledWith(scopedItem);
+  });
+
+  it("asks the operator to create or bind an MCM release plan for awaiting_plan deliveries", async () => {
+    const scopedItem = makeDeliveryAwaitingPlanScopedItem();
+    const actions = makeActions();
+
+    await using screen = await render(
+      <BotDecisionItem
+        scopedItem={scopedItem}
+        index={0}
+        actions={actions}
+        existingLaneKeys={new Set()}
+        projectTitle="t3code"
+        branch="main"
+        showEnvironment
+        density="compact"
+      />,
+    );
+
+    await expect.element(screen.getByText("Create or bind an MCM release plan?")).toBeVisible();
   });
 });

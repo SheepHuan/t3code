@@ -14,12 +14,14 @@ import {
   defaultMeituanDevEndDate,
   formatWorkItemDraftBody,
   mergeWorkItemPages,
+  parseMcmPlanIdInput,
   prepareWorkItemCommandRetry,
   selectWorkItemResultIds,
   deliveryStages,
   requirementGroup,
   mergeRequirementEntries,
   pullRequestLabel,
+  shortCommitSha,
   trackerCreateTargetKey,
   trackerCreateTargetLabel,
   trackerCreateTargets,
@@ -109,13 +111,15 @@ it("skips the release stage when release was skipped and gates ONES release acti
     error: null,
     releaseSkipped: true,
   };
-  expect(deliveryStages("meituan", summary).map((stage) => stage.state)).toEqual([
+  const stages = deliveryStages("meituan", summary);
+  expect(stages.map((stage) => stage.state)).toEqual([
     "complete",
     "unknown",
     "complete",
     "skipped",
     "complete",
   ]);
+  expect(stages.find((stage) => stage.key === "release")?.detailLabel).toBeUndefined();
   expect(canManageMeituanRelease("meituan", { progress: "awaiting_plan" })).toBe(true);
   expect(canManageMeituanRelease("meituan", { progress: "awaiting_release" })).toBe(true);
   expect(canManageMeituanRelease("meituan", { progress: "partially_released" })).toBe(true);
@@ -127,6 +131,86 @@ it("skips the release stage when release was skipped and gates ONES release acti
   expect(canManageMeituanRelease("meituan", { progress: "delivery_complete" })).toBe(false);
   expect(canManageMeituanRelease("github", { progress: "awaiting_plan" })).toBe(false);
   expect(canManageMeituanRelease("meituan", undefined)).toBe(false);
+});
+
+it("distinguishes direct MCM, superseded MCM, Plus live commit, and skipped releases", () => {
+  const releasedSummary = {
+    revision: 1,
+    progress: "partially_released" as const,
+    mergedPullRequests: 1,
+    requiredPullRequests: 1,
+    releasedServices: 1,
+    changedServices: 1,
+    synced: false,
+    error: null,
+  };
+  const releaseStage = (summary: Parameters<typeof deliveryStages>[1]) =>
+    deliveryStages("meituan", summary).find((stage) => stage.key === "release");
+  expect(releaseStage({ ...releasedSummary, releaseVerificationSource: "direct_mcm" })).toEqual({
+    key: "release",
+    label: "Release",
+    state: "complete",
+  });
+  expect(releaseStage({ ...releasedSummary, releaseVerificationSource: "superseded_mcm" })).toEqual(
+    {
+      key: "release",
+      label: "Release",
+      state: "complete",
+      detailLabel: "Via other release",
+    },
+  );
+  expect(
+    releaseStage({ ...releasedSummary, releaseVerificationSource: "plus_live_commit" }),
+  ).toEqual({
+    key: "release",
+    label: "Release",
+    state: "complete",
+    detailLabel: "Via other release",
+  });
+  expect(releaseStage(releasedSummary)).toEqual({
+    key: "release",
+    label: "Release",
+    state: "complete",
+  });
+  expect(
+    releaseStage({
+      ...releasedSummary,
+      releasedServices: 0,
+      progress: "delivery_complete",
+      synced: true,
+      releaseSkipped: true,
+      releaseVerificationSource: "superseded_mcm",
+    }),
+  ).toEqual({ key: "release", label: "Release", state: "skipped" });
+});
+
+it("parses MCM plan IDs from bare input and URLs", () => {
+  expect(parseMcmPlanIdInput("1139671")).toBe("1139671");
+  expect(parseMcmPlanIdInput("  #1139671 ")).toBe("1139671");
+  expect(parseMcmPlanIdInput("MCM #1139671")).toBe("1139671");
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/#/mine/plan/detail/1139671")).toBe(
+    "1139671",
+  );
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/plan/1139671")).toBe("1139671");
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/plan/1139671?from=message")).toBe(
+    "1139671",
+  );
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/plan?planId=1139671")).toBe("1139671");
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/detail?id=1139671")).toBe("1139671");
+  expect(parseMcmPlanIdInput("")).toBeNull();
+  expect(parseMcmPlanIdInput("not a plan")).toBeNull();
+  expect(parseMcmPlanIdInput("0")).toBeNull();
+  expect(parseMcmPlanIdInput("0123")).toBeNull();
+  expect(parseMcmPlanIdInput("MCM #")).toBeNull();
+  expect(parseMcmPlanIdInput("https://mcm.mws.sankuai.com/plan/detail/0")).toBeNull();
+});
+
+it("shortens commit SHAs to seven trimmed characters", () => {
+  expect(shortCommitSha(null)).toBeNull();
+  expect(shortCommitSha(undefined)).toBeNull();
+  expect(shortCommitSha("   ")).toBeNull();
+  expect(shortCommitSha("  abcdef1234567890  ")).toBe("abcdef1");
+  expect(shortCommitSha("abc")).toBe("abc");
 });
 
 const task = (patch: Partial<WorkItem> = {}): WorkItem => ({
@@ -435,6 +519,9 @@ it("formats GitHub, GitLab, and Meituan pull request URLs as short repository re
   expect(
     pullRequestLabel("https://dev.sankuai.com/code/repo-detail/sa/beidou-bigdata/pr/118/overview"),
   ).toBe("beidou-bigdata #118");
+  expect(
+    pullRequestLabel("https://code.sankuai.com/projects/FE/repos/t3-demo/pull-requests/101"),
+  ).toBe("t3-demo #101");
 });
 
 it("computes Meituan default development end date in Asia/Shanghai and skips weekends", () => {

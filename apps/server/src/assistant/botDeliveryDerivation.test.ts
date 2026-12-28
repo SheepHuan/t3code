@@ -440,4 +440,84 @@ describe("deriveDeliveryAttention", () => {
       deriveDeliveryAttention({ ...workItem(delivery()), archived: true } as WorkItem),
     ).toBeNull();
   });
+
+  it("keeps release actions available on a sync error when the delivery is still manageable", () => {
+    const threadId = ThreadId.make("mcm-run");
+    const base = delivery({
+      issue: { provider: "meituan", id: "123", url: "https://mep.example/123", repository: "123" },
+      scope: {
+        revision: 2,
+        confirmedRevision: 2,
+        requiredPullRequests: [PR],
+        changedServices: [{ appkey: "app", target: "prod", revision: PR }],
+      },
+      evidence: {
+        pullRequests: [{ url: PR, merged: true }],
+        releases: [],
+        planIds: [],
+        anomaly: null,
+      },
+      syncError:
+        "Could not verify deployment of PR #1: commit abcdef1 reverted it. Confirm whether to redeploy or reopen the issue.",
+    });
+    const active = deriveDeliveryAttention({
+      ...workItem(base),
+      executions: [
+        {
+          deliveryRevision: 2,
+          status: "running",
+          threadId,
+        },
+      ] as unknown as WorkItem["executions"],
+    });
+    expect(active?.reason).toBe("sync_error");
+    expect(active?.canCreateMcm).toBe(true);
+    expect(active?.canSkipRelease).toBe(true);
+    expect(active?.activeMcmThreadId).toBe(threadId);
+
+    const done = deriveDeliveryAttention({
+      ...workItem(base),
+      status: "done",
+    } as WorkItem);
+    expect(done?.reason).toBe("sync_error");
+    expect(done?.canCreateMcm).toBe(false);
+    expect(done?.canSkipRelease).toBe(false);
+  });
+
+  it("surfaces deleted or cancelled MCM plans in awaiting_plan attention", () => {
+    const base = delivery({
+      issue: { provider: "meituan", id: "123", url: "https://mep.example/123", repository: "123" },
+      scope: {
+        revision: 1,
+        confirmedRevision: 1,
+        requiredPullRequests: [PR],
+        changedServices: [{ appkey: "app", target: "prod", revision: PR }],
+      },
+      evidence: {
+        pullRequests: [{ url: PR, merged: true }],
+        releases: [],
+        planIds: [],
+        anomaly: null,
+        stalePlans: [
+          {
+            planId: "1139273",
+            reason: "cancelled",
+            detectedAt: "2026-12-27T00:00:00.000Z",
+          },
+          {
+            planId: "555",
+            reason: "not_found",
+            detectedAt: "2026-12-27T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const attention = deriveDeliveryAttention(workItem(base));
+    expect(attention?.reason).toBe("awaiting_plan");
+    expect(attention?.stalePlanIds).toEqual(["1139273", "555"]);
+    expect(attention?.summary).toMatch(/stale MCM plans/iu);
+    expect(attention?.summary).toContain("#1139273");
+    expect(attention?.summary).toContain("#555");
+    expect(attention?.canCreateMcm).toBe(true);
+  });
 });

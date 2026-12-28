@@ -249,9 +249,13 @@ export function clientRpcRequiredScopes(
     typeof input === "object" &&
     input !== null &&
     "type" in input &&
-    ["confirm_scope", "completion_state", "reopen_delivery", "skip_release"].includes(
-      String(input.type),
-    )
+    [
+      "confirm_scope",
+      "completion_state",
+      "reopen_delivery",
+      "skip_release",
+      "release_plans",
+    ].includes(String(input.type))
   )
     return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
   if (method === WS_METHODS.wechatMutate)

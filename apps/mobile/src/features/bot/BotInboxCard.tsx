@@ -233,6 +233,18 @@ export function BotInboxCard({
     if (canSkipRelease) {
       menuActions.push({ id: "skip_release", title: gt`Skip release` });
     }
+    if (
+      item.kind === "delivery_attention" &&
+      delivery !== undefined &&
+      primary?.kind !== "create_mcm" &&
+      (delivery.activeMcmThreadId !== undefined ||
+        (delivery.canCreateMcm === true && inbox.permissions.canCreateMcm))
+    ) {
+      menuActions.push({
+        id: "create_mcm",
+        title: delivery.activeMcmThreadId !== undefined ? gt`Open MCM session` : gt`Create MCM`,
+      });
+    }
   }
 
   const openMoreAction = (id: string) => {
@@ -263,6 +275,9 @@ export function BotInboxCard({
         return;
       case "skip_release":
         void inbox.skipRelease(item);
+        return;
+      case "create_mcm":
+        void inbox.createMcm(item);
         return;
       default:
         if (id.startsWith("project:")) {

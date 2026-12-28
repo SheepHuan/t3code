@@ -190,6 +190,8 @@ const deliveryItem = (overrides: {
   canRefreshDelivery: boolean;
   canCreateMcm?: boolean;
   activeMcmThreadId?: ThreadId;
+  reason?: string;
+  stalePlanIds?: ReadonlyArray<string>;
 }) =>
   ({
     ...item("delivery", "delivery_attention"),
@@ -203,6 +205,8 @@ const deliveryItem = (overrides: {
       ...(overrides.activeMcmThreadId === undefined
         ? {}
         : { activeMcmThreadId: overrides.activeMcmThreadId }),
+      ...(overrides.reason === undefined ? {} : { reason: overrides.reason }),
+      ...(overrides.stalePlanIds === undefined ? {} : { stalePlanIds: overrides.stalePlanIds }),
     },
   }) as unknown as BotRouterInboxItem;
 
@@ -264,6 +268,39 @@ describe("bot inbox primary action", () => {
     expect(
       resolveBotInboxPrimaryKind(
         deliveryItem({ canConfirmScope: false, canRefreshDelivery: true, canCreateMcm: true }),
+        allPermissions,
+      ),
+    ).toBe("create_mcm");
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({
+          canConfirmScope: false,
+          canRefreshDelivery: true,
+          canCreateMcm: true,
+          reason: "sync_error",
+        }),
+        allPermissions,
+      ),
+    ).toBe("refresh_delivery");
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({
+          canConfirmScope: false,
+          canRefreshDelivery: false,
+          canCreateMcm: true,
+          reason: "sync_error",
+        }),
+        allPermissions,
+      ),
+    ).toBe("create_mcm");
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({
+          canConfirmScope: false,
+          canRefreshDelivery: true,
+          canCreateMcm: true,
+          reason: "awaiting_plan",
+        }),
         allPermissions,
       ),
     ).toBe("create_mcm");
@@ -517,6 +554,7 @@ describe("bot inbox summary", () => {
     mergedPullRequests?: number;
     changedServices?: number;
     activeMcmThreadId?: ThreadId;
+    stalePlanIds?: ReadonlyArray<string>;
     errorDetail?: string | null;
   }) =>
     withItem("delivery_attention", {
@@ -533,6 +571,7 @@ describe("bot inbox summary", () => {
         ...(overrides.activeMcmThreadId === undefined
           ? {}
           : { activeMcmThreadId: overrides.activeMcmThreadId }),
+        ...(overrides.stalePlanIds === undefined ? {} : { stalePlanIds: overrides.stalePlanIds }),
       } as never,
     });
 
@@ -571,6 +610,20 @@ describe("bot inbox summary", () => {
       ),
     ).toBe(
       "All required PRs for #42 are merged; create an MCM plan for 1 service or skip release to finish.",
+    );
+    expect(
+      formatBotInboxSummary(
+        deliverySummary({ reason: "awaiting_plan", stalePlanIds: ["1139671"] }),
+      ),
+    ).toBe(
+      "The previous MCM plan #1139671 for #42 is no longer active; create or bind a replacement MCM plan, or skip release to finish.",
+    );
+    expect(
+      formatBotInboxSummary(
+        deliverySummary({ reason: "awaiting_plan", stalePlanIds: ["1139671", "1139672"] }),
+      ),
+    ).toBe(
+      "The previous MCM plans #1139671, #1139672 for #42 are no longer active; create or bind a replacement MCM plan, or skip release to finish.",
     );
     expect(formatBotInboxSummary(deliverySummary({ reason: "missing_completion_state" }))).toBe(
       "All delivery steps for #42 are complete, but the ONES completion state is missing. Choose a completed state to finish.",

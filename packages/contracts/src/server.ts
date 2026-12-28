@@ -1143,6 +1143,7 @@ export const BotRouterInboxDeliveryPayload = Schema.Struct({
   canCreateMcm: Schema.optional(Schema.Boolean),
   canSkipRelease: Schema.optional(Schema.Boolean),
   activeMcmThreadId: Schema.optional(ThreadId),
+  stalePlanIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   pullRequests: Schema.optional(
     Schema.Array(
       Schema.Struct({

@@ -60,10 +60,16 @@ export function botDecisionQuestionMsg(item: BotRouterInboxItem): string | Msg {
     case "triage_proposal":
       return msg`Start a supervised thread for this newly assigned issue?`;
     case "delivery_attention":
-      return item.delivery?.reason === "delivery_exception" ||
+      if (
+        item.delivery?.reason === "delivery_exception" ||
         item.delivery?.reason === "sync_error"
-        ? msg`Delivery needs your attention before finishing`
-        : msg`Review and confirm this delivery scope?`;
+      ) {
+        return msg`Delivery needs your attention before finishing`;
+      }
+      if (item.delivery?.reason === "awaiting_plan") {
+        return msg`Create or bind an MCM release plan?`;
+      }
+      return msg`Review and confirm this delivery scope?`;
     case "issue_create_confirm":
       return msg`Confirm creating this issue?`;
     case "lane_attention":

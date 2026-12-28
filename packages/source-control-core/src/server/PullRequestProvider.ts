@@ -109,6 +109,8 @@ export interface ProviderChangeRequest {
   readonly createdAt: string;
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
+  readonly headSha?: string | null | undefined;
+  readonly mergeCommitSha?: string | null | undefined;
   readonly updatedAt: string;
   readonly reviewRequestLogins: ReadonlyArray<string>;
   readonly labels: ReadonlyArray<PullRequestLabel>;
@@ -128,6 +130,7 @@ export interface ProviderChangeRequestSummary {
   readonly isDraft?: boolean;
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
+  readonly mergeCommitSha?: string | null | undefined;
   readonly updatedAt: string;
   readonly author?: PullRequestActor | null | undefined;
   readonly additions?: number | undefined;
@@ -139,7 +142,7 @@ export interface ProviderChangeRequestSummary {
   readonly rebaseRequired?: boolean | undefined;
   /** Null means no stack; absent means not requested. */
   readonly stack?: PullRequestStackMembership | null | undefined;
-  readonly headSha?: string | undefined;
+  readonly headSha?: string | null | undefined;
   /** Absent means the read did not report auto-merge state, not that it is off. */
   readonly autoMergeEnabled?: boolean | undefined;
   readonly autoMergeMethod?: PullRequestMergeMethod | undefined;
@@ -277,11 +280,11 @@ export interface ProviderChangeRequestStat {
 
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly maintainerCanModify?: boolean;
-  readonly headSha?: string | null;
+  readonly headSha?: string | null | undefined;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
-  readonly mergeCommitSha?: string | null;
+  readonly mergeCommitSha?: string | null | undefined;
   readonly mergedBy?: PullRequestActor | null;
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;

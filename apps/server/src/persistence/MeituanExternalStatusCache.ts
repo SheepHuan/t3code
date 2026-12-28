@@ -13,11 +13,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
+import { normalizeRepositoryPath } from "@t3tools/source-control-meituan/shared/gitAnchor";
 
 export type MeituanExternalStatusKind =
   | "pr"
   | "pr_branch"
   | "mcm_plan"
+  | "mcm_pipeline_plan"
+  | "plus_release_binding"
   | "mep_issue"
   | "mep_tracker_issue";
 
@@ -69,6 +72,27 @@ export const meituanPrBranchCacheKey = ({
 }) => `${repositoryKey.trim().toLowerCase()}\0${branch.trim()}\0${headSha.trim().toLowerCase()}`;
 
 export const meituanMcmPlanCacheKey = (planId: string) => planId.trim();
+
+export const meituanMcmPipelinePlanCacheKey = ({
+  appkey,
+  target,
+  pipelineId,
+}: {
+  readonly appkey: string;
+  readonly target: string;
+  readonly pipelineId: string;
+}) => `${appkey.trim().toLowerCase()}\0${target.trim().toLowerCase()}\0${pipelineId.trim()}`;
+
+export const meituanPlusReleaseBindingCacheKey = ({
+  appkey,
+  repository,
+}: {
+  readonly appkey: string;
+  readonly repository?: string | null;
+}) =>
+  `${appkey.trim().toLowerCase()}\0${
+    repository === null || repository === undefined ? "" : normalizeRepositoryPath(repository)
+  }`;
 
 export const meituanMepIssueCacheKey = ({
   scope,

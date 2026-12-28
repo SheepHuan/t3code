@@ -169,6 +169,12 @@ export function BotDecisionItem({
     delivery.canSkipRelease === true &&
     perms.canSkipRelease &&
     perms.canRefreshDelivery;
+  const showSecondaryCreateMcm =
+    item.kind === "delivery_attention" &&
+    delivery !== undefined &&
+    primary?.kind !== "create_mcm" &&
+    (delivery.activeMcmThreadId !== undefined ||
+      (delivery.canCreateMcm === true && perms.canCreateMcm));
   const trimmedBranch = branch?.trim() ?? "";
   const isWatchdogItem =
     item.kind === "watchdog_circuit_open" || item.kind === "watchdog_confirmation";
@@ -742,6 +748,19 @@ export function BotDecisionItem({
                 >
                   {primary.busy ? <Spinner size="xs" /> : null}
                   {primary.label}
+                </Button>
+              ) : null}
+              {showSecondaryCreateMcm &&
+              item.kind === "delivery_attention" &&
+              delivery !== undefined ? (
+                <Button
+                  size={buttonSize}
+                  variant="outline"
+                  disabled={actionsDisabled}
+                  onClick={() => void actions.createMcm(scopedItem)}
+                >
+                  {activeAction === "create_mcm" ? <Spinner size="xs" /> : null}
+                  {delivery.activeMcmThreadId !== undefined ? gt`Open MCM session` : gt`Create MCM`}
                 </Button>
               ) : null}
               {showSkipRelease ? (
