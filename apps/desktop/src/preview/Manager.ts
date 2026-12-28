@@ -2059,7 +2059,21 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* emit(tabId, result.state);
     // Sync inside the lifecycle lock after populating tabsRef so racing navigate/closeTab calls see the tab defaults.
     if (result.created) {
-      yield* syncCookiesBeforeNavigation();
+      if (defaults?.environmentId !== undefined) {
+        const partitionScope = BrowserSession.resolvePartitionScope(
+          defaults.environmentId,
+          defaults.profileId,
+        );
+        if (partitionScope.persistent) {
+          yield* Option.match(cookieAutoSync, {
+            onNone: () => Effect.void,
+            onSome: (service) =>
+              service.syncBeforeNavigate(partitionScope.scope, defaults.environmentId),
+          });
+        }
+      } else {
+        yield* syncCookiesBeforeNavigation();
+      }
     }
     return result.state;
   });
@@ -2480,6 +2494,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
     // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
     if (!wc.isDestroyed()) yield* syncCookiesBeforeNavigation(wc.session);
+    if (wc.isDestroyed()) return;
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),
@@ -2915,7 +2930,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const control = yield* ensureControlSession(wc);
       if (beforeAttach.serverTab) yield* listenToBrowserHost;
       const afterAttach = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
-      if (afterAttach?.webContentsId !== wc.id) {
+      if (afterAttach?.webContentsId !== wc.id || wc.isDestroyed()) {
         yield* detachControlSession(wc.id);
         return;
       }

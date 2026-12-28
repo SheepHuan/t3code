@@ -3940,12 +3940,26 @@ describe("PreviewManager", () => {
 
           const serverTabA = { threadId: "thread-a", tabId: "server-tab-a" };
           const serverTabC = { threadId: "thread-c", tabId: "server-tab-c" };
-          yield* manager.createTab("tab_a", { serverTab: serverTabA });
+          events.length = 0;
+          yield* manager.createTab("tab_a", {
+            serverTab: serverTabA,
+            environmentId: "env-a" as never,
+          });
+          yield* manager.createTab("tab_b", {
+            environmentId: "env-b" as never,
+            profileId: "work" as never,
+          });
+          yield* manager.createTab("tab_c", {
+            serverTab: serverTabC,
+            environmentId: "env-a" as never,
+            profileId: "incognito" as never,
+          });
+          expect(events).toEqual([`sync:${scopeA.scope}:env-a`, `sync:${scopeB.scope}:env-b`]);
+
           yield* manager.registerWebview("tab_a", 101);
           yield* takeEvent(
             (event) => event["type"] === "attached" && event["tabId"] === "server-tab-a",
           );
-          yield* manager.createTab("tab_c", { serverTab: serverTabC });
           yield* manager.registerWebview("tab_c", 102);
           yield* takeEvent(
             (event) => event["type"] === "attached" && event["tabId"] === "server-tab-c",

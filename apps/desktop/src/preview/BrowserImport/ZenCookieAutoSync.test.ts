@@ -837,13 +837,12 @@ describe("ZenCookieAutoSync", () => {
         let now = 0;
         const copiedDatabases: Array<string> = [];
         const pendingBackgroundSyncs: Array<() => void> = [];
-        const nextBackgroundSync = () =>
-          Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                pendingBackgroundSyncs.push(resolve);
-              }),
-          );
+        const nextBackgroundSync = () => {
+          const done = new Promise<void>((resolve) => {
+            pendingBackgroundSyncs.push(resolve);
+          });
+          return Effect.promise(() => done);
+        };
         yield* withService(
           {
             home: fixture.home,
@@ -1285,13 +1284,12 @@ describe("ZenCookieAutoSync", () => {
         const fake = cookieSession();
         let now = 0;
         const pendingBackgroundSyncs: Array<() => void> = [];
-        const nextBackgroundSync = () =>
-          Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                pendingBackgroundSyncs.push(resolve);
-              }),
-          );
+        const nextBackgroundSync = () => {
+          const done = new Promise<void>((resolve) => {
+            pendingBackgroundSyncs.push(resolve);
+          });
+          return Effect.promise(() => done);
+        };
         yield* withService(
           {
             home: fixture.home,
@@ -2027,13 +2025,12 @@ describe("ZenCookieAutoSync", () => {
         let now = 0;
         const copiedProfiles: Array<string> = [];
         const pendingBackgroundSyncs: Array<() => void> = [];
-        const nextBackgroundSync = () =>
-          Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                pendingBackgroundSyncs.push(resolve);
-              }),
-          );
+        const nextBackgroundSync = () => {
+          const done = new Promise<void>((resolve) => {
+            pendingBackgroundSyncs.push(resolve);
+          });
+          return Effect.promise(() => done);
+        };
         yield* withService(
           {
             home: fixture.home,
