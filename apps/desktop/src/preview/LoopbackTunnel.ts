@@ -496,7 +496,11 @@ const make = Effect.gen(function* () {
         const pull = yield* Socket.readerBytes(socket);
         const writer = yield* socket.writer;
         // "No acceptable methods": the only refusal a client gets before its request.
-        if (!(yield* isOwnConnection())) return yield* writer.write(Uint8Array.of(5, 0xff));
+        if (!(yield* isOwnConnection())) {
+          // Consume the client's greeting first, or closing resets away the refusal reply.
+          yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.ignore);
+          return yield* writer.write(Uint8Array.of(5, 0xff));
+        }
         const request = yield* readSocksRequest(pull, writer);
         if (request === undefined) return;
         if ("refusal" in request) return yield* writer.write(socksReply(request.refusal));
