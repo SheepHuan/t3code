@@ -357,7 +357,10 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 >(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const context = yield* readCaller();
   const targetId = yield* resolveThreadId(context, threadId);
-  const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
+  const shell =
+    context.caller !== undefined && context.caller.id === targetId
+      ? context.caller
+      : yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
   if (shell === null || shell.deletedAt !== null) {
     return yield* threadNotFound(
       context.threads,

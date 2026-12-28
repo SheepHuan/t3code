@@ -969,7 +969,8 @@ interface ActiveCursorTextSegment {
 
 // A segment's first text and its completion emit at once; later chunks coalesce
 // into one full-text snapshot per interval instead of one per token.
-const CURSOR_TEXT_FLUSH_INTERVAL = "50 millis";
+const CURSOR_TEXT_FLUSH_INTERVAL = "100 millis";
+const CURSOR_REASONING_FLUSH_INTERVAL = "200 millis";
 
 interface ActiveCursorTextStream {
   current: ActiveCursorTextSegment | null;
@@ -1636,7 +1637,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   : Effect.void,
               ),
             )
-            .pipe(Effect.delay(CURSOR_TEXT_FLUSH_INTERVAL), Effect.forkIn(sessionScope));
+            .pipe(
+              Effect.delay(
+                kind === "reasoning" ? CURSOR_REASONING_FLUSH_INTERVAL : CURSOR_TEXT_FLUSH_INTERVAL,
+              ),
+              Effect.forkIn(sessionScope),
+            );
         });
 
         const closeTextSegment = (

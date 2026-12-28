@@ -115,7 +115,8 @@ const PI_DRIVER_KIND = PI_PROVIDER;
 // Inherit Pi's configured defaultProvider/defaultModel without calling set_model.
 const PI_INHERIT_MODEL_SLUG = "default";
 
-const STREAM_FLUSH_MS = 50;
+const STREAM_FLUSH_MS = 100;
+const REASONING_STREAM_FLUSH_MS = 200;
 const PI_REQUEST_TIMEOUT_MS = 15_000;
 const PI_SUBAGENT_ASYNC_PREFIX = "PI_SUBAGENT_ASYNC_JSON:";
 const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -1411,7 +1412,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         Effect.fnUntraced(function* (turn: ActivePiTurn, item: PiStreamItemState) {
           if (item.flushScheduled || item.completed) return;
           item.flushScheduled = true;
-          yield* Effect.sleep(Duration.millis(STREAM_FLUSH_MS)).pipe(
+          yield* Effect.sleep(
+            Duration.millis(
+              item.kind === "reasoning" ? REASONING_STREAM_FLUSH_MS : STREAM_FLUSH_MS,
+            ),
+          ).pipe(
             Effect.andThen(
               Effect.suspend(() => {
                 item.flushScheduled = false;

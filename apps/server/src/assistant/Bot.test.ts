@@ -5356,6 +5356,89 @@ describe("t3_bot_status MCP tool", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "scopes getShellSnapshot to deduplicated non-excluded ids and skips querying when empty without global supervision",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-status-scoped-" });
+        const projectId = ProjectId.make("project:bot-status-scoped");
+        const botThreadId = ThreadId.make("thread:bot-status-scoped-main");
+        const watchedA = ThreadId.make("thread:bot-status-scoped-a");
+        const excludedB = ThreadId.make("thread:bot-status-scoped-b");
+        const calls: Array<ProjectionStore.ShellSnapshotOptions | undefined> = [];
+        const makeLayer = (overrides: {
+          readonly botThreadId: ThreadId | null;
+          readonly botWatchedThreadIds: ReadonlyArray<ThreadId>;
+          readonly botExcludedThreadIds: ReadonlyArray<ThreadId>;
+        }) =>
+          Layer.mergeAll(
+            ServerConfig.layerTest(baseDir, baseDir),
+            ServerSettings.layerTest({
+              ...DEFAULT_SERVER_SETTINGS,
+              botEnabled: true,
+              botGlobalSupervision: false,
+              ...overrides,
+            }),
+            Layer.succeed(ThreadManagementService.ThreadManagementService, {
+              getShellSnapshot: (options?: ProjectionStore.ShellSnapshotOptions) => {
+                calls.push(options);
+                const requested = new Set(options?.threadIds ?? []);
+                return Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: [
+                    makeThreadShell({
+                      id: watchedA,
+                      projectId,
+                      title: "Watched A",
+                      status: "running",
+                    }),
+                  ].filter((shell) => requested.has(shell.id)),
+                  archivedThreads: [],
+                });
+              },
+            } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+          );
+
+        const emptyStatus = yield* readBotStatus({ environmentId: ENV_ID, client: undefined }).pipe(
+          Effect.provide(
+            Layer.merge(
+              makeLayer({
+                botThreadId: null,
+                botWatchedThreadIds: [excludedB],
+                botExcludedThreadIds: [excludedB],
+              }),
+              NodeServices.layer,
+            ),
+          ),
+        );
+        assert.deepEqual(calls, []);
+        assert.deepEqual(emptyStatus.supervisedThreads, []);
+
+        const scopedStatus = yield* readBotStatus({
+          environmentId: ENV_ID,
+          client: undefined,
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              makeLayer({
+                botThreadId,
+                botWatchedThreadIds: [watchedA, watchedA, excludedB],
+                botExcludedThreadIds: [excludedB],
+              }),
+              NodeServices.layer,
+            ),
+          ),
+        );
+        assert.deepEqual(calls, [{ location: "active", threadIds: [watchedA, botThreadId] }]);
+        assert.deepEqual(
+          scopedStatus.supervisedThreads.map((thread) => thread.threadId),
+          [watchedA],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("resolveBotModelSelection", () => {

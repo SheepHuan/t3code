@@ -432,7 +432,7 @@ const openCodeTokenEstimate = (text: string) => Math.round(text.length / 4);
 const OPENCODE_BACKGROUND_COMPACTION_TIMEOUT = "20 minutes";
 
 // OpenCode 1.x sends a delta per model chunk; running text is republished at most this often.
-const OPENCODE_TEXT_COALESCE_WINDOW = "50 millis";
+const OPENCODE_TEXT_COALESCE_WINDOW = "100 millis";
 
 type OpenCodeTextPart = Extract<OpenCodePart, { type: "text" | "reasoning" }>;
 

@@ -100,9 +100,17 @@ const createTab = DesktopIpc.makeIpcMethod({
     zoomFactor,
     colorScheme,
     serverTab,
+    environmentId,
+    profileId,
   }) {
     const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.createTab(tabId, { zoomFactor, colorScheme, serverTab });
+    yield* manager.createTab(tabId, {
+      zoomFactor,
+      colorScheme,
+      serverTab,
+      environmentId,
+      profileId,
+    });
   }),
 });
 

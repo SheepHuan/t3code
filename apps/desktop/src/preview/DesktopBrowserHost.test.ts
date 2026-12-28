@@ -1607,6 +1607,120 @@ describe("DesktopBrowserHost", () => {
   );
 
   it.effect(
+    "passes cookieSyncScope to syncBeforeNavigate on CDP navigation and skips incognito tabs",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<string> = [];
+        const syncBeforeNavigate = vi.fn((scopeKey?: string, environmentId?: string) =>
+          Effect.sync(() => {
+            calls.push(`sync:${scopeKey ?? ""}:${environmentId ?? ""}`);
+          }),
+        );
+        const host = yield* DesktopBrowserHost.make.pipe(
+          Effect.provideService(ZenCookieAutoSync.ZenCookieAutoSync, {
+            configure: () => Effect.void,
+            syncBeforeNavigate,
+            noteActivity: () => Effect.void,
+            invalidateCookies: () => Effect.void,
+            syncNow: () =>
+              Effect.succeed({
+                imported: 0,
+                totalSynced: 0,
+                skipped: 0,
+                syncedAt: "2026-12-11T00:00:00.000Z",
+              }),
+            getStatus: Effect.succeed({
+              enabled: true,
+              syncing: false,
+              lastSyncedAt: null,
+              lastImported: 0,
+              totalSynced: 0,
+              lastError: null,
+            }),
+          }),
+        );
+        const scopedKey = { threadId: "thread-scoped", tabId: "tab-scoped" };
+        const scopedScope = BrowserSession.resolvePartitionScope("env-a", "work").scope;
+        const scopedDebuggee = makeDebuggee();
+        host.attach(scopedKey, {
+          ...scopedDebuggee.tab,
+          cookieSyncScope: {
+            scopeKey: scopedScope,
+            environmentId: "env-a",
+            persistent: true,
+          },
+        });
+        yield* Effect.yieldNow;
+
+        const sendScoped = (message: Record<string, unknown>) =>
+          host.handleCommandLine(
+            encodeJson({ type: "cdp", ...scopedKey, message: encodeJson(message) }),
+          );
+        yield* sendScoped({ id: 1, method: "Target.setAutoAttach", params: {} });
+        yield* sendScoped({
+          id: 2,
+          method: "Target.attachToTarget",
+          params: { targetId: "GUEST" },
+        });
+        yield* settle;
+        yield* sendScoped({
+          id: 3,
+          method: "Page.navigate",
+          params: { url: "https://example.com/" },
+          sessionId: "t3-preview-page",
+        });
+        yield* settle;
+        yield* sendScoped({
+          id: 4,
+          method: "Page.reload",
+          params: {},
+          sessionId: "t3-preview-page",
+        });
+        yield* settle;
+
+        const incognitoKey = { threadId: "thread-incognito", tabId: "tab-incognito" };
+        const incognitoDebuggee = makeDebuggee();
+        host.attach(incognitoKey, {
+          ...incognitoDebuggee.tab,
+          cookieSyncScope: {
+            scopeKey: BrowserSession.resolvePartitionScope("env-a", "incognito").scope,
+            environmentId: "env-a",
+            persistent: false,
+          },
+        });
+        yield* Effect.yieldNow;
+
+        const sendIncognito = (message: Record<string, unknown>) =>
+          host.handleCommandLine(
+            encodeJson({ type: "cdp", ...incognitoKey, message: encodeJson(message) }),
+          );
+        yield* sendIncognito({ id: 1, method: "Target.setAutoAttach", params: {} });
+        yield* sendIncognito({
+          id: 2,
+          method: "Target.attachToTarget",
+          params: { targetId: "GUEST" },
+        });
+        yield* settle;
+        yield* sendIncognito({
+          id: 3,
+          method: "Page.navigate",
+          params: { url: "https://example.com/" },
+          sessionId: "t3-preview-page",
+        });
+        yield* settle;
+        yield* sendIncognito({
+          id: 4,
+          method: "Page.reload",
+          params: {},
+          sessionId: "t3-preview-page",
+        });
+        yield* settle;
+
+        expect(calls).toEqual([`sync:${scopedScope}:env-a`, `sync:${scopedScope}:env-a`]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
     "lets a viewer answer the dialog of a reload the page's unsaved-changes guard blocks",
     () =>
       Effect.gen(function* () {

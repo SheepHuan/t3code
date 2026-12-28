@@ -6352,6 +6352,9 @@ describe("deleted thread worktrees", () => {
         yield* Deferred.succeed(startupSwept, undefined);
         yield* Deferred.await(delivered);
         yield* fixture.service.drain;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        yield* TestClock.adjust("1 minute");
+        yield* fixture.service.drain;
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
       }).pipe(Effect.provide(cleanupTestLayer)),
   );
@@ -6394,36 +6397,7 @@ describe("automatic sweep cooldown", () => {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture();
       fixture.setThreads([]);
-      const sendFirst = yield* Deferred.make<void>();
-      const sendRest = yield* Deferred.make<void>();
-      const firstDelivered = yield* Deferred.make<void>();
-      const restDelivered = yield* Deferred.make<void>();
-      yield* fixture.activate(
-        Stream.fromEffect(Deferred.await(sendFirst)).pipe(
-          Stream.flatMap(() => Stream.make(deletedEvent("first"))),
-          Stream.concat(
-            Stream.fromEffect(Deferred.succeed(firstDelivered, undefined)).pipe(Stream.drain),
-          ),
-          Stream.concat(
-            Stream.fromEffect(Deferred.await(sendRest)).pipe(
-              Stream.flatMap(() => Stream.make(deletedEvent("second"), deletedEvent("third"))),
-            ),
-          ),
-          Stream.concat(
-            Stream.fromEffect(Deferred.succeed(restDelivered, undefined)).pipe(Stream.drain),
-          ),
-        ),
-      );
-      // Let the startup sweep finish before any sweep is slowed.
-      yield* fixture.service.reports.pipe(
-        Stream.filter((report) => report !== null),
-        Stream.take(1),
-        Stream.runDrain,
-      );
-      yield* fixture.service.drain;
-      expect(fixture.snapshotReads()).toBe(1);
-
-      // The next automatic sweep takes five seconds, so it arms a five second cooldown.
+      // The startup full sweep takes five seconds, so it arms a five second cooldown.
       let slowed = false;
       fixture.setOnSnapshotRead(
         Effect.suspend(() => {
@@ -6432,23 +6406,341 @@ describe("automatic sweep cooldown", () => {
           return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
         }),
       );
-      yield* Deferred.succeed(sendFirst, undefined);
-      yield* Deferred.await(firstDelivered);
+      const sendRest = yield* Deferred.make<void>();
+      const restDelivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(sendRest)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("second"), deletedEvent("third"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(restDelivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
       yield* fixture.service.drain;
-      expect(fixture.snapshotReads()).toBe(2);
+      expect(fixture.snapshotReads()).toBe(1);
 
       // Two triggers during the cooldown coalesce into one sweep that waits it out.
       yield* Deferred.succeed(sendRest, undefined);
       yield* Deferred.await(restDelivered);
       yield* Effect.yieldNow;
-      expect(fixture.snapshotReads()).toBe(2);
+      expect(fixture.snapshotReads()).toBe(1);
       yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2 - 1);
       yield* Effect.yieldNow;
-      expect(fixture.snapshotReads()).toBe(2);
+      expect(fixture.snapshotReads()).toBe(1);
       yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
       yield* fixture.service.drain;
-      expect(fixture.snapshotReads()).toBe(3);
+      expect(fixture.snapshotReads()).toBe(2);
     }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "enforces a 60-second minimum cooldown for automatic project sweeps and coalesces distinct projects",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnDelete: true,
+        });
+        const repoB = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-cooldown-b-" }),
+        );
+        const worktreeB = `${fixture.config.worktreesDir}/cooldown-b`;
+        yield* fixture.command(repoB, ["init", "-b", "main"]);
+        yield* fixture.command(repoB, ["config", "user.email", "cleanup@example.test"]);
+        yield* fixture.command(repoB, ["config", "user.name", "Cleanup test"]);
+        yield* fixture.fs.writeFileString(`${repoB}/tracked.txt`, "original\n");
+        yield* fixture.command(repoB, ["add", "."]);
+        yield* fixture.command(repoB, ["commit", "-m", "initial"]);
+        yield* fixture.command(repoB, ["worktree", "add", "-b", "feature-b", worktreeB]);
+        fixture.setProjectRoots([fixture.repo, repoB]);
+        fixture.setThreads([]);
+
+        const projectDeletedEvent = (id: string, projectId: ProjectId) =>
+          ({
+            id: EventId.make(`event:${id}`),
+            type: "thread.deleted",
+            threadId: ThreadId.make(`thread-${id}`),
+            occurredAt: at(0),
+            payload: shell({ id: ThreadId.make(`thread-${id}`), projectId }),
+          }) as unknown as OrchestrationV2DomainEvent;
+
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(1);
+
+        const emit = (event: OrchestrationV2DomainEvent) =>
+          Effect.gen(function* () {
+            const delivered = yield* Deferred.make<void>();
+            yield* Queue.offer(events, { event, delivered });
+            yield* Deferred.await(delivered);
+          });
+
+        // A fast (<5s) automatic project sweep still arms a 60s minimum cooldown.
+        const fastMs = 200;
+        let step = 0;
+        fixture.setOnSnapshotRead(
+          Effect.suspend(() => {
+            step += 1;
+            if (step === 1) return TestClock.setTime(NOW_MS + fastMs);
+            if (step === 2) return TestClock.setTime(NOW_MS + 60_000 + fastMs + 15_900);
+            return Effect.void;
+          }),
+        );
+        yield* emit(projectDeletedEvent("fast-p1", ProjectId.make("project-1")));
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(2);
+
+        // Two distinct projects deleted during the cooldown coalesce into one sweep.
+        const deletedA = shell({
+          id: ThreadId.make("thread-del-a"),
+          projectId: ProjectId.make("project-1"),
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          deletedAt: at(-DAY_MS),
+        });
+        const deletedB = shell({
+          id: ThreadId.make("thread-del-b"),
+          projectId: ProjectId.make("project-2"),
+          branch: "feature-b",
+          worktreePath: worktreeB,
+          deletedAt: at(-DAY_MS),
+        });
+        fixture.setDeletedThreads([deletedA, deletedB]);
+        yield* emit(projectDeletedEvent("coalesce-p1", ProjectId.make("project-1")));
+        yield* emit(projectDeletedEvent("coalesce-p2", ProjectId.make("project-2")));
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(2);
+
+        yield* TestClock.setTime(NOW_MS + fastMs + 60_000 - 1);
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(2);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        expect(yield* fixture.fs.exists(worktreeB)).toBe(true);
+
+        // That coalesced sweep takes 15.9s and cleans both projects in a single pass.
+        yield* TestClock.setTime(NOW_MS + fastMs + 60_000);
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(3);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect(yield* fixture.fs.exists(worktreeB)).toBe(false);
+
+        // A 15.9s automatic project sweep also enforces the 60s minimum cooldown (not 15.9s).
+        const after15900 = NOW_MS + fastMs + 60_000 + 15_900;
+        yield* emit(projectDeletedEvent("after-15900", ProjectId.make("project-1")));
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(3);
+        yield* TestClock.setTime(after15900 + 15_900);
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(3);
+        yield* TestClock.setTime(after15900 + 60_000 - 1);
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(3);
+        yield* TestClock.setTime(after15900 + 60_000);
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(4);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "promotes queued project sweeps to a full sweep during cooldown while manual sweeps run immediately",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnDelete: true,
+        });
+        fixture.enableFiles();
+        fixture.setThreads([]);
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(1);
+
+        const emit = (event: OrchestrationV2DomainEvent) =>
+          Effect.gen(function* () {
+            const delivered = yield* Deferred.make<void>();
+            yield* Queue.offer(events, { event, delivered });
+            yield* Deferred.await(delivered);
+          });
+
+        // Fast automatic project sweep arms the 60s cooldown.
+        yield* emit(deletedEvent("arm-cooldown"));
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(2);
+
+        // Queue a project sweep, then promote it to full via stopped session with pending deletion.
+        yield* fixture.fs.makeDirectory(fixture.config.browserArtifactsDir, { recursive: true });
+        const artifact = `${fixture.config.browserArtifactsDir}/queued-full.png`;
+        yield* fixture.fs.writeFileString(artifact, "capture");
+        yield* fixture.fs.utimes(artifact, 1, 1);
+
+        yield* emit(deletedEvent("queued-project"));
+        yield* emit({
+          id: EventId.make("event:promote-full"),
+          type: "provider-session.updated",
+          threadId: ThreadId.make("thread-queued-project"),
+          occurredAt: at(0),
+          payload: {
+            id: ProviderSessionId.make("session-promote"),
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            status: "stopped",
+            cwd: fixture.worktree,
+            model: null,
+            capabilities: CodexProviderCapabilities,
+            createdAt: at(-DAY_MS),
+            updatedAt: at(0),
+            lastError: null,
+          },
+        });
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(2);
+        expect(yield* fixture.fs.exists(artifact)).toBe(true);
+
+        // Manual sweep ignores the cooldown and runs immediately.
+        const manualReport = yield* fixture.service.runNow;
+        expect(manualReport.trigger).toBe("manual");
+        expect(fixture.snapshotReads()).toBe(3);
+
+        // Recreate an expired artifact to confirm the queued automatic sweep stayed promoted to full.
+        yield* fixture.fs.writeFileString(artifact, "capture");
+        yield* fixture.fs.utimes(artifact, 1, 1);
+        yield* TestClock.setTime(NOW_MS + 60_000 - 1);
+        yield* Effect.yieldNow;
+        expect(fixture.snapshotReads()).toBe(3);
+        expect(yield* fixture.fs.exists(artifact)).toBe(true);
+
+        yield* TestClock.setTime(NOW_MS + 60_000);
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(4);
+        expect(yield* fixture.fs.exists(artifact)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "skips global browser artifacts, logs, and empty workspace containers on project-scoped sweeps",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnDelete: true,
+        });
+        fixture.setThreads([]);
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+
+        fixture.enableFiles();
+        yield* fixture.fs.makeDirectory(fixture.config.browserArtifactsDir, { recursive: true });
+        yield* fixture.fs.makeDirectory(fixture.config.logsDir, { recursive: true });
+        const artifact = `${fixture.config.browserArtifactsDir}/expired.png`;
+        const currentLog = `${fixture.config.logsDir}/server.log`;
+        const rotatedLog = `${currentLog}.1`;
+        const emptyProjectDir = `${fixture.config.stateDir}/workspaces/projects/empty-project`;
+        const emptySessionDir = `${fixture.config.stateDir}/workspaces/sessions/empty-session`;
+        yield* fixture.fs.writeFileString(artifact, "capture");
+        yield* fixture.fs.writeFileString(currentLog, "current");
+        yield* fixture.fs.writeFileString(rotatedLog, "rotated");
+        yield* fixture.fs.makeDirectory(emptyProjectDir, { recursive: true });
+        yield* fixture.fs.makeDirectory(emptySessionDir, { recursive: true });
+        for (const target of [artifact, currentLog, rotatedLog, emptyProjectDir, emptySessionDir]) {
+          yield* fixture.fs.utimes(target, 1, 1);
+        }
+
+        const delivered = yield* Deferred.make<void>();
+        yield* Queue.offer(events, { event: deletedEvent("skip-global"), delivered });
+        yield* Deferred.await(delivered);
+        yield* fixture.service.drain;
+
+        const scopedReport = yield* fixture.service.latestReport;
+        expect(scopedReport?.trigger).toBe("automatic");
+        expect(
+          scopedReport?.entries.some(
+            (entry) => entry.kind === "browser-artifacts" || entry.kind === "logs",
+          ),
+        ).toBe(false);
+        expect(yield* fixture.fs.exists(artifact)).toBe(true);
+        expect(yield* fixture.fs.exists(rotatedLog)).toBe(true);
+        expect(yield* fixture.fs.exists(emptyProjectDir)).toBe(true);
+        expect(yield* fixture.fs.exists(emptySessionDir)).toBe(true);
+
+        const manualReport = yield* fixture.service.runNow;
+        expect(manualReport.trigger).toBe("manual");
+        expect(manualReport.entries).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ kind: "browser-artifacts", outcome: "removed" }),
+            expect.objectContaining({ kind: "logs", outcome: "removed" }),
+          ]),
+        );
+        expect(yield* fixture.fs.exists(artifact)).toBe(false);
+        expect(yield* fixture.fs.exists(rotatedLog)).toBe(false);
+        expect(yield* fixture.fs.exists(currentLog)).toBe(true);
+        expect(yield* fixture.fs.exists(emptyProjectDir)).toBe(false);
+        expect(yield* fixture.fs.exists(emptySessionDir)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
   it.effect("arms a cooldown longer than one minute for a slow automatic sweep", () =>
@@ -7518,11 +7810,13 @@ describe("storage cleanup reports and local file policies", () => {
           expect(fixture.snapshotReads()).toBe(startupReads + Number(worktreeOnDelete));
           expect(fixture.sessionLiveChecks()).toBe(worktreeOnDelete ? 6 : 0);
 
+          yield* TestClock.adjust("1 minute");
           yield* publish(sessionUpdated("stopped", ""));
           expect(fixture.snapshotReads()).toBe(startupReads + 2 * Number(worktreeOnDelete));
           expect(fixture.sessionLiveChecks()).toBe(worktreeOnDelete ? 6 : 0);
 
           fixture.setSessionLive(true);
+          yield* TestClock.adjust("1 minute");
           yield* publish({
             id: EventId.make("event:thread:deleted"),
             type: "thread.deleted",
@@ -9570,6 +9864,7 @@ it.effect(
           }),
         );
 
+        yield* TestClock.adjust("1 minute");
         yield* publishSessionStop("session-unrelated", unrelatedDir);
         expect(fixture.snapshotReads()).toBe(readsAfterTerminalClose);
 
@@ -11899,6 +12194,7 @@ it.effect(
 
         // A backwards wall-clock jump invalidates the entry cached at +6h.
         fixture.clearCommitPullRequestCalls();
+        yield* TestClock.adjust("1 minute");
         yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.commitPullRequestCalls()).toEqual([
@@ -13214,13 +13510,14 @@ it.effect(
         expect(mainBranchesCalls).toBe(2);
 
         // Backwards wall-clock jump invalidates remoteMainHeadsCache even within 2 minutes.
+        yield* TestClock.adjust("1 minute");
         yield* TestClock.setTime(NOW_MS + 2 * 60_000);
         yield* triggerAutomaticSweep;
         expect(mainBranchesCalls).toBe(3);
 
         // Merge event invalidates remoteMainHeadsCache for the repository.
         const mergeDelivered = yield* Deferred.make<void>();
-        yield* TestClock.setTime(NOW_MS + 2 * 60_000 + 30_000);
+        yield* TestClock.adjust("1 minute");
         yield* Queue.offer(mergeQueue, {
           event: {
             projectId: ProjectId.make("project-1"),
@@ -13241,12 +13538,12 @@ it.effect(
         yield* fixture.service.runNow;
         expect(mainBranchesCalls).toBe(5);
 
-        yield* TestClock.setTime(NOW_MS + 3 * 60_000);
+        yield* TestClock.adjust("1 minute");
         yield* triggerAutomaticSweep;
         expect(mainBranchesCalls).toBe(6);
 
         // Automatic sweep above populated remoteMainHeadsCache; next automatic sweep reuses it.
-        yield* TestClock.setTime(NOW_MS + 3 * 60_000 + 30_000);
+        yield* TestClock.adjust("1 minute");
         yield* triggerAutomaticSweep;
         expect(mainBranchesCalls).toBe(6);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),

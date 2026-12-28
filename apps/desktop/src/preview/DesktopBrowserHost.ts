@@ -77,9 +77,17 @@ export interface DesktopBrowserTabKey {
   readonly tabId: string;
 }
 
+export interface CookieSyncScope {
+  readonly scopeKey: string;
+  readonly environmentId?: string;
+  readonly persistent: boolean;
+}
+
 export interface DesktopBrowserTabDebugger {
   readonly webContents: Electron.WebContents;
   readonly debugger: Electron.Debugger;
+  /** Partition scope for opt-in cookie sync before CDP navigation/reload commands. */
+  readonly cookieSyncScope?: CookieSyncScope;
   /** Runs after the server clears the tab's cookies, so state kept beside them goes too. */
   readonly cookiesCleared?: () => Promise<void>;
   /** Whether the person at this window is annotating the page, whose overlay is theirs alone. */
@@ -735,7 +743,17 @@ export const make = Effect.gen(function* () {
             (method === "Page.navigate" || method === "Page.reload") &&
             Option.isSome(cookieAutoSync)
           ) {
-            await runPromise(cookieAutoSync.value.syncBeforeNavigate());
+            const cookieScope = tab.debuggee.cookieSyncScope;
+            if (cookieScope?.persistent !== false) {
+              await runPromise(
+                cookieScope === undefined
+                  ? cookieAutoSync.value.syncBeforeNavigate()
+                  : cookieAutoSync.value.syncBeforeNavigate(
+                      cookieScope.scopeKey,
+                      cookieScope.environmentId,
+                    ),
+              );
+            }
             if (
               tab.relay !== relay ||
               webContents.isDestroyed() ||

@@ -2295,19 +2295,20 @@ describe("PiAdapter", () => {
       const flushAfter = Effect.fn("PiTest.flushAfter")(function* (
         key: string,
         record: Record<string, unknown>,
+        delayMs: number,
       ) {
         yield* fake.emitAll(record, pi.status(key, "done", key));
         yield* harness.awaitEventOf("provider_session.updated", (e) =>
           (e.providerSession.extensionStatuses ?? []).some((s) => s.key === key),
         );
-        yield* TestClock.adjust(Duration.millis(60));
+        yield* TestClock.adjust(Duration.millis(delayMs));
       });
       yield* fake.emitAll(pi.promptAck(), pi.agentStart, pi.assistantStart);
-      yield* flushAfter("a", update("thinking_delta", 0, { delta: "Let me " }));
-      yield* flushAfter("b", update("thinking_delta", 0, { delta: "think" }));
+      yield* flushAfter("a", update("thinking_delta", 0, { delta: "Let me " }), 200);
+      yield* flushAfter("b", update("thinking_delta", 0, { delta: "think" }), 200);
       yield* fake.emit(update("thinking_end", 0, { thinking: "Let me think" }));
-      yield* flushAfter("c", update("text_delta", 1, { delta: "Hel" }));
-      yield* flushAfter("d", update("text_delta", 1, { delta: "lo" }));
+      yield* flushAfter("c", update("text_delta", 1, { delta: "Hel" }), 100);
+      yield* flushAfter("d", update("text_delta", 1, { delta: "lo" }), 100);
       yield* fake.emitAll(
         update("text_end", 1, { content: "Hello" }),
         pi.assistantEnd(),

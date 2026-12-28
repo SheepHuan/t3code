@@ -205,7 +205,7 @@ effectIt.effect("skips scheduled scans while no client is in the foreground", ()
 });
 
 effectIt.effect(
-  "backs off steady-state background polling up to 15s and resets on process or listener changes",
+  "backs off steady-state background polling up to 30s and resets on process or listener changes",
   () => {
     let lsofRuns = 0;
     let stdout = `p1234\ncnode\nn*:${LSOF_TEST_PORT}\n`;
@@ -224,7 +224,7 @@ effectIt.effect(
       yield* scanner.retain;
       expect(lsofRuns).toBe(1);
 
-      // Unchanged polls back off: 3s -> 6s -> 12s -> 15s cap.
+      // Unchanged polls back off: 3s -> 6s -> 12s -> 24s -> 30s cap.
       yield* TestClock.adjust(Duration.seconds(3));
       expect(lsofRuns).toBe(2);
 
@@ -238,18 +238,23 @@ effectIt.effect(
       yield* TestClock.adjust(Duration.seconds(1));
       expect(lsofRuns).toBe(4);
 
-      yield* TestClock.adjust(Duration.seconds(14));
+      yield* TestClock.adjust(Duration.seconds(23));
       expect(lsofRuns).toBe(4);
       yield* TestClock.adjust(Duration.seconds(1));
       expect(lsofRuns).toBe(5);
 
+      yield* TestClock.adjust(Duration.seconds(29));
+      expect(lsofRuns).toBe(5);
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect(lsofRuns).toBe(6);
+
       // Background agent-recovery scans keep the backed-off poll schedule intact.
       yield* scanner.scan([], { refreshAgents: "backoff" });
-      expect(lsofRuns).toBe(6);
-      yield* TestClock.adjust(Duration.seconds(14));
-      expect(lsofRuns).toBe(6);
-      yield* TestClock.adjust(Duration.seconds(1));
       expect(lsofRuns).toBe(7);
+      yield* TestClock.adjust(Duration.seconds(29));
+      expect(lsofRuns).toBe(7);
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect(lsofRuns).toBe(8);
 
       // Re-registering identical terminal PIDs keeps the idle backoff intact.
       yield* scanner.registerTerminalProcesses({
@@ -258,7 +263,7 @@ effectIt.effect(
         processIds: [1234],
       });
       yield* TestClock.adjust(Duration.seconds(3));
-      expect(lsofRuns).toBe(7);
+      expect(lsofRuns).toBe(8);
 
       // A real terminal process change resets the idle sleep back to 3s without bursting immediately.
       yield* scanner.registerTerminalProcesses({
@@ -267,16 +272,16 @@ effectIt.effect(
         processIds: [1234, 5678],
       });
       yield* Effect.yieldNow;
-      expect(lsofRuns).toBe(7);
-      yield* TestClock.adjust(Duration.seconds(3));
       expect(lsofRuns).toBe(8);
+      yield* TestClock.adjust(Duration.seconds(3));
+      expect(lsofRuns).toBe(9);
 
       // Back off to 6s again, then verify a listener change resets the next poll back to 3s.
       stdout = `p1234\ncnode\nn*:${LSOF_TEST_PORT}\np5678\ncnode\nn*:${LSOF_TEST_PORT + 1}\n`;
       yield* TestClock.adjust(Duration.seconds(6));
-      expect(lsofRuns).toBe(9);
-      yield* TestClock.adjust(Duration.seconds(3));
       expect(lsofRuns).toBe(10);
+      yield* TestClock.adjust(Duration.seconds(3));
+      expect(lsofRuns).toBe(11);
     }).pipe(Effect.scoped, Effect.provide(layer));
   },
 );
