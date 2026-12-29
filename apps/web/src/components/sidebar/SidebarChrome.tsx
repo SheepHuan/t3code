@@ -130,7 +130,15 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         isElectron && "drag-region",
       )}
     >
-      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
+      {backdropVariant ? (
+        <SidebarStageBackdrop
+          variant={backdropVariant}
+          className={cn(
+            showMacosWindowControls &&
+              "[[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden",
+          )}
+        />
+      ) : null}
       <div
         className={cn(
           "relative z-10 flex min-w-0 flex-1 items-center gap-1.5 [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden",

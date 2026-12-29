@@ -108,4 +108,67 @@ describe("sidebar toggle shortcut", () => {
     await act(() => setFullscreen(false));
     expect(region()).toBe("drag");
   });
+
+  it("blends the collapsed icon rail header into the canvas under macOS traffic lights and restores on expand or fullscreen", async () => {
+    localStorage.setItem("chat_thread_sidebar_open", "false");
+    await page.viewport(1280, 800);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    let setFullscreen: (fullscreen: boolean) => void;
+    using _bridge = stubGlobal("desktopBridge", {
+      getWindowFullscreenState: () => false,
+      onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => {
+        setFullscreen = listener;
+        return () => {};
+      },
+      onMenuAction: () => () => {},
+    });
+    await using screen = await render(
+      <AppSidebarLayout>
+        <main className="bg-background">
+          <header className="drag-region h-[var(--workspace-topbar-height)]" />
+        </main>
+      </AppSidebarLayout>,
+    );
+
+    const wrapper = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')!;
+    const container = screen.container.querySelector<HTMLElement>(
+      '[data-slot="sidebar-container"]',
+    )!;
+    const inner = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-inner"]')!;
+    const rail = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-rail"]')!;
+    const main = screen.container.querySelector<HTMLElement>("main")!;
+
+    expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(true);
+    expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed");
+    expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(container, "::after").opacity).toBe("1");
+    expect(getComputedStyle(container, "::after").top).toBe("52px");
+    expect(getComputedStyle(inner).backgroundColor).toBe(getComputedStyle(main).backgroundColor);
+    expect(getComputedStyle(inner).backgroundImage).toBe("none");
+    expect(getComputedStyle(rail).top).toBe("52px");
+
+    await act(() => setFullscreen(true));
+    expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(false);
+    expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(container, "::after").opacity).toBe("0");
+    expect(getComputedStyle(rail).top).toBe("0px");
+
+    await act(() => setFullscreen(false));
+    expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(true);
+    expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+
+    const floatingTrigger = screen.container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-control] [data-sidebar="trigger"]',
+    )!;
+    await userEvent.click(floatingTrigger);
+    await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded"));
+    const expandedRail = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-rail"]')!;
+    await vi.waitFor(() => {
+      expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container, "::after").opacity).toBe("0");
+      expect(getComputedStyle(expandedRail).top).toBe("0px");
+    });
+
+    localStorage.removeItem("chat_thread_sidebar_open");
+  });
 });
