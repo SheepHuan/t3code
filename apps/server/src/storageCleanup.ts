@@ -248,6 +248,7 @@ const MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES = 256;
 const MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY = 32;
 const MAX_REMOTE_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
 const MAX_INTEGRATED_PATCHES_CACHE_ENTRIES = 1_024;
+const MAX_CLEANED_DELETED_REF_CACHE_ENTRIES = 4_096;
 const MERGED_BRANCH_PROJECT_CONCURRENCY = 4;
 const MERGED_BRANCH_PR_LOOKUP_CONCURRENCY = 8;
 const WORKTREE_INTEGRATION_PREWARM_CONCURRENCY = 8;
@@ -744,6 +745,18 @@ const make = Effect.gen(function* () {
   // Ancestry and patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
   const integratedBranchCache = new Map<string, boolean>();
   const integratedPatchesCache = new Map<string, boolean>();
+  // Deleted workspace baseline ref prefixes already verified absent; transient Git failures stay out.
+  const cleanedBaselineRefPrefixes = new Set<string>();
+  // Deleted threads whose legacy checkpoint refs were verified absent; transient failures stay out.
+  const cleanedLegacyCheckpointThreads = new Set<string>();
+  const rememberBoundedCacheEntry = (cache: Set<string>, key: string) => {
+    if (cache.has(key)) return;
+    if (cache.size >= MAX_CLEANED_DELETED_REF_CACHE_ENTRIES) {
+      const oldest = cache.values().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.add(key);
+  };
 
   const canonicalMergeRepositoryKey = (url: string): string | null => {
     const repoKey = GitManager.pullRequestRepositoryKey(url);
@@ -6653,61 +6666,87 @@ const make = Effect.gen(function* () {
     targets: ReadonlyMap<string, ReadonlySet<string>>,
     fallbackPatterns: ReadonlyArray<string>,
     logLabel: string,
+    options?: {
+      readonly alreadyCleaned?: (commonDir: string, prefix: string) => boolean;
+      readonly onRepositoryCleaned?: (commonDir: string, prefixes: ReadonlySet<string>) => void;
+    },
   ) {
     if (targets.size === 0) return;
-    const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
-    for (const [cwd, prefixes] of targets) {
-      yield* Effect.gen(function* () {
-        if (!(yield* fs.exists(cwd))) return;
-        const result = yield* git.execute({
-          operation: "StorageCleanup.refRepository",
-          cwd,
-          args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-          allowNonZeroExit: true,
-        });
-        if (result.exitCode !== 0) return;
-        const commonDir = yield* fs.realPath(result.stdout.trim());
-        const repository = repositories.get(commonDir) ?? { cwd, prefixes: new Set<string>() };
-        for (const prefix of prefixes) repository.prefixes.add(prefix);
-        repositories.set(commonDir, repository);
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning(`${logLabel} repository inspection failed`, { cause }),
+    const resolved = yield* Effect.forEach(
+      [...targets],
+      ([cwd, prefixes]) =>
+        Effect.gen(function* () {
+          if (!(yield* fs.exists(cwd).pipe(Effect.orElseSucceed(() => false)))) return null;
+          const result = yield* git.execute({
+            operation: "StorageCleanup.refRepository",
+            cwd,
+            args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            allowNonZeroExit: true,
+          });
+          if (result.exitCode !== 0) return null;
+          const commonDir = yield* fs.realPath(result.stdout.trim());
+          return { cwd, commonDir, prefixes };
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning(`${logLabel} repository inspection failed`, { cause }).pipe(
+              Effect.as(null),
+            ),
+          ),
         ),
-      );
+      { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
+    );
+    const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
+    for (const entry of resolved) {
+      if (entry === null) continue;
+      const repository = repositories.get(entry.commonDir) ?? {
+        cwd: entry.cwd,
+        prefixes: new Set<string>(),
+      };
+      for (const prefix of entry.prefixes) {
+        if (options?.alreadyCleaned?.(entry.commonDir, prefix) === true) continue;
+        repository.prefixes.add(prefix);
+      }
+      if (repository.prefixes.size > 0) repositories.set(entry.commonDir, repository);
     }
-    for (const [, { cwd, prefixes }] of repositories) {
-      yield* Effect.gen(function* () {
-        const patterns =
-          prefixes.size <= 64
-            ? [...prefixes].map((prefix) => prefix.replace(/\/+$/, ""))
-            : [...fallbackPatterns];
-        const result = yield* git.execute({
-          operation: "StorageCleanup.listOwnedRefs",
-          cwd,
-          args: ["for-each-ref", "--format=%(refname)", ...patterns],
-          maxOutputBytes: 16 * 1024 * 1024,
-        });
-        const refs = result.stdout
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(
-            (ref) =>
-              ref !== "" &&
-              [...prefixes].some((prefix) =>
-                prefix.endsWith("/") ? ref.startsWith(prefix) : ref === prefix,
-              ),
-          );
-        if (refs.length === 0) return;
-        yield* git.execute({
-          operation: "StorageCleanup.deleteOwnedRefs",
-          cwd,
-          args: ["update-ref", "--no-deref", "-z", "--stdin"],
-          stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-        });
-        yield* Effect.logInfo(`storage cleanup removed ${logLabel}`, { refCount: refs.length });
-      }).pipe(Effect.catch((cause) => Effect.logWarning(`${logLabel} cleanup failed`, { cause })));
-    }
+    yield* Effect.forEach(
+      [...repositories],
+      ([commonDir, { cwd, prefixes }]) =>
+        Effect.gen(function* () {
+          const patterns =
+            prefixes.size <= 64
+              ? [...prefixes].map((prefix) => prefix.replace(/\/+$/, ""))
+              : [...fallbackPatterns];
+          const result = yield* git.execute({
+            operation: "StorageCleanup.listOwnedRefs",
+            cwd,
+            args: ["for-each-ref", "--format=%(refname)", ...patterns],
+            maxOutputBytes: 16 * 1024 * 1024,
+          });
+          const refs = result.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(
+              (ref) =>
+                ref !== "" &&
+                [...prefixes].some((prefix) =>
+                  prefix.endsWith("/") ? ref.startsWith(prefix) : ref === prefix,
+                ),
+            );
+          if (refs.length > 0) {
+            yield* git.execute({
+              operation: "StorageCleanup.deleteOwnedRefs",
+              cwd,
+              args: ["update-ref", "--no-deref", "-z", "--stdin"],
+              stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            });
+            yield* Effect.logInfo(`storage cleanup removed ${logLabel}`, { refCount: refs.length });
+          }
+          options?.onRepositoryCleaned?.(commonDir, prefixes);
+        }).pipe(
+          Effect.catch((cause) => Effect.logWarning(`${logLabel} cleanup failed`, { cause })),
+        ),
+      { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY, discard: true },
+    );
   });
 
   const cleanCompletedWorkspacePreparations = Effect.fn(
@@ -6916,7 +6955,12 @@ const make = Effect.gen(function* () {
         ? rows.filter((row) => row.projectId !== null && projectIds.has(row.projectId as ProjectId))
         : rows;
     if (scopedRows.length === 0) return;
+    const threadsWithScopes = new Set<string>();
+    for (const row of scopedRows) {
+      if (row.scopeId !== null) threadsWithScopes.add(row.threadId);
+    }
     const targets = new Map<string, Set<string>>();
+    const legacyThreadDirs = new Map<string, Set<string>>();
     // A scope's rows are the only record of its ref prefix, so they go only once a complete
     // listing of the repository holding its refs has been cleaned. Git answers from an enclosing
     // repository when a nested one is gone, so that repository must be the checkout rooted at
@@ -6929,6 +6973,8 @@ const make = Effect.gen(function* () {
     >();
     const cleanedScopeIds = new Set<string>();
     for (const row of scopedRows) {
+      const legacyOnly = row.scopeId === null && !threadsWithScopes.has(row.threadId);
+      if (legacyOnly && cleanedLegacyCheckpointThreads.has(row.threadId)) continue;
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
       const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
@@ -6979,117 +7025,190 @@ const make = Effect.gen(function* () {
         const owned = targets.get(key) ?? new Set<string>();
         for (const prefix of prefixes) owned.add(prefix);
         targets.set(key, owned);
+        if (legacyOnly) {
+          const dirs = legacyThreadDirs.get(row.threadId) ?? new Set<string>();
+          dirs.add(key);
+          legacyThreadDirs.set(row.threadId, dirs);
+        }
       }
     }
+    type CheckpointDirectoryState =
+      | { readonly cwd: string; readonly kind: "missing" }
+      | { readonly cwd: string; readonly kind: "failed" }
+      | {
+          readonly cwd: string;
+          readonly kind: "resolved";
+          readonly commonDir: string;
+          readonly prefixes: ReadonlySet<string>;
+          readonly scopeIds: ReadonlySet<string>;
+        };
+    const directoryStates = yield* Effect.forEach(
+      [...targets],
+      ([cwd, prefixes]) =>
+        Effect.gen(function* () {
+          if (!(yield* fs.exists(cwd))) return { cwd, kind: "missing" } as const;
+          const result = yield* git.execute({
+            operation: "StorageCleanup.checkpointRepository",
+            cwd,
+            args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            allowNonZeroExit: true,
+          });
+          if (result.exitCode !== 0) return { cwd, kind: "failed" } as const;
+          const commonDir = yield* fs.realPath(result.stdout.trim());
+          const scopeIds = yield* Effect.gen(function* () {
+            const resolvedScopeIds = new Set<string>();
+            const scopes = checkouts.get(cwd);
+            if (scopes === undefined) return resolvedScopeIds;
+            const realCwd = yield* fs.realPath(cwd);
+            let topLevelMatches: boolean | undefined;
+            for (const { scopeId, removedWorktree, isCommonDir } of scopes) {
+              if (isCommonDir) {
+                if (
+                  realCwd === commonDir &&
+                  (removedWorktree === null || !(yield* fs.exists(removedWorktree)))
+                )
+                  resolvedScopeIds.add(scopeId);
+                continue;
+              }
+              if (topLevelMatches === undefined) {
+                const root = yield* git.execute({
+                  operation: "StorageCleanup.checkpointCheckoutRoot",
+                  cwd,
+                  args: ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+                  allowNonZeroExit: true,
+                });
+                topLevelMatches =
+                  root.exitCode === 0 &&
+                  !root.stdoutTruncated &&
+                  (yield* fs.realPath(root.stdout.trim())) === realCwd;
+              }
+              if (
+                topLevelMatches &&
+                (removedWorktree === null || !(yield* fs.exists(removedWorktree)))
+              )
+                resolvedScopeIds.add(scopeId);
+            }
+            return resolvedScopeIds;
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("checkpoint repository inspection failed", { cause }).pipe(
+                Effect.as(new Set<string>()),
+              ),
+            ),
+          );
+          return { cwd, kind: "resolved", commonDir, prefixes, scopeIds } as const;
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("checkpoint repository inspection failed", { cause }).pipe(
+              Effect.as({ cwd, kind: "failed" } as const),
+            ),
+          ),
+        ),
+      { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
+    );
+    const directoryStateByCwd = new Map<string, CheckpointDirectoryState>();
     const repositories = new Map<
       string,
       { cwd: string; prefixes: Set<string>; scopeIds: Set<string> }
     >();
-    for (const [cwd, prefixes] of targets) {
-      yield* Effect.gen(function* () {
-        if (!(yield* fs.exists(cwd))) return;
-        const result = yield* git.execute({
-          operation: "StorageCleanup.checkpointRepository",
-          cwd,
-          args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-          allowNonZeroExit: true,
-        });
-        if (result.exitCode !== 0) return;
-        const commonDir = yield* fs.realPath(result.stdout.trim());
-        const repository = repositories.get(commonDir) ?? {
-          cwd,
-          prefixes: new Set<string>(),
-          scopeIds: new Set<string>(),
-        };
-        for (const prefix of prefixes) repository.prefixes.add(prefix);
-        repositories.set(commonDir, repository);
-        const scopes = checkouts.get(cwd);
-        if (scopes === undefined) return;
-        const realCwd = yield* fs.realPath(cwd);
-        let topLevelMatches: boolean | undefined;
-        for (const { scopeId, removedWorktree, isCommonDir } of scopes) {
-          if (isCommonDir) {
-            if (
-              realCwd === commonDir &&
-              (removedWorktree === null || !(yield* fs.exists(removedWorktree)))
-            )
-              repository.scopeIds.add(scopeId);
-            continue;
-          }
-          if (topLevelMatches === undefined) {
-            const root = yield* git.execute({
-              operation: "StorageCleanup.checkpointCheckoutRoot",
-              cwd,
-              args: ["rev-parse", "--path-format=absolute", "--show-toplevel"],
-              allowNonZeroExit: true,
-            });
-            topLevelMatches =
-              root.exitCode === 0 &&
-              !root.stdoutTruncated &&
-              (yield* fs.realPath(root.stdout.trim())) === realCwd;
-          }
-          if (topLevelMatches && (removedWorktree === null || !(yield* fs.exists(removedWorktree))))
-            repository.scopeIds.add(scopeId);
-        }
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("checkpoint repository inspection failed", { cause }),
-        ),
-      );
+    for (const state of directoryStates) {
+      directoryStateByCwd.set(state.cwd, state);
+      if (state.kind !== "resolved") continue;
+      const repository = repositories.get(state.commonDir) ?? {
+        cwd: state.cwd,
+        prefixes: new Set<string>(),
+        scopeIds: new Set<string>(),
+      };
+      for (const prefix of state.prefixes) repository.prefixes.add(prefix);
+      for (const scopeId of state.scopeIds) repository.scopeIds.add(scopeId);
+      repositories.set(state.commonDir, repository);
     }
-    for (const [commonDir, { cwd, prefixes, scopeIds }] of repositories) {
-      yield* Effect.gen(function* () {
-        yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
-        // Small sets of deleted scopes need not enumerate active threads' refs.
-        // For large sets, retain the single broad query rather than spawning
-        // multiple Git processes or building an unbounded command line.
-        const patterns =
-          prefixes.size <= 64
-            ? [...prefixes].map((prefix) => prefix.slice(0, -1))
-            : ["refs/t3/checkpoints/", "refs/t3/orchestration-v2/checkpoints/"];
-        // Live threads' refs can outgrow any output cap, so keep only owned refs as lines arrive.
-        const ownedRefs: string[] = [];
-        yield* git.execute({
-          operation: "StorageCleanup.listCheckpointRefs",
-          cwd,
-          args: ["for-each-ref", "--format=%(refname)", ...patterns],
-          appendTruncationMarker: true,
-          keepLineCallbacksAfterTruncation: true,
-          progress: {
-            onStdoutLine: (ref) => {
-              if (prefixes.has(ref.slice(0, ref.lastIndexOf("/") + 1))) ownedRefs.push(ref);
-              return Effect.void;
-            },
-          },
-        });
-        const refs = ownedRefs.filter((ref) => {
-          const ordinalStart = ref.lastIndexOf("/") + 1;
-          return (
-            prefixes.has(ref.slice(0, ordinalStart)) &&
-            /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart))
-          );
-        });
-        if (refs.length > 0) {
+    const repositoryOutcomes = yield* Effect.forEach(
+      [...repositories],
+      ([commonDir, { cwd, prefixes, scopeIds }]) =>
+        Effect.gen(function* () {
+          yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
+          // Small sets of deleted scopes need not enumerate active threads' refs.
+          // For large sets, retain the single broad query rather than spawning
+          // multiple Git processes or building an unbounded command line.
+          const patterns =
+            prefixes.size <= 64
+              ? [...prefixes].map((prefix) => prefix.slice(0, -1))
+              : ["refs/t3/checkpoints/", "refs/t3/orchestration-v2/checkpoints/"];
+          // Live threads' refs can outgrow any output cap, so keep only owned refs as lines arrive.
+          const ownedRefs: string[] = [];
           yield* git.execute({
-            operation: "StorageCleanup.deleteCheckpointRefs",
+            operation: "StorageCleanup.listCheckpointRefs",
             cwd,
-            // Remove a symbolic checkpoint itself, never its branch/tag target.
-            args: ["-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-z", "--stdin"],
-            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            args: ["for-each-ref", "--format=%(refname)", ...patterns],
+            appendTruncationMarker: true,
+            keepLineCallbacksAfterTruncation: true,
+            progress: {
+              onStdoutLine: (ref) => {
+                if (prefixes.has(ref.slice(0, ref.lastIndexOf("/") + 1))) ownedRefs.push(ref);
+                return Effect.void;
+              },
+            },
           });
-          yield* Effect.logInfo("storage cleanup removed checkpoint refs", {
-            refCount: refs.length,
+          const refs = ownedRefs.filter((ref) => {
+            const ordinalStart = ref.lastIndexOf("/") + 1;
+            return (
+              prefixes.has(ref.slice(0, ordinalStart)) &&
+              /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart))
+            );
           });
+          if (refs.length > 0) {
+            yield* git.execute({
+              operation: "StorageCleanup.deleteCheckpointRefs",
+              cwd,
+              // Remove a symbolic checkpoint itself, never its branch/tag target.
+              args: ["-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "-z", "--stdin"],
+              stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            });
+            yield* Effect.logInfo("storage cleanup removed checkpoint refs", {
+              refCount: refs.length,
+            });
+          }
+          const repositoryCleanedScopeIds = new Set(scopeIds);
+          // Refs found here prove this repository held the scope, wherever its cwd sat in it.
+          for (const ref of refs) {
+            const scopeId = scopeIdByPrefix.get(ref.slice(0, ref.lastIndexOf("/") + 1));
+            if (scopeId !== undefined) repositoryCleanedScopeIds.add(scopeId);
+          }
+          return { commonDir, ok: true, cleanedScopeIds: [...repositoryCleanedScopeIds] };
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("checkpoint ref cleanup failed", { cause }).pipe(
+              Effect.as({ commonDir, ok: false, cleanedScopeIds: [] as string[] }),
+            ),
+          ),
+        ),
+      { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
+    );
+    const cleanedCommonDirs = new Set<string>();
+    for (const outcome of repositoryOutcomes) {
+      if (!outcome.ok) continue;
+      cleanedCommonDirs.add(outcome.commonDir);
+      for (const scopeId of outcome.cleanedScopeIds) cleanedScopeIds.add(scopeId);
+    }
+    for (const [threadId, dirs] of legacyThreadDirs) {
+      let existingDirs = 0;
+      let verified = true;
+      for (const dir of dirs) {
+        const state = directoryStateByCwd.get(dir);
+        if (state === undefined) {
+          verified = false;
+          break;
         }
-        for (const scopeId of scopeIds) cleanedScopeIds.add(scopeId);
-        // Refs found here prove this repository held the scope, wherever its cwd sat in it.
-        for (const ref of refs) {
-          const scopeId = scopeIdByPrefix.get(ref.slice(0, ref.lastIndexOf("/") + 1));
-          if (scopeId !== undefined) cleanedScopeIds.add(scopeId);
+        if (state.kind === "missing") continue;
+        existingDirs += 1;
+        if (state.kind !== "resolved" || !cleanedCommonDirs.has(state.commonDir)) {
+          verified = false;
+          break;
         }
-      }).pipe(
-        Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
-      );
+      }
+      if (verified && existingDirs > 0)
+        rememberBoundedCacheEntry(cleanedLegacyCheckpointThreads, threadId);
     }
     const cleaned = [...requiredScopeIdsByOwner.entries()]
       .filter(([, required]) => [...required].every((scopeId) => cleanedScopeIds.has(scopeId)))
@@ -7868,9 +7987,16 @@ const make = Effect.gen(function* () {
   );
 
   const cleanDeletedWorkspaceArtifacts = Effect.fn("StorageCleanup.cleanDeletedWorkspaceArtifacts")(
-    function* () {
+    function* (projectIds?: ReadonlySet<ProjectId>, trigger?: StorageCleanupReport["trigger"]) {
+      if (projectIds !== undefined && projectIds.size === 0) return;
+      const pushDownProjectFilter =
+        projectIds !== undefined && projectIds.size <= 500 && typeof sql.in === "function";
+      const deletedProjectFilter = pushDownProjectFilter
+        ? sql`AND ${sql.in("t.project_id", [...projectIds])}`
+        : sql``;
       // Clean `refs/t3/workspace-baselines/<revisionId>/*` owned by deleted threads (excluding live fork ancestry).
       const baselineRows = yield* sql<{
+        projectId: string | null;
         revisionId: string | null;
         commonDir: string | null;
         workspaceRoot: string | null;
@@ -7884,6 +8010,7 @@ const make = Effect.gen(function* () {
           WHERE t.deleted_at IS NOT NULL
             AND json_valid(t.payload_json)
             AND json_extract(t.payload_json, '$.workspace.id') IS NOT NULL
+            ${deletedProjectFilter}
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_effect_outbox e
               WHERE e.thread_id = t.thread_id AND e.status NOT IN ('succeeded', 'cancelled')
@@ -7922,6 +8049,7 @@ const make = Effect.gen(function* () {
           SELECT revision_id FROM live_threads WHERE revision_id IS NOT NULL
         ), deleted_revisions AS (
           SELECT d.revision_id,
+            d.project_id,
             d.thread_json,
             p.workspace_root
           FROM deleted_candidates d
@@ -7930,26 +8058,49 @@ const make = Effect.gen(function* () {
             AND d.revision_id NOT IN (SELECT revision_id FROM live_revisions)
         )
         SELECT d.revision_id AS "revisionId",
+          d.project_id AS "projectId",
           json_extract(r.value, '$.identity.commonDir') AS "commonDir",
           d.workspace_root AS "workspaceRoot"
         FROM deleted_revisions d, json_each(d.thread_json, '$.workspace.resources') r
       `.pipe(NodeSqliteClient.readOnly);
+      const scopedBaselineRows =
+        projectIds !== undefined && !pushDownProjectFilter
+          ? baselineRows.filter(
+              (row) => row.projectId !== null && projectIds.has(row.projectId as ProjectId),
+            )
+          : baselineRows;
       const baselineTargets = new Map<string, Set<string>>();
-      for (const row of baselineRows) {
+      for (const row of scopedBaselineRows) {
         if (!row.revisionId) continue;
         const prefix = `refs/t3/workspace-baselines/${row.revisionId}/`;
-        for (const cwd of [row.commonDir, row.workspaceRoot]) {
-          if (!cwd || isWslSharePath(cwd)) continue;
-          const key = path.resolve(cwd);
-          const owned = baselineTargets.get(key) ?? new Set<string>();
-          owned.add(prefix);
-          baselineTargets.set(key, owned);
-        }
+        const commonDirExists =
+          row.commonDir !== null &&
+          row.commonDir !== "" &&
+          !isWslSharePath(row.commonDir) &&
+          (yield* fs.exists(row.commonDir).pipe(Effect.orElseSucceed(() => false)));
+        const cwd = commonDirExists ? row.commonDir : row.workspaceRoot;
+        if (!cwd || isWslSharePath(cwd)) continue;
+        const key = path.resolve(cwd);
+        const owned = baselineTargets.get(key) ?? new Set<string>();
+        owned.add(prefix);
+        baselineTargets.set(key, owned);
       }
       yield* deleteGitRefsByPrefix(
         baselineTargets,
         ["refs/t3/workspace-baselines/"],
         "workspace baseline refs",
+        {
+          ...(trigger === "manual"
+            ? {}
+            : {
+                alreadyCleaned: (commonDir: string, prefix: string) =>
+                  cleanedBaselineRefPrefixes.has(`${commonDir}\0${prefix}`),
+              }),
+          onRepositoryCleaned: (commonDir, prefixes) => {
+            for (const prefix of prefixes)
+              rememberBoundedCacheEntry(cleanedBaselineRefPrefixes, `${commonDir}\0${prefix}`);
+          },
+        },
       );
 
       // Clean `managed_worktree_snapshots` and `refs/t3/worktree-cleanup/*` once every member thread is deleted.
@@ -7961,6 +8112,7 @@ const make = Effect.gen(function* () {
             INDEXED BY orchestration_v2_projection_threads_deleted_idx
           CROSS JOIN managed_worktree_snapshot_threads st ON st.thread_id = t.thread_id
           WHERE t.deleted_at IS NOT NULL
+            ${deletedProjectFilter}
           GROUP BY st.group_id
           HAVING NOT EXISTS (
             SELECT 1
@@ -8068,6 +8220,8 @@ const make = Effect.gen(function* () {
       remoteDefaultBranchCache.clear();
       integratedBranchCache.clear();
       integratedPatchesCache.clear();
+      cleanedBaselineRefPrefixes.clear();
+      cleanedLegacyCheckpointThreads.clear();
     }
     for (const [key, entry] of unmergedBranchPrCache)
       // A backwards wall-clock jump would otherwise keep the entry forever.
@@ -8260,7 +8414,7 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.catch((cause) => Effect.logWarning("deleted thread branch cleanup failed", { cause })),
     );
-    yield* cleanDeletedWorkspaceArtifacts().pipe(
+    yield* cleanDeletedWorkspaceArtifacts(projectIds, trigger).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("deleted workspace artifact cleanup failed", { cause }),
       ),

@@ -387,6 +387,8 @@ export interface GitRemoteStatusOptions {
   readonly refreshUpstreamOnlyOnDefaultBranch?: boolean;
   /** False skips the base-branch lookups and reports `aheadOfDefaultCount`, and `aheadCount` without an upstream, as 0. */
   readonly includeAheadOfDefault?: boolean;
+  /** False skips the upstream divergence count and reports `aheadCount` and `behindCount` as 0. */
+  readonly includeUpstreamDivergence?: boolean;
   /** Fail if Git cannot compare a tracked branch, so a failed read cannot suppress a push. */
   readonly requireUpstreamDivergence?: boolean;
 }

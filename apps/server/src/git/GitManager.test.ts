@@ -9532,6 +9532,51 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect(
+    "skips upstream divergence in the speculative status pre-probe while reporting final divergence counts",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-divergence-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        const branch = "feature/status-preprobe";
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "ahead.txt"), "ahead\n");
+        yield* runGit(repoDir, ["add", "ahead.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Local ahead commit"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:owner/repo.git",
+          remoteDir,
+        );
+
+        const statusOptions: Array<GitVcsDriver.GitRemoteStatusOptions | undefined> = [];
+        const { manager } = yield* makeManager({
+          onStatusDetailsRemote: (_cwd, options) =>
+            Effect.sync(() => {
+              statusOptions.push(options);
+            }),
+          providerScenario: { kind: "github", prListSequence: [[]] },
+        });
+
+        const remote = yield* manager.remoteStatus({ cwd: repoDir });
+        expect(remote?.aheadCount).toBe(1);
+        expect(remote?.behindCount).toBe(0);
+        expect(statusOptions).toHaveLength(2);
+        expect(statusOptions[0]).toMatchObject({
+          refreshUpstream: false,
+          includeAheadOfDefault: false,
+          includeUpstreamDivergence: false,
+          requireUpstreamDivergence: false,
+        });
+        expect(statusOptions[1]?.includeUpstreamDivergence).not.toBe(false);
+      }),
+  );
+
+  it.effect(
     "waits for upstream status refresh before PR lookup when a branch tracks origin/main so newly fetched remote refs are seen",
     () =>
       Effect.gen(function* () {
