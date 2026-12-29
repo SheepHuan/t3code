@@ -65,10 +65,15 @@ it.layer(layer)("PreviewManager", (it) => {
       const manager = yield* PreviewManager.PreviewManager;
       const collector = yield* collectEvents;
       const opened = yield* manager.open({ threadId, runtime: "server", reveal: false });
-      yield* manager.requestReveal({ threadId, tabId: opened.tabId, force: true });
+      yield* manager.requestReveal({
+        threadId,
+        tabId: opened.tabId,
+        force: true,
+        surface: "panel",
+      });
       const first = (yield* manager.list({ threadId })).sessions[0];
       expect(first?.reveal).toBe(true);
-      expect(first?.revealRequest?.force).toBe(true);
+      expect(first?.revealRequest).toMatchObject({ force: true, surface: "panel" });
       yield* manager.reportStatus({
         threadId,
         tabId: opened.tabId,
@@ -83,7 +88,7 @@ it.layer(layer)("PreviewManager", (it) => {
       yield* manager.requestReveal({ threadId, tabId: opened.tabId, force: false });
       const second = (yield* manager.list({ threadId })).sessions[0];
       expect(second?.revealRequest?.id).not.toBe(first?.revealRequest?.id);
-      expect(second?.revealRequest?.force).toBe(false);
+      expect(second?.revealRequest).toMatchObject({ force: false, surface: "auto" });
       const events = yield* collector.drain;
       const last = events.at(-1);
       expect(last?.type).toBe("navigated");
@@ -227,6 +232,108 @@ it.layer(layer)("PreviewManager", (it) => {
 
       const list = yield* manager.list({ threadId });
       expect(list.sessions.map((s) => s.tabId)).toEqual([b.tabId]);
+    }),
+  );
+
+  it.effect(
+    "populates revealRequest and event-level revealRequestId only on open(reveal: true) and requestReveal",
+    () =>
+      Effect.gen(function* () {
+        const threadId = freshThreadId();
+        const manager = yield* PreviewManager.PreviewManager;
+        const collector = yield* collectEvents;
+
+        const desktopTab = yield* manager.open({
+          threadId,
+          url: "http://localhost:5173",
+          runtime: "server",
+          reveal: true,
+          revealSurface: "panel",
+        });
+        expect(desktopTab.revealRequest).toMatchObject({ force: true, surface: "panel" });
+        yield* manager.markDesktopHosted({ threadId, tabId: desktopTab.tabId });
+        yield* manager.reportStatus({
+          threadId,
+          tabId: desktopTab.tabId,
+          navStatus: { _tag: "Success", url: "http://localhost:5173", title: "Home" },
+          canGoBack: false,
+          canGoForward: false,
+          serverControlled: true,
+        });
+        yield* manager.announce({ threadId, tabId: desktopTab.tabId });
+        yield* manager.requestReveal({
+          threadId,
+          tabId: desktopTab.tabId,
+          force: true,
+          surface: "float",
+        });
+
+        const forcedHeadless = yield* manager.open({
+          threadId,
+          runtime: "server",
+          headless: true,
+          reveal: false,
+        });
+        expect(forcedHeadless.revealRequest).toBeUndefined();
+        expect(forcedHeadless).toMatchObject({ headless: true, backendKind: "headless" });
+
+        const events = yield* collector.drain;
+        const openedDesktop = events.find(
+          (event) => event.type === "opened" && event.tabId === desktopTab.tabId,
+        );
+        expect(openedDesktop?.type === "opened" ? openedDesktop.revealRequestId : undefined).toBe(
+          desktopTab.revealRequest?.id,
+        );
+        const navigatedEvents = events.filter(
+          (event) => event.type === "navigated" && event.tabId === desktopTab.tabId,
+        );
+        expect(navigatedEvents).toHaveLength(2);
+        expect(
+          navigatedEvents[0]?.type === "navigated"
+            ? navigatedEvents[0].revealRequestId
+            : "unexpected",
+        ).toBeUndefined();
+        expect(
+          navigatedEvents[1]?.type === "navigated" ? navigatedEvents[1].revealRequestId : undefined,
+        ).toBeTruthy();
+
+        const listed = yield* manager.list({ threadId });
+        const byId = new Map(listed.sessions.map((s) => [s.tabId, s]));
+        expect(byId.get(desktopTab.tabId)?.backendKind).toBe("desktop");
+        expect(byId.get(forcedHeadless.tabId)).toMatchObject({
+          headless: true,
+          backendKind: "headless",
+        });
+      }),
+  );
+
+  it.effect("rejects uncontrolled resize and adjust for server tabs", () =>
+    Effect.gen(function* () {
+      const threadId = freshThreadId();
+      const manager = yield* PreviewManager.PreviewManager;
+      const opened = yield* manager.open({ threadId, runtime: "server", reveal: false });
+
+      const rejectedResize = yield* manager
+        .resize({
+          threadId,
+          tabId: opened.tabId,
+          viewport: { _tag: "freeform", width: 800, height: 600 },
+        })
+        .pipe(Effect.flip);
+      expect(rejectedResize._tag).toBe("PreviewControlRequiredError");
+
+      const rejectedAdjust = yield* manager
+        .adjust({ threadId, tabId: opened.tabId, clear: "cookies" })
+        .pipe(Effect.flip);
+      expect(rejectedAdjust._tag).toBe("PreviewControlRequiredError");
+
+      const adjusted = yield* manager.adjust({
+        threadId,
+        tabId: opened.tabId,
+        zoomFactor: 1.25,
+        serverControlled: true,
+      });
+      expect(adjusted.zoomFactor).toBe(1.25);
     }),
   );
 });

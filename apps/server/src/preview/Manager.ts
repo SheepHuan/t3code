@@ -9,6 +9,7 @@ import {
   type PreviewOpenInput,
   type PreviewReportStatusInput,
   type PreviewResizeInput,
+  type PreviewRevealSurface,
   type PreviewAdjustInput,
   FILL_PREVIEW_VIEWPORT,
   PreviewSessionLookupError,
@@ -59,6 +60,10 @@ export class PreviewManager extends Context.Service<
     readonly markHeadless: (
       input: PreviewCloseInput & { readonly tabId: string },
     ) => Effect.Effect<void, PreviewError>;
+    /** Records that a server tab is hosted by the environment's desktop app. */
+    readonly markDesktopHosted: (
+      input: PreviewCloseInput & { readonly tabId: string },
+    ) => Effect.Effect<void, PreviewError>;
     /** Records which engine runs a tab and what it can do, for clients and server routing. */
     readonly markBackend: (input: {
       readonly threadId: ThreadId;
@@ -72,13 +77,17 @@ export class PreviewManager extends Context.Service<
       input: PreviewCloseInput & { readonly tabId: string },
     ) => Effect.Effect<void, PreviewError>;
     readonly requestReveal: (
-      input: PreviewCloseInput & { readonly tabId: string; readonly force: boolean },
+      input: PreviewCloseInput & {
+        readonly tabId: string;
+        readonly force: boolean;
+        readonly surface?: PreviewRevealSurface;
+      },
     ) => Effect.Effect<void, PreviewError>;
     readonly resize: (
-      input: PreviewResizeInput,
+      input: PreviewResizeInput & { readonly serverControlled?: boolean },
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly adjust: (
-      input: PreviewAdjustInput,
+      input: PreviewAdjustInput & { readonly serverControlled?: boolean },
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     /** Publishes or clears the human-takeover request for a tab. */
     readonly setHandoff: (input: {
@@ -222,6 +231,16 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       // Persisted client surfaces must not bind to a different tab after a server restart.
       const tabId = `${newPreviewTabId()}${runtime === "server" ? `_${serverEpoch}` : ""}`;
       const updatedAt = yield* currentIsoTimestamp;
+      const forceHeadless = runtime === "server" && input.headless === true;
+      const backendKind = input.backendKind ?? (forceHeadless ? ("headless" as const) : undefined);
+      const revealRequest =
+        input.reveal === true
+          ? {
+              id: yield* random.uuidV4(),
+              force: true,
+              surface: input.revealSurface ?? ("panel" as const),
+            }
+          : undefined;
       const snapshot: PreviewSessionSnapshot = {
         threadId: input.threadId,
         tabId,
@@ -233,15 +252,17 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         viewport: input.viewport ?? FILL_PREVIEW_VIEWPORT,
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
         ...(runtime === undefined ? {} : { runtime }),
+        ...(forceHeadless ? { headless: true } : {}),
         ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
         ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
         ...(runtime === "server" && input.automationOwner !== undefined
           ? { automationOwner: input.automationOwner }
           : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
+        ...(revealRequest === undefined ? {} : { revealRequest }),
         ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
         ...(input.backendId === undefined ? {} : { backendId: input.backendId as never }),
-        ...(input.backendKind === undefined ? {} : { backendKind: input.backendKind }),
+        ...(backendKind === undefined ? {} : { backendKind }),
         ...(input.supportedOperations === undefined
           ? {}
           : { supportedOperations: [...input.supportedOperations] }),
@@ -266,6 +287,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
             serverEpoch,
             revision,
             snapshot,
+            ...(revealRequest === undefined ? {} : { revealRequestId: revealRequest.id }),
           });
           return [snapshot, { sessions, revision }] as const;
         }),
@@ -332,10 +354,44 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.markSessionHeadless")(function* (session) {
-        if (session.snapshot.headless) return { next: session, emit: null, result: undefined };
+        const nextBackendKind = session.snapshot.backendKind ?? ("headless" as const);
+        if (session.snapshot.headless && session.snapshot.backendKind === nextBackendKind) {
+          return { next: session, emit: null, result: undefined };
+        }
         const snapshot: PreviewSessionSnapshot = {
           ...session.snapshot,
           headless: true,
+          backendKind: nextBackendKind,
+          updatedAt: yield* currentIsoTimestamp,
+        };
+        return {
+          next: { ...session, snapshot },
+          emit: {
+            type: "resized",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: snapshot.updatedAt,
+            snapshot,
+          },
+          result: undefined,
+        };
+      }),
+    );
+  });
+
+  const markDesktopHosted: PreviewManager["Service"]["markDesktopHosted"] = Effect.fn(
+    "PreviewManager.markDesktopHosted",
+  )(function* (input) {
+    return yield* mutateExistingSession(
+      input.threadId,
+      input.tabId,
+      Effect.fn("PreviewManager.markSessionDesktopHosted")(function* (session) {
+        if (session.snapshot.backendKind === "desktop") {
+          return { next: session, emit: null, result: undefined };
+        }
+        const snapshot: PreviewSessionSnapshot = {
+          ...session.snapshot,
+          backendKind: "desktop",
           updatedAt: yield* currentIsoTimestamp,
         };
         return {
@@ -410,6 +466,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         input.threadId,
         input.tabId,
         Effect.fn("PreviewManager.resizeSession")(function* (session) {
+          if (session.snapshot.runtime === "server" && !input.serverControlled)
+            return yield* new PreviewControlRequiredError({ tabId: input.tabId });
           const updatedAt = yield* currentIsoTimestamp;
           const snapshot: PreviewSessionSnapshot = {
             ...session.snapshot,
@@ -438,6 +496,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         input.threadId,
         input.tabId,
         Effect.fn("PreviewManager.adjustSession")(function* (session) {
+          if (session.snapshot.runtime === "server" && !input.serverControlled)
+            return yield* new PreviewControlRequiredError({ tabId: input.tabId });
           const updatedAt = yield* currentIsoTimestamp;
           const snapshot: PreviewSessionSnapshot = {
             ...session.snapshot,
@@ -570,6 +630,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           revealRequest: {
             id: yield* random.uuidV4(),
             force: input.force,
+            surface: input.surface ?? "auto",
           },
           updatedAt: yield* currentIsoTimestamp,
         };
@@ -581,6 +642,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
             tabId: session.tabId,
             createdAt: snapshot.updatedAt,
             snapshot,
+            revealRequestId: snapshot.revealRequest.id,
           },
           result: undefined,
         };
@@ -599,6 +661,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     requestReveal,
     reportStatus,
     markHeadless,
+    markDesktopHosted,
     markBackend,
     announce,
     resize,

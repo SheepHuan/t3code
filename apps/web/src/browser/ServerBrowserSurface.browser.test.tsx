@@ -397,7 +397,7 @@ describe("ServerBrowserSurface frames", () => {
     ]);
   });
 
-  it("retains dialog drafts across reconnects only when the dialog instance ID matches", async () => {
+  it("clears dialog drafts and active pickers on disconnect or control generation change", async () => {
     setup();
     const { screen } = await renderSurface("you");
     await using _screen = screen;
@@ -409,10 +409,10 @@ describe("ServerBrowserSurface frames", () => {
       defaultValue: "",
       authChallengeId: "auth-1",
     };
-    const emitControl = async (dialog: PreviewStreamControl["dialog"]) => {
+    const emitControl = async (dialog: PreviewStreamControl["dialog"], generation = 1) => {
       const handlers = mocks.createClient.mock.calls.at(-1)![1];
       await act(() =>
-        handlers.onControl?.({ canOperate: true, controller: "you", generation: 1, dialog }),
+        handlers.onControl?.({ canOperate: true, controller: "you", generation, dialog }),
       );
     };
     const reconnect = async () => {
@@ -421,74 +421,55 @@ describe("ServerBrowserSurface frames", () => {
       await act(() => handlers.onConnectedChange(true));
     };
 
-    await emitControl(authDialog);
+    await emitControl(authDialog, 1);
     await userEvent.fill(screen.getByRole("textbox", { name: "Username" }), "alice");
     await userEvent.fill(screen.getByLabelText("Password"), "s3cr3t");
 
-    // Reconnecting while the same auth challenge is still open keeps the draft.
-    await reconnect();
-    await emitControl(authDialog);
+    // Re-emitting control on the same connection & generation preserves in-progress typing.
+    await emitControl(authDialog, 1);
     await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("alice");
     await expect.element(screen.getByLabelText("Password")).toHaveValue("s3cr3t");
 
-    // A different auth challenge resets both username and password.
-    await emitControl({ ...authDialog, dialogId: "dialog-auth-2", authChallengeId: "auth-2" });
+    // Disconnecting clears credentials even if the same dialog ID reappears after reconnect.
+    await reconnect();
+    await emitControl(authDialog, 1);
     await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("");
     await expect.element(screen.getByLabelText("Password")).toHaveValue("");
 
-    // JS prompt drafts survive reconnects only for the same dialogId.
+    // A control generation change (you -> you) clears drafts, fileChooser, and selectMenu.
     const promptDialog = {
       dialogId: "dialog-prompt-1",
       type: "prompt",
       message: "Enter token",
       defaultValue: "initial",
     };
-    await emitControl(promptDialog);
-    await expect
-      .element(screen.getByRole("textbox", { name: "Dialog response" }))
-      .toHaveValue("initial");
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    await emitControl(promptDialog, 1);
     await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "draft-token");
-
-    await reconnect();
-    await emitControl(promptDialog);
+    await act(() =>
+      handlers.onFileChooser?.({
+        multiple: false,
+        accept: "",
+        uploadUrl: "http://preview.test/upload",
+        credentials: false,
+      }),
+    );
     await expect
-      .element(screen.getByRole("textbox", { name: "Dialog response" }))
-      .toHaveValue("draft-token");
+      .element(screen.getByRole("dialog", { name: "Choose files for the page" }))
+      .toBeVisible();
 
-    // A second prompt with identical message/defaultValue but a new dialogId must NOT inherit the old draft.
-    await reconnect();
-    await emitControl({ ...promptDialog, dialogId: "dialog-prompt-2" });
+    await emitControl(promptDialog, 2);
     await expect
       .element(screen.getByRole("textbox", { name: "Dialog response" }))
       .toHaveValue("initial");
+    expect(screen.getByRole("dialog", { name: "Choose files for the page" }).query()).toBeNull();
 
-    // A prompt without a dialog instance ID never inherits an earlier draft across reconnects,
-    // but keeps its draft when control state re-emits on the same connection for an older server.
-    const legacyPrompt = { type: "prompt", message: "Enter token", defaultValue: "initial" };
+    // A different dialogId also resets the draft on the same generation.
     await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "draft-two");
-    await reconnect();
-    await emitControl(legacyPrompt);
+    await emitControl({ ...promptDialog, dialogId: "dialog-prompt-2" }, 2);
     await expect
       .element(screen.getByRole("textbox", { name: "Dialog response" }))
       .toHaveValue("initial");
-
-    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "legacy-draft");
-    await emitControl(legacyPrompt);
-    await expect
-      .element(screen.getByRole("textbox", { name: "Dialog response" }))
-      .toHaveValue("legacy-draft");
-
-    await emitControl({ type: "prompt", message: "Enter backup code", defaultValue: "other" });
-    await expect
-      .element(screen.getByRole("textbox", { name: "Dialog response" }))
-      .toHaveValue("other");
-
-    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "other-draft");
-    await reconnect();
-    await emitControl({ type: "prompt", message: "Enter backup code", defaultValue: "other" });
-    await expect
-      .element(screen.getByRole("textbox", { name: "Dialog response" }))
-      .toHaveValue("other");
   });
 });
 
@@ -540,5 +521,118 @@ describe("ServerBrowserSurface frame cap", () => {
     ];
     expect(second.maxWidth).toBeGreaterThan(first.maxWidth);
     expect(second.maxHeight).toBeGreaterThan(first.maxHeight);
+  });
+});
+
+describe("ServerBrowserSurface remote security guards", () => {
+  it("passes autoControl=false, guards clipboard for non-controllers, clears drafts on control loss, and renders trusted host chrome + manual recovery", async () => {
+    setup();
+    const onReopenIsolated = vi.fn();
+    mocks.access = {
+      httpBase: "http://10.0.0.5:3773/api/preview-stream",
+      wsBase: "ws://10.0.0.5:3773/api/preview-stream",
+      query: {},
+      credentials: false,
+    } as never;
+    const container = document.createElement("div");
+    container.style.cssText = "width: 400px; height: 300px; display: flex;";
+    await using screen = await render(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-remote")}
+        threadId="thread-remote"
+        tabId="tab-remote"
+        visible
+        autoControl={false}
+        remoteHostLabel="GM3Pro"
+        backendLabel="Desktop browser"
+        onReopenIsolated={onReopenIsolated}
+        followSize={false}
+        className="flex-1"
+      />,
+      { container },
+    );
+    await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalled());
+    const [streamTarget, handlers] = mocks.createClient.mock.calls.at(-1)! as [
+      { autoControl?: boolean },
+      PreviewStreamEvents,
+    ];
+    expect(streamTarget.autoControl).toBe(false);
+
+    // Trusted host/backend badge + plain HTTP transport warning.
+    const hostEl = screen.getByText("GM3Pro").element();
+    expect(hostEl.getAttribute("data-privacy")).toBe("project");
+    await expect.element(screen.getByText(/Desktop browser/)).toBeVisible();
+    await expect.element(screen.getByText("Unencrypted HTTP")).toBeVisible();
+
+    // Non-controlling viewer ignores server clipboard pushes and renders bystander dialog copy.
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    using _restoreClipboard = {
+      [Symbol.dispose]: () => Reflect.deleteProperty(navigator, "clipboard"),
+    };
+    await act(() =>
+      handlers.onControl?.({
+        canOperate: true,
+        controller: "unclaimed",
+        generation: 1,
+        dialog: { dialogId: "d1", type: "auth", message: "", defaultValue: "" },
+      }),
+    );
+    await act(() => handlers.onClipboard?.("should-not-copy"));
+    expect(writeText).not.toHaveBeenCalled();
+    await expect
+      .element(screen.getByText("This page is asking for sign-in credentials."))
+      .toBeVisible();
+
+    // Taking control then losing control clears prompt/password drafts.
+    await act(() =>
+      handlers.onControl?.({
+        canOperate: true,
+        controller: "you",
+        generation: 2,
+        dialog: {
+          dialogId: "d1",
+          type: "auth",
+          message: "Sign in",
+          defaultValue: "",
+          authChallengeId: "auth-1",
+        },
+      }),
+    );
+    await userEvent.fill(screen.getByRole("textbox", { name: "Username" }), "alice");
+    await userEvent.fill(screen.getByLabelText("Password"), "secret");
+    await act(() =>
+      handlers.onControl?.({
+        canOperate: true,
+        controller: "another-viewer",
+        generation: 3,
+        dialog: { dialogId: "d1", type: "auth", message: "", defaultValue: "" },
+      }),
+    );
+    await act(() =>
+      handlers.onControl?.({
+        canOperate: true,
+        controller: "you",
+        generation: 4,
+        dialog: {
+          dialogId: "d1",
+          type: "auth",
+          message: "Sign in",
+          defaultValue: "",
+          authChallengeId: "auth-1",
+        },
+      }),
+    );
+    await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("");
+    await expect.element(screen.getByLabelText("Password")).toHaveValue("");
+
+    // Unavailable state offers manual isolated recovery button without triggering automatically.
+    await act(() => handlers.onUnavailable?.("The host's desktop browser is disconnected."));
+    expect(onReopenIsolated).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen in isolated browser" }));
+    expect(onReopenIsolated).toHaveBeenCalledOnce();
   });
 });

@@ -20,6 +20,7 @@ import { resolveAssetUrl } from "~/assets/assetUrls";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
 import {
   applyPreviewServerSnapshot,
+  markPreviewTabLocallyOpened,
   readThreadPreviewState,
   setActivePreviewTab,
   updatePreviewServerSnapshot,
@@ -100,6 +101,7 @@ export async function openUrlInPreview<E>(input: {
     },
   });
   return mapAtomCommandResult(result, (snapshot) => {
+    markPreviewTabLocallyOpened(threadRef, snapshot.tabId);
     if (input.background) {
       updatePreviewServerSnapshot(threadRef, snapshot);
       // Restore focus unless the user picked a tab while opening this one.

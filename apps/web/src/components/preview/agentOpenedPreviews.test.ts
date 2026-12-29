@@ -9,7 +9,11 @@ import {
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
+import {
+  browserMiniPlayerSource,
+  previewMiniPlayerSourceThreadRef,
+  usePreviewMiniPlayerStore,
+} from "../../previewMiniPlayerStore";
 import {
   __testing as previewStateTesting,
   applyPreviewServerEvent,
@@ -190,7 +194,14 @@ describe("dockFloatingPreviewInPanel", () => {
 });
 
 describe("revealServerTabs", () => {
-  const tab = (tabId: string, force?: boolean): PreviewSessionSnapshot => ({
+  const tab = (
+    tabId: string,
+    revealRequest?: {
+      readonly id?: string;
+      readonly force: boolean;
+      readonly surface?: "auto" | "panel" | "float";
+    },
+  ): PreviewSessionSnapshot => ({
     threadId: "thread-1",
     tabId,
     navStatus: { _tag: "Loading", url: "http://localhost:5173/", title: "" },
@@ -199,27 +210,99 @@ describe("revealServerTabs", () => {
     updatedAt: "2026-01-01T00:00:00.000Z",
     runtime: "server",
     reveal: true,
-    ...(force === undefined ? {} : { revealRequest: { id: "r1", force } }),
+    ...(revealRequest === undefined
+      ? {}
+      : {
+          revealRequest: {
+            id: revealRequest.id ?? "r1",
+            force: revealRequest.force,
+            surface: revealRequest.surface ?? "auto",
+          },
+        }),
   });
   const floatingTabId = () => {
     const source = miniPlayerSource();
     return source?.kind === "browser" ? source.tabId : null;
   };
+  const panelState = () => useRightPanelStore.getState().byThreadKey[threadKey];
 
-  it("floats revealed tabs, and only forced ones when floating previews are off", () => {
+  it("opens the right panel for surface='panel' regardless of floating preference and docks existing floats", () => {
     setup();
-    revealServerTabs(ref, [tab("tab_plain")], { autoShowFloatingPreview: false });
+    usePreviewMiniPlayerStore.getState().open(ref, browserMiniPlayerSource("tab_panel"));
+    revealServerTabs(ref, [tab("tab_panel", { id: "r-panel", force: true, surface: "panel" })], {
+      autoShowFloatingPreview: true,
+      sheetLayout: false,
+    });
+    expect(panelState()).toMatchObject({ isOpen: true, activeSurfaceId: "browser:tab_panel" });
     expect(floatingTabId()).toBeNull();
-    revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
-    expect(floatingTabId()).toBe("tab_forced");
   });
 
-  it("floats a revealed tab that is only in the closed panel", () => {
+  it("opens the right panel for surface='auto' when floating previews are off", () => {
+    setup();
+    revealServerTabs(ref, [tab("tab_plain", { id: "r-auto-off", force: false, surface: "auto" })], {
+      autoShowFloatingPreview: false,
+      sheetLayout: false,
+    });
+    expect(panelState()).toMatchObject({ isOpen: true, activeSurfaceId: "browser:tab_plain" });
+    expect(floatingTabId()).toBeNull();
+  });
+
+  it("switches an already-open panel for surface='auto' instead of stacking a floating preview", () => {
+    setup();
+    useRightPanelStore.getState().openBrowser(ref, "tab_existing");
+    revealServerTabs(ref, [tab("tab_new", { id: "r-open", force: false, surface: "auto" })], {
+      autoShowFloatingPreview: true,
+      sheetLayout: false,
+    });
+    expect(panelState()).toMatchObject({ isOpen: true, activeSurfaceId: "browser:tab_new" });
+    expect(floatingTabId()).toBeNull();
+  });
+
+  it("floats a revealed tab for surface='auto' when floating previews are on and the panel is closed", () => {
     setup();
     useRightPanelStore.getState().openBrowser(ref, "tab_a");
     useRightPanelStore.getState().close(ref);
-    revealServerTabs(ref, [tab("tab_a", false)], { autoShowFloatingPreview: true });
+    revealServerTabs(ref, [tab("tab_a", { id: "r-closed", force: false, surface: "auto" })], {
+      autoShowFloatingPreview: true,
+      sheetLayout: false,
+    });
+    expect(panelState()?.isOpen).toBe(false);
     expect(floatingTabId()).toBe("tab_a");
+  });
+
+  it("floats for surface='float' unless the open panel already shows that tab, and floats on sheet layouts", () => {
+    setup();
+    revealServerTabs(ref, [tab("tab_float", { id: "r-float", force: true, surface: "float" })], {
+      autoShowFloatingPreview: false,
+      sheetLayout: false,
+    });
+    expect(panelState()?.isOpen ?? false).toBe(false);
+    expect(floatingTabId()).toBe("tab_float");
+
+    setup();
+    revealServerTabs(ref, [tab("tab_sheet", { id: "r-sheet", force: true, surface: "panel" })], {
+      autoShowFloatingPreview: false,
+      sheetLayout: true,
+    });
+    expect(panelState()?.isOpen ?? false).toBe(false);
+    expect(floatingTabId()).toBe("tab_sheet");
+  });
+
+  it("deduplicates consumed revealRequest ids so closing the panel never reopens on duplicate snapshots", () => {
+    setup();
+    const request = tab("tab_once", { id: "r-dup", force: true, surface: "panel" });
+    revealServerTabs(ref, [request], { autoShowFloatingPreview: false, sheetLayout: false });
+    expect(panelState()?.isOpen).toBe(true);
+
+    useRightPanelStore.getState().close(ref);
+    revealServerTabs(ref, [request], { autoShowFloatingPreview: false, sheetLayout: false });
+    expect(panelState()?.isOpen).toBe(false);
+
+    revealServerTabs(ref, [tab("tab_once", { id: "r-next", force: true, surface: "panel" })], {
+      autoShowFloatingPreview: false,
+      sheetLayout: false,
+    });
+    expect(panelState()?.isOpen).toBe(true);
   });
 
   it("ends the float of a tab a forced reveal docks in the panel", () => {
@@ -227,10 +310,11 @@ describe("revealServerTabs", () => {
     useRightPanelStore.getState().openBrowser(ref, "tab_a");
     useRightPanelStore.getState().openBrowser(ref, "tab_b");
     usePreviewMiniPlayerStore.getState().open(ref, browserMiniPlayerSource("tab_a"));
-    revealServerTabs(ref, [tab("tab_a", true)], { autoShowFloatingPreview: true });
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
-      "browser:tab_a",
-    );
+    revealServerTabs(ref, [tab("tab_a", { id: "r-dock", force: true, surface: "panel" })], {
+      autoShowFloatingPreview: true,
+      sheetLayout: false,
+    });
+    expect(panelState()?.activeSurfaceId).toBe("browser:tab_a");
     expect(floatingTabId()).toBeNull();
   });
 
@@ -240,9 +324,16 @@ describe("revealServerTabs", () => {
     const stopHosting = hostRightPanel(sideChatRef, ref);
     try {
       useRightPanelStore.getState().openThread(ref, sideChatRef.threadId);
-      revealServerTabs(sideChatRef, [{ ...tab("tab_side", true), threadId: "side-chat-1" }], {
-        autoShowFloatingPreview: true,
-      });
+      revealServerTabs(
+        sideChatRef,
+        [
+          {
+            ...tab("tab_side", { id: "r-side", force: true, surface: "panel" }),
+            threadId: "side-chat-1",
+          },
+        ],
+        { autoShowFloatingPreview: true, sheetLayout: false },
+      );
       const hostPanel = useRightPanelStore.getState().byThreadKey[threadKey];
       const inHostPanel =
         hostPanel?.isOpen === true &&
@@ -250,6 +341,39 @@ describe("revealServerTabs", () => {
           (surface) => surface.kind === "preview" && surface.resourceId === "tab_side",
         );
       expect(inHostPanel || floatingTabId() === "tab_side").toBe(true);
+    } finally {
+      stopHosting();
+    }
+  });
+
+  it("preserves remote environmentId when floating a cross-environment side chat preview", () => {
+    setup();
+    const remoteSideChatRef = scopeThreadRef(
+      "env-remote" as EnvironmentId,
+      ThreadId.make("side-1"),
+    );
+    const stopHosting = hostRightPanel(remoteSideChatRef, ref);
+    try {
+      revealServerTabs(
+        remoteSideChatRef,
+        [
+          {
+            ...tab("tab_remote_side", { id: "r-remote-side", force: true, surface: "panel" }),
+            threadId: "side-1",
+          },
+        ],
+        { autoShowFloatingPreview: false, sheetLayout: false },
+      );
+      const source = miniPlayerSource();
+      expect(source).toEqual(browserMiniPlayerSource("tab_remote_side", remoteSideChatRef));
+      expect(previewMiniPlayerSourceThreadRef(ref, source!)).toEqual(remoteSideChatRef);
+
+      followPreviewSessions(remoteSideChatRef, {
+        ...previewStateTesting.EMPTY_THREAD_PREVIEW_STATE,
+        listLoaded: true,
+        sessions: {},
+      });
+      expect(miniPlayerSource()).toBeUndefined();
     } finally {
       stopHosting();
     }
@@ -319,7 +443,7 @@ describe("followPreviewSessions", () => {
 
       usePreviewMiniPlayerStore
         .getState()
-        .open(ref, browserMiniPlayerSource("tab_side", sideChatRef.threadId));
+        .open(ref, browserMiniPlayerSource("tab_side", sideChatRef));
       followPreviewSessions(sideChatRef, previewState([snapshot("tab_side")]));
       expect(miniPlayerSource()).toMatchObject({ tabId: "tab_side" });
       followPreviewSessions(sideChatRef, previewState([]));
@@ -411,7 +535,7 @@ describe("startAgentOpenedPreviews", () => {
 
   it("reveals an existing tab only for a new reveal request", () => {
     using _following = following();
-    const tab = serverTab({ revealRequest: { id: "r1", force: false } });
+    const tab = serverTab({ revealRequest: { id: "r1", force: false, surface: "auto" } });
     const other = serverTab({ tabId: "tab_b", updatedAt: "2026-01-01T00:00:01.000Z" });
     reconcilePreviewServerSessions(ref, { sessions: [tab, other], serverEpoch, revision: 1 });
 
@@ -422,13 +546,119 @@ describe("startAgentOpenedPreviews", () => {
     expect(readThreadPreviewState(ref).activeTabId).toBe("tab_b");
     navigated(3, {
       ...tab,
-      revealRequest: { id: "r2", force: true },
+      revealRequest: { id: "r2", force: true, surface: "panel" },
       updatedAt: "2026-01-01T00:00:02.000Z",
     });
     expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
       "browser:tab_a",
     );
     expect(readThreadPreviewState(ref).activeTabId).toBe("tab_a");
+  });
+
+  it("reveals only explicit live revealRequestId events before list and never resurrects old tabs on ordinary events", () => {
+    using _following = following();
+    const oldTab = serverTab({
+      tabId: "tab_old",
+      revealRequest: { id: "r-old", force: true, surface: "panel" },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const liveTab = serverTab({
+      tabId: "tab_live",
+      revealRequest: { id: "r-live", force: true, surface: "panel" },
+      updatedAt: "2026-01-01T00:00:05.000Z",
+    });
+
+    // Ordinary live navigated/resized events for an old tab carry no revealRequestId and must not resurrect it.
+    applyPreviewServerEvent(
+      ref,
+      {
+        type: "navigated",
+        threadId: "thread-1",
+        tabId: oldTab.tabId,
+        createdAt: "2026-01-01T00:00:02.000Z",
+        snapshot: { ...oldTab, updatedAt: "2026-01-01T00:00:02.000Z" },
+        serverEpoch,
+        revision: 1,
+      },
+      { live: true },
+    );
+    applyPreviewServerEvent(
+      ref,
+      {
+        type: "resized",
+        threadId: "thread-1",
+        tabId: oldTab.tabId,
+        createdAt: "2026-01-01T00:00:03.000Z",
+        snapshot: { ...oldTab, updatedAt: "2026-01-01T00:00:03.000Z" },
+        serverEpoch,
+        revision: 2,
+      },
+      { live: true },
+    );
+
+    // Explicit live reveal event overtakes the initial preview.list call.
+    applyPreviewServerEvent(
+      ref,
+      {
+        type: "navigated",
+        threadId: "thread-1",
+        tabId: liveTab.tabId,
+        createdAt: liveTab.updatedAt,
+        snapshot: liveTab,
+        revealRequestId: "r-live",
+        serverEpoch,
+        revision: 3,
+      },
+      { live: true },
+    );
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen ?? false).toBe(false);
+
+    reconcilePreviewServerSessions(ref, {
+      sessions: [oldTab, liveTab],
+      serverEpoch,
+      revision: 3,
+    });
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "browser:tab_live",
+    });
+    expect(browserTabs()).toEqual(["browser:tab_old", "browser:tab_live"]);
+  });
+
+  it("still reveals when the initial list includes a live reveal before the live event arrives", () => {
+    using _following = following();
+    const liveTab = serverTab({
+      tabId: "tab_reverse",
+      revealRequest: { id: "r-reverse", force: true, surface: "panel" },
+      updatedAt: "2026-01-01T00:00:05.000Z",
+    });
+
+    // Reverse race: initial list already returned revision 4 with the tab before its live rev 3 reveal arrived.
+    reconcilePreviewServerSessions(ref, {
+      sessions: [liveTab],
+      serverEpoch,
+      revision: 4,
+    });
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen ?? false).toBe(false);
+
+    applyPreviewServerEvent(
+      ref,
+      {
+        type: "navigated",
+        threadId: "thread-1",
+        tabId: liveTab.tabId,
+        createdAt: liveTab.updatedAt,
+        snapshot: liveTab,
+        revealRequestId: "r-reverse",
+        serverEpoch,
+        revision: 3,
+      },
+      { live: true },
+    );
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "browser:tab_reverse",
+    });
   });
 
   it("makes the tab the panel falls back to the active preview when the server closes its tab", () => {

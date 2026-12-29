@@ -57,7 +57,11 @@ interface Props {
   nativePictureInPicture: boolean;
   profileName: string | undefined;
   findShortcutLabel?: string | null;
-  move?: { readonly label: string; readonly onMove: () => void };
+  move?: {
+    readonly label: string;
+    readonly onMove: () => void;
+    readonly disabled?: boolean;
+  };
 }
 
 const MenuTriggerButton = () => {
@@ -123,7 +127,11 @@ export function PreviewMoreMenu({
             )}
           </MenuItem>
         ) : null}
-        {move ? <MenuItem onClick={move.onMove}>{move.label}</MenuItem> : null}
+        {move ? (
+          <MenuItem onClick={move.onMove} disabled={move.disabled}>
+            {move.label}
+          </MenuItem>
+        ) : null}
         {canResize ? (
           <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
             {t(deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar")}
@@ -199,8 +207,12 @@ export function PreviewMoreMenu({
               <span className="block truncate">{t("Profile: {name}", { name: profileName })}</span>
             </MenuGroupLabel>
           ) : null}
-          <MenuItem onClick={actions.clearCookies}>{t("Clear cookies")}</MenuItem>
-          <MenuItem onClick={actions.clearCache}>{t("Clear cache")}</MenuItem>
+          <MenuItem onClick={actions.clearCookies} disabled={disabled}>
+            {t("Clear cookies")}
+          </MenuItem>
+          <MenuItem onClick={actions.clearCache} disabled={disabled}>
+            {t("Clear cache")}
+          </MenuItem>
         </MenuGroup>
       </MenuPopup>
     </Menu>

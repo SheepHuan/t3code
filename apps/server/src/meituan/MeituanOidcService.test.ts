@@ -1026,6 +1026,7 @@ it.effect(
           resolveHandoff: () => Effect.succeed(false),
           listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
           probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+          allowsNativeDesktopControl: () => Effect.succeed(false),
           attachViewer: () => Effect.die("unused"),
         }),
       );

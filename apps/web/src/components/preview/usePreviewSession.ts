@@ -77,14 +77,14 @@ export function createPreviewSessionSyncAtom<EList = unknown, EEvents = unknown>
         }
       };
 
-      const applyLatestEvent = (result: Atom.Type<typeof eventsAtom>) => {
+      const applyLatestEvent = (result: Atom.Type<typeof eventsAtom>, live: boolean) => {
         if (!AsyncResult.isSuccess(result) || result.value.threadId !== threadRef.threadId) return;
         const currentEpoch = readThreadPreviewState(threadRef).serverEpoch;
         if (currentEpoch !== null && currentEpoch !== result.value.serverEpoch) {
           get.refresh(sessionsAtom);
           return;
         }
-        applyPreviewServerEvent(threadRef, result.value);
+        applyPreviewServerEvent(threadRef, result.value, { live });
       };
 
       get.addFinalizer(() => {
@@ -97,14 +97,14 @@ export function createPreviewSessionSyncAtom<EList = unknown, EEvents = unknown>
       });
       get.subscribe(eventsAtom, (result) => {
         eventsVersion += 1;
-        applyLatestEvent(result);
+        applyLatestEvent(result, true);
       });
       get.mount(sessionsAtom);
       get.mount(eventsAtom);
       queueMicrotask(() => {
         if (disposed) return;
         if (!reconciled) reconcileSessions(get.once(sessionsAtom));
-        if (eventsVersion === 0) applyLatestEvent(initialEvent);
+        if (eventsVersion === 0) applyLatestEvent(initialEvent, false);
       });
     }).pipe(Atom.setIdleTTL(idleTtlMs), Atom.withLabel(`preview:session-sync:${threadKey}`));
   });

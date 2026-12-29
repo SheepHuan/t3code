@@ -48,17 +48,14 @@ import {
 import { type ComposerImageAttachment, useComposerDraftStore } from "~/composerDraftStore";
 import { capturePreviewAnnotationScreenshot } from "~/lib/previewAnnotation";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
-import { ensureLocalApi } from "~/localApi";
 import { getClientSettings } from "~/hooks/useSettings";
 import {
   previewNavStatus,
   updatePreviewServerSnapshot,
   useThreadPreviewState,
 } from "~/previewStateStore";
-import {
-  resolveDiscoveredServerUrl,
-  resolveExternalServerUrl,
-} from "~/browser/browserTargetResolver";
+import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
+import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { previewEnvironment } from "~/state/preview";
@@ -97,6 +94,7 @@ import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
 import { toggleDesktopTabDevTools } from "~/browser/desktopTabLifetime";
 import {
   alternatePreviewRuntime,
+  previewBackendLabel,
   useDesktopLoadsLoopback,
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
@@ -146,15 +144,16 @@ function previewProfileName(
   return profiles.find((profile) => profile.id === profileId)?.name ?? t("Removed profile");
 }
 
-const localApi = typeof window === "undefined" ? null : ensureLocalApi();
-
 function ServerTabFileNotShown(props: {
   readonly threadRef: ScopedThreadRef;
   readonly tabId: string;
   readonly url: string;
   readonly download: { readonly id: string; readonly fileName: string };
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = usePreviewStreamAccess(props.threadRef.environmentId);
+  const openInSystemBrowser = useOpenInSystemBrowser(props.threadRef.environmentId);
   return (
     <PreviewFileNotShown
       url={props.url}
@@ -168,7 +167,15 @@ function ServerTabFileNotShown(props: {
             )
           : null
       }
-      onOpen={() => void localApi?.shell.openExternal(props.url).catch(() => undefined)}
+      onOpen={() =>
+        void openInSystemBrowser(props.url).catch((error) => {
+          toastManager.add({
+            type: "error",
+            title: gt`Could not open in system browser`,
+            description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+          });
+        })
+      }
     />
   );
 }
@@ -224,6 +231,8 @@ export function PreviewView({
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const isRemoteEnvironment = threadRef.environmentId !== primaryEnvironmentId;
+  const openInSystemBrowser = useOpenInSystemBrowser(threadRef.environmentId);
   const serverBrowser = useEnvironmentSupportsServerBrowser(threadRef.environmentId);
   const desktopLoadsLoopback = useDesktopLoadsLoopback(threadRef.environmentId);
   const adjust = useAtomCommand(previewEnvironment.adjust, "preview appearance or zoom");
@@ -253,6 +262,8 @@ export function PreviewView({
   const canResize = supportsPreviewOperation(snapshot, "resize");
   const canSetColorScheme = supportsPreviewOperation(snapshot, "setColorScheme");
   const readOnlyObservation = snapshot?.backendKind === "extension";
+  const serverBackendLabel = previewBackendLabel(snapshot, m);
+  const locallyOpened = tabId !== null && (previewState.locallyOpenedTabIds?.has(tabId) ?? false);
   const serverToolbarShown =
     canResize &&
     snapshot?.runtime === "server" &&
@@ -377,17 +388,24 @@ export function PreviewView({
   };
 
   const handleRefresh = () => {
-    if (isServerTab) serverSurfaceRef.current?.reload();
-    else if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId);
+    if (isServerTab) {
+      if (!serverInputDisabled) serverSurfaceRef.current?.reload();
+    } else if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId);
   };
 
   const handleStopLoading = () => {
-    if (isServerTab) serverSurfaceRef.current?.stopLoading();
-    else if (previewBridge && runtimeTabId) void previewBridge.stopLoading(runtimeTabId);
+    if (isServerTab) {
+      if (!serverInputDisabled) serverSurfaceRef.current?.stopLoading();
+    } else if (previewBridge && runtimeTabId) void previewBridge.stopLoading(runtimeTabId);
   };
 
   const adjustServerTab = async (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => {
     if (!tabId) return;
+    if (isServerTab) {
+      if (serverInputDisabled) return;
+      serverSurfaceRef.current?.adjust(change);
+      return;
+    }
     const result = await adjust({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, tabId, ...change },
@@ -456,41 +474,73 @@ export function PreviewView({
   };
 
   const handleToggleDeviceToolbar = () => {
-    if (!runtimeTabId || !tabId) return;
-    const target = { threadRef, tabId, runtimeTabId };
-    if (viewport._tag !== "fill") {
-      void commitBrowserViewportChange(target, FILL_PREVIEW_VIEWPORT).catch(() => undefined);
+    if (!runtimeTabId || !tabId || (isServerTab && serverInputDisabled)) return;
+    const nextViewport =
+      viewport._tag !== "fill"
+        ? FILL_PREVIEW_VIEWPORT
+        : browserResponsiveViewportForToggle({
+            defaults: browserDefaults,
+            // Only BrowserSurfaceSlot publishes a store rect; streamed tabs measure their own box.
+            panelRect: isServerTab
+              ? (serverSurfaceBoxRef.current?.getBoundingClientRect() ?? null)
+              : panelRect,
+            zoomFactor: isServerTab ? serverZoomFactor : layoutZoomFactor,
+          });
+    if (isServerTab) {
+      serverSurfaceRef.current?.viewport(nextViewport);
       return;
     }
-
-    void commitBrowserViewportChange(
-      target,
-      browserResponsiveViewportForToggle({
-        defaults: browserDefaults,
-        // Only BrowserSurfaceSlot publishes a store rect; streamed tabs measure their own box.
-        panelRect: isServerTab
-          ? (serverSurfaceBoxRef.current?.getBoundingClientRect() ?? null)
-          : panelRect,
-        zoomFactor: isServerTab ? serverZoomFactor : layoutZoomFactor,
-      }),
-    ).catch(() => undefined);
+    void commitBrowserViewportChange({ threadRef, tabId, runtimeTabId }, nextViewport).catch(
+      () => undefined,
+    );
   };
 
   const handleBack = () => {
-    if (isServerTab) serverSurfaceRef.current?.history(-1);
-    else if (previewBridge && runtimeTabId) void previewBridge.goBack(runtimeTabId);
+    if (isServerTab) {
+      if (!serverInputDisabled) serverSurfaceRef.current?.history(-1);
+    } else if (previewBridge && runtimeTabId) void previewBridge.goBack(runtimeTabId);
   };
 
   const handleForward = () => {
-    if (isServerTab) serverSurfaceRef.current?.history(1);
-    else if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId);
+    if (isServerTab) {
+      if (!serverInputDisabled) serverSurfaceRef.current?.history(1);
+    } else if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId);
   };
 
   const handleOpenInBrowser = () => {
-    if (!localApi || !url) return;
-    // A desktop tab's localhost is the environment's; the system browser needs its own route there.
-    const externalUrl = isServerTab ? url : resolveExternalServerUrl(threadRef.environmentId, url);
-    void localApi.shell.openExternal(externalUrl).catch(() => undefined);
+    if (!url) return;
+    void openInSystemBrowser(url).catch((error) => {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open in system browser`,
+        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+      });
+    });
+  };
+
+  const handleReopenIsolated = async () => {
+    if (!snapshot) return;
+    const openPanel = startPanelOpen();
+    const result = await openPreviewSession({
+      openPreview: open,
+      threadRef,
+      ...(url ? { url } : {}),
+      viewport,
+      profileId: INCOGNITO_BROWSER_PROFILE_ID,
+      runtime: "server",
+      headless: true,
+    });
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to reopen in isolated browser`,
+        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+      });
+      return;
+    }
+    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
   };
 
   const moveTarget = alternatePreviewRuntime(
@@ -1103,11 +1153,19 @@ export function PreviewView({
             <PreviewMoreMenu
               enabled={
                 runtimeTabId !== null &&
-                (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
+                (isServerTab
+                  ? !serverInputDisabled
+                  : serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
               actions={moreMenuActions}
               {...(moveTarget
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                ? {
+                    move: {
+                      label: moveLabel,
+                      onMove: () => void handleMoveTab(),
+                      disabled: isServerTab && serverInputDisabled,
+                    },
+                  }
                 : {})}
               profileName={activeProfileName}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
@@ -1142,13 +1200,12 @@ export function PreviewView({
                   setting={viewport}
                   width={serverToolbarWidth}
                   aspectRatio={serverLockedAspectRatio}
+                  disabled={serverInputDisabled}
                   onAspectRatioChange={setServerAspectRatio}
-                  onChange={(setting) =>
-                    commitBrowserViewportChange(
-                      { threadRef, tabId: snapshot.tabId, runtimeTabId },
-                      setting,
-                    )
-                  }
+                  onChange={async (setting) => {
+                    if (serverInputDisabled) return;
+                    serverSurfaceRef.current?.viewport(setting);
+                  }}
                 />
               </div>
             ) : null}
@@ -1170,7 +1227,13 @@ export function PreviewView({
                 tabId={snapshot.tabId}
                 pdfUrl={pdfUrl}
                 visible={visible}
+                autoControl={!isRemoteEnvironment || locallyOpened}
+                remoteHostLabel={isRemoteEnvironment ? environmentLabel : null}
+                backendLabel={isRemoteEnvironment ? serverBackendLabel : null}
                 readOnlyObservation={readOnlyObservation}
+                {...(snapshot.backendKind === "desktop"
+                  ? { onReopenIsolated: () => void handleReopenIsolated() }
+                  : {})}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                 onControl={(control) =>

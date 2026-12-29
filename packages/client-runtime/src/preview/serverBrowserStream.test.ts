@@ -186,6 +186,25 @@ describe("preview stream control", () => {
     client.stop();
   });
 
+  it("passes autoControl=false when requested and omits it by default", () => {
+    const defaultConn = connect();
+    expect(new URL(defaultConn.socket.url).searchParams.get("autoControl")).toBeNull();
+    defaultConn.client.stop();
+
+    const passiveClient = createPreviewStreamClient(
+      { ...target, autoControl: false },
+      {
+        onFrame: vi.fn(),
+        onControl: vi.fn(),
+        onViewport: vi.fn(),
+        onConnectedChange: vi.fn(),
+        onUnauthorized: vi.fn(),
+      },
+    );
+    expect(new URL(FakeSocket.current.url).searchParams.get("autoControl")).toBe("false");
+    passiveClient.stop();
+  });
+
   it("revokes input immediately on release and exposes pending dialog state", () => {
     const { client, socket, onControl } = connect();
     const owned = {

@@ -20,6 +20,7 @@ import {
   type PreviewBackendSummary,
   type PreviewHandoffState,
   type PreviewListBackendsResult,
+  type PreviewRevealSurface,
   type PreviewTabId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -227,6 +228,8 @@ export class WebExtensionBackend extends Context.Service<
       readonly url?: string | undefined;
       readonly profileId?: string | undefined;
       readonly agentSessionId?: string | undefined;
+      readonly reveal?: boolean | undefined;
+      readonly surface?: PreviewRevealSurface | undefined;
     }) => Effect.Effect<PreviewAutomationStatus, ServerBrowserOperationError>;
     readonly status: (
       threadId: string,
@@ -1129,6 +1132,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         ...(input.url === undefined ? {} : { url: input.url }),
         runtime: "server",
+        reveal: false,
         ...(input.agentSessionId === undefined ? {} : { automationOwner: input.agentSessionId }),
         backendId: target.connection.backendId,
         backendKind: "extension" as const,
@@ -1209,6 +1213,17 @@ const make = Effect.gen(function* () {
         serverControlled: true,
       })
       .pipe(Effect.ignore);
+    if (input.reveal !== false) {
+      const surface = input.surface ?? "auto";
+      yield* manager
+        .requestReveal({
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          force: input.reveal === true || surface === "panel",
+          surface,
+        })
+        .pipe(Effect.ignore);
+    }
     yield* sendViewerState(tab).pipe(Effect.ignore);
     return statusOf(tab, input.agentSessionId);
   });

@@ -36,8 +36,10 @@ const mocks = vi.hoisted(() => ({
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
+  locallyOpenedTabIds: new Set<string>(),
+  openInSystemBrowser: vi.fn(async (_url: string): Promise<void> => undefined),
   supportedOperations: undefined as ReadonlyArray<string> | undefined,
-  backendKind: undefined as "extension" | undefined,
+  backendKind: undefined as "desktop" | "headless" | "extension" | undefined,
   handoff: null as null | undefined,
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
@@ -113,6 +115,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
   useThreadPreviewState: (() => ({
     activeTabId: "tab-1",
     serverEpoch: mocks.serverEpoch,
+    locallyOpenedTabIds: mocks.locallyOpenedTabIds,
     desktopByTabId: {
       "tab-1": {
         hasWebContents: true,
@@ -215,13 +218,27 @@ vi.mock(import("~/browser/previewRuntime"), async (original) => ({
 }));
 
 vi.mock(import("~/browser/browserViewportActions"), { spy: true });
+vi.mock(import("~/browser/useOpenInSystemBrowser"), () => ({
+  useOpenInSystemBrowser: () => mocks.openInSystemBrowser,
+}));
 // The real surface opens a preview stream to the server; only its box matters here.
 vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   ...(await original()),
-  ServerBrowserSurface: ((props: { className?: string; readOnlyObservation?: boolean }) => (
+  ServerBrowserSurface: ((props: {
+    className?: string;
+    readOnlyObservation?: boolean;
+    autoControl?: boolean;
+    remoteHostLabel?: string | null;
+    backendLabel?: string | null;
+    onReopenIsolated?: () => void;
+  }) => (
     <div
       data-testid="server-browser-surface"
       data-readonly-observation={props.readOnlyObservation ? "true" : "false"}
+      data-auto-control={props.autoControl === false ? "false" : "true"}
+      data-remote-host={props.remoteHostLabel ?? ""}
+      data-backend-label={props.backendLabel ?? ""}
+      data-has-reopen-isolated={props.onReopenIsolated ? "true" : "false"}
       className={props.className}
     />
   )) as never,
@@ -268,6 +285,8 @@ function setup() {
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.locallyOpenedTabIds = new Set();
+  mocks.openInSystemBrowser.mockReset().mockResolvedValue(undefined);
   mocks.supportedOperations = undefined;
   mocks.backendKind = undefined;
   mocks.handoff = null;
@@ -374,5 +393,61 @@ describe("PreviewView", () => {
         .element()
         .getAttribute("data-readonly-observation"),
     ).toBe("true");
+  });
+
+  it("opens remote streamed tabs in passive mode with trusted host metadata and routes external open through useOpenInSystemBrowser", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.backendKind = "desktop";
+    await using screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+
+    const surface = screen.getByTestId("server-browser-surface").element();
+    expect(surface.getAttribute("data-auto-control")).toBe("false");
+    expect(surface.getAttribute("data-remote-host")).toBe("WSL");
+    expect(surface.getAttribute("data-backend-label")).toBe("Desktop browser");
+    expect(surface.getAttribute("data-has-reopen-isolated")).toBe("true");
+
+    // While watching without control, mutating menu items stay disabled.
+    await userEvent.click(page.getByRole("button", { name: "Preview menu" }));
+    await expect
+      .element(page.getByRole("menuitem", { name: "Clear cookies" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Hard reload" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+
+    mocks.openInSystemBrowser.mockRejectedValueOnce(new Error("Port forwarding is disabled."));
+    await userEvent.hover(page.getByRole("textbox", { name: "Search or enter URL" }));
+    await userEvent.click(page.getByRole("button", { name: "Open in system browser" }));
+    expect(mocks.openInSystemBrowser).toHaveBeenCalledWith("http://example.com/");
+    await expect.element(page.getByText("Could not open in system browser")).toBeVisible();
+    await expect.element(page.getByText("Port forwarding is disabled.")).toBeVisible();
+  });
+
+  it("enables autoControl for remote tabs explicitly opened by this client", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.idleServerTab = true;
+    mocks.locallyOpenedTabIds = new Set(["tab-1"]);
+    await using screen = await render(view());
+
+    expect(
+      screen.getByTestId("server-browser-surface").element().getAttribute("data-auto-control"),
+    ).toBe("true");
+  });
+
+  it("omits isolated reopen recovery for headless server tabs", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.backendKind = "headless";
+    await using screen = await render(view());
+
+    expect(
+      screen
+        .getByTestId("server-browser-surface")
+        .element()
+        .getAttribute("data-has-reopen-isolated"),
+    ).toBe("false");
   });
 });

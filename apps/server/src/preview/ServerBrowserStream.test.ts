@@ -8,6 +8,7 @@ import {
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
+  PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   PreviewStreamHostSetup,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
@@ -132,6 +133,7 @@ it.effect.each([
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: (input) =>
         Effect.sync(() => {
           attachments.push(input);
@@ -239,6 +241,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: () =>
         Effect.succeed({
           output,
@@ -366,6 +369,7 @@ it.effect.each([
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: () => {
         attachments++;
         return Effect.die("unauthorized viewer must not attach");
@@ -411,6 +415,7 @@ it.effect("serves a tab's download only to an authorized session", () =>
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: () =>
         Effect.fail(new ServerBrowser.ServerBrowserLaunchError({ cause: "unused" })),
     });
@@ -461,6 +466,7 @@ it.effect("passes uploaded files to the page's open picker and needs operate sco
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: () =>
         Effect.fail(new ServerBrowser.ServerBrowserLaunchError({ cause: "unused" })),
     });
@@ -542,6 +548,7 @@ it.effect.each([
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: () => Effect.fail(new ServerBrowser.ServerBrowserLaunchError({ cause: error })),
     });
     const services = yield* Layer.build(
@@ -606,6 +613,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
       resolveHandoff: () => Effect.succeed(false),
       listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
       probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
       attachViewer: (input) =>
         Effect.sync(() => {
           attachments.push(input);
@@ -710,5 +718,74 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     socket.send(JSON.stringify({ type: "frameCap", maxWidth: 1600, maxHeight: 9000 }));
     expect(yield* Queue.take(frameCaps)).toEqual([1600, 4320]);
     expect(attachments).toHaveLength(1);
+  }),
+);
+
+it.effect("forwards autoControl=false and surfaces desktop unavailable as code 4500", () =>
+  Effect.gen(function* () {
+    const attachments: Parameters<ServerBrowser.ServerBrowser["Service"]["attachViewer"]>[0][] = [];
+    const desktopUnavailable = new ServerBrowser.ServerBrowserDesktopUnavailableError();
+    const browser = ServerBrowser.ServerBrowser.of({
+      openPrivateTab: () => Effect.die("unused"),
+      clearProfile: () => Effect.void,
+      profileReporter: Effect.succeed(() => Effect.void),
+      openDownload: () => Effect.succeedNone,
+      answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
+      listBackends: () => Effect.succeed({ backends: [], defaultBackendId: null }),
+      probeChromiumCdp: () => Effect.succeed({ ok: false, error: "unused" }),
+      allowsNativeDesktopControl: () => Effect.succeed(false),
+      attachViewer: (input) => {
+        attachments.push(input);
+        return Effect.fail(
+          new ServerBrowser.ServerBrowserLaunchError({ cause: desktopUnavailable }),
+        );
+      },
+    });
+    const services = yield* Layer.build(
+      HttpRouter.serve(
+        routeLayer.pipe(
+          Layer.provide(Layer.succeed(ServerBrowser.ServerBrowser, browser)),
+          Layer.provide(platformLayer),
+        ),
+        { disableListenLog: true },
+      ).pipe(Layer.provideMerge(NodeHttpServer.layerTest), Layer.provideMerge(makeRealAuthLayer())),
+    );
+    const server = Context.get(services, HttpServer.HttpServer);
+    const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    const { ticket } = yield* issueMediaTicket(auth, [
+      AuthOrchestrationReadScope,
+      AuthPreviewOperateScope,
+    ]);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const closed = Promise.withResolvers<{ code: number; reason: string }>();
+    const messages: string[] = [];
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const socket = new WebSocket(
+          `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&autoControl=false&wsTicket=${ticket}`,
+        );
+        socket.addEventListener("message", (event) => messages.push(String(event.data)));
+        socket.addEventListener("close", (event) =>
+          closed.resolve({ code: event.code, reason: event.reason }),
+        );
+        return socket;
+      }),
+      (socket) => Effect.sync(() => socket.close()),
+    );
+    const { code, reason } = yield* Effect.promise(() => closed.promise);
+    expect(attachments).toEqual([
+      expect.objectContaining({
+        threadId: "thread",
+        tabId: "tab",
+        canOperate: true,
+        autoControl: false,
+      }),
+    ]);
+    expect(code).toBe(PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE);
+    expect(reason).toBe(desktopUnavailable.message);
+    expect(messages.map((message) => JSON.parse(message))).toEqual([
+      { type: "unavailable", message: desktopUnavailable.message },
+    ]);
   }),
 );

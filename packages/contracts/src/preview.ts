@@ -197,6 +197,16 @@ export const PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE = 4503;
 /** The server's browser cannot start (not installed, still installing, unsupported). Preceded by an `unavailable` message with its reason. */
 export const PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE = 4500;
 
+export const PreviewRevealSurface = Schema.Literals(["auto", "panel", "float"]);
+export type PreviewRevealSurface = typeof PreviewRevealSurface.Type;
+
+export const PreviewRevealRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  force: Schema.Boolean,
+  surface: PreviewRevealSurface,
+});
+export type PreviewRevealRequest = typeof PreviewRevealRequest.Type;
+
 export const PreviewSessionSnapshot = Schema.Struct({
   threadId: TrimmedNonEmptyString,
   tabId: PreviewTabId,
@@ -219,7 +229,7 @@ export const PreviewSessionSnapshot = Schema.Struct({
   headless: Schema.optional(Schema.Boolean),
   automationOwner: Schema.optional(Schema.String),
   reveal: Schema.optional(Schema.Boolean),
-  revealRequest: Schema.optional(Schema.Struct({ id: Schema.String, force: Schema.Boolean })),
+  revealRequest: Schema.optional(PreviewRevealRequest),
   /** The tab whose page opened this one as a popup; clients return to it when the popup closes. */
   openerTabId: Schema.optional(PreviewTabId),
   updatedAt: Schema.String,
@@ -232,9 +242,11 @@ export const PreviewOpenInput = Schema.Struct({
   viewport: Schema.optional(PreviewViewportSetting),
   profileId: Schema.optional(BrowserProfileId),
   runtime: Schema.optional(PreviewRuntime),
+  headless: Schema.optional(Schema.Boolean),
   colorScheme: Schema.optional(PreviewAppearancePreference),
   zoomFactor: Schema.optional(PreviewZoomFactor),
   reveal: Schema.optional(Schema.Boolean),
+  revealSurface: Schema.optional(PreviewRevealSurface),
 });
 export type PreviewOpenInput = typeof PreviewOpenInput.Type;
 
@@ -254,7 +266,7 @@ export const PreviewResizeInput = Schema.Struct({
 });
 export type PreviewResizeInput = typeof PreviewResizeInput.Type;
 
-/** Requires no tab control, unlike page input. */
+/** Server tabs reject unowned RPC adjustments unless made by the host desktop or stream controller. */
 export const PreviewAdjustInput = Schema.Struct({
   threadId: ThreadId,
   tabId: PreviewTabId,
@@ -315,12 +327,14 @@ const PreviewOpenedEvent = Schema.Struct({
   ...PreviewEventBaseSchema.fields,
   type: Schema.Literal("opened"),
   snapshot: PreviewSessionSnapshot,
+  revealRequestId: Schema.optional(TrimmedNonEmptyString),
 });
 
 const PreviewNavigatedEvent = Schema.Struct({
   ...PreviewEventBaseSchema.fields,
   type: Schema.Literal("navigated"),
   snapshot: PreviewSessionSnapshot,
+  revealRequestId: Schema.optional(TrimmedNonEmptyString),
 });
 
 const PreviewResizedEvent = Schema.Struct({
