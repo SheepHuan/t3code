@@ -3069,23 +3069,37 @@ const make = Effect.gen(function* () {
     targetThreadId: ThreadId,
     shell?: OrchestrationV2ThreadShell | null,
   ): Effect.fn.Return<boolean, never, never> {
-    if (shell?.latestRunStopRequested === true) return true;
+    // A rolled-back stopped run keeps its shell status/latestRunStopRequested until a new run starts,
+    // so only non-rolled-back shells can short-circuit without inspecting earlier non-rolled-back runs.
+    if (shell?.latestRunStopRequested === true && shell.status !== "rolled_back") {
+      return true;
+    }
     const getThreadRecords = readOptionalServiceMember(() => projections.getThreadRecords);
     const hasRunInterruptRequest = readOptionalServiceMember(
       () => projections.hasRunInterruptRequest,
     );
-    if (getThreadRecords === null || hasRunInterruptRequest === null) return false;
-    const records = yield* Effect.suspend(() => getThreadRecords(targetThreadId, ["runs"])).pipe(
+    if (
+      typeof getThreadRecords !== "function" ||
+      Effect.isEffect(getThreadRecords) ||
+      typeof hasRunInterruptRequest !== "function" ||
+      Effect.isEffect(hasRunInterruptRequest)
+    ) {
+      return false;
+    }
+    const records = yield* getThreadRecords(targetThreadId, ["runs"]).pipe(
+      Effect.map((value) => ({ ok: true as const, value })),
       Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed({ ok: false as const }),
       ),
     );
-    if (records === null) return false;
-    const latest = latestExecutedRun(records.runs.filter((run) => run.status !== "rolled_back"));
+    if (!records.ok) return true;
+    const latest = latestExecutedRun(
+      records.value.runs.filter((run) => run.status !== "rolled_back"),
+    );
     if (latest === null) return false;
-    return yield* Effect.suspend(() => hasRunInterruptRequest(targetThreadId, latest.id)).pipe(
+    return yield* hasRunInterruptRequest(targetThreadId, latest.id).pipe(
       Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(false),
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(true),
       ),
     );
   });

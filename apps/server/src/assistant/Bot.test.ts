@@ -42894,6 +42894,7 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           ],
         ]);
         let priorRunStopped = true;
+        let failRunRecordRead = false;
         let runRecords: ReadonlyArray<OrchestrationV2Run> = [
           {
             id: priorRunId,
@@ -42943,7 +42944,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
             botAutoRemediate: true,
           },
           shells,
-          getThreadRecords: () => Effect.succeed({ runs: runRecords } as never),
+          getThreadRecords: () =>
+            failRunRecordRead
+              ? Effect.fail(new Error("simulated projection read failure") as never)
+              : Effect.succeed({ runs: runRecords } as never),
           hasRunInterruptRequest: (_threadId, runId) =>
             Effect.succeed(runId === priorRunId ? priorRunStopped : false),
           laneServiceLayer: lane.layer,
@@ -42987,15 +42991,17 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           assert.deepEqual(watchCalls, []);
 
           // 3. Rolling back onto a stopped prior run must not re-arm target or lane-owned watches.
+          // Real ProjectionStore shells keep status: "rolled_back", latestRunId: rolledBackRunId,
+          // and latestRunStopRequested: true from the rolled-back stopped run.
           shells.set(
             workerThreadId,
             makeThreadShell({
               id: workerThreadId,
               projectId,
               title: "Rollback thread",
-              status: "completed",
-              latestRunId: priorRunId,
-              latestRunStopRequested: false,
+              status: "rolled_back",
+              latestRunId: rolledBackRunId,
+              latestRunStopRequested: true,
               pullRequests: [autoMergeCancelledLink, explicitlyUnwatchedLink],
             }),
           );
@@ -43013,9 +43019,27 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           yield* TestClock.adjust(0);
           assert.deepEqual(watchCalls, []);
 
-          // 4. Rolling back onto an unstopped completed run re-arms target + lane auto-merge-cancelled PRs only.
+          // 4. A real projection read failure while checking stop state must fail closed.
           priorRunStopped = false;
           runRecords = [{ ...runRecords[0]!, status: "completed" }, runRecords[1]!];
+          failRunRecordRead = true;
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerThreadId,
+              runId: rolledBackRunId,
+              status: "rolled_back",
+              suffix: "rollback-read-error-fail-closed",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(watchCalls, []);
+
+          // 5. Rolling back a stopped run onto a clean completed prior run re-arms target + lane
+          // auto-merge-cancelled PRs even while the shell still reports rolled_back + latestRunStopRequested: true.
+          failRunRecordRead = false;
           yield* Queue.offer(
             harness.domainEvents,
             makeSupervisionRunEvent({
