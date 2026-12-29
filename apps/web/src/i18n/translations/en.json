@@ -5242,6 +5242,7 @@
   "434454a0d31e8eab": "Failed to start",
   "43585b71a2f6edd2": "Verifying download…",
   "43641551d79f7e37": "wide full width inline page render chart dashboard artifact centered",
+  "097dd0b6e6de7c1f": "table wide expand markdown full width columns horizontal scroll",
   "4366cec76d6e7174": "Could not stop subagent",
   "43679dd7aa6c6db3": "No machine available",
   "436ce3d85585e9bf": "No new or updated cookies",
@@ -11729,6 +11730,11 @@
   "962f37a526531b9b": "Could not save the theme.",
   "9632dbc64e5b24b5": [["name"], " at ", ["address"], ", paired ", ["date"], "."],
   "96416bed11a3cdfc": "Show code",
+  "a058403fb19a6312": "Open in full view",
+  "3fdf57009493aa4a": "Collapse table",
+  "9c8472dd435adfb1": "Expand table",
+  "7172eeffaee089bc": "Disable auto-expand wide tables",
+  "d6f03a2fdac9ce52": "Auto-expand wide tables",
   "964dfac8128e3c84": "Low power mode",
   "964f156c62b96440": ["Ask ", ["name"], " to implement"],
   "9650fe80711554d9": "This model can transcribe speech while you record.",
@@ -15688,6 +15694,8 @@
   "c93735cce1552446": "Could not copy full path",
   "c93c25f45e6809ae": [["environment"], "'s T3 Connect is offline"],
   "c940675f5257fa3a": "Match chat (default)",
+  "5ae36d5959e36fc9": "Automatically widen wide Markdown tables into the space around the chat column when room is available.",
+  "d50ece2523612048": "Reset auto-expand wide tables to default",
   "c944c3df7077dad9": "Diagnosis",
   "c947e10887fc0709": [
     "Save to ",
@@ -16452,6 +16460,27 @@
   "d1d1a52cef61e4ec": "Standard",
   "d1def024f139f121": "Ready for review",
   "d1e37949be64f38d": "Close",
+  "6549aef4f5cc402d": "Table",
+  "ce637f0195d39368": [
+    [
+      "rows",
+      "plural",
+      {
+        "one": [["rows"], " row"],
+        "other": [["rows"], " rows"]
+      }
+    ],
+    " · ",
+    [
+      "columns",
+      "plural",
+      {
+        "one": [["columns"], " column"],
+        "other": [["columns"], " columns"]
+      }
+    ]
+  ],
+  "0d38fa156995dfee": "Table actions",
   "d1e5de2eda5d830b": "Local device",
   "d1e6755c9ba29266": [
     "That address claims to be ",

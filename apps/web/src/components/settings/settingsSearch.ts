@@ -509,6 +509,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("wide full width inline page render chart dashboard artifact centered")],
   },
   {
+    id: "auto-expand-tables",
+    title: msg("Auto-expand wide tables"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("table wide expand markdown full width columns horizontal scroll"),
+      "表格 宽表格 自动展开 宽屏 展开 markdown",
+    ],
+  },
+  {
     id: "thread-details-items",
     title: msg("Thread details"),
     to: "/settings/appearance",
