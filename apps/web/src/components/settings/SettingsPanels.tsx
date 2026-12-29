@@ -135,7 +135,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { nativeLanguageName } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow, GitFetchIntervalRow } from "./BackgroundActivitySettings";
@@ -1130,6 +1130,7 @@ function ScopedProviderUpdateChecksRow() {
 
 export function GeneralSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
@@ -1139,7 +1140,7 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="display" title={gt`Language & display`}>
+      <SettingsSection {...subsection("display")}>
         <SettingsRow
           {...setting("language")}
           description={t("Choose the language for this device.")}
@@ -1220,7 +1221,7 @@ export function GeneralSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="notifications" title={gt`Notifications`}>
+      <SettingsSection {...subsection("notifications")}>
         <NotificationSettings />
         <SettingsRow
           {...setting("in-app-notifications")}
@@ -1240,7 +1241,7 @@ export function GeneralSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="confirmations" title={gt`Confirmations`}>
+      <SettingsSection {...subsection("confirmations")}>
         <SettingsRow
           {...setting("unpin-confirmation")}
           description={<T>Ask before unpinning a thread from the pinned section.</T>}
@@ -1388,7 +1389,7 @@ export function GeneralSettingsPanel() {
         ) : null}
       </SettingsSection>
 
-      <SettingsSection id="file-links" title={gt`File links`}>
+      <SettingsSection {...subsection("file-links")}>
         <SettingsRow
           {...setting("file-link-open-target")}
           description={gt`Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.`}
@@ -1435,7 +1436,7 @@ export function GeneralSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="screen-reader" title={t("Screen reader")}>
+      <SettingsSection {...subsection("screen-reader")}>
         <ScreenReaderAnnouncementsRow />
         <ScreenReaderWindowTitleRow />
       </SettingsSection>
@@ -1445,6 +1446,7 @@ export function GeneralSettingsPanel() {
 
 function ChatConversationSections() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const gt = useGT();
   const suggestionTargets = useEnvironmentSettingTargets(["promptSuggestionPreference"]);
@@ -1463,7 +1465,7 @@ function ChatConversationSections() {
 
   return (
     <>
-      <SettingsSection id="composer" title={gt`Composer`}>
+      <SettingsSection {...subsection("composer")}>
         <SettingsRow
           {...setting("composer-rich-text")}
           devicePreference
@@ -1615,7 +1617,7 @@ function ChatConversationSections() {
         />
       </SettingsSection>
 
-      <SettingsSection id="activity" title={gt`Activity`}>
+      <SettingsSection {...subsection("activity")}>
         <ToolCallVisibilityRow />
         <SettingsRow
           {...setting("context-window-indicator")}
@@ -2048,6 +2050,7 @@ function ScopedCompactIdleThreadsRow() {
 
 export function NewProjectsSettingsSection() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const gt = useGT();
   const settings = useScopedSettings();
@@ -2055,7 +2058,7 @@ export function NewProjectsSettingsSection() {
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
 
   return (
-    <SettingsSection id="new-projects" title={gt`New projects`}>
+    <SettingsSection {...subsection("new-projects")}>
       <SettingsRow
         serverScoped
         settingKeys={["addProjectBaseDirectory"]}
@@ -2116,6 +2119,7 @@ export function NewProjectsSettingsSection() {
 
 export function ThreadsSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const messages = useMessages();
   const gt = useGT();
@@ -2197,7 +2201,7 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection id="usage-limits" title={gt`Usage limits`}>
+      <SettingsSection {...subsection("usage-limits")}>
         <SettingsRow
           serverScoped
           {...setting("auto-resume-limited-threads")}
@@ -2233,7 +2237,7 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       {hasServerTargets ? (
-        <SettingsSection id="auto-settle" title={gt`Auto-settle`}>
+        <SettingsSection {...subsection("auto-settle")}>
           <SettingsRow
             serverScoped
             settingKeys={["sidebarAutoSettleOnMerge"]}
@@ -2335,7 +2339,7 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection id="text-generation" title={gt`Text generation`}>
+      <SettingsSection {...subsection("text-generation")}>
         <SettingsRow
           serverScoped
           settingKeys={["textGenerationModelSelection"]}
@@ -2376,6 +2380,7 @@ export function ThreadsSettingsPanel() {
                   instanceEntries={textGenerationModelInstanceEntries}
                   modelOptionsByInstance={textGenerationModelOptionsByInstance}
                   triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  settingLabel={gt`Text generation model`}
                   {...(mixedTextGenerationModel ? { triggerLabel: gt`Mixed` } : {})}
                   getModelDisabledReason={textGenerationModelDisabledReason}
                   {...(environmentId
@@ -2509,6 +2514,7 @@ export function ThreadsSettingsPanel() {
 
 export function MaintenanceSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const gt = useGT();
   const settings = useScopedSettings();
@@ -2538,7 +2544,7 @@ export function MaintenanceSettingsPanel() {
           </Button>
         }
       />
-      <SettingsSection id="background" title={t("Background activity")}>
+      <SettingsSection {...subsection("background")}>
         <SettingsRow
           {...setting("continue-threads-after-server-update")}
           serverScoped
@@ -2615,7 +2621,7 @@ export function MaintenanceSettingsPanel() {
 
       <StorageCleanupSections />
 
-      <SettingsSection id="diagnostics-section" title={t("Diagnostics")}>
+      <SettingsSection {...subsection("diagnostics-section")}>
         <SettingsRow
           {...setting("diagnostics")}
           description={
@@ -2642,6 +2648,7 @@ export function MaintenanceSettingsPanel() {
 
 export function AboutSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const gt = useGT();
   const primaryPolicy = usePrimaryManagedPolicy();
@@ -2649,7 +2656,7 @@ export function AboutSettingsPanel() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt`App`}>
+      <SettingsSection {...subsection("about")}>
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}

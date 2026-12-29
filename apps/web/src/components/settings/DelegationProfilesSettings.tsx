@@ -520,7 +520,7 @@ function DelegationProfilesEditor(props: {
                       activeInstanceId={activeInstanceId}
                       model={draft.modelSelection?.model ?? ""}
                       {...(draft.modelSelection === null ? { triggerLabel: gt`Choose model` } : {})}
-                      triggerAriaLabel={gt`Provider and model`}
+                      settingLabel={gt`Provider and model`}
                       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " w-full sm:max-w-none"}
                       lockedProvider={null}
                       instanceEntries={entries}

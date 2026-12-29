@@ -92,7 +92,7 @@ export function shouldShowComposerContextStrip(input: {
   isDraftHeroState: boolean;
   persistInActiveThreads: boolean;
   hasActiveProject: boolean;
-  isGitRepo: boolean;
+  workspaceModesOffered: boolean;
   showEnvironmentIndicator: boolean;
   inlineDetailsPanelCoversControls?: boolean;
 }): boolean {
@@ -104,7 +104,7 @@ export function shouldShowComposerContextStrip(input: {
     (input.isDraftHeroState ||
       (!input.inlineDetailsPanelCoversControls &&
         input.persistInActiveThreads &&
-        (input.isGitRepo || input.showEnvironmentIndicator)))
+        (input.workspaceModesOffered || input.showEnvironmentIndicator)))
   );
 }
 
@@ -458,16 +458,6 @@ export function isBranchHoldCurrent(
       (checkout) => checkout.cwd === current.cwd && checkout.replaces === current.canonicalBranch,
     )
   );
-}
-
-/**
- * The base a New worktree thread gets without the user picking one. Only a listed ref qualifies:
- * during a clone the status names an unborn HEAD that no ref backs.
- */
-export function resolveDefaultWorktreeBaseBranch(
-  refs: ReadonlyArray<Pick<VcsRef, "name" | "isDefault" | "current">>,
-): string | null {
-  return (refs.find((ref) => ref.isDefault) ?? refs.find((ref) => ref.current))?.name ?? null;
 }
 
 export function shouldPreserveWorktreeBaseBranch(input: {

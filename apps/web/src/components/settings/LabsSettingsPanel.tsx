@@ -27,7 +27,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -43,10 +43,10 @@ const LabsWarningAccepted = Schema.Boolean;
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {
-  const gt = useGT();
+  const subsection = useSettingsSubsection();
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
-      <SettingsSection id="beta" title={gt`Labs`}>
+      <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <MeituanIntegrationBetaRow />
       </SettingsSection>

@@ -30,6 +30,7 @@ export function normalizeSearchText(value: string): string {
   return value
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
+    .replace(/[\u2018\u2019]/g, "'")
     .toLowerCase()
     .replace(/ς/g, "σ")
     .replace(/\s+/g, " ")

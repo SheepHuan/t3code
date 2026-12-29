@@ -3,7 +3,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   foldSearchQuery,
   isMessagePhraseMatch,
-  isWholeNameMatch,
+  isNamePhraseMatch,
   PALETTE_SECONDARY_LIMIT,
   PALETTE_THREAD_LIMIT,
   projectSearchPathTerm,
@@ -507,6 +507,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "latestUserAuthoredMessageAt"
       | "delegatedFrom"
       | "handoff"
+      | "movedFrom"
       | "settledOverride"
       | "pinnedAt"
     >
@@ -635,7 +636,7 @@ function scorePaletteItem(
 
 /**
  * Equal match classes put commands before threads, so "new" runs "New thread".
- * Exact message phrases go after whole names and before weaker matches.
+ * Exact message phrases go after names that hold the phrase and before weaker matches.
  */
 export function filterCommandPaletteGroups(
   input: {
@@ -737,7 +738,7 @@ export function filterCommandPaletteGroups(
       isMessagePhraseMatch(item.threadContentMatch.quality),
   );
   const phraseValues = new Set(phraseItems.map((item) => item.value));
-  const wholeNames: CommandPaletteGroup[] = [];
+  const namePhrases: CommandPaletteGroup[] = [];
   const groups: CommandPaletteGroup[] = [];
   for (const { group, ranked: entries } of ranked) {
     // Secondary items stay below the rest; the sort is stable, so score order holds.
@@ -754,21 +755,22 @@ export function filterCommandPaletteGroups(
       (left, right) => Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false),
     )) {
       if (exactItems.length + items.length >= limit) break;
-      const wholeName = !item.secondary && phraseValues.size > 0 && isWholeNameMatch(match.quality);
-      if (!wholeName && phraseValues.has(item.value)) continue;
+      const namePhrase =
+        !item.secondary && phraseValues.size > 0 && isNamePhraseMatch(match.quality);
+      if (!namePhrase && phraseValues.has(item.value)) continue;
       const matchHint = match.ranges.length === 0 ? match.explain?.() : undefined;
       const result = matchHint ? { ...item, matchHint } : item;
-      (wholeName ? exactItems : items).push(result);
+      (namePhrase ? exactItems : items).push(result);
     }
     if (exactItems.length > 0) {
-      wholeNames.push({ ...group, value: `${group.value}-exact`, items: exactItems });
+      namePhrases.push({ ...group, value: `${group.value}-exact`, items: exactItems });
     }
     if (items.length > 0) groups.push({ ...group, items });
   }
 
   if (messageItems.length === 0) return groups;
   const listed = new Set(
-    [...wholeNames, ...groups].flatMap((group) => group.items.map((item) => item.value)),
+    [...namePhrases, ...groups].flatMap((group) => group.items.map((item) => item.value)),
   );
   const phrases = phraseItems.filter((item) => !listed.has(item.value));
   const otherMessages = messageItems.filter(
@@ -776,7 +778,7 @@ export function filterCommandPaletteGroups(
   );
   const label = resolve(msg("In messages"));
   return [
-    ...wholeNames,
+    ...namePhrases,
     ...(phrases.length > 0 ? [{ value: "threads-message-phrases", label, items: phrases }] : []),
     ...groups,
     ...(otherMessages.length > 0

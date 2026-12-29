@@ -12,6 +12,7 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   GripVerticalIcon,
+  InfoIcon,
   LayersIcon,
   PencilIcon,
   PlusIcon,
@@ -889,7 +890,11 @@ export function ProviderInstanceCard({
     compatibility.status !== "supported" &&
     compatibility.status !== "unknown";
   const VersionAdvisoryIcon =
-    hasCompatibilityWarning || isReinstall ? AlertTriangleIcon : ArrowUpCircleIcon;
+    hasCompatibilityWarning || isReinstall
+      ? AlertTriangleIcon
+      : updateAdvisory?.checkFailed
+        ? InfoIcon
+        : ArrowUpCircleIcon;
   const onRunVersionAction = readOnly
     ? undefined
     : versionAdvisory?.targetVersion

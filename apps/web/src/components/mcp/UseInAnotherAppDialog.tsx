@@ -476,11 +476,13 @@ function GateScreen({
                 {connecting ? t("Connecting…") : t("Turn on")}
               </Button>
               {operationError ? (
-                <p className="text-xs text-destructive-foreground">{operationError}</p>
+                <p role="alert" className="text-xs text-destructive-foreground">
+                  {operationError}
+                </p>
               ) : null}
               {tunnelLimit !== null ? (
                 <>
-                  <p className="text-sm text-destructive-foreground">
+                  <p role="alert" className="text-sm text-destructive-foreground">
                     {t("Your T3 Connect account is out of tunnels.")}
                   </p>
                   <ManageAccessButton environment={environment} label={t("Manage tunnels")} />
@@ -822,7 +824,11 @@ function ApprovalCode({
           <p className="text-xs text-muted-foreground">{t("The code expired.")}</p>
         )
       ) : null}
-      {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive-foreground">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

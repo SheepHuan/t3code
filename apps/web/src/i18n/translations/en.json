@@ -1007,6 +1007,7 @@
   "0d1065ad89bd06ba": "Close selected tabs",
   "0d10fae8b000d03a": ["Assignees: ", ["names"]],
   "0d152217ba893473": "Stopped by the provider",
+  "f8f6f073d678ce29": "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
   "0d15945149507ad6": [
     [
       "count",
@@ -2141,6 +2142,7 @@
   ],
   "1c49865d3474a6fc": "Thread: Next",
   "1c4e7e2f24933ff0": ["T3 Code on ", ["host"], " returned an error"],
+  "b55a208cde6310e5": [["host"], " did not answer in time"],
   "1c4e8f979f5fe1f0": "Listening",
   "1c4f80ecded69e28": "Choose Add custom connector and paste the URL.",
   "1c528b5b00db717f": [["available"], " available"],
@@ -2775,6 +2777,8 @@
   "2451a27fb2dd15e8": "No threads yet",
   "245c4473a9c5c88f": "Models",
   "2460963f1dc69e20": ["Comment on lines ", ["rangeLabel"]],
+  "5c23379d2645fdf4": [["shortcut"], " to add to review"],
+  "308d63ff319ecd7c": [["shortcut"], " to add to draft"],
   "246548713fddbef9": "Edit environment preferences and keybindings.",
   "246f4ced8ab2303e": "Fetch base branch",
   "247271111f0b1553": ["Sign in to ", ["server"]],
@@ -3149,7 +3153,6 @@
   "28aac5ae57d05f80": "Failed to snooze thread",
   "28ae40441a7b3ab3": [["platform"], " available on some"],
   "28b61d66af6934a2": "Cache read",
-  "28b9ab2fb372233a": ["Snoozed, ", ["remaining"], " left"],
   "28bd74dbcf420b82": "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
   "28c4bd0559fd5b89": [
     [
@@ -4502,6 +4505,9 @@
   "39f80f1cf5752578": "Managed skills on this environment",
   "3a01798a3a38e847": "An SSH file changed on disk while it was being updated. Try again.",
   "3a02a2fef4bc8115": "Activity",
+  "67ade6d93560c517": "Screen reader",
+  "caba0d2991f8a230": "Advanced",
+  "a995ac8a302b6845": "Colors & themes",
   "3a046338454e5d36": "Files",
   "3a0543351f6b8ef1": "CDP endpoint",
   "3a0c16593c1a52e9": "Upgrading…",
@@ -4970,6 +4976,7 @@
   "3eea9d71e49b0c3f": ["Tasks ", ["done"], "/", ["total"]],
   "3eedfaeed5805da0": "Ask this environment's administrator to sign in to Meituan Code.",
   "3ef224a6d1edb064": "Could not check for updates",
+  "0408f69f10dfe816": "This machine could not look up the latest version. A newer one may be out.",
   "3ef2f40a87c9dfca": "Archived threads",
   "3ef6796d2484c64f": "Give the host a label and limits within the ranges shown.",
   "3ef72248aecef948": ["took ", ["duration"]],
@@ -5071,6 +5078,7 @@
     ")."
   ],
   "3ff3dc70aa94787d": "Model for new threads in this project.",
+  "f644a73f0a47810d": "New threads use the current thread’s model or your last pick, then the model shown here. Projects can override this.",
   "4004d4b5a854dac4": ["On ", ["label"], " via ", ["via"], " · Working"],
   "400a0f9306c4cf67": "Renderer",
   "40149cfc72f02040": "Failed to archive project",
@@ -6240,7 +6248,6 @@
   "4feb18d51be76d7b": "List linked environments",
   "4fefddedf8aaf5bf": "All caught up: no approvals, questions, or blockers waiting right now.",
   "4ff099da295322ea": "Worktree is clean. Make changes before committing.",
-  "4ffc7bec32e0b867": ["Navigation entries: ", ["enabled"], " of ", ["total"], " on"],
   "500858aa642a94f8": "Configure, install, sign in to, and update providers and usage sources.",
   "500ee9f256ddaf2f": "Untrusted certificate",
   "5012753505e77a68": "Input",
@@ -6760,6 +6767,9 @@
     ["host"],
     " for the trace ID."
   ],
+  "da20a85d67fc4a71": "Wait a few minutes. T3 Code retries on its own.",
+  "886730f4461ac81a": "A VPN, firewall, or ad blocker on this device can block T3 Connect.",
+  "1a91e028fcc66d25": "Try another network, or add a direct route such as a Tailscale address.",
   "55b3d573e44ed675": "Tried to link pull requests",
   "55bc732fee4015d3": [
     "A Host entry for ",
@@ -7210,6 +7220,7 @@
   "5cad5a7879c8d38c": "No labels found",
   "5cbab5f9826a2a0b": "Link one with a code…",
   "5cc061b32f25fe0a": "Unassigned",
+  "c79be41c0f49c36c": "Always",
   "5ccb5d6ac62fb4c4": "Could not create relay request DPoP proof.",
   "5ccdfad88d67abce": "Thread breadcrumb",
   "5cd31e4a180d5252": [["count"], " done"],
@@ -8570,6 +8581,7 @@
   "6db1a671fe0d556c": "Machine load",
   "6db8626a6ba79629": "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
   "6dc60d2bf74253b3": "Show all navigation entries",
+  "b3c6ab2fa61bd270": ["Navigation entries: ", ["views"]],
   "6dcb9d27a381bc78": "pull request pr guided review guide tour beta experimental",
   "6dd647ab5f06aad0": "Launch arguments",
   "6dd742567b09bc91": [
@@ -9937,18 +9949,6 @@
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
   "7d5aa01b0a3b5a1a": "Subagent and side chat history",
   "7d6347e616f3d1dd": "Could not load workflow runs",
-  "7d79f3ae32610465": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " on"
-  ],
   "7d7b55d8d56519b0": [
     "Add an account or configure a provider on ",
     {
@@ -10330,6 +10330,36 @@
   "82d18b1120d49c38": "T3 process",
   "82da957e7e4f0b27": "Could not stop workflow",
   "82e06f1c9780e8ed": [["days"], "d"],
+  "e48dba0e71d104c4": [
+    "Snoozed, ",
+    [
+      "minutes",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "1b43172eb12c288d": [
+    "Snoozed, ",
+    [
+      "hours",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "fcc134741bd4606a": [
+    "Snoozed, ",
+    [
+      "days",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
   "82f94ffdb2c10992": "Use a reset credit?",
   "8301f8ff80b05204": "Could not open the sign-in page. Copy the link and open it in your browser.",
   "830c0d59f168e295": "Mesh your devices together. Publish this environment and connect the rest, all in one place.",
@@ -10768,6 +10798,8 @@
   "889dc706634b035f": "Unable to load folder.",
   "88a050751d858e0e": "Ran command",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
+  "7e11663d5385e332": "Shared threads",
+  "7281db75fc850ed0": "guest link stop sharing revoke end access",
   "88cabe9d3d76aa3c": [["name"], " (on settle)"],
   "88cacc5c1b6fb239": [
     [
@@ -11494,6 +11526,7 @@
   "92e7ba839f4303ed": "Couldn’t remove theme",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "92ec6fee3f2afee1": "Sign in to T3 Connect before adding or rejecting a machine.",
+  "b63d4751811bce1d": "It was already removed or linked again. Check the updated list and try again.",
   "92edc0b5b449b42c": "No tags",
   "93036f2435b870e2": "Could not remove SSH host",
   "93195db6f63012c0": "Unavailable",
@@ -11740,6 +11773,15 @@
   "95dc8e41958f66ae": [["tool"], ": version unknown. Show details"],
   "95e2dbc011342486": ["Decrease ", ["label"]],
   "95e792b0c8b0121a": "Create a new link to share from this client.",
+  "2dd5b32bd8fa8e0e": [
+    "Network access is off, so this link has no QR code. To pair over your local network, turn on Network access in Sharing & access. After ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "restarts, create a new link."
+  ],
   "95e8a42009e3e264": "This app cannot switch: its server is not connected, so its database cannot be checked.",
   "95ed222ecd6d69b3": "Installed · Sign-in not checked",
   "95edd468c7119d8f": "Could not reopen view",
@@ -13725,6 +13767,7 @@
   "ae6f351d081f2eb1": "Gear",
   "ae70d2bfb7757d6b": "agents cli codex claude cursor grok opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
   "ae718f151c87307e": "Interface",
+  "f48607f0cd00eb41": "Transcription",
   "ae7447aa55b1f564": "One literal argument per row, in launch order.",
   "ae7501d6e36b6604": "Unsupported version",
   "ae7c801438d57a3c": ["'", ["name"], "' could not be read as an image."],
@@ -14935,9 +14978,10 @@
   ],
   "be7772d0ebb06b2d": "Switch to Tailscale or get more tunnels by linking your T3 Chat sub (sorry!)",
   "be77eeb30301c795": "Copy code",
-  "be7ff035ead03fdb": [["shortcut"], " to send"],
   "be81ceabbb653b72": ["Editing ", ["label"]],
   "be82bbfef472ab44": "No settings found",
+  "012e3236dca5e881": "Guest link active",
+  "e2b5f170e6809236": [["guestName"], " is a guest"],
   "be844013061314d2": [
     [
       "messages",
@@ -15572,6 +15616,8 @@
   "c7b97f0636ba5228": "base directory folder browser path home",
   "c7ba21a985fdc9c2": "Preview: Zoom Out",
   "c7ba48a2a49be332": "Failed to copy guest link to the clipboard.",
+  "850ba6fd38377f70": "Could not stop sharing",
+  "18d166056c1ab6ff": "Stop sharing",
   "c7cec4c4386e7d75": "Searching the ACP Registry.",
   "c7d523a8080278d1": "Usage providers",
   "c7dc53543ebb1c74": [
@@ -16130,6 +16176,7 @@
   "cdcb2966c3be8c9f": ["Preparing ", ["name"]],
   "cdd0ab2bbae3d1a2": "Connect an environment that supports skill sync to manage local sources, targets, and discoveries.",
   "cddefc89c74b753c": "Provider updates failed",
+  "b69a52f49e86a2bd": ["Could not check for provider updates: ", ["machines"]],
   "cde589a75b36d8bb": "File copied",
   "cdf3d054142d3cdc": [
     ["label"],
@@ -16586,6 +16633,8 @@
   "d27c0abf15356201": "This browser cannot draw slides.",
   "d27ed5407327d529": "Get thread worktree status",
   "d280ae3fc4102c9a": "Resource history period",
+  "ffdd21efa04271ce": "Process already exited",
+  "9dc8e988e685158a": "The process is not a child of the T3 Server. It might already have exited.",
   "d28e64f64ba6afe4": "Save as copy",
   "d2979ed0d123c217": "Handle pending questions",
   "d2a1bf41151c3ed6": "Paste the code",
@@ -16622,6 +16671,7 @@
   "d30cae1f132f6fe4": "Blue / yellow (tritanopia)",
   "d311efa3f66c37c2": "Unable to save keybinding",
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
+  "3945bcdfea44d57c": "T3 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
   "d3170aa2bb08efbd": "Save it to open in an app that supports this format.",
   "d3262164682ff1f5": ["Edit ", ["server"]],
   "d32a84049c21e507": ["Prompt ready for ", ["name"]],
@@ -17021,7 +17071,6 @@
   "d794ec1b0592d85a": "This device",
   "d797fbfe831c7e34": "Open all environments",
   "d79fec3060cebf1f": "Play",
-  "d7aedaf2fd73c419": "Default model for new threads, selected automatically. Projects can override it.",
   "d7b4952ef93ee5dd": [
     [
       "count",
@@ -17882,6 +17931,7 @@
   "e2c145d54ad3df58": "Remove agent credits when merging",
   "e2c568e32501dd8e": "Saved and running",
   "e2c861ad176aadec": "Normal",
+  "75b83f2e72610e07": ["Last known host version ", ["version"]],
   "e2d0451ba6d5d4b9": ["The theme's \"", ["name"], "\" must be a literal CSS color."],
   "e2d530b6975f1016": "Dismiss provider update notice",
   "e2db01cec7ce378d": "Brief",
@@ -17910,6 +17960,26 @@
   "e339939e626a458a": "Delete confirmation",
   "e339f34bb2e4ad66": "Any",
   "e33b2780c2056117": ["Edited ", ["label"]],
+  "5c77c39ac18de9b7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change ", ["count"], " file"],
+        "other": ["Tried to change ", ["count"], " files"]
+      }
+    ]
+  ],
+  "8d57cc63381c466a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to run ", ["count"], " command"],
+        "other": ["Tried to run ", ["count"], " commands"]
+      }
+    ]
+  ],
   "e33dc050b7a0a7f9": ["Rolled back to ", ["digest"]],
   "e33e526a47f7ef55": "Branch",
   "e3423ee388bf3849": "Reset default model to default",

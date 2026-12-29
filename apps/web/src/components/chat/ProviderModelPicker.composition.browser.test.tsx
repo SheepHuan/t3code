@@ -56,7 +56,7 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
             ],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Fallback model"
         onInstanceModelChange={(_, selected) => setModel(selected)}
       />
     </>
@@ -131,7 +131,7 @@ function MultiSelectPicker() {
             ],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Choose model"
         onInstanceModelChange={(_, selected) => {
           setSelectedModels(undefined);
           setModel(selected);
@@ -223,7 +223,7 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
 
 it("keeps composition keys out of model selection and dismissal", async () => {
   await using screen = await render(<Picker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   await search.fill("Target");
   await expect.element(page.getByRole("option", { name: /Target model/ })).toBeVisible();
@@ -250,7 +250,7 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect
     .element(screen.getByRole("status", { name: "Selected model" }))
     .toHaveTextContent("target");
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Target model" }).click();
   await expect.element(search).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
@@ -309,7 +309,7 @@ it("keeps docked model rows horizontally stable without spurious overflow on 6 r
             [secondInstanceId, tenModels],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Choose model"
         onInstanceModelChange={() => {}}
       />
     );
@@ -390,7 +390,7 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
 
   const trigger = popout.document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Choose model"]',
+    'button[aria-label="Fallback model: Original model"]',
   );
   if (trigger === null) throw new Error("expected model picker trigger in pop-out");
   await act(() => trigger.click());

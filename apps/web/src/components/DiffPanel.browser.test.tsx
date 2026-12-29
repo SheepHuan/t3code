@@ -1151,3 +1151,149 @@ it("preserves unsaved annotation drafts across hide and reopen without reading w
   });
   await expect.element(draftBox).not.toBeInTheDocument();
 });
+
+it("hides Latest turn in the diff scope menu until a turn completes", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+
+  const scopeButton = screen.getByRole("button", { name: "Diff scope: Changes" });
+  await userEvent.click(scopeButton);
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Changes", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Latest turn", exact: true }))
+    .not.toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  state.checkpoints = [
+    {
+      runId: RunId.make("run-1"),
+      checkpointTurnCount: 1,
+      checkpointRef: CheckpointRef.make("refs/t3/root-1"),
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  await screen.rerender(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+
+  await userEvent.click(scopeButton);
+  const latestTurnItem = page.getByRole("menuitemradio", { name: "Latest turn", exact: true });
+  await expect.element(latestTurnItem).toBeVisible();
+  await userEvent.click(latestTurnItem);
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
+});
+
+it("reopens at the line it was left on in a file past the first batch", async () => {
+  using context = setup("origin/orphan");
+  const metadata = preview();
+  const lines = Array.from(
+    { length: 1000 },
+    (_, index) => `SELECT ${index + 1}${", wrapped".repeat((index % 6) * 6)};`,
+  );
+  const files = Array.from({ length: 6 }, (_, index) => ({
+    path: `file-${index}.sql`,
+    previousPath: null,
+    additions: lines.length,
+    deletions: 0,
+  }));
+  const source = { ...metadata.sources[0]!, files };
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  for (const file of files) {
+    const { path } = file;
+    state.filePatches.set(
+      path,
+      Atom.make(
+        AsyncResult.success({
+          ...source,
+          files: [file],
+          diff: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}\n`).join("")}`,
+        }),
+      ),
+    );
+  }
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  const panel = () => (
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>
+  );
+  const scroller = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
+  const savedLine = () => {
+    const file = [...document.querySelectorAll("diffs-container")].find((item) =>
+      item.shadowRoot?.querySelector("[data-title]")?.textContent?.includes("file-5.sql"),
+    );
+    return file?.shadowRoot?.querySelector('[data-line="965"]') ?? null;
+  };
+  // From the edge of the sticky file header, or null while the line is not drawn.
+  const lineOffset = () => {
+    const row = savedLine();
+    return row
+      ? row.getBoundingClientRect().top - scroller().getBoundingClientRect().top - 32
+      : null;
+  };
+  // The viewer ignores the pointer while it scrolls, and the panel finds its top line by hit test.
+  const lineHit = () =>
+    vi.waitFor(() => {
+      const row = savedLine()!;
+      const { left, width, top } = row.getBoundingClientRect();
+      const hit = (row.getRootNode() as ShadowRoot).elementFromPoint(left + width / 2, top + 1);
+      expect(hit?.closest("[data-line]")).toBe(row);
+    });
+  {
+    await using _screen = await render(panel());
+    await vi.waitFor(() => {
+      const offset = lineOffset();
+      if (offset === null) scroller().scrollTop = scroller().scrollHeight;
+      else if (offset !== 0) scroller().scrollTop += offset;
+      expect(offset).toBe(0);
+    });
+    await lineHit();
+  }
+  await using _reopened = await render(panel());
+  await vi.waitFor(() => {
+    const offset = lineOffset();
+    expect(offset).not.toBeNull();
+    expect(Math.abs(offset!)).toBeLessThan(20);
+  });
+  await lineHit();
+  // A scope change keeps the panel mounted and replaces only its viewer.
+  await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged"));
+  await vi.waitFor(() => expect(savedLine()).toBeNull());
+  await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "branch"));
+  await vi.waitFor(() => {
+    const offset = lineOffset();
+    expect(offset).not.toBeNull();
+    expect(Math.abs(offset!)).toBeLessThan(20);
+  });
+});

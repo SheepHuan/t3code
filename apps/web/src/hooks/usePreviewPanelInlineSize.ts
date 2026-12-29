@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { type ResizableWidthHandlers, useResizableWidth } from "./useResizableWidth";
+import { THREAD_MAIN_CONTENT_MIN_WIDTH } from "../components/threadSidebarWidth";
 import { observeResize } from "../lib/observeResize";
 
 export interface PreviewPanelInlineSize {
@@ -55,20 +56,31 @@ export function usePreviewPanelInlineSize(
       measured > 0 ? measured : undefined,
     );
   });
+  const [comfortableWidth, setComfortableWidth] = useState(Infinity);
+  // A default that follows the window may shrink with it, but not grow.
+  const nextDefaultWidth =
+    options.defaultWidth ??
+    (defaultWidthFraction !== undefined && rowWidth !== null && rowWidth > 0
+      ? Math.round(rowWidth * defaultWidthFraction)
+      : PREVIEW_PANEL_DEFAULT_WIDTH);
+  const [defaultWidth, setDefaultWidth] = useState(nextDefaultWidth);
+  if (ratioMode) {
+    if (nextDefaultWidth !== defaultWidth) setDefaultWidth(nextDefaultWidth);
+  } else if (nextDefaultWidth < defaultWidth) {
+    setDefaultWidth(nextDefaultWidth);
+  }
   // A split panel only needs its own minimum; `viewportWidth / 3` becomes huge on wide
   // screens and would stop the chat and the panel from sharing the row evenly.
   const minWidth = ratioMode
     ? Math.min(maxWidth, PREVIEW_PANEL_MIN_WIDTH)
     : Math.min(maxWidth, Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.floor(viewportWidth / 3)));
-  const { width, setWidth, handlers, resetWidth } = useResizableWidth({
+  const { width, setWidth, keepWidth, handlers, resetWidth } = useResizableWidth({
     storageKey: options.widthStorageKey ?? PREVIEW_PANEL_WIDTH_STORAGE_KEY,
-    defaultWidth:
-      options.defaultWidth ??
-      (defaultWidthFraction !== undefined && rowWidth !== null && rowWidth > 0
-        ? Math.round(rowWidth * defaultWidthFraction)
-        : PREVIEW_PANEL_DEFAULT_WIDTH),
+    defaultWidth,
     minWidth,
     maxWidth,
+    // A narrow row still fits the default beside a smaller column.
+    softMaxWidth: Math.max(defaultWidth, comfortableWidth),
     edge: "left",
     ...(defaultWidthFraction !== undefined
       ? { ratio: { rowWidth, defaultFraction: defaultWidthFraction } }
@@ -78,18 +90,30 @@ export function usePreviewPanelInlineSize(
     const row = container ?? (enabled ? host.parentElement : null) ?? null;
     // The panel's own window: a thread pop-out has its own width.
     const view = host.ownerDocument.defaultView ?? window;
+    let lastViewportWidth = Infinity;
     // Ref callbacks run before paint, so the width is clamped without an over-wide
     // flash on mount.
     const measure = () => {
-      setViewportWidth(view.innerWidth);
-      setRowWidth(row?.clientWidth ?? null);
-      setMaxWidth(getPreviewPanelMaxWidth(view.innerWidth, row?.clientWidth));
+      lastViewportWidth = view.innerWidth;
+      const measuredRowWidth = row?.clientWidth;
+      const nextMaxWidth = getPreviewPanelMaxWidth(lastViewportWidth, measuredRowWidth);
+      setViewportWidth(lastViewportWidth);
+      setRowWidth(measuredRowWidth ?? null);
+      setMaxWidth(nextMaxWidth);
+      if (measuredRowWidth !== undefined && measuredRowWidth > 0) {
+        // Past the hard cap it changes nothing.
+        setComfortableWidth(
+          Math.min(nextMaxWidth, Math.floor(measuredRowWidth) - THREAD_MAIN_CONTENT_MIN_WIDTH),
+        );
+      }
     };
     measure();
     let frame = 0;
     const onResize = () => {
+      // Runs before the wider row is measured, while the old width is still rendered.
+      if (view.innerWidth > lastViewportWidth) keepWidth();
       if (frame !== 0) return;
-      frame = window.requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
         frame = 0;
         measure();
       });
@@ -98,7 +122,7 @@ export function usePreviewPanelInlineSize(
     const stopObserving = row ? observeResize(row, measure) : undefined;
     return () => {
       view.removeEventListener("resize", onResize);
-      if (frame !== 0) window.cancelAnimationFrame(frame);
+      if (frame !== 0) view.cancelAnimationFrame(frame);
       stopObserving?.();
     };
   };
