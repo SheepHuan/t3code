@@ -2625,8 +2625,7 @@ const zhCN: Readonly<Record<string, string>> = {
   Diagnostics: "诊断",
   Projects: "项目",
   "No matches found.": "没有匹配项。",
-  "Choose a project to manage its name, icon, repositories and actions.":
-    "选择项目，管理名称、图标、仓库及操作。",
+  "Choose a project to manage its name, icon, and actions.": "选择项目，管理名称、图标及操作。",
   "Show all environments": "显示所有环境",
   Chat: "聊天",
   "Diffs & pull requests": "差异与合并",

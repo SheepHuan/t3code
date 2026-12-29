@@ -99,7 +99,7 @@ export function ProjectsSettings() {
                 }
               >
                 <ProjectList>
-                  {t("Choose a project to manage its name, icon, repositories and actions.")}
+                  {t("Choose a project to manage its name, icon, and actions.")}
                 </ProjectList>
               </SettingsSection>
               <NewProjectsSettingsSection />

@@ -58,6 +58,8 @@ interface ArchivedThreadRowData {
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
+  readonly workspace?: ThreadRepositoryPathInput["workspace"];
+  readonly workspaceConfiguration?: ThreadRepositoryPathInput["workspaceConfiguration"];
   readonly title: string;
   readonly archivedAt: string | null;
   readonly createdAt: string;
@@ -122,6 +124,7 @@ function buildArchivedRows(
         environmentId,
         id: thread.id,
         projectId: thread.projectId,
+        workspace: thread.workspace,
         workspaceConfiguration: thread.workspaceConfiguration,
         title: thread.title,
         archivedAt: thread.archivedAt === null ? null : DateTime.formatIso(thread.archivedAt),
