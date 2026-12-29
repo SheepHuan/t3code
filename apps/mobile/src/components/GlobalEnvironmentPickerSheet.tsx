@@ -26,6 +26,24 @@ function isQuietConnecting(
   return appReturning && (connectionState === "connecting" || connectionState === "reconnecting");
 }
 
+function showsEnvironmentOffline(
+  connectionState: HomeListFilterMenuEnvironment["connectionState"],
+  appReturning: boolean,
+): boolean {
+  return connectionState !== "connected" && !isQuietConnecting(connectionState, appReturning);
+}
+
+function sortEnvironmentsOfflineLast(
+  environments: ReadonlyArray<HomeListFilterMenuEnvironment>,
+  appReturning: boolean,
+): Array<HomeListFilterMenuEnvironment> {
+  return [...environments].sort(
+    (a, b) =>
+      Number(showsEnvironmentOffline(a.connectionState, appReturning)) -
+      Number(showsEnvironmentOffline(b.connectionState, appReturning)),
+  );
+}
+
 export interface GlobalEnvironmentPickerSheetProps {
   readonly open: boolean;
   readonly onClose: () => void;
@@ -46,17 +64,7 @@ export function GlobalEnvironmentPickerSheet({
     (state) => state.machineByEnvironmentId,
   );
   const rawEnvironments = homeListFilterEnvironments(workspaceEnvironments, machines);
-  const environments = [...rawEnvironments].sort((a, b) => {
-    const aOffline =
-      a.connectionState === "connected" || isQuietConnecting(a.connectionState, appReturning)
-        ? 0
-        : 1;
-    const bOffline =
-      b.connectionState === "connected" || isQuietConnecting(b.connectionState, appReturning)
-        ? 0
-        : 1;
-    return aOffline - bOffline;
-  });
+  const environments = sortEnvironmentsOfflineLast(rawEnvironments, appReturning);
   const knownIds = environments.map((env) => env.environmentId);
   const filter = useGlobalEnvironmentFilter(knownIds);
 
@@ -64,19 +72,16 @@ export function GlobalEnvironmentPickerSheet({
 
   const totalCount = environments.length;
   const onlineCount = environments.filter((env) => env.connectionState === "connected").length;
-  const offlineCount = environments.filter(
-    (env) =>
-      env.connectionState !== "connected" && !isQuietConnecting(env.connectionState, appReturning),
+  const offlineCount = environments.filter((env) =>
+    showsEnvironmentOffline(env.connectionState, appReturning),
   ).length;
   const quietConnectingCount = totalCount - onlineCount - offlineCount;
   const selectedCount = filter.visibleEnvironmentIds.length;
   const allSelected = selectedCount === totalCount;
   const summaryDotClass =
-    offlineCount === 0
-      ? onlineCount === totalCount
-        ? "bg-adaptive-emerald-600-400"
-        : null
-      : offlineCount < totalCount
+    onlineCount === totalCount
+      ? "bg-adaptive-emerald-600-400"
+      : onlineCount > 0
         ? "bg-warning-foreground"
         : "bg-danger-foreground";
 
@@ -90,11 +95,9 @@ export function GlobalEnvironmentPickerSheet({
           <Text className="text-xs font-t3-medium text-foreground-muted">
             {gt`Applies across threads, Bot, board, PRs, skills, and usage`}
           </Text>
-          {totalCount > 0 && !(quietConnectingCount > 0 && offlineCount === 0) ? (
+          {totalCount > 0 && quietConnectingCount === 0 ? (
             <View className="flex-row items-center gap-1.5">
-              {summaryDotClass ? (
-                <View className={cn("size-2 rounded-full", summaryDotClass)} />
-              ) : null}
+              <View className={cn("size-2 rounded-full", summaryDotClass)} />
               <Text className="text-xs font-t3-medium text-foreground-muted tabular-nums">
                 {gt`${{ online: onlineCount }}/${{ total: totalCount }} online`}
               </Text>
@@ -304,17 +307,7 @@ export function GlobalEnvironmentPill(props: {
     (state) => state.machineByEnvironmentId,
   );
   const rawEnvironments = homeListFilterEnvironments(workspaceEnvironments, machines);
-  const environments = [...rawEnvironments].sort((a, b) => {
-    const aOffline =
-      a.connectionState === "connected" || isQuietConnecting(a.connectionState, appReturning)
-        ? 0
-        : 1;
-    const bOffline =
-      b.connectionState === "connected" || isQuietConnecting(b.connectionState, appReturning)
-        ? 0
-        : 1;
-    return aOffline - bOffline;
-  });
+  const environments = sortEnvironmentsOfflineLast(rawEnvironments, appReturning);
   const knownIds: ReadonlyArray<EnvironmentId> = environments.map((env) => env.environmentId);
   const filter = useGlobalEnvironmentFilter(knownIds);
 
@@ -325,9 +318,8 @@ export function GlobalEnvironmentPill(props: {
     (env) => !filter.excludedEnvironmentIds.has(env.environmentId),
   );
   const onlineSelectedCount = selected.filter((env) => env.connectionState === "connected").length;
-  const offlineSelectedCount = selected.filter(
-    (env) =>
-      env.connectionState !== "connected" && !isQuietConnecting(env.connectionState, appReturning),
+  const offlineSelectedCount = selected.filter((env) =>
+    showsEnvironmentOffline(env.connectionState, appReturning),
   ).length;
   const statusTone =
     selected.length === 0 || offlineSelectedCount === selected.length

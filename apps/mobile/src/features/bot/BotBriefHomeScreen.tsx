@@ -28,6 +28,7 @@ import {
   useActiveBotTarget,
   useActiveBotTargets,
   useAllConnectedBotOverviews,
+  useConfiguredBotTargets,
   useEffectiveBotPetStyle,
 } from "../../state/bot";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
@@ -80,12 +81,12 @@ export function BotBriefHomeScreen() {
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
 
+  const appReturning = useAtomValue(appReturningAtom);
   const { environments: workspaceEnvironments } = useWorkspaceState();
   const allTargets = useActiveBotTargets(!headerOnly);
+  const configuredTargets = useConfiguredBotTargets(!headerOnly);
   const defaultBotName = useActiveBotName();
   const activeTarget = useActiveBotTarget();
-  const reconnecting =
-    useAtomValue(appReturningAtom) && allTargets.length === 0 && activeTarget !== null;
   const overviewsByEnv = useAllConnectedBotOverviews(!headerOnly);
   const threadShells = useQuietThreadShells(!headerOnly);
   const projects = useProjects();
@@ -102,6 +103,12 @@ export function BotBriefHomeScreen() {
       knownEnvironmentIds.push(environment.environmentId);
     }
   }
+  for (const target of configuredTargets) {
+    if (!seenEnvironmentIds.has(target.environmentId)) {
+      seenEnvironmentIds.add(target.environmentId);
+      knownEnvironmentIds.push(target.environmentId);
+    }
+  }
   for (const target of allTargets) {
     if (!seenEnvironmentIds.has(target.environmentId)) {
       seenEnvironmentIds.add(target.environmentId);
@@ -111,6 +118,12 @@ export function BotBriefHomeScreen() {
 
   const globalFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
   const visibleTargets = filterVisibleEnvironments(allTargets, globalFilter.excludedEnvironmentIds);
+  const visibleConfiguredTargets = filterVisibleEnvironments(
+    configuredTargets,
+    globalFilter.excludedEnvironmentIds,
+  );
+  const reconnecting =
+    appReturning && visibleTargets.length === 0 && visibleConfiguredTargets.length > 0;
   const showEnvironmentMeta = visibleTargets.length > 1;
 
   const dispatchTarget: ActiveBotTarget | null =
@@ -371,7 +384,10 @@ export function BotBriefHomeScreen() {
   }
 
   const filteredOutAllBots =
-    allTargets.length > 0 && visibleTargets.length === 0 && globalFilter.isFiltered;
+    globalFilter.isFiltered &&
+    visibleTargets.length === 0 &&
+    (allTargets.length > 0 ||
+      (configuredTargets.length > 0 && visibleConfiguredTargets.length === 0));
 
   return (
     <View className="flex-1 bg-screen">
@@ -402,25 +418,6 @@ export function BotBriefHomeScreen() {
         >
           <AppActivityIndicator colorClassName="accent-icon" />
         </View>
-      ) : allTargets.length === 0 ? (
-        <View
-          className="flex-1 items-center justify-center px-6"
-          style={{ paddingBottom: bottomClearance }}
-        >
-          <EmptyState
-            variant="plain"
-            icon="cat"
-            title={gt`Assistant unavailable`}
-            detail={gt`Enable Bot on a connected environment in Bot settings.`}
-            action={
-              <Button
-                label={gt`Bot settings`}
-                tone="primary"
-                onPress={() => handleOpenSettings()}
-              />
-            }
-          />
-        </View>
       ) : filteredOutAllBots ? (
         <View
           className="flex-1 items-center justify-center px-6"
@@ -436,6 +433,25 @@ export function BotBriefHomeScreen() {
                 label={gt`Show all environments`}
                 tone="primary"
                 onPress={() => globalFilter.clearEnvironmentFilter()}
+              />
+            }
+          />
+        </View>
+      ) : allTargets.length === 0 ? (
+        <View
+          className="flex-1 items-center justify-center px-6"
+          style={{ paddingBottom: bottomClearance }}
+        >
+          <EmptyState
+            variant="plain"
+            icon="cat"
+            title={gt`Assistant unavailable`}
+            detail={gt`Enable Bot on a connected environment in Bot settings.`}
+            action={
+              <Button
+                label={gt`Bot settings`}
+                tone="primary"
+                onPress={() => handleOpenSettings()}
               />
             }
           />

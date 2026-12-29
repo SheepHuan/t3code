@@ -399,18 +399,19 @@ function UnifiedRequirementBoard({
   const selectDetail = useSelectWorkspaceDetail();
   const nowMs = useNowMinuteMs(!headerOnly);
   const { environments } = useEnvironments();
+  const enabledEnvironments = environments.filter((environment) => environment.entry.enabled);
   const serverConfigs = useServerConfigs();
   const threadShells = useQuietThreadShells(!headerOnly);
-  const knownEnvironmentIds = environments.map((environment) => environment.environmentId);
+  const knownEnvironmentIds = enabledEnvironments.map((environment) => environment.environmentId);
   const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
 
   const [actionEnvironmentId, setActionEnvironmentId] = useState(fallbackEnvironmentId);
   const environmentId = actionEnvironmentId;
-  const onlineEnvironments = environments.filter(
+  const onlineEnvironments = enabledEnvironments.filter(
     (environment) => environment.connection.phase === "connected",
   );
   const visibleConfiguredEnvironments = filterVisibleEnvironments(
-    environments,
+    enabledEnvironments,
     globalEnvFilter.excludedEnvironmentIds,
   );
   const visibleEnvironments = filterVisibleEnvironments(
@@ -419,8 +420,10 @@ function UnifiedRequirementBoard({
   );
   const reconnecting =
     useAtomValue(appReturningAtom) &&
-    onlineEnvironments.length === 0 &&
+    visibleEnvironments.length === 0 &&
     visibleConfiguredEnvironments.length > 0;
+  const allHiddenByFilter =
+    globalEnvFilter.isFiltered && visibleConfiguredEnvironments.length === 0;
   const multiEnvironment = visibleEnvironments.length > 1;
   const allProjects = useProjects().filter(
     (project) => !project.isScratch && project.archivedAt === null,
@@ -2033,22 +2036,24 @@ function UnifiedRequirementBoard({
                   variant="plain"
                   icon="server.rack"
                   title={
-                    onlineEnvironments.length === 0
-                      ? gt`No connected environments`
-                      : gt`All environments hidden`
+                    allHiddenByFilter || onlineEnvironments.length > 0
+                      ? gt`All environments hidden`
+                      : gt`No connected environments`
                   }
                   detail={
-                    onlineEnvironments.length === 0
-                      ? gt`Reconnect an environment to load your board.`
-                      : gt`Select an environment from the header filter to view items.`
+                    allHiddenByFilter || onlineEnvironments.length > 0
+                      ? gt`Select an environment from the header filter to view items.`
+                      : gt`Reconnect an environment to load your board.`
                   }
                   actionLabel={
-                    onlineEnvironments.length > 0 && globalEnvFilter.isFiltered
+                    (allHiddenByFilter || onlineEnvironments.length > 0) &&
+                    globalEnvFilter.isFiltered
                       ? gt`Show all environments`
                       : undefined
                   }
                   onAction={
-                    onlineEnvironments.length > 0 && globalEnvFilter.isFiltered
+                    (allHiddenByFilter || onlineEnvironments.length > 0) &&
+                    globalEnvFilter.isFiltered
                       ? globalEnvFilter.clearEnvironmentFilter
                       : undefined
                   }

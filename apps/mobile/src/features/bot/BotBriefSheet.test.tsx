@@ -12,13 +12,12 @@ const { mocks } = vi.hoisted(() => ({
     bottomClearance: 92,
     keyboardOpen: false,
     appReturning: false,
-    activeTargetOverride: undefined as
-      | {
+    configuredTargets: undefined as
+      | ReadonlyArray<{
           readonly environmentId: EnvironmentId;
           readonly label: string;
           readonly settings: Record<string, unknown>;
-        }
-      | null
+        }>
       | undefined,
     targets: [] as ReadonlyArray<{
       readonly environmentId: EnvironmentId;
@@ -352,10 +351,8 @@ vi.mock("../../native/v5-workspace-context", async () => {
 });
 vi.mock("../../state/bot", () => ({
   useActiveBotTargets: () => mocks.targets,
-  useActiveBotTarget: () =>
-    mocks.activeTargetOverride !== undefined
-      ? mocks.activeTargetOverride
-      : (mocks.targets[0] ?? null),
+  useConfiguredBotTargets: () => mocks.configuredTargets ?? mocks.targets,
+  useActiveBotTarget: () => mocks.targets[0] ?? mocks.configuredTargets?.[0] ?? null,
   useActiveBotName: () => {
     const first = mocks.targets[0];
     return typeof first?.settings.botName === "string" ? first.settings.botName : "Bot";
@@ -484,7 +481,7 @@ beforeEach(() => {
   mocks.bottomClearance = 92;
   mocks.keyboardOpen = false;
   mocks.appReturning = false;
-  mocks.activeTargetOverride = undefined;
+  mocks.configuredTargets = undefined;
   mocks.excludedEnvironmentIds = new Set();
   mocks.clearEnvironmentFilter.mockClear();
   mocks.targets = [
@@ -884,12 +881,36 @@ describe("BotBriefHomeScreen", () => {
   });
 
   it("shows spinner instead of Assistant unavailable during foreground reconnect when a Bot target exists", () => {
-    const existingTarget = mocks.targets[0]!;
+    const existingTargets = mocks.targets;
     mocks.appReturning = true;
     mocks.targets = [];
-    mocks.activeTargetOverride = existingTarget;
+    mocks.configuredTargets = existingTargets;
     act(() => root.render(<BotBriefHomeScreen />));
     expect(container.querySelector('[data-testid="spinner"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="empty-state"]')).toBeNull();
+  });
+
+  it("shows spinner during staggered reconnect when an excluded Bot host connects before a visible one", () => {
+    const [targetA, targetB] = mocks.targets;
+    mocks.appReturning = true;
+    mocks.excludedEnvironmentIds = new Set([ENV_A]);
+    mocks.targets = [targetA!];
+    mocks.configuredTargets = [targetA!, targetB!];
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="empty-state"]')).toBeNull();
+  });
+
+  it("shows filtered empty state immediately during foreground return when all Bot hosts are excluded", () => {
+    const existingTargets = mocks.targets;
+    mocks.appReturning = true;
+    mocks.excludedEnvironmentIds = new Set([ENV_A, ENV_B]);
+    mocks.targets = [];
+    mocks.configuredTargets = existingTargets;
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.querySelector('[data-testid="spinner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toContain(
+      "No Bot environments shown",
+    );
   });
 });
