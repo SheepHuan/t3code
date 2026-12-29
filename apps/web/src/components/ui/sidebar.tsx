@@ -39,6 +39,15 @@ const SIDEBAR_COLLAPSE_DRAG_RATIO = 0.75;
 const SIDEBAR_KEYBOARD_RESIZE_STEP = 16;
 const SIDEBAR_KEYBOARD_RESIZE_LARGE_STEP = 48;
 
+// macOS traffic lights span past the 48px collapsed icon rail; blend the topbar into the canvas
+// and start the divider and resize handle below the titlebar.
+const MACOS_COLLAPSED_ICON_CONTAINER_CLASS =
+  "after:pointer-events-none after:absolute after:top-(--workspace-topbar-height) after:-right-px after:bottom-0 after:w-px after:opacity-0 after:bg-[linear-gradient(to_bottom,transparent_0px,var(--contrast-sidebar-border)_14px,var(--contrast-sidebar-border)_100%)] [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:border-r-transparent [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:border-r-transparent [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:after:opacity-100 [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:after:opacity-100";
+const MACOS_COLLAPSED_ICON_INNER_CLASS =
+  "[[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:[--sidebar:var(--background)] [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:[--sidebar:var(--background)] [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:[--contrast-sidebar-row-hover:var(--accent)] [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:[--contrast-sidebar-row-hover:var(--accent)] [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:bg-none [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:bg-none";
+const MACOS_COLLAPSED_ICON_RAIL_CLASS =
+  "[[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:top-(--workspace-topbar-height) [[data-slot=sidebar-wrapper][data-macos-window-controls][data-sidebar-drag-state=collapsed]_&]:top-(--workspace-topbar-height)";
+
 type SidebarContextProps = {
   state: ResponsiveSidebarState;
   open: boolean;
@@ -461,20 +470,31 @@ function Sidebar({
         <div
           className={cn(
             "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) md:flex",
-            "[[data-panel-animations=true]_&]:transition-[left,right,width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
+            "[[data-panel-animations=true]_&]:transition-[left,right,width,border-color] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
             side === "left"
               ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
               : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
             variant === "floating" || variant === "inset"
               ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
               : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
+            side === "left" &&
+              collapsible === "icon" &&
+              variant === "sidebar" &&
+              MACOS_COLLAPSED_ICON_CONTAINER_CLASS,
             className,
           )}
           data-slot="sidebar-container"
           {...props}
         >
           <div
-            className="flex h-full w-full flex-col bg-sidebar surface-grain pt-safe pb-safe group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5"
+            className={cn(
+              "flex h-full w-full flex-col bg-sidebar surface-grain pt-safe pb-safe group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5",
+              "[[data-panel-animations=true]_&]:transition-[background-color] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
+              side === "left" &&
+                collapsible === "icon" &&
+                variant === "sidebar" &&
+                MACOS_COLLAPSED_ICON_INNER_CLASS,
+            )}
             data-sidebar="sidebar"
             data-slot="sidebar-inner"
           >
@@ -868,6 +888,9 @@ function SidebarRail({
         "group-data-[collapsible=offcanvas]:translate-x-0 hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:after:left-full",
         "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
         "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
+        sidebarInstance?.side === "left" &&
+          collapsibleMode === "icon" &&
+          MACOS_COLLAPSED_ICON_RAIL_CLASS,
         className,
       )}
       data-sidebar="rail"

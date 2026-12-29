@@ -109,6 +109,7 @@ const COLD_PRESERVED_IMAGE_ITEMS_PER_THREAD = 2;
 // Only the v2 migration made legacy receipts, so every later receipt has a higher rowid. This
 // holds the newest legacy thread receipt a pass left, and later passes read no further.
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
+const EVENT_LOG_PRESSURE_BELOW_THROUGH = "event-log-pressure-below-through";
 const COLD_COMPACTION_THROUGH = "cold-turn-item-compaction-through";
 const COLD_COMPACTION_VERSION = 1;
 // Titles default to the first message, so a tombstone cannot keep the real one.
@@ -1268,13 +1269,15 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           FROM orchestration_v2_projection_metadata
           WHERE projection_name IN (
             'thread-projections', ${EVENT_LOG_PRUNE_MARK}, ${EVENT_LOG_PRUNED_THROUGH},
-            ${LEGACY_RECEIPTS_THROUGH}, ${COLD_COMPACTION_THROUGH}
+            ${LEGACY_RECEIPTS_THROUGH}, ${COLD_COMPACTION_THROUGH},
+            ${EVENT_LOG_PRESSURE_BELOW_THROUGH}
           )
         `.pipe(NodeSqliteClient.readOnly);
         const read = (name: string) => metadata.find((row) => row.projection_name === name);
         const projected = read("thread-projections")?.last_sequence ?? 0;
         const mark = read(EVENT_LOG_PRUNE_MARK);
         const prunedThrough = read(EVENT_LOG_PRUNED_THROUGH)?.last_sequence ?? 0;
+        const pressureBelow = read(EVENT_LOG_PRESSURE_BELOW_THROUGH);
         // Fixed bounds: foreground commits during the pass wait for the next one.
         const bounds = yield* sql<{ readonly sequence: number; readonly receipt_row_id: number }>`
           SELECT
@@ -1286,22 +1289,41 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         let deletedEventCount = 0;
         let markIsDue = false;
         if (mark !== undefined) {
-          const markAgeMs = DateTime.toEpochMillis(now) - Date.parse(mark.updated_at);
+          const markUpdatedAtMs = Date.parse(mark.updated_at);
+          const markAgeMs = DateTime.toEpochMillis(now) - markUpdatedAtMs;
           if (markAgeMs >= Duration.toMillis(RETAINED_EVENT_HISTORY)) {
             markIsDue = true;
           } else if (
             markAgeMs >= Duration.toMillis(PRESSURE_RETAINED_EVENT_HISTORY) &&
             mark.last_sequence > prunedThrough
           ) {
-            const markedPayloadBytes = yield* measureMarkedPayloadBytes(
-              prunedThrough,
-              mark.last_sequence,
-              betweenPages,
-            );
-            markIsDue = isEventLogMarkDue({
-              markAgeMs,
-              markedPayloadBytes,
-            });
+            // The marked interval only grows on append; once it was measured below pressure for
+            // this exact mark, measuring the same immutable rows again cannot change the result.
+            const alreadyMeasuredBelowPressure =
+              pressureBelow !== undefined &&
+              pressureBelow.last_sequence === mark.last_sequence &&
+              pressureBelow.schema_version === EVENT_LOG_PRESSURE_BYTES &&
+              Number.isFinite(markUpdatedAtMs) &&
+              Date.parse(pressureBelow.updated_at) === markUpdatedAtMs;
+            if (!alreadyMeasuredBelowPressure) {
+              const markedPayloadBytes = yield* measureMarkedPayloadBytes(
+                prunedThrough,
+                mark.last_sequence,
+                betweenPages,
+              );
+              markIsDue = isEventLogMarkDue({
+                markAgeMs,
+                markedPayloadBytes,
+              });
+              if (!markIsDue) {
+                yield* writeMetadata(
+                  EVENT_LOG_PRESSURE_BELOW_THROUGH,
+                  mark.last_sequence,
+                  DateTime.makeUnsafe(markUpdatedAtMs),
+                  EVENT_LOG_PRESSURE_BYTES,
+                );
+              }
+            }
           }
         }
         let effectivePrunedThrough = prunedThrough;

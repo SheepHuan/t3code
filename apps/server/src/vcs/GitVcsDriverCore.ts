@@ -1760,6 +1760,65 @@ const collectOutput = Effect.fnUntraced(function* (
   };
 });
 
+const readBoundedMetadataFile = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  file: string,
+  maxBytes: number,
+) {
+  const info = yield* fileSystem.lstat(file);
+  return info.type === "File" && info.size <= BigInt(maxBytes)
+    ? yield* fileSystem.readFileString(file)
+    : null;
+});
+// Plain components only: no traversal, no reftable `.invalid` placeholder, no lock names.
+const isPlainRefComponent = (component: string) =>
+  /^[\w-][\w+-]*(?:\.[\w+-]+)*$/.test(component) && !component.endsWith(".lock");
+// Reads `ref: refs/heads/<name>` from this checkout's HEAD without starting Git, and only
+// when `symbolic-ref HEAD` would print it unchanged: the branch is a loose ref holding an
+// object ID, or has no loose file because it is packed or unborn (a packed ref is never
+// symbolic). Undefined defers every other layout or state to Git.
+export const readCurrentBranchFromMetadata = Effect.fn(
+  "GitVcsDriver.readCurrentBranchFromMetadata",
+  {
+    attributes: routineSpan,
+  },
+)(
+  function* (fileSystem: FileSystem.FileSystem, path: Path.Path, cwd: string) {
+    if ((yield* fileSystem.stat(cwd)).type !== "Directory") return undefined;
+    const dotGit = path.join(cwd, ".git");
+    const dotGitType = (yield* fileSystem.lstat(dotGit)).type;
+    const gitFile =
+      dotGitType === "File" ? yield* readBoundedMetadataFile(fileSystem, dotGit, 4_096) : null;
+    const linkedGitDir = gitFile === null ? undefined : /^gitdir: ([^\n]+)\n?$/.exec(gitFile)?.[1];
+    const gitDir =
+      dotGitType === "Directory"
+        ? dotGit
+        : linkedGitDir === undefined
+          ? null
+          : path.resolve(cwd, linkedGitDir);
+    if (gitDir === null) return undefined;
+    const commonDirText = yield* readBoundedMetadataFile(
+      fileSystem,
+      path.join(gitDir, "commondir"),
+      4_096,
+    ).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    const gitCommonDir =
+      commonDirText === null ? gitDir : path.resolve(gitDir, commonDirText.trim());
+    const head = yield* readBoundedMetadataFile(fileSystem, path.join(gitDir, "HEAD"), 4_096);
+    const branch = head === null ? undefined : /^ref: refs\/heads\/([^\n]+)\n?$/.exec(head)?.[1];
+    const components = branch?.split("/") ?? [];
+    if (branch === undefined || !components.every(isPlainRefComponent)) return undefined;
+    const loose = yield* readBoundedMetadataFile(
+      fileSystem,
+      path.join(gitCommonDir, "refs", "heads", ...components),
+      256,
+    ).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    if (loose === undefined) return branch;
+    return loose !== null && /^(?:[\da-f]{40}|[\da-f]{64})\n?$/.test(loose) ? branch : undefined;
+  },
+  Effect.orElseSucceed(() => undefined),
+);
+
 export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -3668,55 +3727,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const cacheKey = normalizeRepositoryPathsCacheKey(cwd);
     return Cache.get(refresh ? repositoryPathsRefreshCache : repositoryPathsCache, cacheKey);
   };
-  const readBoundedMetadataFile = Effect.fnUntraced(function* (file: string, maxBytes: number) {
-    const info = yield* fileSystem.lstat(file);
-    return info.type === "File" && info.size <= BigInt(maxBytes)
-      ? yield* fileSystem.readFileString(file)
-      : null;
-  });
-  // Plain components only: no traversal, no reftable `.invalid` placeholder, no lock names.
-  const isPlainRefComponent = (component: string) =>
-    /^[\w-][\w+-]*(?:\.[\w+-]+)*$/.test(component) && !component.endsWith(".lock");
-  // Reads `ref: refs/heads/<name>` from this checkout's HEAD without starting Git, and only
-  // when `symbolic-ref HEAD` would print it unchanged: the branch is a loose ref holding an
-  // object ID, or has no loose file because it is packed or unborn (a packed ref is never
-  // symbolic). Undefined defers every other layout or state to Git.
-  const readCurrentBranchFromMetadata = Effect.fn("GitVcsDriver.readCurrentBranchFromMetadata")(
-    function* (cwd: string) {
-      if ((yield* fileSystem.stat(cwd)).type !== "Directory") return undefined;
-      const dotGit = path.join(cwd, ".git");
-      const dotGitType = (yield* fileSystem.lstat(dotGit)).type;
-      const gitFile = dotGitType === "File" ? yield* readBoundedMetadataFile(dotGit, 4_096) : null;
-      const linkedGitDir =
-        gitFile === null ? undefined : /^gitdir: ([^\n]+)\n?$/.exec(gitFile)?.[1];
-      const gitDir =
-        dotGitType === "Directory"
-          ? dotGit
-          : linkedGitDir === undefined
-            ? null
-            : path.resolve(cwd, linkedGitDir);
-      if (gitDir === null) return undefined;
-      const commonDirText = yield* readBoundedMetadataFile(
-        path.join(gitDir, "commondir"),
-        4_096,
-      ).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-      const gitCommonDir =
-        commonDirText === null ? gitDir : path.resolve(gitDir, commonDirText.trim());
-      const head = yield* readBoundedMetadataFile(path.join(gitDir, "HEAD"), 4_096);
-      const branch = head === null ? undefined : /^ref: refs\/heads\/([^\n]+)\n?$/.exec(head)?.[1];
-      const components = branch?.split("/") ?? [];
-      if (branch === undefined || !components.every(isPlainRefComponent)) return undefined;
-      const loose = yield* readBoundedMetadataFile(
-        path.join(gitCommonDir, "refs", "heads", ...components),
-        256,
-      ).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
-      if (loose === undefined) return branch;
-      return loose !== null && /^(?:[\da-f]{40}|[\da-f]{64})\n?$/.test(loose) ? branch : undefined;
-    },
-    Effect.orElseSucceed(() => undefined),
-  );
   const readLiveCurrentBranch = Effect.fnUntraced(function* (operation: string, cwd: string) {
-    const branch = yield* readCurrentBranchFromMetadata(cwd);
+    const branch = yield* readCurrentBranchFromMetadata(fileSystem, path, cwd);
     return branch !== undefined ? branch : yield* readCurrentBranch(operation, cwd);
   });
 

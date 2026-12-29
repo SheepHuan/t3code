@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import {
   GitManagerError,
@@ -227,6 +228,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const checkoutRoot = (rootPath: string) =>
@@ -286,8 +288,8 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     "GitWorkflowService.detectGitRepositoryForStatus",
     { attributes: routineSpan },
   )(function* (operation: string, cwd: string) {
-    if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return false;
-    const handle = yield* registry.detect({ cwd }).pipe(
+    if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
+    return yield* registry.detect({ cwd }).pipe(
       Effect.mapError(
         (cause) =>
           new GitManagerError({
@@ -298,10 +300,6 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    if (!handle) {
-      return false;
-    }
-    return true;
   });
 
   const detectGitRepositoryForCommand = Effect.fn(
@@ -335,8 +333,17 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
 
   // Shared by `currentBranch` and `headBranch`, each of which owns the outer span.
   const readHeadBranch = Effect.fnUntraced(function* (operation: string, cwd: string) {
-    if (!(yield* detectGitRepositoryForStatus(operation, cwd))) {
+    const handle = yield* detectGitRepositoryForStatus(operation, cwd);
+    if (handle === null) {
       return { refName: null, isRepo: false };
+    }
+    if (handle.kind === "git") {
+      const branch = yield* GitVcsDriver.readCurrentBranchFromMetadata(
+        fileSystem,
+        path,
+        handle.repository.rootPath,
+      );
+      if (branch !== undefined) return { refName: branch, isRepo: true };
     }
     const result = yield* git.execute({
       operation,
@@ -415,15 +422,15 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     status: Effect.fn("GitWorkflowService.status")(function (input) {
       return detectGitRepositoryForStatus("GitWorkflowService.status", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.status(input) : Effect.succeed(nonRepositoryStatus()),
+        Effect.flatMap((handle) =>
+          handle !== null ? gitManager.status(input) : Effect.succeed(nonRepositoryStatus()),
         ),
       );
     }),
     localStatus: Effect.fn("GitWorkflowService.localStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.localStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository
+        Effect.flatMap((handle) =>
+          handle !== null
             ? gitManager.localStatus(input, options)
             : Effect.succeed(nonRepositoryLocalStatus()),
         ),
@@ -452,8 +459,8 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     remoteStatus: Effect.fn("GitWorkflowService.remoteStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.remoteStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.remoteStatus(input, options) : Effect.succeed(null),
+        Effect.flatMap((handle) =>
+          handle !== null ? gitManager.remoteStatus(input, options) : Effect.succeed(null),
         ),
       );
     }),
