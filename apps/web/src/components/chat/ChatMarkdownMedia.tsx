@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { msg, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import { RotateCwIcon, TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -34,6 +34,8 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { isRetryableNetworkImageSrc, useRetryingImageSrc } from "../media/useRetryingImageSrc";
+import { Button } from "../ui/button";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
 
@@ -247,41 +249,60 @@ export function ChatMarkdownImage(props: {
     | undefined;
   readonly actionsSource: MediaActionSource;
   readonly originalUrl?: string | undefined;
+  readonly onRefreshSrc?: (() => Promise<string | null>) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   const t = useUiTranslation();
   const m = useMessages();
+  const insideLink = use(MarkdownLinkContext);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = props.src ?? loadedSrc;
-  const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
+  const baseSrc = props.src ?? loadedSrc;
+  const retry = useRetryingImageSrc({
+    src: baseSrc ?? undefined,
+    onRefreshSrc: props.onRefreshSrc,
+  });
+  const src = retry.displaySrc ?? null;
+  const actionsSource =
+    src !== null && src !== props.actionsSource.src
+      ? { ...props.actionsSource, src }
+      : props.actionsSource;
+  const failed =
+    !retry.refreshing && (props.sourceFailed === true || (src !== null && retry.failed));
   const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
+  const canRetry =
+    !insideLink &&
+    props.unavailableDetail === undefined &&
+    (props.onRefreshSrc !== undefined || isRetryableNetworkImageSrc(baseSrc));
   // Cached images are complete before `onLoad` can fire.
   const markLoadedIfComplete = (image: HTMLImageElement | null) => {
     if (!image) return;
-    if (image.complete && image.naturalWidth > 0) setLoadedSrc(image.currentSrc || image.src);
+    if (image.complete && image.naturalWidth > 0) {
+      retry.handleLoad();
+      setLoadedSrc(image.currentSrc || image.src);
+    }
     markdownImageItems.set(image, {
       src,
       name: props.alt.trim() || "image",
-      actionsSource: props.actionsSource,
+      actionsSource,
       ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
     });
     return cancelDetachedImage(image);
   };
   const imageEvents = (loadingSrc: string) => ({
     onLoad: () => {
+      retry.handleLoad();
       setLoadedSrc(loadingSrc);
-      setFailedSrc(null);
     },
     onError: () => {
-      setFailedSrc(loadingSrc);
-      setLoadedSrc(null);
+      if (retry.handleError()) {
+        setLoadedSrc(null);
+      }
     },
   });
 
   if (settled) {
     return (
-      <MediaActions source={props.actionsSource}>
+      <MediaActions source={actionsSource}>
         <img
           {...props.imageProps}
           ref={markLoadedIfComplete}
@@ -307,7 +328,7 @@ export function ChatMarkdownImage(props: {
       <ChatMarkdownImageFallback
         alt={props.alt}
         copyMarkdown={props.copyMarkdown}
-        actionsSource={props.actionsSource}
+        actionsSource={actionsSource}
         detail={props.unavailableDetail}
       />
     ) : (
@@ -321,7 +342,7 @@ export function ChatMarkdownImage(props: {
     );
   }
   return (
-    <MediaActions source={props.actionsSource}>
+    <MediaActions source={actionsSource}>
       <span
         id={props.imageProps?.id}
         data-markdown-copy={props.copyMarkdown}
@@ -336,10 +357,25 @@ export function ChatMarkdownImage(props: {
           : { role: "status" as const, "aria-label": t("Loading image") })}
       >
         {failed ? (
-          <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
+          <span className="flex size-full flex-col items-center justify-center gap-2 p-2 text-center text-xs text-muted-foreground">
             <ChatMarkdownMediaUnavailableLabel alt={props.alt} detail={props.unavailableDetail} />
+            {canRetry ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={retry.refreshing}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  retry.retryNow();
+                }}
+              >
+                <RotateCwIcon />
+                {retry.refreshing ? t("Retrying…") : t("Retry")}
+              </Button>
+            ) : null}
           </span>
-        ) : src !== null ? (
+        ) : !retry.refreshing && src !== null ? (
           <img
             ref={markLoadedIfComplete}
             src={src}
@@ -504,6 +540,13 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     assetUrl._tag === "Failure" &&
     assetUrl.reason === "missing-file-access" &&
     fallbackSrc === undefined;
+  const refreshImageUrl =
+    props.pending || missingFileAccess || fallbackSrc !== undefined
+      ? undefined
+      : async () => {
+          const url = await refreshAssetUrl();
+          return url === null ? null : url + (props.srcFragment ?? "");
+        };
   const unavailableDetail = missingFileAccess ? t(MISSING_FILE_ACCESS_MESSAGE) : undefined;
   const src =
     assetUrl._tag === "Success"
@@ -572,6 +615,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       imageProps={props.imageProps}
       actionsSource={actionsSource}
       originalUrl={props.originalUrl}
+      onRefreshSrc={refreshImageUrl}
       onImageExpand={props.onImageExpand}
     />
   );

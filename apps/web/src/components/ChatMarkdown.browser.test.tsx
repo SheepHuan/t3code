@@ -11,9 +11,9 @@ import { AsyncResult } from "effect/reactivity";
 import { type ReactElement, useState } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { commands, userEvent } from "vite-plus/test/browser";
+import { cdp, commands, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 import "../index.css";
 
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../diffPanelStore";
@@ -21,6 +21,7 @@ import { filesystemEnvironment } from "../state/filesystem";
 import { useRightPanelStore } from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
+import { ChatMarkdownImage } from "./chat/ChatMarkdownMedia";
 import { OwnerWindowContext } from "../lib/ownerWindow";
 import { markdownTree } from "../markdown/wordsHast";
 
@@ -1779,5 +1780,151 @@ describe("ChatMarkdown copy of a triple-clicked paragraph", () => {
     await userEvent.tripleClick(paragraph, { position: { x: 5, y: 5 } });
 
     expect(chatMarkdownClipboardPayload(window.getSelection()!)?.text).toBe("Intro words here");
+  });
+});
+
+async function pauseEnvironmentRequests(): Promise<AsyncDisposable> {
+  const session = cdp();
+  await session.send("Fetch.enable", {
+    patterns: [{ urlPattern: "https://environment.test/*" }],
+  });
+  return {
+    async [Symbol.asyncDispose]() {
+      await session.send("Fetch.disable");
+    },
+  };
+}
+
+describe("ChatMarkdownImage transient retry", () => {
+  it("retries transient network errors with a refreshed signed URL before showing unavailable", async () => {
+    await using _network = await pauseEnvironmentRequests();
+    using _timers = fakeTimers();
+    const onRefreshSrc = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce("https://environment.test/api/assets/fresh/shot.png");
+
+    await using screen = await render(
+      <ChatMarkdownImage
+        src="https://environment.test/api/assets/stale/shot.png"
+        alt="Shot"
+        copyMarkdown="![Shot](/shot.png)"
+        standalone
+        actionsSource={{
+          kind: "image",
+          name: "Shot",
+          src: "https://environment.test/api/assets/stale/shot.png",
+        }}
+        onRefreshSrc={onRefreshSrc}
+      />,
+    );
+
+    const loadingImg = screen.container.querySelector("img");
+    expect(loadingImg?.getAttribute("src")).toBe(
+      "https://environment.test/api/assets/stale/shot.png",
+    );
+
+    await act(() => {
+      loadingImg!.dispatchEvent(new Event("error"));
+    });
+    expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(900);
+    });
+
+    expect(onRefreshSrc).toHaveBeenCalledTimes(1);
+    const retriedImg = screen.container.querySelector("img");
+    expect(retriedImg?.getAttribute("src")).toBe(
+      "https://environment.test/api/assets/fresh/shot.png",
+    );
+
+    await act(() => {
+      retriedImg!.dispatchEvent(new Event("load"));
+    });
+    const visibleImg = screen.container.querySelector("img");
+    expect(visibleImg?.getAttribute("src")).toBe(
+      "https://environment.test/api/assets/fresh/shot.png",
+    );
+    expect(visibleImg?.className).not.toContain("invisible");
+  });
+
+  it("shows a manual Retry action after three failed retries and recovers on click", async () => {
+    await using _network = await pauseEnvironmentRequests();
+    using _timers = fakeTimers();
+    let mintCount = 0;
+    const onRefreshSrc = vi.fn<() => Promise<string | null>>(async () => {
+      mintCount += 1;
+      return `https://environment.test/api/assets/tok-${mintCount}/shot.png`;
+    });
+
+    await using screen = await render(
+      <ChatMarkdownImage
+        src="https://environment.test/api/assets/tok-0/shot.png"
+        alt="Shot"
+        copyMarkdown="![Shot](/shot.png)"
+        standalone
+        actionsSource={{
+          kind: "image",
+          name: "Shot",
+          src: "https://environment.test/api/assets/tok-0/shot.png",
+        }}
+        onRefreshSrc={onRefreshSrc}
+      />,
+    );
+
+    for (const delay of [900, 2_600, 5_100]) {
+      await act(() => {
+        screen.container.querySelector("img")!.dispatchEvent(new Event("error"));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+    }
+    expect(mintCount).toBe(3);
+
+    await act(() => {
+      screen.container.querySelector("img")!.dispatchEvent(new Event("error"));
+    });
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    await expect.element(retryButton).toBeVisible();
+
+    await act(() => {
+      (retryButton.element() as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mintCount).toBe(4);
+    const manualImg = screen.container.querySelector("img");
+    expect(manualImg?.getAttribute("src")).toBe(
+      "https://environment.test/api/assets/tok-4/shot.png",
+    );
+
+    await act(() => {
+      manualImg!.dispatchEvent(new Event("load"));
+    });
+    expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.container.querySelector("img")?.getAttribute("src")).toBe(
+      "https://environment.test/api/assets/tok-4/shot.png",
+    );
+  });
+
+  it("omits the Retry action when the host refused file access", async () => {
+    await using screen = await render(
+      <ChatMarkdownImage
+        src={null}
+        sourceFailed
+        unavailableDetail="This connection cannot read host files."
+        alt="Shot"
+        copyMarkdown="![Shot](/shot.png)"
+        standalone
+        actionsSource={{ kind: "image", name: "Shot", src: null }}
+      />,
+    );
+
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(screen.container.querySelector("button")).toBeNull();
   });
 });
