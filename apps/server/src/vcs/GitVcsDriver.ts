@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ChildProcessSpawner } from "effect/process";
@@ -3337,6 +3338,104 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return true;
   });
 
+  const REFLOG_SCAN_CONCURRENCY = 16;
+  const RECENT_REFLOG_MAX_REFS = 256;
+  const RECENT_REFLOG_MAX_CHARS = 16_000;
+  const REFLOG_NAME_META_PATTERN = /[*?[\]]/;
+  // Refs whose reflog files changed since the turn started; a null result falls back to the
+  // whole namespace because an unknown layout or race cannot safely narrow the set.
+  const listRecentlyModifiedReflogPatterns = Effect.fnUntraced(function* (
+    cwd: string,
+    namespace: "refs/remotes" | "refs/heads",
+    capturedAt: string,
+  ) {
+    const capturedAtSeconds = Number(capturedAt);
+    if (!Number.isFinite(capturedAtSeconds) || capturedAtSeconds <= 0) return null;
+    // Commit timestamps can come from another machine's clock; a future capturedAt would leave
+    // every real reflog mtime below the threshold, so compare against the OS clock instead of
+    // Effect.Clock (which tests pin to zero).
+    // oxlint-disable-next-line effecttsgo/global-date-in-effect -- reflog mtimes are OS timestamps even under TestClock
+    if (capturedAtSeconds * 1000 > Date.now() + 60_000) return null;
+    const minMtimeMs = (capturedAtSeconds - 60) * 1000;
+    const dotGit = path.join(cwd, ".git");
+    const dotGitInfo = yield* fileSystem.lstat(dotGit);
+    let gitDir: string | null = null;
+    if (dotGitInfo.type === "Directory") gitDir = dotGit;
+    else if (dotGitInfo.type === "File") {
+      const target = parseGitfileTarget(yield* fileSystem.readFileString(dotGit));
+      if (target !== undefined) gitDir = path.resolve(cwd, target);
+    }
+    if (gitDir === null) return null;
+    const commonDirText = yield* fileSystem
+      .readFileString(path.join(gitDir, "commondir"))
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    const gitCommonDir =
+      commonDirText === null ? gitDir : path.resolve(gitDir, commonDirText.trim());
+    if (yield* fileSystem.exists(path.join(gitCommonDir, "reftable"))) return null;
+    const logsDir = path.join(gitCommonDir, "logs");
+    const logsDirInfo = yield* fileSystem.lstat(logsDir);
+    if (logsDirInfo.type !== "Directory") return null;
+    const namespaceDir = path.join(logsDir, ...namespace.split("/"));
+    const namespaceInfo = yield* fileSystem
+      .lstat(namespaceDir)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (namespaceInfo === null) return [];
+    if (namespaceInfo.type !== "Directory") return null;
+
+    const recentRefs: Array<string> = [];
+    let totalChars = 0;
+    let aborted = false;
+    const visit: (
+      directory: string,
+      relativeParts: ReadonlyArray<string>,
+    ) => Effect.Effect<void, PlatformError.PlatformError> = Effect.fnUntraced(function* (
+      directory: string,
+      relativeParts: ReadonlyArray<string>,
+    ) {
+      if (aborted) return;
+      const entries = yield* fileSystem.readDirectory(directory);
+      yield* Effect.forEach(
+        entries,
+        (entry) =>
+          Effect.gen(function* () {
+            if (aborted) return;
+            if (entry.includes("\uFFFD") || REFLOG_NAME_META_PATTERN.test(entry)) {
+              aborted = true;
+              return;
+            }
+            const entryPath = path.join(directory, entry);
+            const info = yield* fileSystem
+              .lstat(entryPath)
+              .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+            if (info === null || aborted) return;
+            if (info.type === "Directory") {
+              // Appending to an existing reflog updates the file's mtime, not its parents'.
+              yield* visit(entryPath, [...relativeParts, entry]);
+              return;
+            }
+            if (info.type !== "File" || Option.isNone(info.mtime)) {
+              aborted = true;
+              return;
+            }
+            if (info.mtime.value.getTime() < minMtimeMs) return;
+            const pattern = `${namespace}/${[...relativeParts, entry].join("/")}`;
+            totalChars += pattern.length;
+            if (
+              recentRefs.length >= RECENT_REFLOG_MAX_REFS ||
+              totalChars > RECENT_REFLOG_MAX_CHARS
+            ) {
+              aborted = true;
+              return;
+            }
+            recentRefs.push(pattern);
+          }),
+        { concurrency: REFLOG_SCAN_CONCURRENCY, discard: true },
+      );
+    });
+    yield* visit(namespaceDir, []);
+    return aborted ? null : recentRefs.toSorted();
+  });
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     isCheckpointUnchanged,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
@@ -4137,6 +4236,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const listRefsContaining = Effect.fn("GitVcsDriver.checkpoints.listRefsContaining", {
         attributes: routineSpan,
       })(function* (commits: ReadonlySet<string>, namespace: "refs/remotes" | "refs/heads") {
+        const recentRefs = yield* listRecentlyModifiedReflogPatterns(
+          input.cwd,
+          namespace,
+          capturedAt,
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (recentRefs !== null && recentRefs.length === 0) {
+          return { revisionArgs: [], refs: [] };
+        }
+        const refPatterns = recentRefs ?? [namespace];
         const roots = (yield* listLines(
           ["rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
           `${[...commits].join("\n")}\n`,
@@ -4152,7 +4260,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               "for-each-ref",
               "--format=%(refname)",
               ...chunk.flatMap((commit) => ["--contains", commit]),
-              namespace,
+              ...refPatterns,
             ],
             maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
             outputMode: "error",
