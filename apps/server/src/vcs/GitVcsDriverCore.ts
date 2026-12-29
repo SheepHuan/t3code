@@ -260,10 +260,9 @@ const FETCH_MISSING_REMOTE_REF_PATTERN = /couldn't find remote ref/iu;
 const FETCH_LS_REMOTE_BATCH_SIZE = 64;
 const FETCH_LS_REMOTE_CONCURRENCY = 4;
 const FETCH_SURVIVING_REFSPECS_CACHE_TTL = Duration.minutes(15);
-const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32 = 16_000;
-// Windows CreateProcess caps the full command line near 32k characters; POSIX leaves room for
-// one fetch to carry the repository's exact refspecs in a single network round trip.
-const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX = 128_000;
+// Stay well under POSIX command-line limits while letting one fetch carry accumulated exact
+// refspecs in a single network round trip.
+const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS = 128_000;
 
 function parseFetchRefspec(
   refspec: string,
@@ -291,10 +290,10 @@ function remoteRefExists(src: string, existingRefs: ReadonlySet<string>): boolea
   );
 }
 
-function batchExplicitFetchRefspecs(
+export function batchExplicitFetchRefspecs(
   positive: readonly string[],
   negative: readonly string[],
-  maxBatchChars = FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32,
+  maxBatchChars = FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS,
 ): ReadonlyArray<ReadonlyArray<string>> {
   if (positive.length === 0) return [];
   const negativeChars = negative.reduce((sum, item) => sum + item.length + 1, 0);
@@ -3178,15 +3177,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const negative = surviving.flatMap((entry) =>
         entry.kind === "negative" ? [entry.refspec] : [],
       );
-      const maxBatchChars =
-        hostPlatform === "darwin" || hostPlatform === "linux"
-          ? FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX
-          : FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32;
       return {
         configuredRefspecsKey: configured.configuredRefspecsKey,
         fallback: {
           kind: "refspecs" as const,
-          batches: batchExplicitFetchRefspecs(positive, negative, maxBatchChars),
+          batches: batchExplicitFetchRefspecs(positive, negative),
         },
       };
     });

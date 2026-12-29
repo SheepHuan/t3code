@@ -48,7 +48,11 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
-import { isNonRepositoryGitStderr, makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
+import {
+  batchExplicitFetchRefspecs,
+  isNonRepositoryGitStderr,
+  makeGitVcsDriverCore,
+} from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -1604,9 +1608,9 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect.each(["darwin", "win32"] as const)(
-    "batches surviving fetch refspecs for the platform command-line limit (%s)",
-    (platform) =>
+  it.effect(
+    "sends surviving fetch refspecs past 16k characters in one batch and splits past the 128k cap",
+    () =>
       Effect.gen(function* () {
         const { cwd, remote, remoteHead, initialBranch } = yield* cloneBehindRemote;
         const extraBranches = Array.from(
@@ -1640,11 +1644,31 @@ describe("pullCurrentBranch", () => {
         });
         const driver = yield* makeGitVcsDriverCore().pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(HostProcess.Platform, platform),
         );
-        yield* driver
+        let waitFailures = 0;
+        let statusFetchCalls = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                if (Exit.isFailure(exit)) waitFailures++;
+                end(endTime, exit);
+              };
+            }
+            return span;
+          },
+        });
+        const firstStatus = yield* driver
           .statusDetailsRemote(cwd)
-          .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(firstStatus.behindCount, 1);
+        assert.equal(waitFailures, 0);
         const expectedRefspecs = [initialBranch, ...extraBranches].map(
           (branch) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
         );
@@ -1660,14 +1684,37 @@ describe("pullCurrentBranch", () => {
         ];
         const batchChars = (batch: ReadonlyArray<string>) =>
           batch.reduce((sum, refspec) => sum + refspec.length + 1, 0);
-        if (platform === "win32") {
-          assert.isAtLeast(explicitBatches.length, 2);
-          for (const batch of explicitBatches) assert.isTrue(batchChars(batch) <= 16_000);
-        } else {
-          assert.equal(explicitBatches.length, 1);
-          assert.isTrue(batchChars(explicitBatches[0]!) > 16_000);
-        }
+        assert.equal(explicitBatches.length, 1);
+        assert.isTrue(batchChars(explicitBatches[0]!) > 16_000);
         assert.sameMembers(explicitBatches.flat(), expectedRefspecs);
+
+        const fetchesAfterFirst = statusFetchCalls;
+        yield* TestClock.adjust("31 seconds");
+        yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(waitFailures, 0);
+        assert.equal(statusFetchCalls - fetchesAfterFirst, 1);
+
+        const oversizedPositive = Array.from(
+          { length: 500 },
+          (_, index) =>
+            `+refs/heads/feature/${String(index).padStart(3, "0")}-${"x".repeat(120)}:refs/remotes/origin/feature/${String(index).padStart(3, "0")}-${"x".repeat(120)}`,
+        );
+        const negative = ["^refs/heads/archive/*"];
+        const splitBatches = batchExplicitFetchRefspecs(oversizedPositive, negative);
+        assert.isAtLeast(splitBatches.length, 2);
+        for (const batch of splitBatches) {
+          assert.isTrue(batchChars(batch) <= 128_000);
+          assert.equal(batch.at(-1), negative[0]);
+        }
+        assert.deepEqual(
+          splitBatches.flatMap((batch) => batch.slice(0, -1)),
+          oversizedPositive,
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 
