@@ -2613,6 +2613,29 @@ code {
   overflow-wrap: break-word;
 }
 
+/* Expanded tables break out into the canvas space beside the chat column and let columns breathe. */
+.chat-content-lane:has([data-markdown-table-expanded="inline"]) {
+  overflow-x: visible;
+}
+
+.chat-markdown .chat-markdown-table-container[data-markdown-table-expanded="inline"] {
+  width: var(--wide-table-lane-width, auto);
+  max-width: none;
+  margin-inline-start: var(--wide-table-lane-offset, 0px);
+}
+
+.chat-markdown-table-container[data-markdown-table-expanded="inline"] :is(th, td),
+.chat-markdown-table-dialog :is(th, td) {
+  max-width: none;
+}
+
+.chat-markdown-table-dialog thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: color-mix(in srgb, var(--muted) 60%, var(--background));
+}
+
 .chat-markdown [data-markdown-math] {
   font-weight: normal;
   font-style: normal;

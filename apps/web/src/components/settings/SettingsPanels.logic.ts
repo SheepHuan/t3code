@@ -260,6 +260,9 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.htmlPreviewWidth !== DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth
       ? [resolve(msg("HTML preview width"))]
       : []),
+    ...(settings.autoExpandTables !== DEFAULT_UNIFIED_SETTINGS.autoExpandTables
+      ? [resolve(msg("Auto-expand wide tables"))]
+      : []),
     ...(settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth
       ? [resolve(msg("Chat width"))]
       : []),

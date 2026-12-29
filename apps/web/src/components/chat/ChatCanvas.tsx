@@ -207,6 +207,13 @@ export function ChatCanvas({
           "--html-preview-lane-width": `${layout.htmlPreview.width}px`,
         }
       : null;
+  const wideTableLane =
+    layout.wideTable.width > layout.chat.width
+      ? {
+          "--wide-table-lane-offset": `${layout.wideTable.left - layout.chat.left}px`,
+          "--wide-table-lane-width": `${Math.max(0, layout.wideTable.width - 8)}px`,
+        }
+      : null;
   return (
     <ChatCanvasContext value={context}>
       <div
@@ -221,6 +228,7 @@ export function ChatCanvas({
             "--chat-lane-inset-start": `${layout.chat.insetStart}px`,
             "--chat-lane-inset-end": model.chatLaneInsetEnd,
             ...htmlPreviewLane,
+            ...wideTableLane,
           } as CSSProperties
         }
       >

@@ -436,6 +436,7 @@ const clientSettingsBaseFields = {
   htmlPreviewWidth: HtmlPreviewWidth.pipe(
     Schema.withDecodingDefault(Effect.succeed("chat" as const)),
   ),
+  autoExpandTables: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showRepositoryIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   showGroupIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   capitalizeProjectNames: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -3303,6 +3304,7 @@ export const ClientSettingsPatch = Schema.Struct({
   showRepositoryTerminalButton: Schema.optionalKey(Schema.Boolean),
   showTerminalDrawerButton: Schema.optionalKey(Schema.Boolean),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),
+  autoExpandTables: Schema.optionalKey(Schema.Boolean),
   usageLimitsShowUsed: Schema.optionalKey(Schema.Boolean),
   effortDisplay: Schema.optionalKey(EffortDisplay),
   loadBalancingEnabled: Schema.optionalKey(Schema.Boolean),
