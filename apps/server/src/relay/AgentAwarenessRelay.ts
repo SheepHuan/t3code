@@ -217,6 +217,9 @@ function resolveAgentActivityPublishingStartupState(input: {
 // The relay marks a Live Activity stale 10 minutes after each push, so a long run with no phase
 // change must be re-published sooner or iOS shows "Out of date".
 const RELAY_AGENT_ACTIVITY_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
+// Skip threads refreshed within the last 3 minutes so a recent publish is not immediately repeated
+// on the next 4-minute tick; worst-case renewal stays under 7 minutes inside the 10-minute window.
+const RELAY_AGENT_ACTIVITY_HEARTBEAT_MIN_AGE_NANOS = 3n * 60n * 1_000_000_000n;
 
 // Waiting phases are left out: Android keys alerts by phase and time, so a fresh time would re-alert.
 function isHeartbeatPhase(phase: RelayAgentActivityState["phase"] | undefined): boolean {
@@ -568,9 +571,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const unconfirmedWakes = new Set<ThreadId>();
   const catchUpIdle = yield* Latch.make(true);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
-  // Threads last published as starting or running, the only ones the heartbeat renews. True once
-  // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
-  const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
+  // Threads last published as starting or running, the only ones the heartbeat renews. `due` stays
+  // true once a sweep owes one a re-publish until that publish succeeds, so a failed one is retried.
+  const workingThreadHeartbeats = new Map<
+    ThreadId,
+    { readonly lastPublishedAtNanos: bigint; due: boolean }
+  >();
   // A project rename emits no thread event, so the sweep re-reads waiting threads. The thread's time
   // can move without a new wait, so a rename keeps the published time and Android does not re-alert.
   const publishedWaitByThread = new Map<
@@ -757,7 +763,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     heldCompletions.clear();
     unconfirmedWakes.clear();
     yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
-    heartbeatDueByWorkingThread.clear();
+    workingThreadHeartbeats.clear();
     publishedWaitByThread.clear();
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
@@ -1065,7 +1071,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return false;
     }
     const heartbeatDue =
-      heartbeatDueByWorkingThread.get(threadId) === true &&
+      workingThreadHeartbeats.get(threadId)?.due === true &&
       isHeartbeatPhase(snapshot.state?.phase) &&
       publishedStateByThread.get(threadId) === publishIdentity;
     if (
@@ -1198,9 +1204,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     publishConfirmDeadlines.delete(threadId);
     heldCompletions.delete(threadId);
     if (isHeartbeatPhase(state?.phase)) {
-      heartbeatDueByWorkingThread.set(threadId, false);
+      workingThreadHeartbeats.set(threadId, {
+        lastPublishedAtNanos: yield* Clock.monotonicTimeNanos,
+        due: false,
+      });
     } else {
-      heartbeatDueByWorkingThread.delete(threadId);
+      workingThreadHeartbeats.delete(threadId);
     }
     if (state !== null && isWaitingPhase(state.phase)) {
       publishedWaitByThread.set(threadId, {
@@ -1658,12 +1667,22 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         Effect.forever(
           Effect.sleep(RELAY_AGENT_ACTIVITY_HEARTBEAT_INTERVAL_MS).pipe(
             Effect.andThen(
-              Effect.suspend(() => {
+              Effect.gen(function* () {
+                const nowNanos = yield* Clock.monotonicTimeNanos;
                 // Marked before any enqueue yields, so a thread that finishes meanwhile stays gone.
-                const threadIds = [...heartbeatDueByWorkingThread.keys()];
-                for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
-                return Effect.forEach(
-                  [...threadIds, ...publishedWaitByThread.keys()],
+                const dueWorkingThreadIds: Array<ThreadId> = [];
+                for (const [threadId, entry] of workingThreadHeartbeats) {
+                  if (
+                    entry.due ||
+                    nowNanos - entry.lastPublishedAtNanos >=
+                      RELAY_AGENT_ACTIVITY_HEARTBEAT_MIN_AGE_NANOS
+                  ) {
+                    entry.due = true;
+                    dueWorkingThreadIds.push(threadId);
+                  }
+                }
+                yield* Effect.forEach(
+                  [...dueWorkingThreadIds, ...publishedWaitByThread.keys()],
                   enqueueThreadPublish,
                   {
                     discard: true,
