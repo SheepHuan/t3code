@@ -1,7 +1,7 @@
 import type { BotSupervisionView } from "@t3tools/client-runtime/bot-inbox";
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -11,6 +11,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveBotTarget } from "../../state/bot";
 import { botMissionTabForView, type BotMissionTab } from "./BotMissionInspector";
 import { BotMissionInspector } from "./BotMissionInspector";
+import { localizedBotName } from "./bot.logic";
 
 /**
  * Pushed route form: it owns the native AppBar so the panel gets correct status-bar insets and
@@ -24,12 +25,13 @@ export function BotSupervisionRouteScreen({
   readonly initialTab?: BotSupervisionView | BotMissionTab;
 }>) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const activeTarget = useActiveBotTarget();
   const environmentId = route.params?.environmentId ?? activeTarget?.environmentId ?? null;
   const botName =
     route.params?.botName ??
-    (activeTarget !== null ? effectiveBotName(activeTarget.settings.botName) : "");
+    (activeTarget !== null ? localizedBotName(activeTarget.settings.botName, m) : "");
   const [tab, setTab] = useState<BotMissionTab>(() =>
     botMissionTabForView(route.params?.initialTab),
   );

@@ -93,6 +93,7 @@ import {
   readDraftWorkspaceKey,
 } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { localizedBotName } from "../../lib/bot";
 import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
 import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import {
@@ -1894,7 +1895,9 @@ export function useComposerSend(input: ComposerSendInput) {
           toastManager.add(
             stackedThreadToast({
               type: "warning",
-              title: m(msg`Failed to update ${{ name: applied.botName }} supervision`),
+              title: m(
+                msg`Failed to update ${{ name: localizedBotName(applied.botName, m) }} supervision`,
+              ),
               description:
                 thrownErrorMessage(squashAtomCommandFailure(applied.result), m) ?? undefined,
             }),

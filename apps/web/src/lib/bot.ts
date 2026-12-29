@@ -24,10 +24,23 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
+  effectiveBotName,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../i18n/messages";
+
+export const DEFAULT_BOT_NAME_MSG = msg({ context: "default bot name" })`Bot`;
+
+export function localizedBotName(
+  name: string | null | undefined,
+  resolve: MessageResolver,
+): string {
+  return effectiveBotName(name, resolve(DEFAULT_BOT_NAME_MSG));
+}
 
 export {
   buildBotSupervisionPatch,

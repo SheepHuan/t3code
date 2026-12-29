@@ -5,7 +5,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  effectiveBotName,
   type BotWatchdogHealthStatus,
   type BotWatchdogTargetKind,
   type BotWatchdogTargetSnapshot,
@@ -16,6 +15,7 @@ import { ArrowLeftIcon, ChevronDownIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
+import { localizedBotName } from "../../lib/bot";
 import { cn } from "../../lib/utils";
 import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -114,7 +114,7 @@ export function BotWatchdogPanel({
   const m = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const serverSettings = useServerConfigs().get(environmentId)?.settings;
-  const botName = effectiveBotName(serverSettings?.botName);
+  const botName = localizedBotName(serverSettings?.botName, m);
   const snapshotQuery = useEnvironmentQuery(
     serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }),
   );

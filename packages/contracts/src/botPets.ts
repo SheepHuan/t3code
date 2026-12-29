@@ -7,10 +7,10 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 
-export const BOT_PET_STYLES = ["dewey", "pixel_cat"] as const;
+export const BOT_PET_STYLES = ["hakimi", "dewey", "pixel_cat"] as const;
 export type BuiltInBotPetStyle = (typeof BOT_PET_STYLES)[number];
 export const BuiltInBotPetStyle = Schema.Literals(BOT_PET_STYLES);
-export const DEFAULT_BOT_PET_STYLE: BuiltInBotPetStyle = "dewey";
+export const DEFAULT_BOT_PET_STYLE: BuiltInBotPetStyle = "hakimi";
 
 const BOT_PET_CUSTOM_STYLE_PREFIX = "custom:" as const;
 
@@ -156,6 +156,7 @@ export function validateBotPetTimestampMs(
 
 const CUSTOM_BOT_PET_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const BOT_PET_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+// Keep "hakimi" unreserved so pre-existing custom:hakimi catalogs and settings stay decodable.
 const RESERVED_CUSTOM_BOT_PET_IDS: ReadonlySet<string> = new Set([
   "dewey",
   "pixel_cat",
@@ -191,7 +192,7 @@ export const BotPetStyle = Schema.Union([BuiltInBotPetStyle, CustomBotPetStyleRe
 export type BotPetStyle = typeof BotPetStyle.Type;
 
 function isBuiltInBotPetStyle(value: string): value is BuiltInBotPetStyle {
-  return value === "dewey" || value === "pixel_cat";
+  return value === "hakimi" || value === "dewey" || value === "pixel_cat";
 }
 
 export function customBotPetStyle(id: CustomBotPetId): CustomBotPetStyleRef {
@@ -211,7 +212,7 @@ export function isBotPetStyle(value: unknown): value is BotPetStyle {
 
 /**
  * Resolves the effective Bot pet style for a given surface/environment:
- * explicit prop -> client per-environment override -> client global override -> environment default -> Dewey.
+ * explicit prop -> client per-environment override -> client global override -> environment default -> Hakimi.
  */
 export function resolveEffectiveBotPetStyle(input: {
   readonly explicitStyle?: BotPetStyle | null | undefined;

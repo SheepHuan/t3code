@@ -1,6 +1,8 @@
-import { useGT } from "gt-react-native";
+import { DEFAULT_BOT_NAME } from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
+import { DEFAULT_BOT_NAME_MSG } from "./bot.logic";
 import {
   summarizeOtherBotEnvironments,
   useBotEnvironmentSwitcherLabel,
@@ -14,6 +16,8 @@ export function useBotEnvironmentHeaderChrome({
   onSelectEnvironment,
 }: UseBotEnvironmentHeaderChromeInput): BotEnvironmentHeaderChrome {
   const gt = useGT();
+  const m = useMessages();
+  const defaultBotName = m(DEFAULT_BOT_NAME_MSG);
   const summary = summarizeOtherBotEnvironments(items, activeEnvironmentId);
   const accessibilityLabel = useBotEnvironmentSwitcherLabel(summary);
   const { activeItem, otherPendingCount, otherHasDanger } = summary;
@@ -23,7 +27,11 @@ export function useBotEnvironmentHeaderChrome({
 
   const menuItems: AppBarMenuItem[] = items.map((item) => {
     const subtitleParts: string[] = [];
-    if (item.botName !== "Bot" && item.botName !== item.label) {
+    if (
+      item.botName !== DEFAULT_BOT_NAME &&
+      item.botName !== defaultBotName &&
+      item.botName !== item.label
+    ) {
       subtitleParts.push(item.botName);
     }
     if (item.status.pendingCount > 0) {

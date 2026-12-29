@@ -6,8 +6,10 @@ import {
   AuthSourceControlWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ExecutionResourceId,
   ProjectId,
   ThreadId,
+  WorkspaceRevisionId,
   type AuthSessionState,
   type ScopedThreadRef,
   ThreadIssueLink,
@@ -97,7 +99,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           id: "thread",
           environmentId: "environment",
           projectId: "project",
-          worktreePath: state.folder,
+          worktreePath: state.folder === state.workspaceRoot ? null : state.folder,
           workspace: state.workspace,
           branch: state.branch,
           lineage: state.lineage,
@@ -591,6 +593,45 @@ it("suppresses Initialize Git on delegated non-git threads while showing repo de
   await expect.element(repo.getByRole("button", { name: "Open in editor" })).toBeVisible();
   await expect
     .element(gitScreen.getByRole("button", { name: "Initialize Git" }))
+    .not.toBeInTheDocument();
+  await gitScreen.unmount();
+
+  // A cleaned-up managed worktree or bound workspace checkout reporting isRepo=false must not offer Initialize Git.
+  const removedWorktree = "/work/.t3/worktrees/workspace-cleaned/t3code";
+  using removedWorktreeFixture = setup({
+    workspaceRoot: "/work/t3code",
+    folder: removedWorktree,
+  });
+  await using removedWorktreeScreen = await render(
+    <Panel
+      fixture={removedWorktreeFixture}
+      worktreePath={removedWorktree}
+      withScripts
+      showOpenInPicker
+      machineLabel="GM5pro"
+    />,
+  );
+  await expect
+    .element(removedWorktreeScreen.getByRole("button", { name: "Initialize Git" }))
+    .not.toBeInTheDocument();
+  await removedWorktreeScreen.unmount();
+
+  await using scopedGitScreen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: removedWorktree, cwd: removedWorktree, name: "t3code" }}
+        threadRef={threadRef}
+        inlinePart="actions"
+        repositoryTarget={{
+          threadId: threadRef.threadId,
+          workspaceRevisionId: WorkspaceRevisionId.make("rev-cleaned"),
+          resourceId: ExecutionResourceId.make("res-cleaned"),
+        }}
+      />
+    </RegistryContext.Provider>,
+  );
+  await expect
+    .element(scopedGitScreen.getByRole("button", { name: "Initialize Git" }))
     .not.toBeInTheDocument();
 });
 

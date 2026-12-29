@@ -1138,6 +1138,20 @@ export function resolveProactiveDiffIsGitRepo(input: {
   return input.hasBoundWorkspaceRepositories ? true : input.liveIsGitRepo;
 }
 
+export function canOfferWorktreeForkDestination(input: {
+  readonly isGitRepo: boolean;
+  readonly hasBoundWorkspaceRepositories: boolean;
+  readonly hasWorktreePath: boolean;
+  readonly tracksGitRepositories: boolean;
+}): boolean {
+  return (
+    input.isGitRepo ||
+    input.hasBoundWorkspaceRepositories ||
+    input.hasWorktreePath ||
+    input.tracksGitRepositories
+  );
+}
+
 // Imported history lacks a session until its first prompt; resolve its instance before locking the driver.
 export function deriveLockedProvider(input: {
   thread: Thread | null | undefined;

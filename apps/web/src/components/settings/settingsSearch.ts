@@ -801,8 +801,8 @@ const SETTINGS_ROWS = [
     scope: "environment",
     botOnly: true,
     searchTerms: [
-      msg("bot pet style dewey pixel cat custom photo upload sync appearance"),
-      "宠物 样式 风格 团子猫 像素猫 自定义 照片 上传 同步",
+      msg("bot pet style hakimi kangaroo dewey pixel cat custom photo upload sync appearance"),
+      "宠物 样式 风格 哈基米 袋鼠 团子猫 像素猫 自定义 照片 上传 同步",
     ],
   },
   {
@@ -823,8 +823,10 @@ const SETTINGS_ROWS = [
     targetId: "bot-pet-style-override",
     botOnly: true,
     searchTerms: [
-      msg("bot pet style device client local override dewey pixel cat follow environment"),
-      "本端 独立 样式 覆盖 设备 团子猫 像素猫",
+      msg(
+        "bot pet style device client local override hakimi kangaroo dewey pixel cat follow environment",
+      ),
+      "本端 独立 样式 覆盖 设备 哈基米 袋鼠 团子猫 像素猫",
     ],
   },
   {

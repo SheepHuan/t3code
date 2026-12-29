@@ -1962,6 +1962,7 @@
   "1a1f6c37865a03ce": "Build",
   "1a2b68082e99f6b1": "Supervision error",
   "1a31a461a75073e0": "Could not reindex memory",
+  "1a31e9b1cd95cab5": "bot pet style device client local override hakimi kangaroo dewey pixel cat follow environment",
   "1a3a682adce2dfc2": ["PR #", ["number"], " · Open"],
   "1a3f40c2574ecb68": "Stack auto-merge enabled",
   "1a4a339d41cca074": [
@@ -6667,7 +6668,6 @@
   "5366f6bf29b3653b": "Unable to open logs folder.",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "536e6b51857fe979": "Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.",
-  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
   "537b13fd9a0e132a": "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
   "537cb48a8fd3a338": "Failed to copy workspace path to the clipboard.",
   "537e46319d96bb6d": [["share"], " of tokens · ", ["cost"]],
@@ -9864,6 +9864,7 @@
       }
     ]
   ],
+  "7a39148bedadad10": "Hover to wave, click to jump, or move your cursor around while idle or working.",
   "7a3fbaac3170fbda": [
     [
       "count",
@@ -10052,6 +10053,7 @@
   "7d01ccd5023dea7a": "Checking credentials and loading models…",
   "7d0ec1fcdf687fe3": "Click to hide email",
   "7d15dc75ec276b91": "Reading your agents' configs…",
+  "7d1a1205fb299105": "Bot",
   "7d1e0ed3a3316d2c": "Searching workspace files…",
   "7d244941d6f1de30": "Enter the signature header and secret.",
   "7d2a93d7aab29b08": [
@@ -11702,6 +11704,7 @@
   "93da381284a75ab3": ["Your unsaved edit in “", ["title"], "” was discarded."],
   "93df0db4a795b0c2": "The citation does not refer to an assistant response",
   "93e7a1cb3567fa04": "Could not create the todo",
+  "93e869ba6fd75b7f": "bot pet style hakimi kangaroo dewey pixel cat custom photo upload sync appearance",
   "93efe2d31392f93f": "Paused",
   "93f4e1f05e73b0f1": "The TAR metadata is damaged.",
   "93fbea9e08d34925": "Automatic uses your Mac’s language. The first use of a language downloads it.",
@@ -17283,6 +17286,7 @@
   "d8429a8868b599d8": "The system keyring could not be accessed. Make sure your desktop keyring is running and unlocked, then retry.",
   "d842d00ea0b81447": "Branch",
   "d842db45f35ec58e": "Resets",
+  "d84a7d8cf3a9aa8c": "Hakimi",
   "d84fe85902dabc0f": "Regenerate all 5 states from a new photo",
   "d850daf1b6b2ef12": "Attached files",
   "d87189f4efe88d9a": "Try again in a moment.",
@@ -17855,7 +17859,6 @@
   "e08b80d1dd34d864": "Failed to load refs.",
   "e092f36585c645c5": "Type a port number to forward it",
   "e09807e6d18df9b1": "Uploading runtime to the SSH host",
-  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
   "e0aa6fd386bfdbbc": "New thread each run",
   "e0b808b15d869b20": "Search matches",
   "e0b83984bb26f730": "Stable",
@@ -18683,6 +18686,7 @@
   "ea21c65daf87e2cb": "Enter a name for this view.",
   "ea2a5319a98234dd": [["selected"], "/", ["total"], " environments · all online"],
   "ea2aa53884b638f2": "links default browser in-app browser external open",
+  "ea2ea258a89fe292": "Bot",
   "ea3364c1877ce070": "Change tags",
   "ea43bceb3c7ca3df": "Could not register relay mobile device.",
   "ea49315a6c681cb1": "Edit memory",
@@ -19535,7 +19539,6 @@
     ]
   ],
   "f44a122983fb1952": "Update ready to install",
-  "f44ecf4edbe3075f": "Hover to wave, click to jump, or move your cursor around while idle.",
   "f453877f8d8b38e0": [["online"], "/", ["total"], " online"],
   "f4595aabc7a61377": "Copying image…",
   "f463760dbdf1e4fa": ["Update T3 Code to ", ["version"], " manually on this machine."],

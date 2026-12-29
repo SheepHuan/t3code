@@ -176,6 +176,7 @@ interface SourceControlTextGenerationSettings {
 
 export interface GitCreateWorktreeOptions extends GitVcsDriver.CreateWorktreeOptions {
   readonly carryChangesFromCwd?: string;
+  readonly inheritedSourceBase?: boolean;
   readonly childWorktree?: boolean;
   readonly projectId?: ProjectId;
 }
@@ -1476,7 +1477,8 @@ export const make = Effect.gen(function* () {
       if (
         input.newRefName &&
         worktreeMainBranchOnly(settings, options?.childWorktree) &&
-        options?.carryChangesFromCwd === undefined
+        options?.carryChangesFromCwd === undefined &&
+        options?.inheritedSourceBase !== true
       ) {
         const base = input.baseRefName ?? input.refName;
         const [start, baseCommit] = yield* Effect.all([

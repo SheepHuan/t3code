@@ -6,7 +6,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
@@ -60,6 +60,7 @@ import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
 import { BotQueueBanner, useBotQueueSummary } from "./BotQueueBanner";
 import {
   buildMobileCrossMachinePendingSummary,
+  localizedBotName,
   mobileWechatHeader,
   reconcilePinnedBotTarget,
   type ActiveBotTarget,
@@ -152,7 +153,7 @@ export function BotRouteScreen({
   }
   const fallbackBotName = useActiveBotName();
   const botName =
-    activeTarget !== null ? effectiveBotName(activeTarget.settings.botName) : fallbackBotName;
+    activeTarget !== null ? localizedBotName(activeTarget.settings.botName, m) : fallbackBotName;
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
   const allConnectedOverviews = useAllConnectedBotOverviews();
@@ -442,7 +443,7 @@ export function BotRouteScreen({
           return {
             environmentId: target.environmentId,
             label: target.label,
-            botName: effectiveBotName(target.settings.botName),
+            botName: localizedBotName(target.settings.botName, m),
             status: resolveBotEnvironmentSwitcherStatus({
               environmentId: target.environmentId,
               settings: target.settings,

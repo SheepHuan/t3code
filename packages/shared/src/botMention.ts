@@ -1,8 +1,10 @@
 import {
+  DEFAULT_BOT_NAME_ZH,
   type EnvironmentId,
   type OrchestrationMessageContext,
   type ThreadId,
   effectiveBotName,
+  isDefaultBotName,
 } from "@t3tools/contracts";
 
 import {
@@ -147,6 +149,9 @@ export function parseLeadingBotMention(input: BotMentionMatchInput): LeadingBotM
     if (matchedLength === null && displayName.toLowerCase() !== "bot") {
       matchedLength = matchLeadingTextAtMention(trimmed, "bot");
     }
+    if (matchedLength === null && isDefaultBotName(input.botName)) {
+      matchedLength = matchLeadingTextAtMention(trimmed, DEFAULT_BOT_NAME_ZH);
+    }
   }
 
   if (matchedLength === null) return null;
@@ -190,5 +195,6 @@ export function messageMentionsBot(input: BotMentionMatchInput): boolean {
   const displayName = effectiveBotName(botName);
   if (hasTextAtMention(text, displayName)) return true;
   if (displayName.toLowerCase() !== "bot" && hasTextAtMention(text, "bot")) return true;
+  if (isDefaultBotName(botName) && hasTextAtMention(text, DEFAULT_BOT_NAME_ZH)) return true;
   return false;
 }

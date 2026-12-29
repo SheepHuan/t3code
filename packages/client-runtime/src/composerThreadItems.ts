@@ -194,7 +194,9 @@ export function matchComposerThreadItems(
       label: isBot && input.bot ? input.bot.name : shell.title,
       description: [
         machine,
-        ...(isBot ? [resolve(msg("Bot"))] : []),
+        ...(isBot
+          ? [resolve(msg({ context: "thread kind badge for personal assistant" })`Bot`)]
+          : []),
         ...(isOwnSideChat(shell) ? [resolve(msg("Side chat"))] : []),
         threadStatusLabel(shell, resolve),
         timestampLabel,
@@ -253,7 +255,7 @@ export function matchComposerThreadItems(
           label: input.bot.name,
           description: [
             input.environmentLabel ?? resolve(msg("Local machine")),
-            resolve(msg("Bot")),
+            resolve(msg({ context: "thread kind badge for personal assistant" })`Bot`),
             resolve(msg("Ready")),
           ].join(" · "),
           matchedByTypo: false,

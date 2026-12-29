@@ -66,7 +66,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
   clampManagedRuntimeMode,
-  effectiveBotName,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -175,6 +174,7 @@ import {
 } from "../../composerDraftStore";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
 import { ComposerStashBadge } from "./ComposerStashBadge";
+import { localizedBotName } from "../../lib/bot";
 import { BotComposerBadge } from "../bot/BotComposerBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
@@ -1680,7 +1680,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     bot: settings.botEnabled
       ? {
           threadId: settings.botThreadId,
-          name: effectiveBotName(settings.botName),
+          name: localizedBotName(settings.botName, m),
           icon: settings.botIcon,
         }
       : null,

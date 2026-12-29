@@ -7,7 +7,7 @@ import type { MessageResolver } from "../i18n/messages";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { effectiveBotName, isMeituanServiceEnabled, resolveWorkspaceCwd } from "@t3tools/contracts";
+import { isMeituanServiceEnabled, resolveWorkspaceCwd } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -119,7 +119,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useActiveCopyReferenceTarget } from "../hooks/useActiveCopyReferenceTarget";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { copyActiveReference, resolveActiveReferenceCopyTarget } from "../lib/copyThreadReference";
-import { filterNonBotProjects, resolveBotTarget } from "../lib/bot";
+import { filterNonBotProjects, localizedBotName, resolveBotTarget } from "../lib/bot";
 import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { closeBotAmbientSheet, toggleBotAmbientSheet } from "./bot/botAmbientStore";
 import { BotPetIcon } from "./bot/BotPetIcon";
@@ -2140,7 +2140,7 @@ function OpenCommandPaletteDialog(props: {
   });
 
   if (botTarget !== null && canEnsureBot) {
-    const botName = effectiveBotName(botTarget.settings.botName);
+    const botName = localizedBotName(botTarget.settings.botName, messages);
     actionItems.push({
       kind: "action",
       value: "action:bot-panel",

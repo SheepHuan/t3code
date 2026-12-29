@@ -31,7 +31,7 @@ import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
-import { canThreadInitializeGit } from "../GitActionsControl.logic";
+import { canThreadInitializeGit, canThreadMutateWorkspace } from "../GitActionsControl.logic";
 import ProjectScriptsControl from "../ProjectScriptsControl";
 import { useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
@@ -132,8 +132,10 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
     threadShell === null && props.isServerThread ? activeThreadRef : null,
   );
   const thread = threadShell ?? threadProjection?.projection.thread ?? null;
-  const allowInitializeGit = canThreadInitializeGit(thread);
+  const allowWorkspaceMutation = canThreadMutateWorkspace(thread);
   const workspace = thread?.workspace;
+  const allowInitializeGit =
+    props.worktreePath === null && workspace == null && canThreadInitializeGit(thread);
   const configuredRoots = (
     thread?.workspaceConfiguration ?? project?.workspaceConfig
   )?.roots.filter((root) => root.defaultSelected);
@@ -285,7 +287,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
               showScriptIcon
               scripts={props.activeProjectScripts}
               releaseTarget={
-                props.isServerThread && !scratch && !awaitsNewWorktree && allowInitializeGit
+                props.isServerThread && !scratch && !awaitsNewWorktree && allowWorkspaceMutation
                   ? {
                       threadId: props.threadId,
                       cwds: workspace

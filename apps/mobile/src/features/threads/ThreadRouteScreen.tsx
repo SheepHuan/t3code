@@ -1762,7 +1762,9 @@ function ThreadRouteContent(
     serverConfig?.environment.capabilities.worktreeForkCarryChanges === true &&
     selectedThreadProject !== null &&
     !isScratchProject(selectedThreadProject, serverConfig.scratchWorkspaceRoot) &&
-    gitStatus.data?.isRepo !== false
+    (gitStatus.data?.isRepo !== false ||
+      selectedThread.worktreePath !== null ||
+      (selectedThread.workspace?.resources.length ?? 0) > 0)
       ? {
           projectId: selectedThreadProject.id,
           inWorktree:

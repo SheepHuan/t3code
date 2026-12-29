@@ -4,7 +4,7 @@ import { msg, T, useGT, useMessages, plural, part, type M } from "gt-react";
 
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { effectiveBotName, type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -332,6 +332,7 @@ import {
   isBotSupervisionEligible,
   isBotThread,
   isThreadSupervisedByBot,
+  localizedBotName,
 } from "../lib/bot";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
@@ -3683,7 +3684,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
             ? {
                 isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
-                botName: effectiveBotName(envServerSettings.botName),
+                botName: localizedBotName(envServerSettings.botName, m),
                 canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
               }
             : null;
@@ -3860,7 +3861,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ) {
               return;
             }
-            const botName = effectiveBotName(envServerSettings.botName);
+            const botName = localizedBotName(envServerSettings.botName, m);
             const result = await updateServerSettings({
               environmentId: threadRef.environmentId,
               input: {

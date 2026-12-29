@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react";
 import { useId } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { localizedBotName } from "../../lib/bot";
 import { cn } from "../../lib/utils";
 import { useServerConfigs } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -29,6 +30,7 @@ export function DraftBotSupervisionToggle({
   readonly disabled?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const switchId = useId();
   const settings = useServerConfigs().get(environmentId)?.settings;
   const canUpdateBotSettings = useAtomValue(
@@ -42,7 +44,7 @@ export function DraftBotSupervisionToggle({
   if (settings?.botEnabled !== true) return null;
 
   const supervised = draftBotSupervision ?? settings.botGlobalSupervision;
-  const botName = effectiveBotName(settings.botName);
+  const botName = localizedBotName(settings.botName, m);
   const label = gt`${{ name: botName }} supervision`;
   const tooltipLabel = supervised
     ? gt`${{ name: botName }} will supervise this thread`

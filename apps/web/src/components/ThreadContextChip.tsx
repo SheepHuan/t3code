@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
-  DEFAULT_BOT_NAME,
   effectiveBotName,
   type EnvironmentId,
   type ProjectId,
@@ -13,7 +12,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { MessagesSquareIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
@@ -24,6 +23,7 @@ import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
+import { localizedBotName } from "../lib/bot";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
@@ -73,6 +73,7 @@ export function ThreadContextChip(props: {
   unreadable?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, threadId } = props.record;
   const threadRef = { environmentId, threadId };
   const botIdentity = useAtomValue(botChipIdentityAtom(environmentId));
@@ -94,7 +95,7 @@ export function ThreadContextChip(props: {
     !isBot && projectId ? scopeProjectRef(environmentId, projectId) : null,
   );
   const title = isBot
-    ? (botIdentity?.botName ?? (props.record.title.trim() || DEFAULT_BOT_NAME))
+    ? localizedBotName(botIdentity?.botName ?? props.record.title, m)
     : shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();

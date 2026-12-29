@@ -736,8 +736,8 @@ export function resolveChangesTotals(
   };
 }
 
-/** Subagents (local or remotely delegated), read-only workspaces, and side chats must not run git init. */
-export function canThreadInitializeGit(
+/** Subagents (local or remotely delegated), read-only workspaces, and side chats cannot mutate workspace repositories. */
+export function canThreadMutateWorkspace(
   thread:
     | {
         readonly lineage?:
@@ -758,5 +758,20 @@ export function canThreadInitializeGit(
     thread?.lineage?.readOnlyWorkspace === true ||
     thread?.lineage?.sideChat === true ||
     thread?.delegatedFrom != null
+  );
+}
+
+/** Managed worktrees and bound workspaces are created from Git repositories and must not run git init if cleaned up. */
+export function canThreadInitializeGit(
+  thread:
+    | (Parameters<typeof canThreadMutateWorkspace>[0] & {
+        readonly worktreePath?: string | null | undefined;
+        readonly workspace?: unknown;
+      })
+    | null
+    | undefined,
+): boolean {
+  return (
+    canThreadMutateWorkspace(thread) && thread?.worktreePath == null && thread?.workspace == null
   );
 }

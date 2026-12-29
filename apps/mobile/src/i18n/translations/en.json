@@ -337,6 +337,7 @@
   "08450a53b35a1bec": ["Updating ", ["count"], " environments…"],
   "084c575a3deafc62": "This connection does not have permission to manage access.",
   "0850c6d3d0ab7c02": "Follow environment",
+  "10134da1dcce3717": "This device: Hakimi",
   "08a29ac62ed7b44d": "Unpin",
   "08a665e9d68c0120": "Could not connect to live transcription.",
   "08ace06c89b1257e": "Finish sign-in",
@@ -923,6 +924,7 @@
   ],
   "157fff4c984665e4": "Checks failing",
   "1599751736a9273d": ["Starting ", ["name"], "…"],
+  "ea2ea258a89fe292": "Bot",
   "15ad1883cffd8252": ["The configured ", ["name"], " binary has not been checked."],
   "15addf845885ce67": "This environment's server does not support snoozing yet. Update the server to wake this thread.",
   "15bb150a4f5da2d9": "Waiting for your approval to continue.",
@@ -1489,7 +1491,6 @@
   "1f61542aae3d271a": "Entry position",
   "1f8486f9b5a75976": "Could not save usage access",
   "1f88f218752922de": "Last 6 hours",
-  "1f95832ba43ac6e8": "Enable Bot",
   "1f98096d0fadb260": ["by ", ["author"]],
   "1fa0046331b64509": "Review",
   "1fa5848811dcc79d": [
@@ -2900,6 +2901,13 @@
   "3a22d6e521b377c5": "Started by hand",
   "3a2e817f94fbcc10": "No connected environment offers threads without a project.",
   "3a38879cd4d5dac5": "Could not delete custom pet",
+  "1272015be708fd23": ["Same as ", ["name"]],
+  "1d487dc5b3bc2704": ["Enable ", ["name"]],
+  "126ce7a25bf36ea3": [
+    "Turn ",
+    ["name"],
+    " on for this environment to coordinate threads and deliveries."
+  ],
   "3a406f232980d076": ["Goes in ", ["path"], " on ", ["environment"]],
   "3a572375d74f0cb9": "automatically pull",
   "3a5a0fec59ad0d3d": "referenced this",
@@ -3268,7 +3276,6 @@
   "40f2237f3d34185f": "Sign-in refused",
   "410063bc7b926619": "Icon and name",
   "410d2dafa1c24692": [["hours"], "h"],
-  "4113a1c91b66a8f1": "Use the model selected for Bot",
   "411d9136c9e0dae3": "Show agent usage?",
   "411fb2e2b165a38c": [
     [
@@ -4427,6 +4434,7 @@
   "5a1271fb492ed596": "Commented",
   "5a190a1ff9c1bfeb": "Headings",
   "5a20e728267cbf1d": "Pixel cat",
+  "5ac7660cc0225e8d": "Animated kangaroo",
   "5a260e8fb05a491b": ["Failed to read '", ["name"], "'."],
   "5a5b5cef22274c05": "Convert to draft",
   "5a67f03227000497": ["Composer · ", ["label"]],
@@ -5663,6 +5671,7 @@
   ],
   "729aee320c60dae6": "Hide all",
   "729baa5d3aa7b5be": "History window",
+  "31c78a45b2a2996e": ["Use the model selected for ", ["name"]],
   "729c052f41fe0462": "Fault diagnosis",
   "72c4913365ddfd69": "The ACP operation failed.",
   "72f85d6723bd8725": "Native suggestions",
@@ -8406,6 +8415,7 @@
   "9fad101f09918244": ["Failed to start on ", ["count"], " environments"],
   "9fb5b0ab2b41bf4d": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
   "739554f4d41fbab1": "Navigation & layout",
+  "530e7485ee95b790": "Hakimi",
   "9fbedce24b1cdb36": "Remove some context items from the draft before pasting more.",
   "9fbfd08266c021d7": "Waiting for connection…",
   "9fc74d4e879282e0": ["Moving to ", ["machine"], "…"],
@@ -11274,6 +11284,7 @@
   "d7bdf02787f3c1b2": ["Your organization policy does not allow the ", ["label"], " provider."],
   "d7d9a6b08c864eaf": "Choose branch",
   "d7e008e3e7f88ed4": ["Created ", ["time"]],
+  "7d1a1205fb299105": "Bot",
   "d7e20b83b8345d80": "Another viewer has control",
   "d7ee9d804ff5f9dc": [
     [
@@ -11647,7 +11658,6 @@
   "de1ad9640b872c27": "Built-in microphone",
   "de1ce76602af2a2d": "Another account",
   "de26f27bc3a7d7d0": "Meituan integration",
-  "de3cd9ba9ef346be": "Same as Bot",
   "de3efe0728808a78": {
     "t": "Select",
     "i": 1,
@@ -11996,7 +12006,6 @@
   "e2806f0e024165ee": "No non-test files loaded yet",
   "e28153207f21dbf5": "Daily at 02:00",
   "e284e166130fb6fb": "Choose at least one environment.",
-  "e2896d1454113e32": "Turn Bot on for this environment to coordinate threads and deliveries.",
   "e2899c8054fbb173": "Could not configure environment relay access.",
   "e29138233134f2b1": "Mobile",
   "e2927f34730718d0": "Interrupt requested",
