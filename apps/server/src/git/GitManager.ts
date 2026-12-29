@@ -54,7 +54,6 @@ import {
   SourceControlProviderError,
   type SourceControlWritingStyleSettings,
   type ThreadId,
-  type ThreadPullRequestKey,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
   type VcsListRefsInput,
@@ -371,7 +370,7 @@ export class GitManager extends Context.Service<
       GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
     >;
     readonly subscribePullRequestStateChanges: Effect.Effect<
-      Stream.Stream<ThreadPullRequestKey>,
+      Stream.Stream<PullRequestService.PullRequestStateChange>,
       never,
       Scope.Scope
     >;
@@ -2625,7 +2624,8 @@ export const make = Effect.gen(function* () {
     prLookupFailureStreakByKey.set(key, streak);
     return prLookupFailureTtl(streak);
   };
-  const pullRequestStateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
+  const pullRequestStateChanges =
+    yield* PubSub.sliding<PullRequestService.PullRequestStateChange>(64);
   const lookupStates = new Map<
     string,
     { readonly state: PullRequestInfo["state"]; readonly isDraft: boolean }
@@ -2646,7 +2646,11 @@ export const make = Effect.gen(function* () {
       return (previous?.state ?? "open") === pr.state &&
         (previous?.isDraft === true) === (pr.isDraft === true)
         ? Effect.void
-        : PubSub.publish(pullRequestStateChanges, key);
+        : PubSub.publish(pullRequestStateChanges, {
+            ...key,
+            state: pr.state,
+            isDraft: pr.isDraft === true,
+          });
     });
   const authFailedPrLookupKeys = new Set<string>();
   const trackAuthFailedPrLookupKey = (key: string) => {
