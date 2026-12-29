@@ -201,9 +201,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     if let customIcon = decodedCustomBotIcon() {
       item.image = customIcon
       item.selectedImage = customIcon
-    } else if botPetStyle == "hakimi",
-      let rawIcon = UIImage(named: "bot-pet-hakimi", in: iconBundle, compatibleWith: nil)
-    {
+    } else if botPetStyle == "hakimi", let rawIcon = UIImage(named: "bot-pet-hakimi", in: iconBundle, compatibleWith: nil) {
       let originalIcon = tabIcon(rawIcon, renderingMode: .alwaysOriginal)
       item.image = originalIcon
       item.selectedImage = originalIcon
