@@ -793,27 +793,33 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
     const summaryByEnv = new Map<EnvironmentId, SkillSyncSummaryResult>();
     const healthyEnvs: Array<SkillSyncBridgeEnvironmentInput> = [];
 
-    for (const env of skillEligibleEnvs) {
-      const summary = yield* input.transport.syncSummary(env.environmentId).pipe(
-        Effect.matchEffect({
-          onFailure: (error) => {
-            pendingEnvironmentSet.add(env.environmentId);
-            return recordFailure({
-              stage: "summary",
-              environmentId: env.environmentId,
-              error,
-            }).pipe(Effect.as(null));
-          },
-          onSuccess: (value) => Effect.succeed(value),
-        }),
-      );
-      if (summary !== null) {
-        summaryByEnv.set(env.environmentId, summary);
-        healthyEnvs.push(env);
-        const report = reportStateByEnv.get(env.environmentId);
+    const summaryOutcomes = yield* Effect.forEach(
+      skillEligibleEnvs,
+      (env) =>
+        input.transport.syncSummary(env.environmentId).pipe(
+          Effect.match({
+            onFailure: (error) => ({ ok: false as const, env, error }),
+            onSuccess: (summary) => ({ ok: true as const, env, summary }),
+          }),
+        ),
+      { concurrency: "unbounded" },
+    );
+
+    for (const outcome of summaryOutcomes) {
+      if (outcome.ok) {
+        summaryByEnv.set(outcome.env.environmentId, outcome.summary);
+        healthyEnvs.push(outcome.env);
+        const report = reportStateByEnv.get(outcome.env.environmentId);
         if (report !== undefined) {
-          report.bridgeOptedIn = summary.skillSyncBridgeOptIn;
+          report.bridgeOptedIn = outcome.summary.skillSyncBridgeOptIn;
         }
+      } else {
+        pendingEnvironmentSet.add(outcome.env.environmentId);
+        yield* recordFailure({
+          stage: "summary",
+          environmentId: outcome.env.environmentId,
+          error: outcome.error,
+        });
       }
     }
 

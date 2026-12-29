@@ -2622,6 +2622,119 @@ describe("runSkillSyncBridgeReconciliation", () => {
         );
       }),
   );
+
+  it.effect(
+    "probes eligible environments' syncSummary concurrently while recording failures deterministically",
+    () =>
+      Effect.gen(function* () {
+        const startedA = yield* Deferred.make<void>();
+        const startedB = yield* Deferred.make<void>();
+        const releaseAll = yield* Deferred.make<void>();
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) => {
+            if (envId === envCoreA) {
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(startedA, undefined);
+                yield* Deferred.await(releaseAll);
+                return {
+                  environmentId: envCoreA,
+                  items: [],
+                  skillSyncBridgeOptIn: true,
+                };
+              });
+            }
+            if (envId === envEdgeB) {
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(startedB, undefined);
+                yield* Deferred.await(releaseAll);
+                return {
+                  environmentId: envEdgeB,
+                  items: [],
+                  skillSyncBridgeOptIn: true,
+                };
+              });
+            }
+            return Effect.fail(
+              new SkillManagerError({
+                operation: "skills.syncSummary",
+                reason: "io",
+                diagnostics: "peer C offline",
+              }),
+            );
+          },
+          syncApply: () => Effect.die("syncApply should not run on empty catalogs"),
+          blobReadChunk: () => Effect.die("blobReadChunk should not run"),
+          blobWriteChunk: () => Effect.die("blobWriteChunk should not run"),
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const fiber = yield* Effect.forkChild(
+          runSkillSyncBridgeReconciliation({
+            environments: [
+              {
+                environmentId: envCoreA,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envCoreA,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+              {
+                environmentId: envEdgeB,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envEdgeB,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+              {
+                environmentId: envEdgeC,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envEdgeC,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+            ],
+            transport,
+            onError: () => Effect.void,
+            now: () => FIXED_TIME,
+          }),
+        );
+
+        // Both A and B must have started before either resolves; a serial loop would deadlock here.
+        yield* Deferred.await(startedA);
+        yield* Deferred.await(startedB);
+        yield* Deferred.succeed(releaseAll, undefined);
+
+        const result = yield* Fiber.join(fiber);
+        assert.deepEqual(result.pendingEnvironmentIds, [envEdgeC]);
+        assert.equal(result.failures.length, 1);
+        assert.equal(result.failures[0]?.stage, "summary");
+        assert.equal(result.failures[0]?.environmentId, envEdgeC);
+        assert.equal(result.environmentReports.get(envCoreA)?.bridgeOptedIn, true);
+        assert.equal(result.environmentReports.get(envEdgeB)?.bridgeOptedIn, true);
+        assert.equal(result.environmentReports.get(envEdgeC)?.bridgeOptedIn, null);
+      }),
+  );
 });
 
 describe("deriveMergedSkillsRegistry", () => {
