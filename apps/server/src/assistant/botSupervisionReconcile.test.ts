@@ -64,6 +64,8 @@ function makeLink(
     readonly endedWatch?: boolean;
     readonly endedWatchConflict?: boolean;
     readonly endedWatchPassed?: boolean;
+    readonly endedWatchStartedAt?: typeof NOW_ISO;
+    readonly autoMergeOutcome?: ThreadPullRequestLink["autoMergeOutcome"];
     readonly headSha?: string | null;
     readonly snapshotNull?: boolean;
     readonly number?: number;
@@ -146,12 +148,16 @@ function makeLink(
       ? {
           endedWatch: {
             ...watch,
+            startedAt: overrides.endedWatchStartedAt ?? watch.startedAt,
             headSha: overrides.headSha ?? null,
             passed: overrides.endedWatchPassed ?? watch.passed,
             conflicting: overrides.endedWatchConflict ?? false,
           },
         }
       : {}),
+    ...(overrides.autoMergeOutcome === undefined
+      ? {}
+      : { autoMergeOutcome: overrides.autoMergeOutcome }),
   };
 }
 
@@ -215,11 +221,81 @@ describe("extractOpenPullRequestFaults", () => {
 });
 
 describe("isExplicitlyUnwatchedPullRequest", () => {
-  it("requires an ended watch with no active watch", () => {
+  it("requires an ended watch with no active watch and excludes rewatchable auto-merge cancellations", () => {
+    const autoMergeCancelled = makeLink({
+      endedWatch: true,
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+        reason: "checks-failed",
+        detail: TrimmedNonEmptyString.make("Test Web 2, Check"),
+      },
+    });
+    const autoMergeUnreadable = makeLink({
+      endedWatch: true,
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+        reason: "unreadable",
+      },
+    });
+    const autoMergeClosedStaleSnapshot = makeLink({
+      endedWatch: true,
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+        reason: "closed",
+      },
+    });
+    const autoMergeDraftStaleSnapshot = makeLink({
+      endedWatch: true,
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+        reason: "draft",
+      },
+    });
+    const autoMergeMissingReason = makeLink({
+      endedWatch: true,
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+      },
+    });
+    const explicitlyStoppedAfterAutoMerge = makeLink({
+      endedWatch: true,
+      endedWatchStartedAt: IsoDateTime.make("2026-08-20T00:05:00.000Z"),
+      checksState: "failing",
+      autoMergeOutcome: {
+        status: "cancelled",
+        at: NOW_ISO,
+        reason: "checks-failed",
+      },
+    });
     assert.isTrue(isExplicitlyUnwatchedPullRequest(makeLink({ endedWatch: true })));
     assert.isFalse(isExplicitlyUnwatchedPullRequest(makeLink({ watch: true })));
     assert.isFalse(isExplicitlyUnwatchedPullRequest(makeLink({ watch: true, endedWatch: true })));
     assert.isFalse(isExplicitlyUnwatchedPullRequest(makeLink()));
+    assert.isFalse(isExplicitlyUnwatchedPullRequest(autoMergeCancelled));
+    assert.deepEqual(extractOpenPullRequestFaults(autoMergeCancelled), ["failing"]);
+    assert.isTrue(isAutoWatchableOpenPullRequest(autoMergeCancelled));
+    assert.isFalse(isHandedBackOpenPullRequest(autoMergeCancelled));
+    for (const nonRewatchable of [
+      autoMergeUnreadable,
+      autoMergeClosedStaleSnapshot,
+      autoMergeDraftStaleSnapshot,
+      autoMergeMissingReason,
+      explicitlyStoppedAfterAutoMerge,
+    ]) {
+      assert.isTrue(isExplicitlyUnwatchedPullRequest(nonRewatchable));
+      assert.isFalse(isAutoWatchableOpenPullRequest(nonRewatchable));
+      assert.deepEqual(extractOpenPullRequestFaults(nonRewatchable), []);
+    }
   });
 });
 
@@ -867,6 +943,96 @@ describe("evaluatePrFaultAction", () => {
       "escalate_blocker",
     );
   });
+
+  it("re-wakes on a same-head failing rerun when checksRearmed is set without bypassing blockers", () => {
+    const rearmed = makeEntry({
+      headSha: "sha-1",
+      lastRunId: "run:1",
+      escalatedCount: 1,
+      checksRearmed: true,
+    });
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: rearmed,
+        current: { headSha: "sha-1", faultSignature: "failing", currentChecksFailing: true },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: true,
+        allowRetryAfterRun: false,
+      }),
+      "wake_lane",
+    );
+    // Multi-dimension fault whose checks are still pending must not consume checksRearmed yet.
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: makeEntry({
+          headSha: "sha-1",
+          faultSignature: "conflicting,failing",
+          checksRearmed: true,
+        }),
+        current: {
+          headSha: "sha-1",
+          faultSignature: "conflicting,failing",
+          currentChecksFailing: false,
+        },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: true,
+        allowRetryAfterRun: false,
+      }),
+      "skip",
+    );
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: makeEntry({
+          lastAction: "attention_card",
+          escalatedCount: 0,
+          checksRearmed: true,
+        }),
+        current: { headSha: "sha-1", faultSignature: "failing", currentChecksFailing: true },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: false,
+        allowRetryAfterRun: false,
+      }),
+      "record_attention_card",
+    );
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: { ...rearmed, escalatedCount: PR_FAULT_MAX_ESCALATIONS },
+        current: { headSha: "sha-1", faultSignature: "failing", currentChecksFailing: true },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: true,
+        allowRetryAfterRun: false,
+      }),
+      "escalate_blocker",
+    );
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: { ...rearmed, lastAction: "blocker", blockerEscalated: true },
+        current: { headSha: "sha-1", faultSignature: "failing", currentChecksFailing: true },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: true,
+        allowRetryAfterRun: false,
+      }),
+      "skip",
+    );
+    // checksRearmed only applies to same-head reruns and must not bypass new-head cooldown.
+    assert.equal(
+      evaluatePrFaultAction({
+        existing: rearmed,
+        current: { headSha: "sha-2", faultSignature: "failing", currentChecksFailing: true },
+        currentRunId: "run:1",
+        nowMs: 5_000,
+        autoRemediate: true,
+        allowRetryAfterRun: false,
+        cooldownMs: 10 * 60_000,
+      }),
+      "skip",
+    );
+  });
 });
 
 describe("pullRequestFaultFingerprint", () => {
@@ -1240,6 +1406,20 @@ describe("isPostUnwatchConflictCandidate", () => {
       {
         pr: conflictingPr,
         activeThreadLinks: [makeLink({})],
+        botThreadLinks: [],
+      },
+      {
+        pr: conflictingPr,
+        activeThreadLinks: [
+          makeLink({
+            endedWatch: true,
+            autoMergeOutcome: {
+              status: "cancelled",
+              at: NOW_ISO,
+              reason: "conflicting",
+            },
+          }),
+        ],
         botThreadLinks: [],
       },
     ]) {

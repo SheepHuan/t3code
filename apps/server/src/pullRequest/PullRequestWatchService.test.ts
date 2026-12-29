@@ -2,12 +2,17 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   EventId,
+  MessageId,
+  NodeId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   SourceControlProviderKind,
   ThreadId,
+  TurnItemId,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   type PullRequestAutoMergeSettleInput,
   type PullRequestCheck,
@@ -321,6 +326,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
     commands,
     mergeActions,
     dispatch: (command: OrchestrationCommand) => engine.dispatch(command),
+    writeEvents: (events: ReadonlyArray<OrchestrationV2DomainEvent>) => eventSink.write({ events }),
     getThread: () => engine.getThreadShell(THREAD_ID),
     setWatching: (
       watching: boolean,
@@ -575,6 +581,233 @@ describe("PullRequestWatchService", () => {
         expect(yield* Ref.get(harness.commands)).toEqual([]);
       }),
     ),
+  );
+
+  it.effect(
+    "skipIfPreviouslyWatched re-arms after server auto-merge cancellation and respects later explicit unwatch",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cancelledWatch = {
+            startedAt: "2026-08-20T00:00:00.000Z",
+            headSha: "deadbeef01",
+            failedChecks: ["Test Web 2"],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: "2026-08-20T00:00:00.000Z",
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          };
+          const harness = yield* makeHarness({
+            thread: makeThread([
+              makeLink(31, {
+                headBranch: "auto-merge-cancelled",
+                endedWatch: cancelledWatch,
+                autoMergeOutcome: {
+                  status: "cancelled",
+                  at: "2026-08-20T00:05:00.000Z",
+                  reason: "checks-failed",
+                  detail: "Test Web 2",
+                },
+              }),
+              makeLink(32, {
+                headBranch: "auto-merge-unreadable",
+                endedWatch: cancelledWatch,
+                autoMergeOutcome: {
+                  status: "cancelled",
+                  at: "2026-08-20T00:05:00.000Z",
+                  reason: "unreadable",
+                },
+              }),
+            ]),
+            detailChecks: [{ name: "Test Web 2", status: "failure", description: null, url: null }],
+          });
+
+          const unreadable = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 32 },
+            { skipIfPreviouslyWatched: true, until: "merged" },
+          );
+          expect(unreadable).toMatchObject({ number: 32, watching: false, wasWatching: false });
+
+          const rearmed = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 31 },
+            { skipIfPreviouslyWatched: true, until: "merged" },
+          );
+          expect(rearmed).toMatchObject({ number: 31, watching: true, wasWatching: false });
+          const afterRearm = (yield* harness.getThread())?.pullRequests?.find(
+            (link) => link.number === 31,
+          );
+          expect(afterRearm?.watch).toBeDefined();
+          expect(afterRearm?.watch?.headSha).toBe("deadbeef01");
+          expect(afterRearm?.watch?.failedChecks).toEqual(["Test Web 2"]);
+          expect(afterRearm?.autoMergeOutcome?.status).toBe("cancelled");
+
+          // Explicitly unwatching the re-armed watch clears the carried-over auto-merge outcome
+          // so subsequent conditional auto-watches never reopen it.
+          const stopped = yield* harness.setWatching(false, {
+            repository: "t3tools/t3code",
+            number: 31,
+          });
+          expect(stopped).toMatchObject({ number: 31, watching: false, wasWatching: true });
+          const afterStop = (yield* harness.getThread())?.pullRequests?.find(
+            (link) => link.number === 31,
+          );
+          expect(afterStop?.watch).toBeUndefined();
+          expect(afterStop?.endedWatch).toBeDefined();
+          expect(afterStop?.autoMergeOutcome).toBeUndefined();
+
+          const skippedAfterExplicitStop = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 31 },
+            { skipIfPreviouslyWatched: true, until: "merged" },
+          );
+          expect(skippedAfterExplicitStop).toMatchObject({
+            number: 31,
+            watching: false,
+            wasWatching: false,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "blocks agent re-watch while stopped and allows re-arming once the stopped run is rolled_back",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cancelledWatch = {
+            startedAt: "2026-08-20T00:00:00.000Z",
+            headSha: "deadbeef01",
+            failedChecks: ["Test Web 2"],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: "2026-08-20T00:00:00.000Z",
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          };
+          const harness = yield* makeHarness({
+            thread: makeThread([
+              makeLink(33, {
+                headBranch: "auto-merge-rollback",
+                endedWatch: cancelledWatch,
+                autoMergeOutcome: {
+                  status: "cancelled",
+                  at: "2026-08-20T00:05:00.000Z",
+                  reason: "checks-failed",
+                  detail: "Test Web 2",
+                },
+              }),
+            ]),
+            detailChecks: [{ name: "Test Web 2", status: "failure", description: null, url: null }],
+          });
+          const run1 = {
+            id: RunId.make("run:stop-rollback:1"),
+            threadId: THREAD_ID,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:stop-rollback:1"),
+            rootNodeId: NodeId.make("node:stop-rollback:1"),
+            activeAttemptId: null,
+            status: "completed" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: NOW,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          const run2 = {
+            ...run1,
+            id: RunId.make("run:stop-rollback:2"),
+            ordinal: 2,
+            userMessageId: MessageId.make("msg:stop-rollback:2"),
+            rootNodeId: NodeId.make("node:stop-rollback:2"),
+            status: "interrupted" as const,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("evt:stop-rollback:run1"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: run1.id,
+              occurredAt: NOW,
+              payload: run1,
+            },
+            {
+              id: EventId.make("evt:stop-rollback:run2"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: run2.id,
+              occurredAt: NOW,
+              payload: run2,
+            },
+            {
+              id: EventId.make("evt:stop-rollback:interrupt"),
+              type: "turn-item.updated",
+              threadId: THREAD_ID,
+              runId: run2.id,
+              occurredAt: NOW,
+              payload: {
+                id: TurnItemId.make("item:stop-rollback:interrupt"),
+                threadId: THREAD_ID,
+                runId: run2.id,
+                nodeId: run2.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: NOW,
+                completedAt: NOW,
+                updatedAt: NOW,
+                type: "run_interrupt_request",
+                message: "Stopped by user",
+              },
+            },
+          ]);
+
+          const blockedWhileStopped = yield* harness
+            .setWatching(
+              true,
+              { repository: "t3tools/t3code", number: 33 },
+              { skipIfPreviouslyWatched: true, until: "merged" },
+            )
+            .pipe(Effect.flip);
+          expect(blockedWhileStopped._tag).toBe("PullRequestWatchFailedError");
+
+          // Rolling back the stopped run leaves its interrupt item in history while marking the
+          // run rolled_back; watch re-arming must now check the prior non-rolled-back run.
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("evt:stop-rollback:run2-rolled-back"),
+              type: "run.updated",
+              threadId: THREAD_ID,
+              runId: run2.id,
+              occurredAt: NOW,
+              payload: { ...run2, status: "rolled_back" },
+            },
+          ]);
+
+          const rearmedAfterRollback = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 33 },
+            { skipIfPreviouslyWatched: true, until: "merged" },
+          );
+          expect(rearmedAfterRollback).toMatchObject({
+            number: 33,
+            watching: true,
+            wasWatching: false,
+          });
+        }),
+      ),
   );
 
   it.effect(

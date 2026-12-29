@@ -49,6 +49,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
+  isRewatchableAutoMergeCancellation,
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
@@ -790,7 +791,9 @@ const make = Effect.gen(function* () {
           if (isPullRequestWatched(link)) continue;
           const prKey = threadPullRequestKeyOf(link);
           const attachKey = `${thread.id}:${prKey}`;
-          if (autoAttachedWatches.has(attachKey)) continue;
+          if (autoAttachedWatches.has(attachKey) && !isRewatchableAutoMergeCancellation(link)) {
+            continue;
+          }
           if (!(yield* isSupervisedTargetStillEligible(thread.id))) continue;
           // Step B must not recreate a link that step A just failed to attach (e.g. concurrent
           // unlink) without requireExistingLink.
@@ -1259,12 +1262,12 @@ const make = Effect.gen(function* () {
                 continue;
               }
 
-              // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
+              // Respect both active watches and explicitly ended watches (e.g. after unwatch_pull_request or Stop).
               const alreadyHandled = activeThreadLinkViews.some((thread) =>
                 threadPullRequestsOf(thread).some(
                   (link) =>
                     ((link.source !== "stack-dismissed" && link.watch != null) ||
-                      link.endedWatch != null) &&
+                      (link.endedWatch != null && !isRewatchableAutoMergeCancellation(link))) &&
                     threadPullRequestKeysEqual(link, pr),
                 ),
               );
@@ -1290,16 +1293,22 @@ const make = Effect.gen(function* () {
                 )[0];
 
               if (matchingBranchThread !== undefined) {
-                const endedWatch = threadPullRequestsOf(matchingBranchThread).some(
+                const matchingLinks = threadPullRequestsOf(matchingBranchThread).filter((link) =>
+                  threadPullRequestKeysEqual(link, prIdentity),
+                );
+                const endedWatch = matchingLinks.some(
                   (link) =>
-                    threadPullRequestKeysEqual(link, prIdentity) &&
-                    (link.endedWatch !== undefined || link.source === "stack-dismissed"),
+                    link.source === "stack-dismissed" ||
+                    (link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link)),
                 );
                 // An explicit unwatch, dismissal, or terminal watch end stays closed;
                 // auto-discovery must never reopen it and create a wake loop.
                 if (endedWatch) continue;
+                const rewatchableAutoMergeCancel = matchingLinks.some(
+                  isRewatchableAutoMergeCancellation,
+                );
                 const attachKey = `${matchingBranchThread.id}:${prKey}`;
-                if (autoAttachedWatches.has(attachKey)) continue;
+                if (autoAttachedWatches.has(attachKey) && !rewatchableAutoMergeCancel) continue;
                 if (!(yield* isSupervisedTargetStillEligible(matchingBranchThread.id))) continue;
                 yield* pullRequestWatches
                   .setWatching({
@@ -1334,15 +1343,23 @@ const make = Effect.gen(function* () {
 
               // Single-thread supervision and archived projects never hijack unrelated orphan PRs onto the Bot.
               if (!settings.botGlobalSupervision || project.archivedAt != null) continue;
-              const botEndedWatch = threadPullRequestsOf(botShell).some(
+              const botMatchingLinks = threadPullRequestsOf(botShell).filter((link) =>
+                threadPullRequestKeysEqual(link, prIdentity),
+              );
+              const botEndedWatch = botMatchingLinks.some(
                 (link) =>
-                  threadPullRequestKeysEqual(link, prIdentity) &&
-                  (link.endedWatch !== undefined || link.source === "stack-dismissed"),
+                  link.source === "stack-dismissed" ||
+                  (link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link)),
               );
               if (botEndedWatch) continue;
 
+              const botRewatchableAutoMergeCancel = botMatchingLinks.some(
+                isRewatchableAutoMergeCancellation,
+              );
               const orphanAttachKey = `${botThreadId}:${prKey}`;
-              if (autoAttachedWatches.has(orphanAttachKey)) continue;
+              if (autoAttachedWatches.has(orphanAttachKey) && !botRewatchableAutoMergeCancel) {
+                continue;
+              }
               if (!(yield* isBotStillSupervisingOrphans(botThreadId))) continue;
               const attached = yield* pullRequestWatches
                 .setWatching({

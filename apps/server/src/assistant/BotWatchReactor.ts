@@ -2692,6 +2692,13 @@ const make = Effect.gen(function* () {
     readonly expectedEpoch: number;
   }) {
     if (prFaultDispatchEpochs.get(input.entryKey) !== input.expectedEpoch) return;
+    yield* cancelCoveredPrFaultGraceTimer({
+      threadId: input.entry.threadId,
+      prKey: input.entry.prKey,
+      coveredFaultSignature: input.entry.faultSignature,
+      coveredHeadSha: input.entry.headSha,
+    });
+    if (prFaultDispatchEpochs.get(input.entryKey) !== input.expectedEpoch) return;
     yield* savePrFaultEntry(input.entry);
   });
 
@@ -2727,6 +2734,38 @@ const make = Effect.gen(function* () {
     const key = prFaultEntryKey(threadId, prKey);
     const timer = prFaultGraceTimers.get(key);
     if (timer === undefined) return false;
+    prFaultGraceTimers.delete(key);
+    if (timer.fiber !== null) {
+      yield* Fiber.interrupt(timer.fiber).pipe(Effect.ignore);
+    }
+    return true;
+  });
+
+  const cancelCoveredPrFaultGraceTimer = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly prKey: string;
+    readonly coveredFaultSignature: string;
+    readonly coveredHeadSha: string | null;
+  }) {
+    const key = prFaultEntryKey(input.threadId, input.prKey);
+    const timer = prFaultGraceTimers.get(key);
+    if (timer === undefined) return false;
+    const covered = new Set(
+      input.coveredFaultSignature.split(",").filter((dimension) => dimension.length > 0),
+    );
+    const timerDimensions = timer.faultSignature
+      .split(",")
+      .filter((dimension) => dimension.length > 0);
+    if (timerDimensions.some((dimension) => !covered.has(dimension))) {
+      return false;
+    }
+    if (
+      timer.headSha !== null &&
+      input.coveredHeadSha !== null &&
+      timer.headSha !== input.coveredHeadSha
+    ) {
+      return false;
+    }
     prFaultGraceTimers.delete(key);
     if (timer.fiber !== null) {
       yield* Fiber.interrupt(timer.fiber).pipe(Effect.ignore);
@@ -2869,8 +2908,35 @@ const make = Effect.gen(function* () {
         if (listUnresolved === null) {
           yield* resolvePullRequestFaultCards(threadId, prKey);
         }
+      } else if (
+        existing !== undefined &&
+        !existing.blockerEscalated &&
+        existing.faultSignature.split(",").includes("failing") &&
+        !isExplicitlyUnwatchedPullRequest(link) &&
+        link.source !== "stack-dismissed" &&
+        link.snapshot !== null &&
+        link.snapshot.state === "open" &&
+        link.snapshot.isDraft !== true
+      ) {
+        const linkHeadSha = link.watch?.headSha ?? link.endedWatch?.headSha ?? null;
+        const sameOrUnknownHead =
+          existing.headSha === null || linkHeadSha === null || existing.headSha === linkHeadSha;
+        if (
+          link.snapshot.checksState === "pending" &&
+          sameOrUnknownHead &&
+          existing.checksRearmed !== true
+        ) {
+          prFaultEntries.set(key, { ...existing, checksRearmed: true });
+          changed = true;
+        } else if (link.snapshot.checksState === "passing" && existing.checksRearmed === true) {
+          const { checksRearmed: _cleared, ...withoutRearmed } = existing;
+          prFaultEntries.set(key, withoutRearmed);
+          changed = true;
+        }
       }
-      yield* resolveHealthyPullRequestFaultCards(threadId, prKey, link, trackedSignature);
+      if (extractOpenPullRequestFaults(link).length === 0) {
+        yield* resolveHealthyPullRequestFaultCards(threadId, prKey, link, trackedSignature);
+      }
     }
     if (changed) yield* persistPrFaultState();
   });
@@ -3507,13 +3573,44 @@ const make = Effect.gen(function* () {
           const existingDimensions = new Set(
             existing.faultSignature.split(",").filter((dimension) => dimension.length > 0),
           );
-          if (retained.some((dimension) => !existingDimensions.has(dimension))) {
+          const needsSignatureUpdate = retained.some(
+            (dimension) => !existingDimensions.has(dimension),
+          );
+          const linkHeadSha =
+            matchingLink.watch?.headSha ?? matchingLink.endedWatch?.headSha ?? null;
+          const sameOrUnknownHead =
+            existing.headSha === null || linkHeadSha === null || existing.headSha === linkHeadSha;
+          const openNonDraft =
+            matchingLink.snapshot?.state === "open" &&
+            matchingLink.snapshot.isDraft !== true &&
+            !isExplicitlyUnwatchedPullRequest(matchingLink);
+          const shouldRearmPendingChecks =
+            !existing.blockerEscalated &&
+            existing.checksRearmed !== true &&
+            sameOrUnknownHead &&
+            openNonDraft &&
+            matchingLink.snapshot?.checksState === "pending" &&
+            retained.includes("failing");
+          const shouldClearRearmOnPassing =
+            existing.checksRearmed === true &&
+            openNonDraft &&
+            matchingLink.snapshot?.checksState === "passing";
+          if (needsSignatureUpdate || shouldRearmPendingChecks || shouldClearRearmOnPassing) {
             if (prFaultDispatchEpochs.get(key) !== expectedEpoch) return;
-            const faultSignature = retained.toSorted().join(",");
+            const faultSignature = needsSignatureUpdate
+              ? retained.toSorted().join(",")
+              : existing.faultSignature;
+            const { checksRearmed: _existingRearmed, ...entryBase } = existing;
+            const nextChecksRearmed = shouldRearmPendingChecks
+              ? true
+              : shouldClearRearmOnPassing
+                ? undefined
+                : existing.checksRearmed;
             yield* savePrFaultEntry({
-              ...existing,
+              ...entryBase,
               faultSignature,
               fingerprint: `${existing.prUrl}\0${existing.headSha ?? "no-head"}\0${faultSignature}`,
+              ...(nextChecksRearmed === true ? { checksRearmed: true } : {}),
             });
           }
         }
@@ -3642,6 +3739,7 @@ const make = Effect.gen(function* () {
         ]);
         return {
           link,
+          currentChecksFailing: currentFaults.includes("failing"),
           faults: mergeUnresolvedFaultDimensions(link, historicalSignature, currentFaults),
         };
       })
@@ -3667,7 +3765,7 @@ const make = Effect.gen(function* () {
     const currentRunId = triggerRun === null ? null : String(triggerRun);
     const autoRemediate = currentSettings.botAutoRemediate && !threadCircuitOpen;
 
-    for (const { link, faults } of faulty) {
+    for (const { link, faults, currentChecksFailing } of faulty) {
       const fingerprintInfo = pullRequestFaultFingerprint(link, faults);
       const prKey = fingerprintInfo.prKey;
       const entryKey = prFaultEntryKey(thread.id, prKey);
@@ -3681,6 +3779,7 @@ const make = Effect.gen(function* () {
         current: {
           headSha: fingerprintInfo.headSha,
           faultSignature: fingerprintInfo.faultSignature,
+          currentChecksFailing,
         },
         currentRunId,
         nowMs,
@@ -3828,8 +3927,16 @@ const make = Effect.gen(function* () {
           ),
         );
       });
-      const saveAttentionCardEntry = () =>
-        savePrFaultEntry({
+      const saveAttentionCardEntry = Effect.fnUntraced(function* () {
+        if (prFaultDispatchEpochs.get(entryKey) !== expectedEpoch) return false;
+        yield* cancelCoveredPrFaultGraceTimer({
+          threadId: thread.id,
+          prKey,
+          coveredFaultSignature: fingerprintInfo.faultSignature,
+          coveredHeadSha: fingerprintInfo.headSha,
+        });
+        if (prFaultDispatchEpochs.get(entryKey) !== expectedEpoch) return false;
+        yield* savePrFaultEntry({
           ...baseEntry,
           lastRunId: currentRunId ?? existing?.lastRunId ?? null,
           lastAction: "attention_card",
@@ -3837,6 +3944,8 @@ const make = Effect.gen(function* () {
           lastEscalatedAtMs: existing?.lastEscalatedAtMs ?? nowMs,
           blockerEscalated: existing?.blockerEscalated ?? false,
         });
+        return true;
+      });
       const discardStaleAttentionCard = Effect.fnUntraced(function* () {
         if (Option.isNone(laneService)) return;
         const latestEntry = prFaultEntries.get(entryKey);
@@ -3878,7 +3987,10 @@ const make = Effect.gen(function* () {
             return;
           }
           if (!recorded) return;
-          yield* saveAttentionCardEntry();
+          if (!(yield* saveAttentionCardEntry())) {
+            yield* discardStaleAttentionCard();
+            return;
+          }
           if (prFaultDispatchEpochs.get(entryKey) === expectedEpoch) {
             yield* resolveSupersededPullRequestFaultCards(
               [`${String(thread.id)}\0pr_fault_attention\0${prKey}\0`],
@@ -3924,7 +4036,10 @@ const make = Effect.gen(function* () {
             return;
           }
           if (!recorded) return;
-          yield* saveAttentionCardEntry();
+          if (!(yield* saveAttentionCardEntry())) {
+            yield* discardStaleAttentionCard();
+            return;
+          }
           if (prFaultDispatchEpochs.get(entryKey) === expectedEpoch) {
             yield* resolveSupersededPullRequestFaultCards(
               [`${String(thread.id)}\0pr_fault_attention\0${prKey}\0`],
@@ -4184,6 +4299,7 @@ const make = Effect.gen(function* () {
     if (openLinks.length === 0) return;
     const healthyOpen: Array<ThreadPullRequestLink> = [];
     const immediateFaulty: Array<ThreadPullRequestLink> = [];
+    const otherOpen: Array<ThreadPullRequestLink> = [];
     const running = isThreadActivelyRunning(input.targetShell);
     for (const link of openLinks) {
       const faults = extractOpenPullRequestFaults(link);
@@ -4191,9 +4307,13 @@ const make = Effect.gen(function* () {
         healthyOpen.push(link);
         continue;
       }
-      if (running) continue;
+      if (running) {
+        otherOpen.push(link);
+        continue;
+      }
       const hadWatch = link.watch !== undefined;
       if (hadWatch) {
+        otherOpen.push(link);
         const fingerprint = pullRequestFaultFingerprint(link, faults);
         yield* schedulePrFaultGraceTimer({
           threadId: input.targetThreadId,
@@ -4218,6 +4338,9 @@ const make = Effect.gen(function* () {
           );
         }
       }
+    }
+    if (otherOpen.length > 0) {
+      yield* clearHealthyPullRequestFaults(input.targetThreadId, otherOpen);
     }
     if (immediateFaulty.length > 0) {
       yield* handlePullRequestFaults({
@@ -5685,33 +5808,61 @@ const make = Effect.gen(function* () {
         } else if (
           event.type === "run.updated" &&
           !ACTIVE_RUN_STATUSES.has(event.payload.status) &&
-          event.payload.delegatedCompletion?.delivery === null
+          !isSilentIdleCompactionRun(event.payload)
         ) {
-          const held = heldCompletedRunMilestones.get(event.threadId);
-          if (held !== undefined) {
+          const held =
+            event.payload.delegatedCompletion?.delivery === null
+              ? heldCompletedRunMilestones.get(event.threadId)
+              : undefined;
+          const shouldReconcileStoppedWatches =
+            Option.isSome(pullRequestWatches) &&
+            (event.payload.status === "rolled_back" || event.payload.status === "cancelled");
+          if (held !== undefined || shouldReconcileStoppedWatches) {
             const [settings, thread] = yield* Effect.all([
               serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
               projections.getThreadShell(event.threadId).pipe(Effect.orElseSucceed(() => null)),
             ]);
-            if (
-              !isCompletedRunTargetEligible(thread, settings) ||
-              isRunCompletionSuperseded(thread, held.runId)
-            ) {
-              if (heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId) {
+            if (held !== undefined) {
+              if (
+                !isCompletedRunTargetEligible(thread, settings) ||
+                isRunCompletionSuperseded(thread, held.runId)
+              ) {
+                if (heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId) {
+                  heldCompletedRunMilestones.delete(event.threadId);
+                }
+              } else if (
+                !isRunCompletionSupersededOrHeld(thread, held.runId) &&
+                heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId
+              ) {
                 heldCompletedRunMilestones.delete(event.threadId);
+                yield* deliverCompletedRunWake(held, thread, scope, settings);
+              } else if (
+                isRunCompletionHeldOnlyByPullRequestWatch(thread, held.runId) &&
+                heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId
+              ) {
+                heldCompletedRunMilestones.delete(event.threadId);
+                yield* recheckHeldCompletionPullRequestFaults(held, scope);
               }
-            } else if (
-              !isRunCompletionSupersededOrHeld(thread, held.runId) &&
-              heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId
+            }
+            if (
+              shouldReconcileStoppedWatches &&
+              isCompletedRunTargetEligible(thread, settings) &&
+              !isThreadActivelyRunning(thread)
             ) {
-              heldCompletedRunMilestones.delete(event.threadId);
-              yield* deliverCompletedRunWake(held, thread, scope, settings);
-            } else if (
-              isRunCompletionHeldOnlyByPullRequestWatch(thread, held.runId) &&
-              heldCompletedRunMilestones.get(event.threadId)?.runId === held.runId
-            ) {
-              heldCompletedRunMilestones.delete(event.threadId);
-              yield* recheckHeldCompletionPullRequestFaults(held, scope);
+              const merged = yield* readMergedVisiblePullRequestsForThread(event.threadId, thread);
+              if (merged.ok) {
+                for (const link of merged.visibleLinks) {
+                  if (isAutoWatchableOpenPullRequest(link)) {
+                    const prKey = threadPullRequestKeyOf(link);
+                    yield* schedulePullRequestWatch(
+                      thread,
+                      link,
+                      scope,
+                      merged.watchOwnerThreadIdByPrKey.get(prKey) ?? thread.id,
+                    );
+                  }
+                }
+              }
             }
           }
         }

@@ -374,6 +374,7 @@ function makePullRequestLink(
     readonly watchChecksPending?: boolean;
     readonly endedWatch?: boolean;
     readonly endedWatchConflict?: boolean;
+    readonly autoMergeOutcome?: ThreadPullRequestLink["autoMergeOutcome"];
     readonly source?: ThreadPullRequestLink["source"];
     readonly syncedAt?: typeof NOW_ISO;
     readonly isDraft?: boolean;
@@ -445,6 +446,9 @@ function makePullRequestLink(
     stack: null,
     ...(options?.watched ? { watch } : {}),
     ...(options?.endedWatch ? { endedWatch: watch } : {}),
+    ...(options?.autoMergeOutcome === undefined
+      ? {}
+      : { autoMergeOutcome: options.autoMergeOutcome }),
   };
 }
 
@@ -42460,5 +42464,264 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
         );
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "re-wakes the lane after same-SHA failing -> pending -> failing and re-arms watch on auto-merge cancellation",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-rerun-auto-merge");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:pr-rerun-auto-merge");
+        const runId = RunId.make("run:thread:pr-rerun-auto-merge:ordinal:22");
+        const headSha = "558cfdfcfcc2b07bed709479486c0e19c7a93124";
+        const initialFailingLink = makePullRequestLink(802, "open", {
+          watched: false,
+          checksState: "failing",
+          watchHeadSha: headSha,
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Skills UI",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [initialFailingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          let seq = 0;
+          const emitLinkUpdated = (link: ThreadPullRequestLink) => {
+            shells.set(
+              workerThreadId,
+              makeThreadShell({
+                id: workerThreadId,
+                projectId,
+                title: "Skills UI",
+                status: "completed",
+                latestRunId: runId,
+                pullRequests: [link],
+              }),
+            );
+            return Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:pr-rerun:${++seq}`),
+              sequence: seq,
+              type: "thread.pull-request-link-updated",
+              threadId: workerThreadId,
+              occurredAt: DateTime.makeUnsafe(WATCHDOG_NOW_MS + seq * 1_000),
+              payload: link,
+            } as unknown as OrchestrationV2DomainEvent);
+          };
+
+          // 1. First failure wakes the lane once (escalatedCount -> 1).
+          yield* emitLinkUpdated(initialFailingLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          // 2. ci_rerun moves checks to pending on the same headSha, rearming the failing fault.
+          const pendingWatchedLink = makePullRequestLink(802, "open", {
+            watched: true,
+            watchUntil: "merged",
+            watchChecksPending: true,
+            checksState: "pending",
+            watchHeadSha: headSha,
+          });
+          yield* emitLinkUpdated(pendingWatchedLink);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          // 3. Rerun fails a second time on the same headSha and server cancels auto-merge.
+          const watchCallsBeforeCancel = watchCalls.length;
+          const cancelledAutoMergeLink = makePullRequestLink(802, "open", {
+            watched: false,
+            endedWatch: true,
+            checksState: "failing",
+            watchHeadSha: headSha,
+            autoMergeOutcome: {
+              status: "cancelled",
+              at: NOW_ISO,
+              reason: "checks-failed",
+              detail: TrimmedNonEmptyString.make("Test Web 2, Check"),
+            },
+          });
+          yield* emitLinkUpdated(cancelledAutoMergeLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          // Lane wakes a second time AND PR watch is re-armed rather than treated as unwatched.
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          const rearmCalls = watchCalls.slice(watchCallsBeforeCancel);
+          assert.isTrue(
+            rearmCalls.some(
+              (call) =>
+                call.threadId === workerThreadId &&
+                call.watching === true &&
+                call.target.number === 802,
+            ),
+          );
+
+          // 4. Another same-SHA pending -> failing hits PR_FAULT_MAX_ESCALATIONS and escalates a
+          // blocker, while a subsequent rerun stays skipped after blockerEscalated.
+          yield* emitLinkUpdated(pendingWatchedLink);
+          yield* TestClock.adjust(0);
+          yield* emitLinkUpdated(cancelledAutoMergeLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const escalationsAfterMax = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalationsAfterMax.some(
+              (item) =>
+                item.kind === "lane_attention" &&
+                item.dedupeKey?.includes("pr_fault_blocker") === true,
+            ),
+          );
+          const escalationCount = escalationsAfterMax.length;
+          yield* emitLinkUpdated(pendingWatchedLink);
+          yield* TestClock.adjust(0);
+          yield* emitLinkUpdated(cancelledAutoMergeLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), escalationCount);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "re-arms watch for an auto-merge-cancelled open PR when a rolled_back run ends without fighting interrupted Stop",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-rollback-watch");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:pr-rollback-watch");
+        const rolledBackRunId = RunId.make("run:thread:pr-rollback-watch:ordinal:23");
+        const autoMergeCancelledLink = makePullRequestLink(802, "open", {
+          watched: false,
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-802",
+          autoMergeOutcome: {
+            status: "cancelled",
+            at: NOW_ISO,
+            reason: "checks-failed",
+          },
+        });
+        const explicitlyUnwatchedLink = makePullRequestLink(803, "open", {
+          watched: false,
+          endedWatch: true,
+          checksState: "passing",
+          watchHeadSha: "sha-803",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Rollback thread",
+              status: "interrupted",
+              latestRunId: rolledBackRunId,
+              pullRequests: [autoMergeCancelledLink, explicitlyUnwatchedLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          // An interrupted (user-stopped) run must not fight Stop by re-arming PR watches.
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerThreadId,
+              runId: rolledBackRunId,
+              status: "interrupted",
+              suffix: "interrupted-watch",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(watchCalls, []);
+
+          // Once that stopped run is rolled back, re-arm the auto-merge-cancelled PR only.
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Rollback thread",
+              status: "rolled_back",
+              latestRunId: rolledBackRunId,
+              pullRequests: [autoMergeCancelledLink, explicitlyUnwatchedLink],
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerThreadId,
+              runId: rolledBackRunId,
+              status: "rolled_back",
+              suffix: "rollback-watch",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.deepEqual(
+            watchCalls.map((call) => ({
+              threadId: call.threadId,
+              number: call.target.number,
+              watching: call.watching,
+            })),
+            [{ threadId: workerThreadId, number: 802, watching: true }],
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

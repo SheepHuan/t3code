@@ -44,6 +44,7 @@ import {
 } from "./pullRequestTarget.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
+  isRewatchableAutoMergeCancellation,
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
   threadPullRequestsOf,
@@ -262,10 +263,13 @@ const make = Effect.gen(function* () {
       return { ...target, watching: false, wasWatching: false };
     }
     const wasWatching = before?.watch !== undefined;
+    const rewatchableAutoMergeCancel =
+      before !== undefined && isRewatchableAutoMergeCancellation(before);
     if (
       watching &&
       input.skipIfPreviouslyWatched === true &&
-      (before?.watch !== undefined || before?.endedWatch !== undefined)
+      (before?.watch !== undefined ||
+        (before?.endedWatch !== undefined && !rewatchableAutoMergeCancel))
     ) {
       return { ...target, watching: before.watch !== undefined, wasWatching };
     }
@@ -324,7 +328,9 @@ const make = Effect.gen(function* () {
     const earlierStop = lastStop.get(callKey);
     const expectedEndedWatch =
       input.skipIfPreviouslyWatched === true
-        ? null
+        ? rewatchableAutoMergeCancel
+          ? (before.endedWatch?.startedAt ?? null)
+          : null
         : before?.watch !== undefined &&
             earlierStop !== undefined &&
             earlierStop.call < call &&

@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
+  isRewatchableAutoMergeCancellation,
   threadPullRequestKeyOf,
   threadPullRequestsOf,
   visibleThreadPullRequests,
@@ -29,7 +30,11 @@ export const MAX_PERSISTED_FAILED_RUN_WAKE_KEYS = 500;
 export type PullRequestFaultKind = "failing" | "conflicting" | "changes-requested";
 
 export function isExplicitlyUnwatchedPullRequest(link: ThreadPullRequestLink): boolean {
-  return link.watch === undefined && link.endedWatch !== undefined;
+  return (
+    link.watch === undefined &&
+    link.endedWatch !== undefined &&
+    !isRewatchableAutoMergeCancellation(link)
+  );
 }
 
 export function extractOpenPullRequestFaults(
@@ -138,7 +143,7 @@ export function isAutoWatchableOpenPullRequest(link: ThreadPullRequestLink): boo
     link.snapshot.state === "open" &&
     link.snapshot.isDraft !== true &&
     link.watch === undefined &&
-    link.endedWatch === undefined
+    !isExplicitlyUnwatchedPullRequest(link)
   );
 }
 
@@ -205,15 +210,14 @@ export function openNonDraftPullRequests(
 export function isHandedBackOpenPullRequest(link: ThreadPullRequestLink): boolean {
   return (
     link.source !== "stack-dismissed" &&
-    link.watch === undefined &&
-    link.endedWatch !== undefined &&
+    isExplicitlyUnwatchedPullRequest(link) &&
     link.snapshot !== null &&
     link.snapshot.state === "open" &&
     link.snapshot.isDraft !== true &&
     link.snapshot.checksState !== "failing" &&
     link.snapshot.mergeability !== "conflicting" &&
     link.snapshot.reviewDecision !== "changes-requested" &&
-    (link.snapshot.checksState === "passing" || link.endedWatch.passed === true)
+    (link.snapshot.checksState === "passing" || link.endedWatch?.passed === true)
   );
 }
 
@@ -235,11 +239,22 @@ export function isPostUnwatchConflictCandidate(input: {
     return false;
   }
   if (allLinks.some((link) => link.source === "stack-dismissed")) return false;
-  if (botThreadLinks.some((link) => link.endedWatch !== undefined)) return false;
+  if (
+    botThreadLinks.some(
+      (link) => link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link),
+    )
+  ) {
+    return false;
+  }
   return (
-    activeThreadLinks.some((link) => link.endedWatch !== undefined) &&
+    activeThreadLinks.some(
+      (link) => link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link),
+    ) &&
     !activeThreadLinks.some(
-      (link) => link.endedWatch !== undefined && link.endedWatch.conflicting === true,
+      (link) =>
+        link.endedWatch !== undefined &&
+        !isRewatchableAutoMergeCancellation(link) &&
+        link.endedWatch.conflicting === true,
     )
   );
 }
@@ -328,6 +343,8 @@ const PersistedPrFaultEntry = Schema.Struct({
   escalatedCount: Schema.Number,
   lastEscalatedAtMs: Schema.Number,
   blockerEscalated: Schema.Boolean,
+  /** Set when checks re-enter `pending` (e.g. `ci_rerun`) on the same head so a second failure re-wakes. */
+  checksRearmed: Schema.optional(Schema.Boolean),
 });
 export type PersistedPrFaultEntry = typeof PersistedPrFaultEntry.Type;
 
@@ -371,6 +388,7 @@ interface EvaluatePrFaultActionInput {
   readonly current: {
     readonly headSha: string | null;
     readonly faultSignature: string;
+    readonly currentChecksFailing?: boolean | undefined;
   };
   readonly currentRunId: string | null;
   readonly nowMs: number;
@@ -399,6 +417,9 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
   const sameHead = existing !== undefined && headShaCompatible(existing.headSha, current.headSha);
   const adoptedHeadOnly =
     existing !== undefined && existing.headSha === null && current.headSha !== null;
+  const currentChecksFailing =
+    current.currentChecksFailing ?? current.faultSignature.split(",").includes("failing");
+  const rearmedByChecksRerun = existing?.checksRearmed === true && currentChecksFailing;
 
   if (existing?.blockerEscalated === true) {
     return adoptedHeadOnly ? "adopt_head_only" : "skip";
@@ -411,7 +432,10 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
       sameHead &&
       (existing.lastAction === "attention_card" || existing.lastAction === "blocker")
     ) {
-      if (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId) {
+      if (
+        rearmedByChecksRerun ||
+        (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId)
+      ) {
         return "record_attention_card";
       }
       return adoptedHeadOnly ? "adopt_head_only" : "skip";
@@ -425,7 +449,10 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
 
   if (existing !== undefined && existing.lastAction === "lane_wake" && sameSignature) {
     if (sameHead) {
-      if (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId) {
+      if (
+        rearmedByChecksRerun ||
+        (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId)
+      ) {
         return "wake_lane";
       }
       return adoptedHeadOnly ? "adopt_head_only" : "skip";
