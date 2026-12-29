@@ -620,6 +620,7 @@ describe("sidebar environment filter", () => {
     await userEvent.click(page.getByRole("checkbox", { name: "Remote" }));
     await userEvent.click(page.getByRole("checkbox", { name: "OfflineBox" }));
     await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await expect
       .element(screen.getByRole("combobox", { name: "Filter threads", exact: true }))
       .toBeVisible();
@@ -635,6 +636,7 @@ describe("sidebar environment filter", () => {
     );
     await userEvent.click(page.getByRole("checkbox", { name: "All environments" }));
     await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await expect
       .element(
         screen.getByRole("combobox", { name: "Filter threads · acme/shared-repo", exact: true }),
