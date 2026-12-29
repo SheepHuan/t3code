@@ -18,6 +18,7 @@ import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSec
 import { ProjectPresentationSection } from "./appearance/sections/ProjectPresentationSection";
 import { BranchIssuesSection } from "./appearance/sections/BranchIssuesSection";
 import { ToolCallsAppearanceSection } from "./appearance/sections/ToolCallsAppearanceSection";
+import { SidebarAndGroupingSections } from "./SettingsProjectGroupingRouteScreen";
 
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
@@ -26,7 +27,7 @@ export function SettingsAppearanceRouteScreen() {
   const savePreferences = useAtomCommand(saveMobilePreferences);
 
   return (
-    <SettingsScreen title={gt`Appearance`}>
+    <SettingsScreen title={gt`Appearance & layout`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -52,9 +53,17 @@ export function SettingsAppearanceRouteScreen() {
             value={showUsed === true}
             onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
           />
+        </SettingsSection>
+        <SettingsSection title={gt`Navigation & layout`}>
+          <SettingsRow
+            icon="line.3.horizontal"
+            label={gt`Navigation tabs`}
+            target="SettingsNavigation"
+          />
           <SettingsRow icon="text.alignleft" label={gt`Thread rows`} target="SettingsThreadRows" />
           <SettingsRow icon="ellipsis.circle" label={gt`Thread menu`} target="SettingsThreadMenu" />
         </SettingsSection>
+        <SidebarAndGroupingSections />
       </ScrollView>
     </SettingsScreen>
   );

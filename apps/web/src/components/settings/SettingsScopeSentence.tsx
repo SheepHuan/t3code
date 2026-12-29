@@ -78,14 +78,11 @@ import {
   settingsScopeProjectMachines,
 } from "./settingsScopeAxis";
 import { useAccessEnvironment } from "./useAccessEnvironment";
-import { resolveEnvironmentSettingSelection } from "./useEnvironmentSettingTargets";
 import { useRenderedSettingsPathname } from "./useRenderedSettingsPathname";
 
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
   "/settings/appearance",
-  "/settings/chat",
-  "/settings/diffs",
   "/settings/agents",
   "/settings/connections",
   "/settings/access",
@@ -96,7 +93,6 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
 const SETTINGS_NO_SCOPE_HEADER_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
   "/settings/appearance",
-  "/settings/diffs",
   "/settings/about",
   "/settings/open-source-licenses",
 ]);
@@ -184,26 +180,6 @@ export function SettingsScopeSentence({
           groups={[]}
           environments={connectedEnvironments}
           singleEnvironment
-          onChange={(next) => scope.selectScope({ machine: next.machine })}
-        />
-      </div>
-    );
-  }
-
-  if (pathname === "/settings/chat") {
-    if (environments.length === 0) return null;
-    const selected = resolveEnvironmentSettingSelection(
-      environments,
-      scope.search.machine,
-      primaryEnvironmentId,
-    );
-    return (
-      <div className={containerClassName}>
-        <EnvironmentScopeMenu
-          value={selected === null ? {} : { machine: selected }}
-          groups={[]}
-          environments={environments}
-          singleEnvironment={environments.length === 1}
           onChange={(next) => scope.selectScope({ machine: next.machine })}
         />
       </div>

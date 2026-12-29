@@ -52,11 +52,23 @@ describe("filterSettingsSections", () => {
     },
     { query: "appear", expected: [["Interface", ["Appearance"]]] },
     { query: "dark mode", expected: [["Interface", ["Appearance"]]] },
-    { query: "vibration", expected: [["Interface", ["Chat"]]] },
-    { query: "haptics", expected: [["Interface", ["Chat"]]] },
+    {
+      query: "vibration",
+      expected: [
+        ["Interface", ["Chat"]],
+        ["Threads", ["Threads"]],
+      ],
+    },
+    {
+      query: "haptics",
+      expected: [
+        ["Interface", ["Chat"]],
+        ["Threads", ["Threads"]],
+      ],
+    },
     { query: "automatic updates", expected: [["Server settings", ["Provider accounts"]]] },
     { query: "status checks", expected: [["Server settings", ["Provider accounts"]]] },
-    { query: "compact idle threads", expected: [["Server settings", ["Provider accounts"]]] },
+    { query: "compact idle threads", expected: [["Threads", ["Threads"]]] },
     {
       query: "server settings",
       expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],

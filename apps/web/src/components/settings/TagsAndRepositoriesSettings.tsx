@@ -74,6 +74,7 @@ export interface TagsAndRepositoriesSettingsProps {
     readonly label: string;
   }>;
   readonly confirmDelete?: (message: string) => Promise<boolean>;
+  readonly embedded?: boolean;
 }
 
 export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsProps = {}) {
@@ -271,8 +272,8 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     }
   };
 
-  return (
-    <SettingsPageContainer>
+  const content = (
+    <>
       <SettingsSection
         id="tags-management"
         title={gt`Tags`}
@@ -456,6 +457,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
           void handleSaveTag(input);
         }}
       />
-    </SettingsPageContainer>
+    </>
   );
+  return props.embedded ? content : <SettingsPageContainer>{content}</SettingsPageContainer>;
 }

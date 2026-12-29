@@ -114,30 +114,30 @@ export interface SettingsSearchAvailability {
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
-  "/settings/projects": msg("Projects"),
+  "/settings/projects": msg("Projects & repositories"),
   "/settings/tags": msg("Tags & repositories"),
   "/settings/requirements": "Issue management",
   "/settings/general": msg("General"),
-  "/settings/appearance": msg("Appearance"),
+  "/settings/appearance": msg("Appearance & layout"),
   "/settings/chat": msg("Chat"),
-  "/settings/diffs": msg("Diffs & pull requests"),
+  "/settings/diffs": msg("Git & diffs"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/providers": msg("Providers"),
   "/settings/agents": msg("Subagents"),
   "/settings/bot": msg("Bot"),
   "/settings/skills": "Skills",
-  "/settings/threads": msg("Threads"),
+  "/settings/threads": msg("Conversations"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
-  "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/scheduled-tasks": msg("Automations"),
   "/settings/tools": msg("MCP servers"),
-  "/settings/source-control": msg("Source control"),
+  "/settings/source-control": msg("Platforms & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
   "/settings/meituan": "Meituan integration",
-  "/settings/access": msg("Sharing & access"),
+  "/settings/access": msg("Remote & access"),
   "/settings/secrets": msg("Secrets"),
-  "/settings/maintenance": msg("Maintenance"),
+  "/settings/maintenance": msg("Storage & maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
@@ -147,8 +147,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
 export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string | Msg>> = {
   ...SETTINGS_SECTION_LABELS,
-  "/settings/source-control": msg({ context: "settings navigation item" })`Source control & issues`,
-  "/settings/access": msg({ context: "settings navigation item" })`Sharing & access`,
+  "/settings/source-control": msg({ context: "settings navigation item" })`Platforms & issues`,
+  "/settings/access": msg({ context: "settings navigation item" })`Remote & access`,
 };
 
 type SettingsNavGroup = {
@@ -165,39 +165,35 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/general",
       "/settings/appearance",
-      "/settings/chat",
       "/settings/keybindings",
       "/settings/voice",
     ],
   },
   {
-    heading: msg("Agents"),
+    heading: msg("Agents & chat"),
     paths: [
+      "/settings/threads",
       "/settings/bot",
       "/settings/providers",
       "/settings/agents",
-      "/settings/skills",
-      "/settings/tools",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
       "/settings/scheduled-tasks",
     ],
   },
   {
-    heading: msg("Code"),
-    paths: [
-      "/settings/projects",
-      "/settings/tags",
-      "/settings/requirements",
-      "/settings/source-control",
-      "/settings/diffs",
-      "/settings/worktrees",
-    ],
+    heading: msg("Tools"),
+    paths: ["/settings/skills", "/settings/tools", "/settings/browser", "/settings/devices"],
   },
   {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/meituan", "/settings/access", "/settings/secrets"],
+    heading: msg("Code"),
+    paths: ["/settings/projects", "/settings/worktrees", "/settings/diffs"],
+  },
+  {
+    heading: msg("Integrations"),
+    paths: ["/settings/source-control", "/settings/meituan"],
+  },
+  {
+    heading: msg("Environments & security"),
+    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
     heading: msg("More"),
@@ -616,13 +612,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "project-grouping",
     title: msg("Project grouping"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [msg("combine matching repositories environments sidebar")],
   },
   {
     id: "navigation-entries",
     title: msg("Navigation entries"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [
       msg("hide show sidebar tabs pull requests issues usage requirements board 需求看板"),
     ],
@@ -630,7 +626,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "project-order",
     title: msg("Project order"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [msg("sort projects sidebar manual created recent")],
   },
   {
@@ -656,7 +652,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "working-shelf",
     title: msg("Working section"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
@@ -683,7 +679,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "broadcast-mode",
     title: msg("Broadcast mode"),
-    to: "/settings/labs",
+    to: "/settings/appearance",
     searchTerms: [msg("streaming screen sharing privacy secrets")],
   },
   {
@@ -697,13 +693,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "open-threads-at-last-user-message",
     title: msg("Open threads at your last message"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [msg("scroll position anchor jump bottom end last message reply start reading")],
   },
   {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [
       msg(
         "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
@@ -713,13 +709,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "context-window-indicator",
     title: msg("Context window indicator"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: ["context window usage tokens meter indicator compact 上下文 用量 令牌 压缩"],
   },
   {
     id: "screen-reader-announcements",
     title: msg("Screen reader announcements"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
@@ -730,7 +726,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "screen-reader-window-title",
     title: msg("Screen reader window title"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
@@ -741,21 +737,21 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "guest-links",
     title: msg("Guest links"),
-    to: "/settings/labs",
+    to: "/settings/access",
     scope: "environment-defaults",
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
     id: "workflows-beta",
     title: msg("Workflows"),
-    to: "/settings/labs",
+    to: "/settings/scheduled-tasks",
     scope: "environment-defaults",
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
     id: "apksim-beta",
     title: msg("apksim Android simulator"),
-    to: "/settings/labs",
+    to: "/settings/devices",
     scope: "environment-defaults",
     searchTerms: [
       msg("beta experimental apksim android apk apks xapk lightweight simulator runtime"),
@@ -772,7 +768,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "bot-beta",
     title: msg("Bot"),
-    to: "/settings/labs",
+    to: "/settings/bot",
     scope: "environment",
     searchTerms: [
       msg("beta bot assistant pet coordinator supervise fleet pull requests threads"),
@@ -997,7 +993,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "workflow-skipped-runs",
     title: msg("Skipped runs kept"),
-    to: "/settings/labs",
+    to: "/settings/scheduled-tasks",
     // Shown only while workflows are on, so search lands on the switch that turns them on.
     targetId: "workflows-beta",
     scope: "environment-defaults",
@@ -1006,7 +1002,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "prompt-suggestions-beta",
     title: msg("Suggest next prompt"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [
       msg("beta tab autocomplete predict next message claude codex ghost text"),
       "原生 预测 建议 消息 模型",
@@ -1026,7 +1022,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "delete-old-tool-calls",
     title: msg("Delete old tool calls"),
-    to: "/settings/labs",
+    to: "/settings/maintenance",
     scope: "environment-defaults",
     deleteOldToolCallsOnly: true,
     searchTerms: [msg("beta database size disk storage cleanup retention tool output reasoning")],
@@ -1160,7 +1156,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "keep-running-in-tray",
     title: msg("Keep running in tray"),
-    to: "/settings/labs",
+    to: "/settings/maintenance",
     searchTerms: [
       msg("beta system tray background close window minimize hide server agents remote"),
     ],
@@ -1178,14 +1174,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "compact-idle-threads",
     title: msg("Compact idle threads"),
-    to: "/settings/providers",
+    to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
   },
   {
     id: "background-compaction",
     title: msg("Background compaction"),
-    to: "/settings/providers",
+    to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [
       msg("compact compaction context window summarize pause codex claude pi opencode"),
@@ -1232,7 +1228,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "usage-limits-show-used",
     title: msg("Show usage consumed"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [msg("usage limits bars direction used remaining quota percent")],
   },
   {
@@ -1278,7 +1274,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "proactive-panels",
     title: msg("Open subagents, pull requests, and changes panels proactively"),
-    to: "/settings/diffs",
+    to: "/settings/appearance",
     searchTerms: [
       msg(
         "proactive automatically open subagents agents diff pull request pr right panel agent completion",
@@ -1296,19 +1292,19 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "skills-in-slash-menu",
     title: msg("Show skills in slash menu"),
-    to: "/settings/chat",
+    to: "/settings/skills",
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [msg("composer rich text tiptap bold italic markdown styled wysiwyg")],
   },
   {
     id: "composer-predictions",
     title: msg("Show predicted messages"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     targetId: "prompt-suggestions-beta",
     secondary: true,
     searchTerms: ["prediction predict next message suggestion autocomplete tab 预测 消息"],
@@ -1316,13 +1312,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "send-shortcut",
     title: msg("Send shortcut"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [msg("enter return command ctrl multiline prompt new line composer")],
   },
   {
     id: "resize-image-attachments",
     title: msg("Resize image attachments"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [
       msg("downscale scale 2000px original full resolution photo screenshot upload composer"),
     ],
@@ -1330,7 +1326,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "follow-up-behavior",
     title: msg("Follow-up behavior"),
-    to: "/settings/chat",
+    to: "/settings/threads",
     searchTerms: [
       msg("Follow-ups"),
       msg("queue steer running turn send default behavior composer"),
@@ -1379,13 +1375,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "file-link-open-target",
     title: msg("Open file links in"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [msg("click file path chip preview dialog popup modal right panel side panel")],
   },
   {
     id: "provider-update-checks",
     title: msg("Provider update checks"),
-    to: "/settings/maintenance",
+    to: "/settings/providers",
     searchTerms: [msg("installed cli versions newer available codex claude cursor grok opencode")],
     scope: "environment-defaults",
   },
@@ -1543,7 +1539,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "spotlight-exclusion",
     title: msg("Exclude .t3 from Spotlight"),
-    to: "/settings/general",
+    to: "/settings/maintenance",
     searchTerms: [
       msg("spotlight search privacy index macos mds_stores exclude .t3 directory folder"),
       "spotlight spot search 聚焦 搜索 隐私 排除 排查 索引 .t3",
@@ -1900,21 +1896,21 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "automatic-pull",
     title: msg("Automatically pull"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     scope: "project-defaults",
     searchTerms: [msg("auto pull default branch current checkout fast forward upstream")],
   },
   {
     id: "issue-management",
     title: msg("Issue management"),
-    to: "/settings/requirements",
+    to: "/settings/source-control",
     scope: "environment",
     searchTerms: ["requirements MEP ONES Meituan GitHub issues project space 需求 看板 空间"],
   },
   {
     id: "remove-agent-credits-on-merge",
     title: msg("Remove agent credits when merging"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     scope: "project-defaults",
     searchTerms: [
       `pull request ${SOURCE_CONTROL_HOST_LABELS} squash co-authored-by attribution claude codex generated`,
@@ -1923,14 +1919,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "pull-request-merge-method",
     title: msg("Default merge method"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     scope: "project-defaults",
     searchTerms: [msg("pull request merge squash rebase last selected")],
   },
   {
     id: "issue-trackers",
     title: msg("Issue trackers"),
-    to: "/settings/requirements",
+    to: "/settings/source-control",
     scope: "environment",
     searchTerms: [
       msg("linear issues tracker team api key connect bind project"),
@@ -1952,13 +1948,12 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "git-fetch-interval",
     title: msg("Git fetch interval"),
-    to: "/settings/maintenance",
-    targetId: "background-activity",
+    to: "/settings/diffs",
     searchTerms: [
       msg("automatic remote branch refresh background credentials security keys seconds off"),
     ],
     environmentOnly: true,
-    scope: "environment-defaults",
+    scope: "environment",
   },
   {
     id: "worktree-branch-naming",
@@ -1977,7 +1972,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control-writing-style",
     title: msg("Commit and pull request writing"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     searchTerms: [
       msg("Commits & pull requests"),
       msg(
@@ -1990,7 +1985,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "follow-change-request-templates",
     title: msg("Follow pull request templates"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     searchTerms: [
       msg("Commits & pull requests"),
       msg("repository pr pull request merge request change request description structure"),
@@ -2001,7 +1996,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control-writer-model",
     title: msg("Source control writer model"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     searchTerms: [
       msg("Commits & pull requests"),
       msg("override generated commit change request pr titles descriptions branch bookmark"),
@@ -2012,7 +2007,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guides",
     title: msg("Review guides (beta)"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     searchTerms: [
       msg("Commits & pull requests"),
       msg("pull request pr guided review guide tour beta experimental"),
@@ -2022,7 +2017,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guide-model",
     title: msg("Review guide model"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     // Hidden until review guides are on, so a search lands on the switch that shows it.
     targetId: "review-guides",
     searchTerms: [msg("pull request pr guided review guide brief maintainer")],
@@ -2032,7 +2027,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guide-instructions",
     title: msg("Review guide instructions"),
-    to: "/settings/source-control",
+    to: "/settings/diffs",
     targetId: "review-guides",
     searchTerms: [msg("pull request pr guided review guide preferences taste prompt custom")],
     environmentOnly: true,
@@ -2054,8 +2049,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "environment-icon",
     title: msg("Environment icon"),
-    to: "/settings/access",
-    targetId: "connections-environment",
+    to: "/settings/connections",
+    targetId: "remote-environments",
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
   {
@@ -2204,7 +2199,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "wechat",
     title: "WeChat",
-    to: "/settings/access",
+    to: "/settings/bot",
     searchTerms: ["wechat 微信 bot 扫码 推送 通讯"],
   },
   {
@@ -2221,6 +2216,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "secret-providers",
     searchTerms: [msg("new 1password vault op cli account")],
     secretProvidersOnly: true,
+  },
+  {
+    id: "tags-management",
+    title: msg("Tags & repositories"),
+    to: "/settings/projects",
+    searchTerms: [msg("tags labels repositories organize pin")],
   },
   {
     id: "archive",
@@ -2270,13 +2271,20 @@ const RENAMED_SETTINGS_PATHS: ReadonlyMap<string, SettingsPath> = new Map([
   ["/settings/integrations", "/settings/browser"],
   ["/settings/storage", "/settings/maintenance"],
   ["/settings/beta", "/settings/labs"],
+  ["/settings/chat", "/settings/threads"],
+  ["/settings/tags", "/settings/projects"],
+  ["/settings/requirements", "/settings/source-control"],
 ]);
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/chat",
   "/settings/general",
   "/settings/appearance",
+  "/settings/diffs",
+  "/settings/providers",
+  "/settings/maintenance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/access",
   "/settings/labs",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
@@ -2287,7 +2295,20 @@ const MOVED_SECTION_ANCHORS: ReadonlyMap<string, SettingsPath> = new Map([
   ["authorized-clients", "/settings/access"],
   ["text-generation", "/settings/threads"],
   ["about", "/settings/about"],
-  ["background-compaction-beta", "/settings/providers"],
+  ["background-compaction-beta", "/settings/threads"],
+  ["sidebar", "/settings/appearance"],
+  ["file-links", "/settings/general"],
+  ["screen-reader", "/settings/general"],
+  ["composer", "/settings/threads"],
+  ["follow-ups", "/settings/threads"],
+  ["activity", "/settings/threads"],
+  ["opening-threads", "/settings/threads"],
+  ["wechat", "/settings/bot"],
+  ["bot-beta", "/settings/bot"],
+  ["workflows", "/settings/scheduled-tasks"],
+  ["apksim", "/settings/devices"],
+  ["tags-management", "/settings/projects"],
+  ["source-control-defaults", "/settings/diffs"],
 ]);
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */

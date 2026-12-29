@@ -180,6 +180,7 @@ import {
   SettingsSection,
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
 } from "./settingsLayout";
+import { WorkflowsRow, WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
@@ -434,6 +435,7 @@ export function ScheduledTasksSettings(target: {
   readonly taskId?: ScheduledTaskId | undefined;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const setting = useSearchableSetting();
   const { scope, environments, connectedEnvironments, environment } = useSettingsScope();
   const [editor, setEditor] = useState<{
@@ -558,6 +560,10 @@ export function ScheduledTasksSettings(target: {
             ))}
           </div>
         )}
+      </SettingsSection>
+      <SettingsSection id="workflows" title={gt`Workflows`}>
+        <WorkflowsRow />
+        <WorkflowSkippedRunsRow />
       </SettingsSection>
       {editor ? (
         <ScheduledTaskEditorDialog

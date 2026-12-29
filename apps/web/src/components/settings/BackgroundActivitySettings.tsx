@@ -483,3 +483,61 @@ export function BackgroundActivitySettingsRow() {
     />
   );
 }
+
+export function GitFetchIntervalRow() {
+  const t = useUiTranslation();
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const { scope } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const isEnvironmentScope = scope.environmentIds.length === 1;
+  const resolvedBackgroundActivity = resolveServerBackgroundActivitySettings(settings);
+  const automaticGitFetchIntervalSeconds = durationToSeconds(
+    resolvedBackgroundActivity.automaticGitFetchInterval,
+  );
+  if (!isEnvironmentScope) return null;
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["backgroundActivity"]}
+      id={searchableSetting("git-fetch-interval").id}
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          {t(searchableSetting("git-fetch-interval").title)}
+          <PolicyTooltip>
+            {gt`This interval is configured here, then the shared Background activity policy decides whether background Git fetches may run when the timer fires.`}
+          </PolicyTooltip>
+        </span>
+      }
+      description={t("Refresh remote branch status in the background.")}
+      control={
+        <div className="flex shrink-0 items-center gap-2">
+          <IntervalSecondsField
+            labels={{
+              decrease: gt`Decrease Git fetch interval`,
+              input: gt`Git fetch interval in seconds`,
+              increase: gt`Increase Git fetch interval`,
+            }}
+            value={automaticGitFetchIntervalSeconds}
+            min={0}
+            step={5}
+            onCommit={(seconds, options) =>
+              updateSettings(
+                backgroundActivityOverrideSettings(
+                  settings.backgroundActivity,
+                  resolvedBackgroundActivity,
+                  { automaticGitFetchInterval: Duration.seconds(seconds) },
+                ),
+                options,
+              )
+            }
+          />
+          <span className="text-xs text-muted-foreground">
+            {gt`${plural({ count: automaticGitFetchIntervalSeconds }, { one: "second", other: "seconds" })}`}
+          </span>
+        </div>
+      }
+    />
+  );
+}

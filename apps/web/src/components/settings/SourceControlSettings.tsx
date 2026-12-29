@@ -414,11 +414,17 @@ function EmptySourceControlDiscovery({
 
 export function SourceControlSettingsPanel({
   integrationsOnly = false,
+  view = "all",
+  embedded = false,
   children,
 }: {
   integrationsOnly?: boolean;
+  view?: "all" | "git" | "platforms";
+  embedded?: boolean;
   children?: ReactNode;
 }) {
+  const showGit = view !== "platforms" && !integrationsOnly;
+  const showPlatforms = view !== "git";
   const t = useUiTranslation();
   const navigate = useNavigate();
   const searchableSetting = useSearchableSetting();
@@ -491,8 +497,9 @@ export function SourceControlSettingsPanel({
         (!integrationsOnly || item.kind === "github" || item.kind === "meituan"),
     ),
   };
-  const hasVersionControlSystems = result.versionControlSystems.length > 0;
-  const hasDiscoveryItems = hasVersionControlSystems || result.sourceControlProviders.length > 0;
+  const hasVersionControlSystems = showGit && result.versionControlSystems.length > 0;
+  const hasPlatformProviders = showPlatforms && result.sourceControlProviders.length > 0;
+  const hasDiscoveryItems = hasVersionControlSystems || hasPlatformProviders;
   const isInitialScanPending = discovery.isPending && discovery.data === null;
   const handleScan = () => {
     discovery.refresh();
@@ -604,15 +611,15 @@ export function SourceControlSettingsPanel({
     />
   );
 
-  return (
-    <SettingsPageContainer>
+  const content = (
+    <>
       {children}
       {tools.error || tools.data?.retrying ? (
         <p role="alert" className="text-sm text-destructive">
           {tools.error ? t(tools.error) : t("Tool status unavailable. Retrying…")}
         </p>
       ) : null}
-      {environmentId !== null ? (
+      {showPlatforms && environmentId !== null ? (
         <MeituanCodeAuthorizationObserver
           environmentId={environmentId}
           pending={result.sourceControlProviders.some(
@@ -621,7 +628,7 @@ export function SourceControlSettingsPanel({
           onChanged={handleScan}
         />
       ) : null}
-      {!integrationsOnly ? <ProjectDefaultsSettings category="source-control" /> : null}
+      {showGit ? <ProjectDefaultsSettings category="source-control" /> : null}
       {environmentId === null ? (
         <SettingsSection
           id={searchableSetting("source-control").id}
@@ -635,20 +642,24 @@ export function SourceControlSettingsPanel({
         </SettingsSection>
       ) : isInitialScanPending ? (
         <>
-          <SourceControlSectionSkeleton
-            title={
-              <>
-                {t("Version Control")}
-                {environmentSuffix}
-              </>
-            }
-            headerAction={scanButton}
-          />
-          <SourceControlSectionSkeleton title={t("Source control providers")} />
+          {showGit ? (
+            <SourceControlSectionSkeleton
+              title={
+                <>
+                  {t("Version Control")}
+                  {environmentSuffix}
+                </>
+              }
+              headerAction={scanButton}
+            />
+          ) : null}
+          {showPlatforms ? (
+            <SourceControlSectionSkeleton title={t("Source control providers")} />
+          ) : null}
         </>
       ) : hasDiscoveryItems ? (
         <>
-          {hasVersionControlSystems && !integrationsOnly ? (
+          {hasVersionControlSystems ? (
             <SettingsSection
               id={searchableSetting("source-control").id}
               title={
@@ -669,7 +680,7 @@ export function SourceControlSettingsPanel({
             </SettingsSection>
           ) : null}
 
-          {result.sourceControlProviders.length > 0 ? (
+          {hasPlatformProviders ? (
             <SettingsSection
               id={hasVersionControlSystems ? undefined : searchableSetting("source-control").id}
               title={
@@ -728,7 +739,8 @@ export function SourceControlSettingsPanel({
         />
       )}
 
-      {!integrationsOnly ? <SourceControlWritingSettingsSection /> : null}
-    </SettingsPageContainer>
+      {showGit ? <SourceControlWritingSettingsSection /> : null}
+    </>
   );
+  return embedded ? content : <SettingsPageContainer>{content}</SettingsPageContainer>;
 }

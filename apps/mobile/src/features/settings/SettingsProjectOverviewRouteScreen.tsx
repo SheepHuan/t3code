@@ -51,9 +51,11 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { SettingsRow } from "./components/SettingsRow";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
+import { CloneIntoHostFoldersSection } from "./SettingsServerControlsRouteScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { leaveSettingsPage } from "./settings-navigation";
@@ -63,6 +65,7 @@ import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
 
 export function SettingsProjectOverviewRouteScreen() {
   const t = useUiTranslation();
+  const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   const [isRemoving, setIsRemoving] = useState(false);
@@ -108,7 +111,7 @@ export function SettingsProjectOverviewRouteScreen() {
 
   return (
     <>
-      <SettingsScreen title={t("Projects")} menus={[environmentMenu]}>
+      <SettingsScreen title={gt`Projects & repositories`} menus={[environmentMenu]}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
@@ -147,6 +150,14 @@ export function SettingsProjectOverviewRouteScreen() {
               }
             />
           ) : null}
+          <SettingsSection>
+            <SettingsRow
+              icon="tag"
+              label={gt`Tags & Repositories`}
+              target="SettingsTagsAndRepositories"
+            />
+          </SettingsSection>
+          <CloneIntoHostFoldersSection />
           {selectedProjectKey === null ? (
             <Text className="px-2 text-base text-foreground-muted">
               {t(

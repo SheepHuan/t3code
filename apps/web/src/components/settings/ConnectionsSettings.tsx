@@ -46,7 +46,7 @@ import {
 } from "./ConnectionsSettings.logic";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useAccessEnvironment } from "./useAccessEnvironment";
-import { WechatSettings } from "./WechatSettings";
+import { GuestLinksSettingsRow } from "./LabsSettingsPanel";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
@@ -235,7 +235,8 @@ function AccessSettings() {
     target !== "" &&
     !everyClient &&
     target !== AUTHORIZED_CLIENTS_TARGET &&
-    target !== ACCESS_SETTINGS_SECTION_ID;
+    target !== ACCESS_SETTINGS_SECTION_ID &&
+    target !== "guest-links";
   if (several && environment !== null && (machine === null ? needsEnvironment : everyClient)) {
     return (
       <Navigate
@@ -1051,6 +1052,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 }
               />
             ) : null}
+            <GuestLinksSettingsRow />
             {accessEnvironment ? (
               <details className="group px-3 sm:px-4">
                 <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -1253,15 +1255,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             />
             <BridgePeerTokensSection environmentId={accessEnvironmentId} />
           </>
-        ) : null}
-        {accessEnvironmentId !== null ? (
-          <SettingsSection id="wechat" title={t("WeChat")}>
-            <WechatSettings
-              key={accessEnvironmentId}
-              environmentId={accessEnvironmentId}
-              label={accessEnvironment?.label ?? accessEnvironmentId}
-            />
-          </SettingsSection>
         ) : null}
       </>
     );

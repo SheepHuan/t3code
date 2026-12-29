@@ -933,7 +933,7 @@ export function RequirementBoard({
                 title={t("Requirement settings")}
                 render={
                   <Link
-                    to="/settings/requirements"
+                    to="/settings/source-control"
                     search={filterEnvironmentId ? { machine: filterEnvironmentId } : {}}
                     hash="issue-trackers"
                   />

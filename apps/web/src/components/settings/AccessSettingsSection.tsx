@@ -57,6 +57,7 @@ import { accessEnvironmentsAtom } from "./accessEnvironments";
 import { useDelayedStatus } from "../../hooks/useDelayedStatus";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { GuestLinksSettingsRow } from "./LabsSettingsPanel";
 import { useSearchableSetting } from "./settingsSearch";
 
 export const ACCESS_SETTINGS_SECTION_ID = "access-settings";
@@ -149,6 +150,7 @@ export function AccessSettingsSection() {
               />
             );
           })}
+          <GuestLinksSettingsRow />
           {tunnelProblems(settings, m).map(({ environmentId, label, message, helpUrl }) => (
             <SettingsRow
               key={environmentId}

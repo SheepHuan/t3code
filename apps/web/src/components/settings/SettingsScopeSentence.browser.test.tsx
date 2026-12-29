@@ -98,14 +98,14 @@ it("keeps the project scope label in sync with the type filter", async () => {
 it("shows environment and project controls on scoped pages, environment-only on machine pages, and hides on pure device pages", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
 
-  {
+  for (const path of ["/settings/providers", "/settings/diffs"]) {
     await using screen = await render(
       <ScopeHarness
-        pathname="/settings/providers"
+        pathname={path}
         environments={sampleEnvironments}
         initialSearch={{ machine: "gmac" }}
       />,
-      { router: "/settings/providers" },
+      { router: path },
     );
     await expect
       .element(screen.getByRole("button", { name: "Environment scope: Gmac" }))
@@ -116,7 +116,6 @@ it("shows environment and project controls on scoped pages, environment-only on 
   }
 
   for (const path of [
-    "/settings/chat",
     "/settings/maintenance",
     "/settings/keybindings",
     "/settings/connections",
@@ -207,7 +206,6 @@ it("shows environment and project controls on scoped pages, environment-only on 
   for (const path of [
     "/settings/general",
     "/settings/appearance",
-    "/settings/diffs",
     "/settings/about",
     "/settings/open-source-licenses",
   ]) {

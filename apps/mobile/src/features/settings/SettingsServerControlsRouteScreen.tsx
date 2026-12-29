@@ -1,19 +1,18 @@
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
-import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
 import { AuthSettingsWriteScope, codexMcpToolApprovalKey } from "@t3tools/contracts";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { sourceControlEnvironment } from "../../state/sourceControl";
-import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import {
   DEFAULT_SERVER_SETTINGS,
-  effectiveBotName,
-  resolvePromptSuggestionPreference,
+  globalIdleCompaction,
+  IDLE_COMPACTION_MODES,
+  idleCompactionPatch,
+  type IdleCompactionMode,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -22,6 +21,7 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts";
+import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -52,8 +52,13 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
-import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
+import { AutoSettleSettingsRows, NewThreadSettingsSection } from "./ThreadSettingsSections";
+import { ChatPreferencesSections } from "./SettingsFollowUpRouteScreen";
+import { SpotlightExclusionSection } from "./SettingsProjectGroupingRouteScreen";
+import {
+  backgroundCompactionDescription,
+  idleCompactionModeLabel,
+} from "@t3tools/client-runtime/contract-labels";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -67,7 +72,6 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { mergedWorktreeCleanupState } from "@t3tools/shared/projectSettings";
 import { ManagedWorktreesSection } from "./ManagedWorktreesSection";
 import { SourceControlToolsSection } from "./components/SourceControlToolsSection";
-import { botSymbolName } from "../bot/bot.logic";
 
 function RemoteBranchDisplayDaysField(props: {
   value: number | null;
@@ -109,10 +113,10 @@ function RemoteBranchDisplayDaysField(props: {
 type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
 
 const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
-  threads: msg({ context: "settings page title" })`Threads`,
-  "source-control": msg("Source control & issues"),
+  threads: msg({ context: "settings page title" })`Conversations`,
+  "source-control": msg("Platforms & issues"),
   worktrees: msg("Worktrees"),
-  maintenance: msg("Maintenance"),
+  maintenance: msg("Storage & maintenance"),
 };
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
@@ -276,6 +280,143 @@ export function SettingsEnvironmentMaintenanceRouteScreen() {
   return <ServerSettingsDetail page="maintenance" />;
 }
 
+export function RememberedToolApprovalsSection() {
+  const gt = useGT();
+  const m = useMessages();
+  const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
+  const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
+  const projectSelected = selectedProjectKey !== null;
+  const targets = resolveMobileSettingsTargets(
+    selectedTargets,
+    projectSelected ? (selectedProject?.members.map((member) => member.project) ?? []) : null,
+  );
+  const writeSettings = useSettingsWriter();
+  const [approvalsOpen, setApprovalsOpen] = useState(false);
+  const rememberedApprovals = projectToolApprovals(targets, projectGroups);
+
+  if (rememberedApprovals.length === 0) return null;
+
+  return (
+    <SettingsSection>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: approvalsOpen }}
+        accessibilityLabel={[
+          m(T3_TOOLS_TITLE),
+          m(alwaysAllowedCount(rememberedApprovals.length)),
+        ].join(", ")}
+        className="min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-60"
+        onPress={() => setApprovalsOpen(!approvalsOpen)}
+      >
+        <SymbolView name="wrench.and.screwdriver" size={22} tintColorClassName="accent-icon" />
+        <Text textRole="body" className="flex-1 text-foreground">
+          {m(T3_TOOLS_TITLE)}
+        </Text>
+        <Text textRole="footnote" className="max-w-[40%] text-right text-foreground-muted">
+          {m(alwaysAllowedCount(rememberedApprovals.length))}
+        </Text>
+        <SymbolView
+          name={approvalsOpen ? "chevron.down" : "chevron.right"}
+          size={16}
+          tintColorClassName="accent-chevron"
+        />
+      </Pressable>
+      {approvalsOpen ? (
+        <>
+          {rememberedApprovals.map((entry) => {
+            const { approval, environmentId, detail } = entry;
+            const disabled = !writableEnvironments.has(environmentId);
+            return (
+              <View
+                key={JSON.stringify([environmentId, codexMcpToolApprovalKey(approval)])}
+                className="min-h-16 flex-row items-center gap-2 border-t border-border-subtle ps-4 pe-1"
+              >
+                <View className="min-w-0 flex-1 gap-1 py-3">
+                  <Text textRole="body" className="text-foreground">
+                    {approval.tool}
+                  </Text>
+                  <Text textRole="footnote" className="text-foreground-muted">
+                    {detail}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${gt`Revoke approval for ${{ tool: approval.tool }}`} · ${detail}`}
+                  className="min-h-[48px] justify-center px-3 active:opacity-60 disabled:opacity-45"
+                  disabled={disabled}
+                  onPress={() => void writeSettings(targets, revokeToolApprovalWrites([entry]))}
+                >
+                  <Text className="text-sm font-t3-medium text-primary-text">{gt`Revoke`}</Text>
+                </Pressable>
+              </View>
+            );
+          })}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Reset all`}
+            className="min-h-[48px] items-center justify-center border-t border-border-subtle px-4 active:opacity-60 disabled:opacity-45"
+            disabled={
+              !rememberedApprovals.every(({ environmentId }) =>
+                writableEnvironments.has(environmentId),
+              )
+            }
+            onPress={() =>
+              void writeSettings(targets, revokeToolApprovalWrites(rememberedApprovals))
+            }
+          >
+            <Text textRole="body" className="text-danger-foreground">{gt`Reset all`}</Text>
+          </Pressable>
+        </>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+export function CloneIntoHostFoldersSection() {
+  const gt = useGT();
+  const m = useMessages();
+  const { selectedTargets, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
+  const targets = resolveMobileSettingsTargets(selectedTargets, null);
+  const writeSettings = useSettingsWriter();
+  const [saving, setSaving] = useState(false);
+
+  if (selectedProjectKey !== null || targets.length === 0) return null;
+
+  const canWrite = targets.every((target) =>
+    writableEnvironments.has(target.environment.environmentId),
+  );
+  const managedReason = managedSettingReason(targets, ["ghqCloneLayout"], m);
+  const value = uniformMobileSetting(targets, "ghqCloneLayout");
+  const disabled = !canWrite || saving || managedReason !== undefined;
+
+  return (
+    <SettingsSection title={gt`Clones`}>
+      <SettingsSwitchRow
+        icon="folder"
+        label={gt`Clone into host folders`}
+        subtitle={
+          managedReason === undefined
+            ? gt`Clones go to ${{ path: "github.com/owner/repo" }} under the Add project folder, like ${{ tool: "ghq" }}.`
+            : gt`${{ subtitle: gt`Clones go to ${{ path: "github.com/owner/repo" }} under the Add project folder, like ${{ tool: "ghq" }}.` }} ${{ reason: managedReason }}`
+        }
+        value={value}
+        disabled={disabled}
+        onValueChange={(nextValue) => {
+          if (disabled) return;
+          const writes = planMobileScopedSettingsPatch(targets, false, {
+            ghqCloneLayout: nextValue,
+          });
+          if (writes.length === 0) return;
+          setSaving(true);
+          void writeSettings(targets, writes).finally(() => setSaving(false));
+        }}
+      />
+    </SettingsSection>
+  );
+}
+
 function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -308,10 +449,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
   const hasConnectedSelection = targets.length > 0;
   const reference = displayTargets[0] ?? null;
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const preferencesReady = AsyncResult.isSuccess(preferences) && !preferences.waiting;
-  const showPredictedMessages =
-    preferencesReady && preferences.value.showPredictedMessages === true;
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
   const mergedCleanup = reference === null ? null : mergedWorktreeCleanupState(reference.settings);
@@ -336,9 +473,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const refreshTools = useAtomCommand(sourceControlEnvironment.refreshTools, {
     reportFailure: false,
   });
-  const [approvalsOpen, setApprovalsOpen] = useState(false);
-  const rememberedApprovals =
-    props.page === "threads" ? projectToolApprovals(targets, projectGroups) : [];
   const write = (patch: ServerSettingsPatch, onSaved?: () => void) => {
     if (writeInFlight.current) {
       const queued = queuedPatch.current;
@@ -416,49 +550,83 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         key as (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number],
       ));
 
-  const promptSuggestionEnabledFor = (target: ScopedMobileSettingsTarget) =>
-    target.environment.serverConfig.promptSuggestionSettings === true
-      ? resolvePromptSuggestionPreference(target.settings, showPredictedMessages).enabled
-      : target.settings.promptSuggestionsEnabled;
-  const promptSuggestionValue =
-    reference === null ||
-    displayTargets.some(
-      (target) => promptSuggestionEnabledFor(target) !== promptSuggestionEnabledFor(reference),
+  const legacyPromptTargets = displayTargets.filter(
+    ({ environment }) => environment.serverConfig.promptSuggestionSettings !== true,
+  );
+  const hasLegacyPromptTargets = legacyPromptTargets.length > 0;
+  const legacyPromptReference = legacyPromptTargets[0] ?? null;
+  const legacyPromptValue =
+    legacyPromptReference === null ||
+    legacyPromptTargets.some(
+      (target) =>
+        target.settings.promptSuggestionsEnabled !==
+        legacyPromptReference.settings.promptSuggestionsEnabled,
     )
       ? null
-      : promptSuggestionEnabledFor(reference);
-  const promptSuggestionManagedReason = displayTargets.some(
-    ({ environment }) => environment.serverConfig.promptSuggestionSettings === true,
-  )
-    ? (managed("promptSuggestionPreference") ?? managed("promptSuggestionsEnabled"))
-    : managed("promptSuggestionsEnabled");
-  const promptSuggestionSubtitle =
-    promptSuggestionManagedReason === undefined
-      ? gt`Show a suggestion in the empty composer after a turn. Tab uses it on web and desktop, double-tap on mobile. Configure its source in Chat settings.`
-      : gt`${{ subtitle: gt`Show a suggestion in the empty composer after a turn. Tab uses it on web and desktop, double-tap on mobile. Configure its source in Chat settings.` }} ${{ reason: promptSuggestionManagedReason }}`;
-  const promptSuggestionDisabled =
-    disabled ||
-    promptSuggestionManagedReason !== undefined ||
-    (!preferencesReady &&
-      displayTargets.some(
-        (target) =>
-          target.environment.serverConfig.promptSuggestionSettings === true &&
-          target.settings.promptSuggestionPreference === undefined,
-      ));
-  const writePromptSuggestion = (enabled: boolean) => {
-    const hasModern = targets.some(
-      ({ environment }) => environment.serverConfig.promptSuggestionSettings === true,
-    );
-    const hasLegacy = targets.some(
-      ({ environment }) => environment.serverConfig.promptSuggestionSettings !== true,
-    );
-    write({
-      ...(hasModern
-        ? { promptSuggestionPreference: { enabled, legacyModelEnabled: showPredictedMessages } }
-        : {}),
-      ...(hasLegacy ? { promptSuggestionsEnabled: enabled } : {}),
+      : legacyPromptReference.settings.promptSuggestionsEnabled;
+  const legacyPromptSubtitle = managedSubtitle(
+    "promptSuggestionsEnabled",
+    gt`Show a suggestion in the empty composer after a turn. Tab uses it on web and desktop, double-tap on mobile.`,
+  );
+  const writeLegacyPromptSuggestion = (enabled: boolean) => {
+    if (
+      writeInFlight.current ||
+      !targets.every((target) =>
+        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+      )
+    )
+      return;
+    const legacyWrites = targets
+      .filter(({ environment }) => environment.serverConfig.promptSuggestionSettings !== true)
+      .flatMap((target) =>
+        planMobileScopedSettingsPatch([target], false, { promptSuggestionsEnabled: enabled }),
+      );
+    if (legacyWrites.length === 0) return;
+    writeInFlight.current = true;
+    setPendingTargets(targets);
+    setPendingWrites((count) => count + 1);
+    void writeSettings(targets, legacyWrites).finally(() => {
+      writeInFlight.current = false;
+      setPendingTargets(null);
+      setPendingWrites((count) => count - 1);
     });
   };
+  const idleCompactionState = scopedIdleCompaction(displayTargets);
+  const idleCompactionValue =
+    reference === null || idleCompactionState.mixed
+      ? null
+      : globalIdleCompaction(reference.settings);
+  const idleCompactionManagedReason = managed("idleCompaction", "compactIdleThreads");
+  const idleCompactionDisabled = disabled || idleCompactionManagedReason !== undefined;
+  const writeIdleCompaction = (mode: IdleCompactionMode) => {
+    if (
+      writeInFlight.current ||
+      !hasConnectedSelection ||
+      !targets.every((target) =>
+        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+      )
+    )
+      return;
+    const writes = targets.flatMap((target) =>
+      planMobileScopedSettingsPatch([target], false, idleCompactionPatch(target.settings, mode)),
+    );
+    if (writes.length === 0) return;
+    writeInFlight.current = true;
+    setPendingTargets(targets);
+    setPendingWrites((count) => count + 1);
+    void writeSettings(targets, writes).finally(() => {
+      writeInFlight.current = false;
+      setPendingTargets(null);
+      setPendingWrites((count) => count - 1);
+    });
+  };
+
+  const deviceStorageSection = (
+    <SettingsSection title={gt`This device`}>
+      <SettingsRow icon="internaldrive" label={gt`Client Storage`} target="SettingsClientStorage" />
+      <SettingsRow icon="stethoscope" label={gt`Diagnostics`} target="SettingsDiagnostics" />
+    </SettingsSection>
+  );
 
   return (
     <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
@@ -470,13 +638,22 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         {!hasConnectedSelection || reference === null ? (
-          <Text className="px-2 text-base text-foreground-muted">
-            {scopeConfigPending
-              ? gt`Loading…`
-              : projectSelected
-                ? gt`Select a project with a checkout on a connected environment.`
-                : gt`Use the filter above to select a connected environment.`}
-          </Text>
+          <>
+            {props.page === "threads" && !projectSelected ? (
+              <>
+                <NewThreadSettingsSection />
+                <ChatPreferencesSections />
+              </>
+            ) : null}
+            {props.page === "maintenance" && !projectSelected ? deviceStorageSection : null}
+            <Text className="px-2 text-base text-foreground-muted">
+              {scopeConfigPending
+                ? gt`Loading…`
+                : projectSelected
+                  ? gt`Select a project with a checkout on a connected environment.`
+                  : gt`Use the filter above to select a connected environment.`}
+            </Text>
+          </>
         ) : (
           <>
             <ManagedPolicyNotice targets={targets} />
@@ -493,6 +670,12 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
             ) : null}
             {props.page === "threads" ? (
               <>
+                {!projectSelected ? (
+                  <>
+                    <NewThreadSettingsSection />
+                    <ChatPreferencesSections />
+                  </>
+                ) : null}
                 <SettingsSection
                   title={t("Default workspace")}
                   footer={managed("defaultThreadEnvMode")}
@@ -563,18 +746,18 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
-                {projectSelected ? null : (
+                {!projectSelected && hasLegacyPromptTargets ? (
                   <SettingsSection>
                     <SettingsSwitchRow
                       icon="text.bubble"
                       label={gt`Suggest next prompt`}
-                      subtitle={promptSuggestionSubtitle}
-                      value={promptSuggestionValue}
-                      disabled={promptSuggestionDisabled}
-                      onValueChange={writePromptSuggestion}
+                      subtitle={legacyPromptSubtitle}
+                      value={legacyPromptValue}
+                      disabled={disabledFor("promptSuggestionsEnabled")}
+                      onValueChange={writeLegacyPromptSuggestion}
                     />
                   </SettingsSection>
-                )}
+                ) : null}
                 <SettingsSection title={t("Preview browser")}>
                   <SettingsSwitchRow
                     icon="globe"
@@ -588,114 +771,49 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
-                {!projectSelected && (
-                  <SettingsSection title={gt`Background compaction`}>
-                    <SettingsSwitchRow
-                      icon="arrow.down.right.and.arrow.up.left"
-                      label={gt`Background compaction`}
-                      subtitle={managedSubtitle(
-                        "backgroundCompactionEnabled",
-                        m(backgroundCompactionDescription),
-                      )}
-                      value={uniform("backgroundCompactionEnabled")}
-                      disabled={disabledFor("backgroundCompactionEnabled")}
-                      onValueChange={(value) => write({ backgroundCompactionEnabled: value })}
-                    />
-                  </SettingsSection>
-                )}
-                <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
-                {rememberedApprovals.length > 0 ? (
-                  <SettingsSection>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: approvalsOpen }}
-                      accessibilityLabel={[
-                        m(T3_TOOLS_TITLE),
-                        m(alwaysAllowedCount(rememberedApprovals.length)),
-                      ].join(", ")}
-                      className="min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-60"
-                      onPress={() => setApprovalsOpen(!approvalsOpen)}
+                {!projectSelected ? (
+                  <>
+                    <SettingsSection
+                      title={gt`Compact idle threads`}
+                      footer={
+                        idleCompactionManagedReason ??
+                        gt`For Claude threads over 200,000 tokens. “Before cache expires” is in beta.`
+                      }
+                      trailing={
+                        pendingWrites === 0 && idleCompactionState.mixed ? (
+                          <MixedValuesLabel projectSelected={false} />
+                        ) : null
+                      }
                     >
-                      <SymbolView
-                        name="wrench.and.screwdriver"
-                        size={22}
-                        tintColorClassName="accent-icon"
+                      {IDLE_COMPACTION_MODES.filter(
+                        (mode) => mode.value !== "off" || idleCompactionState.neverAvailable,
+                      ).map((mode, index) => (
+                        <SettingsChoiceRow
+                          key={mode.value}
+                          label={idleCompactionModeLabel(mode.value, m)}
+                          selected={idleCompactionValue === mode.value}
+                          separated={index > 0}
+                          disabled={idleCompactionDisabled}
+                          onPress={() => writeIdleCompaction(mode.value)}
+                        />
+                      ))}
+                    </SettingsSection>
+                    <SettingsSection title={gt`Background compaction`}>
+                      <SettingsSwitchRow
+                        icon="arrow.down.right.and.arrow.up.left"
+                        label={gt`Background compaction`}
+                        subtitle={managedSubtitle(
+                          "backgroundCompactionEnabled",
+                          m(backgroundCompactionDescription),
+                        )}
+                        value={uniform("backgroundCompactionEnabled")}
+                        disabled={disabledFor("backgroundCompactionEnabled")}
+                        onValueChange={(value) => write({ backgroundCompactionEnabled: value })}
                       />
-                      <Text textRole="body" className="flex-1 text-foreground">
-                        {m(T3_TOOLS_TITLE)}
-                      </Text>
-                      <Text
-                        textRole="footnote"
-                        className="max-w-[40%] text-right text-foreground-muted"
-                      >
-                        {m(alwaysAllowedCount(rememberedApprovals.length))}
-                      </Text>
-                      <SymbolView
-                        name={approvalsOpen ? "chevron.down" : "chevron.right"}
-                        size={16}
-                        tintColorClassName="accent-chevron"
-                      />
-                    </Pressable>
-                    {approvalsOpen ? (
-                      <>
-                        {rememberedApprovals.map((entry) => {
-                          const { approval, environmentId, detail } = entry;
-                          const disabled = !writableEnvironments.has(environmentId);
-                          return (
-                            <View
-                              key={JSON.stringify([
-                                environmentId,
-                                codexMcpToolApprovalKey(approval),
-                              ])}
-                              className="min-h-16 flex-row items-center gap-2 border-t border-border-subtle ps-4 pe-1"
-                            >
-                              <View className="min-w-0 flex-1 gap-1 py-3">
-                                <Text textRole="body" className="text-foreground">
-                                  {approval.tool}
-                                </Text>
-                                <Text textRole="footnote" className="text-foreground-muted">
-                                  {detail}
-                                </Text>
-                              </View>
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={`${gt`Revoke approval for ${{ tool: approval.tool }}`} · ${detail}`}
-                                className="min-h-[48px] justify-center px-3 active:opacity-60 disabled:opacity-45"
-                                disabled={disabled}
-                                onPress={() =>
-                                  void writeSettings(targets, revokeToolApprovalWrites([entry]))
-                                }
-                              >
-                                <Text className="text-sm font-t3-medium text-primary-text">{gt`Revoke`}</Text>
-                              </Pressable>
-                            </View>
-                          );
-                        })}
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={gt`Reset all`}
-                          className="min-h-[48px] items-center justify-center border-t border-border-subtle px-4 active:opacity-60 disabled:opacity-45"
-                          disabled={
-                            !rememberedApprovals.every(({ environmentId }) =>
-                              writableEnvironments.has(environmentId),
-                            )
-                          }
-                          onPress={() =>
-                            void writeSettings(
-                              targets,
-                              revokeToolApprovalWrites(rememberedApprovals),
-                            )
-                          }
-                        >
-                          <Text
-                            textRole="body"
-                            className="text-danger-foreground"
-                          >{gt`Reset all`}</Text>
-                        </Pressable>
-                      </>
-                    ) : null}
-                  </SettingsSection>
+                    </SettingsSection>
+                  </>
                 ) : null}
+                <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
               </>
             ) : null}
 
@@ -715,6 +833,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                         environment={environment}
                       />
                     ))}
+                    <SettingsSection title={gt`Issues`}>
+                      <SettingsRow
+                        icon="ticket"
+                        label={t("Issue management")}
+                        target="SettingsRequirements"
+                      />
+                    </SettingsSection>
                   </>
                 )}
                 <SettingsSection title={t("Pull requests")}>
@@ -741,16 +866,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     value={uniform("defaultAutoPull")}
                     disabled={disabledFor("defaultAutoPull")}
                     onValueChange={(value) => write({ defaultAutoPull: value })}
-                  />
-                </SettingsSection>
-                <SettingsSection title={gt`Clones`}>
-                  <SettingsSwitchRow
-                    icon="folder"
-                    label={gt`Clone into host folders`}
-                    subtitle={gt`Clones go to ${{ path: "github.com/owner/repo" }} under the Add project folder, like ${{ tool: "ghq" }}.`}
-                    value={uniform("ghqCloneLayout")}
-                    disabled={disabledFor("ghqCloneLayout")}
-                    onValueChange={(value) => write({ ghqCloneLayout: value })}
                   />
                 </SettingsSection>
               </>
@@ -965,33 +1080,18 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     ))}
                   </SettingsSection>
                 ) : null}
-                <SettingsSection title={t("Updates")}>
+                <SettingsSection title={gt`Background activity`}>
                   <SettingsSwitchRow
-                    icon="arrow.clockwise"
-                    label={t("Check provider updates")}
+                    icon="arrow.uturn.forward"
+                    label={t("Continue after restart")}
                     subtitle={managedSubtitle(
-                      "enableProviderUpdateChecks",
-                      projectSelected
-                        ? gt`Environment-wide setting. Select All projects to change it.`
-                        : gt`Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.`,
+                      "continueThreadsAfterServerUpdate",
+                      gt`Resume interrupted threads after an update or restart.`,
                     )}
-                    value={uniform("enableProviderUpdateChecks")}
-                    disabled={disabledFor("enableProviderUpdateChecks")}
-                    onValueChange={(value) => write({ enableProviderUpdateChecks: value })}
+                    value={uniform("continueThreadsAfterServerUpdate")}
+                    disabled={disabledFor("continueThreadsAfterServerUpdate")}
+                    onValueChange={(value) => write({ continueThreadsAfterServerUpdate: value })}
                   />
-                  <View className="border-t border-border-subtle">
-                    <SettingsSwitchRow
-                      icon="arrow.uturn.forward"
-                      label={t("Continue after restart")}
-                      subtitle={managedSubtitle(
-                        "continueThreadsAfterServerUpdate",
-                        gt`Resume interrupted threads after an update or restart.`,
-                      )}
-                      value={uniform("continueThreadsAfterServerUpdate")}
-                      disabled={disabledFor("continueThreadsAfterServerUpdate")}
-                      onValueChange={(value) => write({ continueThreadsAfterServerUpdate: value })}
-                    />
-                  </View>
                   <View className="border-t border-border-subtle">
                     <SettingsSwitchRow
                       icon="bolt.circle"
@@ -1030,32 +1130,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     </View>
                   ) : null}
                 </SettingsSection>
-                <SettingsSection title={gt`Bot`}>
-                  <SettingsSwitchRow
-                    icon={botSymbolName(reference.settings.botIcon)}
-                    label={gt`Bot`}
-                    subtitle={managedSubtitle(
-                      "botEnabled",
-                      projectSelected
-                        ? gt`Environment-wide setting. Select All projects to change it.`
-                        : gt`Coordinate projects, threads, and pull requests through a single persistent assistant.`,
-                    )}
-                    value={uniform("botEnabled")}
-                    disabled={disabledFor("botEnabled")}
-                    onValueChange={(value) => write({ botEnabled: value })}
-                  />
-                  {displayTargets.some((target) => target.settings.botEnabled === true) ? (
-                    <View className="border-t border-border-subtle">
-                      <SettingsRow
-                        icon={botSymbolName(reference.settings.botIcon)}
-                        label={gt`Configure in Agents`}
-                        value={effectiveBotName(reference.settings.botName)}
-                        valuePosition="trailing"
-                        target="SettingsBot"
-                      />
-                    </View>
-                  ) : null}
-                </SettingsSection>
+                {!projectSelected ? <SpotlightExclusionSection /> : null}
+                {!projectSelected ? deviceStorageSection : null}
                 <SettingsSection title={t("Meituan integration")}>
                   <SettingsSwitchRow
                     icon="cube"

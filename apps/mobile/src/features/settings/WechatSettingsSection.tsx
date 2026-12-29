@@ -40,7 +40,13 @@ function PairingCode({ value }: { value: string }) {
   );
 }
 
-export function WechatSettingsSection({ environmentId }: { environmentId: EnvironmentId }) {
+export function WechatSettingsSection({
+  environmentId,
+  hideTitle = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly hideTitle?: boolean;
+}) {
   const t = useUiTranslation();
   const allowed = useAtomValue(serverEnvironment.mutateWechat.permissionAtom(environmentId));
   const query = useEnvironmentQuery(
@@ -72,7 +78,7 @@ export function WechatSettingsSection({ environmentId }: { environmentId: Enviro
   };
   return (
     <>
-      <SettingsSection title="WeChat">
+      <SettingsSection title={hideTitle ? undefined : "WeChat"}>
         <View className="gap-4 p-4">
           <Text className="text-sm text-foreground-muted">
             {t("Continue a T3 thread from WeChat and receive results while you are away.")}

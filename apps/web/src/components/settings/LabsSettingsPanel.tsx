@@ -11,10 +11,8 @@ import {
 } from "@t3tools/contracts";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
-import { isElectron } from "~/env";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
-import { isMacPlatform } from "~/lib/utils";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -49,16 +47,7 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection id="beta" title={gt`Labs`}>
-        <BroadcastModeRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
-        {/* Clerk is only mounted when this build has T3 Connect. */}
-        {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
-        <BotBetaRow />
-        <WorkflowsRow />
-        <WorkflowSkippedRunsRow />
-        {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
-        <DeleteOldToolCallsRow />
-        <ApksimBetaRow />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -95,7 +84,7 @@ function LabsNotice() {
     </Alert>
   );
 }
-function KeepRunningInTrayRow() {
+export function KeepRunningInTrayRow() {
   const searchableSetting = useSearchableSetting();
   const { mode, setMode, requesting, permissionMessage } = useNotificationMode();
   const gt = useGT();
@@ -136,7 +125,7 @@ function KeepRunningInTrayRow() {
   );
 }
 
-function BroadcastModeRow() {
+export function BroadcastModeRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -180,6 +169,11 @@ function ThreadPopoutWindowsRow() {
   );
 }
 
+export function GuestLinksSettingsRow() {
+  /* Clerk is only mounted when this build has T3 Connect. */
+  return hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />;
+}
+
 /** Signed out of T3 Connect, the row offers to sign in instead of its switch. */
 function GuestLinksRowWithSignIn() {
   const t = useUiTranslation();
@@ -205,6 +199,7 @@ function GuestLinksRowWithSignIn() {
 
 function GuestLinksRow() {
   const t = useUiTranslation();
+  const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -225,17 +220,7 @@ function GuestLinksRow() {
       settingKeys={["guestSharingEnabled"]}
       // Turning guest links off still works without T3 Connect.
       managed={settings.guestSharingEnabled ? undefined : connectDenial}
-      description={
-        <>
-          {t(
-            "Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in",
-          )}{" "}
-          <Link to="/settings/access" className="underline underline-offset-2">
-            {t("Sharing & access")}
-          </Link>
-          {t(". Turning it off stops every guest link.")}
-        </>
-      }
+      description={gt`Share a thread with a guest who watches it live in a browser and sends messages you approve. Requires T3 Connect. Turning it off stops every guest link.`}
       control={
         <ScopedSwitch
           settingKeys={["guestSharingEnabled"]}
@@ -248,43 +233,7 @@ function GuestLinksRow() {
   );
 }
 
-function BotBetaRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("bot-beta")}
-      settingKeys={["botEnabled"]}
-      description={
-        settings.botEnabled ? (
-          <T>
-            Coordinate projects, threads, and pull requests through a customizable persistent
-            assistant.{" "}
-            <Link to="/settings/bot" className="underline underline-offset-2">
-              Configure name, icon, model, and supervision
-            </Link>
-            .
-          </T>
-        ) : (
-          gt`Coordinate projects, threads, and pull requests through a customizable persistent assistant. Turning it off pauses event-driven fleet supervision.`
-        )
-      }
-      control={
-        <ScopedSwitch
-          settingKeys={["botEnabled"]}
-          checked={settings.botEnabled}
-          onCheckedChange={(checked) => updateSettings({ botEnabled: Boolean(checked) })}
-          aria-label={gt`Bot`}
-        />
-      }
-    />
-  );
-}
-
-function WorkflowsRow() {
+export function WorkflowsRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -307,7 +256,7 @@ function WorkflowsRow() {
   );
 }
 
-function WorkflowSkippedRunsRow() {
+export function WorkflowSkippedRunsRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -348,7 +297,7 @@ function WorkflowSkippedRunsRow() {
   );
 }
 
-function DeleteOldToolCallsRow() {
+export function DeleteOldToolCallsRow() {
   const searchableSetting = useSearchableSetting();
   const { scope, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
@@ -382,7 +331,7 @@ function DeleteOldToolCallsRow() {
   );
 }
 
-function ApksimBetaRow() {
+export function ApksimBetaRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -392,19 +341,7 @@ function ApksimBetaRow() {
       serverScoped
       {...searchableSetting("apksim-beta")}
       settingKeys={["apksimEnabled"]}
-      description={
-        settings.apksimEnabled ? (
-          <T>
-            Run Android APKs locally with apksim without Android Studio or the Android Emulator.{" "}
-            <Link to="/settings/devices" className="underline underline-offset-2">
-              Configure in Devices
-            </Link>
-            .
-          </T>
-        ) : (
-          gt`Run Android APKs locally with apksim without Android Studio or the Android Emulator.`
-        )
-      }
+      description={gt`Run Android APKs locally with apksim without Android Studio or the Android Emulator.`}
       control={
         <ScopedSwitch
           settingKeys={["apksimEnabled"]}
@@ -417,7 +354,11 @@ function ApksimBetaRow() {
   );
 }
 
-function MeituanIntegrationBetaRow() {
+export function MeituanIntegrationBetaRow({
+  showConfigureLink = true,
+}: {
+  readonly showConfigureLink?: boolean;
+} = {}) {
   const t = useUiTranslation();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
@@ -478,7 +419,7 @@ function MeituanIntegrationBetaRow() {
       {...searchableSetting("meituan-integration-beta")}
       settingKeys={["meituanIntegrationEnabled"]}
       description={
-        settings.meituanIntegrationEnabled ? (
+        settings.meituanIntegrationEnabled && showConfigureLink ? (
           <>
             {t("Connect Meituan Code, MEP ONES / MCM, DaXiang, Meituan Skills, and OIDC.")}{" "}
             <Link to="/settings/meituan" className="underline underline-offset-2">

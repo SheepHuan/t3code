@@ -363,6 +363,8 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding ../../state/botPets and ../../state/use-composer-drafts puts this legacy mocked harness two calls over its maxOccurrences cap.
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- WechatSettingsSection pulls react-native-svg and is tested directly in WechatSettingsSection.test.tsx.
+vi.mock("./WechatSettingsSection", () => ({ WechatSettingsSection: () => null }));
 
 import { resolveBotSettingsTarget, SettingsBotRouteScreen } from "./SettingsBotRouteScreen";
 

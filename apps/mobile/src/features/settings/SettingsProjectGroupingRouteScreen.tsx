@@ -30,10 +30,12 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
+import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
-import { NewThreadSettingsSection, WorkingSectionRow } from "./ThreadSettingsSections";
+import { WorkingSectionRow } from "./ThreadSettingsSections";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -195,7 +197,7 @@ function SpotlightExclusionTargetRow({
   );
 }
 
-function SpotlightExclusionSection() {
+export function SpotlightExclusionSection() {
   const gt = useGT();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const spotlightTargets = selectedTargets.filter(
@@ -215,11 +217,9 @@ function SpotlightExclusionSection() {
   );
 }
 
-export function SettingsProjectGroupingRouteScreen() {
+export function SidebarAndGroupingSections() {
   const m = useMessages();
-  const t = useUiTranslation();
   const gt = useGT();
-  const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
@@ -243,78 +243,96 @@ export function SettingsProjectGroupingRouteScreen() {
     preferencesResult.value.boringSidebarMultilineRows !== false;
 
   return (
+    <>
+      <SettingsSection title={gt`Project grouping`}>
+        {GROUPING_OPTIONS.map((option, index) => (
+          <SettingsChoiceRow
+            key={option.mode}
+            label={m(option.label)}
+            description={m(option.description)}
+            selected={selectedMode === option.mode}
+            separated={index > 0}
+            disabled={!preferencesReady}
+            onPress={() => {
+              void savePreferences(mobileProjectGroupingModePatch(option.mode));
+            }}
+          />
+        ))}
+      </SettingsSection>
+      <SettingsSection title={gt`Sidebar`}>
+        {SIDEBAR_GROUP_BY_OPTIONS.map((option, index) => (
+          <SettingsChoiceRow
+            key={option.value}
+            label={m(option.label)}
+            description={m(option.description)}
+            selected={sidebarGroupBy === option.value}
+            separated={index > 0}
+            disabled={!preferencesReady}
+            onPress={() => {
+              void savePreferences({
+                sidebarGroupBy: option.value,
+                boringSidebarEnabled: option.value !== "none",
+              });
+            }}
+          />
+        ))}
+        {sidebarGroupBy !== "none"
+          ? MEMBERSHIP_MODE_OPTIONS.map((option) => (
+              <SettingsChoiceRow
+                key={option.value}
+                label={m(option.label)}
+                description={m(option.description)}
+                selected={sidebarTagMembershipMode === option.value}
+                separated
+                disabled={!preferencesReady}
+                onPress={() => {
+                  void savePreferences({ sidebarTagMembershipMode: option.value });
+                }}
+              />
+            ))
+          : null}
+        {boringSidebarEnabled || sidebarGroupBy !== "none" ? (
+          <SettingsSwitchRow
+            icon="text.alignleft"
+            label={gt`Use Thread rows layout in folders`}
+            subtitle={gt`Show folder threads with the items you arrange in Thread rows instead of a single line.`}
+            value={boringSidebarMultilineRows}
+            disabled={!preferencesReady}
+            onValueChange={(value) => {
+              void savePreferences({ boringSidebarMultilineRows: value });
+            }}
+          />
+        ) : null}
+        <WorkingSectionRow disabled={!preferencesReady} />
+      </SettingsSection>
+    </>
+  );
+}
+
+export function SettingsProjectGroupingRouteScreen() {
+  const t = useUiTranslation();
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+
+  return (
     <SettingsScreen title={t("General")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
-        contentContainerClassName="gap-3 px-5 pt-4"
+        contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <LanguageSettingsSection />
-        <SettingsSection title={gt`Project grouping`}>
-          {GROUPING_OPTIONS.map((option, index) => (
-            <SettingsChoiceRow
-              key={option.mode}
-              label={m(option.label)}
-              description={m(option.description)}
-              selected={selectedMode === option.mode}
-              separated={index > 0}
-              disabled={!preferencesReady}
-              onPress={() => {
-                void savePreferences(mobileProjectGroupingModePatch(option.mode));
-              }}
+        {hasCloudPublicConfig() ? (
+          <SettingsSection title={gt`Notifications`}>
+            <SettingsRow
+              icon="bell.badge"
+              label={gt`Notifications`}
+              target="SettingsNotifications"
             />
-          ))}
-        </SettingsSection>
-        <SettingsSection title={gt`Sidebar`}>
-          {SIDEBAR_GROUP_BY_OPTIONS.map((option, index) => (
-            <SettingsChoiceRow
-              key={option.value}
-              label={m(option.label)}
-              description={m(option.description)}
-              selected={sidebarGroupBy === option.value}
-              separated={index > 0}
-              disabled={!preferencesReady}
-              onPress={() => {
-                void savePreferences({
-                  sidebarGroupBy: option.value,
-                  boringSidebarEnabled: option.value !== "none",
-                });
-              }}
-            />
-          ))}
-          {sidebarGroupBy !== "none"
-            ? MEMBERSHIP_MODE_OPTIONS.map((option) => (
-                <SettingsChoiceRow
-                  key={option.value}
-                  label={m(option.label)}
-                  description={m(option.description)}
-                  selected={sidebarTagMembershipMode === option.value}
-                  separated
-                  disabled={!preferencesReady}
-                  onPress={() => {
-                    void savePreferences({ sidebarTagMembershipMode: option.value });
-                  }}
-                />
-              ))
-            : null}
-          {boringSidebarEnabled || sidebarGroupBy !== "none" ? (
-            <SettingsSwitchRow
-              icon="text.alignleft"
-              label={gt`Use Thread rows layout in folders`}
-              subtitle={gt`Show folder threads with the items you arrange in Thread rows instead of a single line.`}
-              value={boringSidebarMultilineRows}
-              disabled={!preferencesReady}
-              onValueChange={(value) => {
-                void savePreferences({ boringSidebarMultilineRows: value });
-              }}
-            />
-          ) : null}
-          <WorkingSectionRow disabled={!preferencesReady} />
-        </SettingsSection>
-        <NewThreadSettingsSection />
-        <SpotlightExclusionSection />
+          </SettingsSection>
+        ) : null}
       </ScrollView>
     </SettingsScreen>
   );

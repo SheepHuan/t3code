@@ -59,7 +59,7 @@ describe("searchSettings", () => {
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
-    expect(searchSettings("sharing", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
+    expect(searchSettings("access", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
     expect(searchSettings("claude", ITEMS).map((item) => item.id)).toEqual(["providers"]);
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string | Msg) =>
@@ -117,6 +117,35 @@ describe("searchSettings", () => {
 
     expect(ids("Sprache")).toEqual(["language", "speech-language", "dictation"]);
     expect(ids("Language")).toEqual(["language", "speech-language", "dictation"]);
+  });
+
+  it("groups the settings pages into preferences, agents & chat, tools, code, integrations, environments & security and more", () => {
+    expect(
+      settingsNavGroups(true, false, true).map((group) => [group.heading, group.paths]),
+    ).toEqual([
+      [
+        "Preferences",
+        ["/settings/general", "/settings/appearance", "/settings/keybindings", "/settings/voice"],
+      ],
+      [
+        "Agents & chat",
+        [
+          "/settings/threads",
+          "/settings/bot",
+          "/settings/providers",
+          "/settings/agents",
+          "/settings/scheduled-tasks",
+        ],
+      ],
+      ["Tools", ["/settings/skills", "/settings/tools", "/settings/browser", "/settings/devices"]],
+      ["Code", ["/settings/projects", "/settings/worktrees", "/settings/diffs"]],
+      ["Integrations", ["/settings/source-control", "/settings/meituan"]],
+      [
+        "Environments & security",
+        ["/settings/connections", "/settings/access", "/settings/secrets"],
+      ],
+      ["More", ["/settings/maintenance", "/settings/labs", "/settings/about"]],
+    ]);
   });
 
   it("shows the Secrets page in nav and search only when an environment enables secret providers", () => {
@@ -214,14 +243,14 @@ describe("searchSettings", () => {
     const enabledNavPaths = settingsNavGroups(false, false, true).flatMap((group) => group.paths);
     expect(disabledNavPaths).not.toContain("/settings/meituan");
     expect(enabledNavPaths).toContain("/settings/meituan");
-    expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/connections") + 1]).toBe(
+    expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/source-control") + 1]).toBe(
       "/settings/meituan",
     );
     expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/meituan") + 1]).toBe(
-      "/settings/access",
+      "/settings/connections",
     );
-    expect(disabledNavPaths[disabledNavPaths.indexOf("/settings/connections") + 1]).toBe(
-      "/settings/access",
+    expect(disabledNavPaths[disabledNavPaths.indexOf("/settings/source-control") + 1]).toBe(
+      "/settings/connections",
     );
 
     const disabledSearchPaths = searchSettings(
@@ -348,7 +377,7 @@ describe("searchSettings", () => {
       searchSettings("remote pairing")
         .slice(0, 2)
         .map((item) => item.id),
-    ).toEqual(["network-access", "connections-environment"]);
+    ).toEqual(["network-access", "connect-device-approval"]);
   });
 
   it("hides settings whose controls are unavailable", () => {
@@ -520,9 +549,8 @@ describe("searchSettings", () => {
       )
       .map((item) => item.id);
 
-    // The Bot lab is deliberately environment-scoped (it configures one environment's bot),
-    // so unlike the feature-flag labs it is not reachable from All environments.
-    expect(blockedInAllScope).toEqual(["bot-beta"]);
+    // Every remaining item in Labs is reachable from All environments now that Bot lives on /settings/bot.
+    expect(blockedInAllScope).toEqual([]);
   });
 
   it("opens commit and pull request writing targets from project and checkout scopes", () => {
@@ -683,8 +711,14 @@ describe("movedSettingsPath", () => {
       expect(movedSettingsPath("/settings/chat", anchor)).toBe("/settings/agents");
     }
     expect(movedSettingsPath("/settings/chat", "delegation-profiles")).toBe("/settings/agents");
-    expect(movedSettingsPath("/settings/source-control", "issue-trackers")).toBe(
-      "/settings/requirements",
+    expect(movedSettingsPath("/settings/chat", "")).toBe("/settings/threads");
+    expect(movedSettingsPath("/settings/tags", "")).toBe("/settings/projects");
+    expect(movedSettingsPath("/settings/requirements", "")).toBe("/settings/source-control");
+    expect(movedSettingsPath("/settings/source-control", "issue-trackers")).toBeNull();
+    expect(movedSettingsPath("/settings/access", "wechat")).toBe("/settings/bot");
+    expect(movedSettingsPath("/settings/general", "project-grouping")).toBe("/settings/appearance");
+    expect(movedSettingsPath("/settings/general", "spotlight-exclusion")).toBe(
+      "/settings/maintenance",
     );
     expect(movedSettingsPath("/settings/general", "text-generation-model")).toBe(
       "/settings/threads",
@@ -710,22 +744,24 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
     expect(movedSettingsPath("/settings/labs", "boring-sidebar")).toBe("/settings/appearance");
     expect(movedSettingsPath("/settings/labs", "linked-environments-beta")).toBeNull();
-    expect(movedSettingsPath("/settings/labs", "prompt-suggestions-beta")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/labs", "prompt-suggestions-beta")).toBe(
+      "/settings/threads",
+    );
     expect(movedSettingsPath("/settings/labs", "worktree-fast-checkout")).toBe(
       "/settings/worktrees",
     );
-    expect(movedSettingsPath("/settings/labs", "background-compaction")).toBe(
-      "/settings/providers",
-    );
+    expect(movedSettingsPath("/settings/labs", "background-compaction")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/labs", "background-compaction-beta")).toBe(
-      "/settings/providers",
+      "/settings/threads",
     );
     expect(searchSettings("background compaction")[0]).toMatchObject({
       id: "background-compaction",
-      to: "/settings/providers",
+      to: "/settings/threads",
       scope: "environment-defaults",
     });
-    expect(movedSettingsPath("/settings/labs", "guest-links")).toBeNull();
+    expect(movedSettingsPath("/settings/labs", "guest-links")).toBe("/settings/access");
+    expect(movedSettingsPath("/settings/labs", "workflows-beta")).toBe("/settings/scheduled-tasks");
+    expect(movedSettingsPath("/settings/labs", "bot-beta")).toBe("/settings/bot");
     expect(movedSettingsPath("/settings/beta", "toString")).toBe("/settings/labs");
   });
 
@@ -762,7 +798,7 @@ describe("localized settings search", () => {
     for (const query of ["Spotlight", "聚焦", "排除 .t3"]) {
       expect(searchSettings(query).find((item) => item.id === "spotlight-exclusion")).toMatchObject(
         {
-          to: "/settings/general",
+          to: "/settings/maintenance",
           spotlightExclusionOnly: true,
         },
       );

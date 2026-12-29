@@ -361,8 +361,8 @@ export function CommandPalette(props: {
       {
         key: "appearance",
         kind: "action",
-        title: t("Appearance"),
-        searchTerms: ["theme", "colors", "dark", "light"],
+        title: gt`Appearance & layout`,
+        searchTerms: ["appearance", "theme", "colors", "dark", "light", "layout"],
         run: () => openSettings(navigation, "SettingsAppearance"),
       },
       {

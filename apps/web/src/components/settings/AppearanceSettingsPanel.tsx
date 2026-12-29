@@ -43,6 +43,12 @@ import { AdvancedSettings } from "./AdvancedSettings";
 import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
+import { BroadcastModeRow } from "./LabsSettingsPanel";
+import {
+  ProactivePanelsRow,
+  ShowUsageConsumedRow,
+  SidebarGeneralSettingsRows,
+} from "./SettingsPanels";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
@@ -183,6 +189,9 @@ export function AppearanceSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="appearance-interface" title={gt`Interface`}>
+        <BroadcastModeRow />
+        <ShowUsageConsumedRow />
+        <ProactivePanelsRow />
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}
           description={gt`Adjust the contrast of colors and borders across the interface.`}
@@ -559,7 +568,8 @@ export function AppearanceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
-      <SettingsSection id="repository-group-display" title={t("Repositories & groups")}>
+      <SettingsSection id="sidebar" title={gt`Sidebar`}>
+        <SidebarGeneralSettingsRows />
         <SettingsRow
           {...searchableSetting("repository-icons")}
           description={t("Show icons wherever repositories are displayed.")}
