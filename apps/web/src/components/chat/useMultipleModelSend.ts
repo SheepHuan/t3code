@@ -26,6 +26,7 @@ import {
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
+import { localizedBotName } from "../../lib/bot";
 import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
 import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
@@ -198,7 +199,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 toastManager.add(
                   stackedThreadToast({
                     type: "warning",
-                    title: m(msg`Failed to update ${{ name: applied.botName }} supervision`),
+                    title: m(
+                      msg`Failed to update ${{ name: localizedBotName(applied.botName, m) }} supervision`,
+                    ),
                     description:
                       thrownErrorMessage(squashAtomCommandFailure(applied.result), m) ?? undefined,
                   }),

@@ -31,7 +31,6 @@ import {
 import {
   CommandId,
   IssueTrackerKind,
-  effectiveBotName,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   type WorkItemCommandInput,
@@ -61,7 +60,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { usePanelCopyReferenceShortcut } from "../../hooks/useActiveCopyReferenceTarget";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 
-import { filterNonBotProjects } from "../../lib/bot";
+import { filterNonBotProjects, localizedBotName } from "../../lib/bot";
 import { buildBotIssuePrompt, buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import {
   filterVisibleEnvironments,
@@ -165,7 +164,7 @@ export function BotLedgerView({
   const projects = useProjects();
   const threadShells = useQuietThreadShells();
   const serverConfigs = useServerConfigs();
-  const botName = effectiveBotName(serverConfigs.get(environmentId)?.settings.botName);
+  const botName = localizedBotName(serverConfigs.get(environmentId)?.settings.botName, m);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const { environments: allEnvironments } = useEnvironments();
   const narrow = useMediaQuery("max-sm");

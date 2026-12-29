@@ -33,6 +33,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { DEFAULT_BOT_NAME_MSG } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import { cn } from "../../lib/utils";
 import { isSensitiveBranchName } from "../../privacy/privacyMode";
@@ -299,7 +300,8 @@ export function BotBriefView({
 
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
   const showEnvironmentMeta = botData.targets.length > 1;
-  const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
+  const primaryBotName =
+    dispatchTarget?.botName ?? botData.activeTarget?.botName ?? m(DEFAULT_BOT_NAME_MSG);
   const dateLabel = formatEditorialDate(nowMs, locale);
 
   const mastheadLead = formatBotBriefMastheadLead(

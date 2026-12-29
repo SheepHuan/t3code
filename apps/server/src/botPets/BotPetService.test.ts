@@ -13,6 +13,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   type BotPetPackFrames,
+  type BotPetPackManifest,
   type BotPetSyncPayload,
   type BotPetSyncResult,
 } from "@t3tools/contracts";
@@ -982,5 +983,117 @@ describe("BotPetService", () => {
       expect(roundTrip.loaded.frames.idle).toBe(idleWebp);
       expect(roundTrip.loaded.frames.sheet).toBe(v2Sheet);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "BotPetSync omits spritesheet manifests for peers without capabilities.botPetSpritesheet while syncing compatible packs",
+    () =>
+      Effect.gen(function* () {
+        const makeStaticWebp = (width: number, height: number): string => {
+          const vp8x = Buffer.alloc(10);
+          const w = width - 1;
+          const h = height - 1;
+          vp8x[4] = w & 0xff;
+          vp8x[5] = (w >> 8) & 0xff;
+          vp8x[6] = (w >> 16) & 0xff;
+          vp8x[7] = h & 0xff;
+          vp8x[8] = (h >> 8) & 0xff;
+          vp8x[9] = (h >> 16) & 0xff;
+          const chunk = Buffer.concat([Buffer.from("VP8X"), Buffer.from([10, 0, 0, 0]), vp8x]);
+          const riffSize = Buffer.alloc(4);
+          riffSize.writeUInt32LE(4 + chunk.byteLength, 0);
+          return Buffer.concat([
+            Buffer.from("RIFF"),
+            riffSize,
+            Buffer.from("WEBP"),
+            chunk,
+          ]).toString("base64");
+        };
+
+        const fs = yield* FileSystem.FileSystem;
+        const dirA = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pet-compat-a-" });
+        const peerEnvId = EnvironmentId.make("env-peer-legacy-bot-pets");
+        const sentManifestIds: Array<string> = [];
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            if (request.method === "POST" && url.pathname === "/peer/bot-pets/sync") {
+              const rawBody =
+                request.body._tag === "Uint8Array"
+                  ? new TextDecoder().decode(request.body.body)
+                  : "";
+              const parsed = JSON.parse(rawBody) as {
+                readonly manifests: ReadonlyArray<BotPetPackManifest>;
+              };
+              if (parsed.manifests.some((manifest) => manifest.format === "spritesheet")) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response('Expected "webp" | "svg"', { status: 400 }),
+                );
+              }
+              sentManifestIds.push(...parsed.manifests.map((manifest) => manifest.id));
+              const result: BotPetSyncResult = {
+                changed: [...parsed.manifests],
+                snapshot: { packs: [...parsed.manifests] },
+                missingPacks: [],
+              };
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(result), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 }));
+          }),
+        );
+
+        const peerLinksStub = Layer.succeed(PeerLinks.PeerLinks, {
+          names: Effect.succeed([{ environmentId: peerEnvId, name: "Legacy Peer" }]),
+          resolve: () =>
+            Effect.succeed({
+              environmentId: peerEnvId,
+              url: "http://peer-legacy.local",
+              capabilities: { botPets: true },
+            }),
+          peerHttpClient: Effect.succeed(mockHttpClient),
+        } as unknown as PeerLinks.PeerLinks["Service"]);
+
+        const envStub = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local-compat-a")),
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("env-local-compat-a"),
+          }),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const syncLayer = BotPetSync.layer.pipe(
+          Layer.provideMerge(Layer.fresh(makeBotPetLayer(dirA))),
+          Layer.provideMerge(peerLinksStub),
+          Layer.provideMerge(envStub),
+          Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, mockHttpClient)),
+        );
+
+        yield* Effect.gen(function* () {
+          const svcA = yield* BotPetService.BotPetService;
+          const sync = yield* BotPetSync.BotPetSync;
+          yield* svcA.upsert({
+            id: CustomBotPetId.make("hakimi"),
+            name: BotPetName.make("Hakimi"),
+            format: "spritesheet",
+            frames: { idle: makeStaticWebp(128, 128), sheet: makeStaticWebp(1536, 2288) },
+          });
+          yield* svcA.upsert({
+            id: CustomBotPetId.make("mochi"),
+            name: BotPetName.make("Mochi"),
+            format: "svg",
+            frames: { idle: toBase64(VALID_SVG) },
+          });
+
+          yield* sync.syncWithPeer(peerEnvId);
+          expect(sentManifestIds).toEqual(["mochi"]);
+        }).pipe(Effect.provide(syncLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

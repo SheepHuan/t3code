@@ -18,7 +18,6 @@ import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
-  effectiveBotName,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
   type OrchestrationV2ThreadFamily,
@@ -40,7 +39,7 @@ import {
 } from "../../lib/botHandoff";
 import { prepareBotLedgerSearchPatch } from "../../lib/botLedgerRoute";
 import { resolveBotRouteLaneTarget } from "../../lib/botThreadRoute";
-import { listBotTargets, resolveBotTarget } from "../../lib/bot";
+import { listBotTargets, localizedBotName, resolveBotTarget } from "../../lib/bot";
 import {
   filterVisibleEnvironmentIds,
   useGlobalEnvironmentFilter,
@@ -100,6 +99,7 @@ const UNMOUNTED_LANE_FAMILY_ATOM = Atom.make(false).pipe(
 
 export function BotPage() {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const routeEnvironmentId = useSearch({
     from: "/_chat/bot",
@@ -243,7 +243,7 @@ export function BotPage() {
       environmentId={resolvedTarget.environmentId}
       environmentLabel={resolvedEnvironmentLabel}
       configuredThreadId={resolvedTarget.settings.botThreadId}
-      botName={effectiveBotName(resolvedTarget.settings.botName)}
+      botName={localizedBotName(resolvedTarget.settings.botName, m)}
       switcherTargets={switcherTargets}
       onSelectEnvironment={(nextEnvironmentId) => {
         void navigate({

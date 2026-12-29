@@ -1,4 +1,4 @@
-import { effectiveBotName } from "@t3tools/contracts";
+import { localizedBotName } from "../bot/bot.logic";
 import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
@@ -257,6 +257,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
+  const m = useMessages();
   const t = useUiTranslation();
   const { themeVariables } = useAppearancePreferences();
   const { availableTargets, selectedTargets, projectGroups, selectedProjectKey } =
@@ -323,7 +324,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
                     color={themeVariables["--color-icon"]}
                   />
                 ),
-                label: effectiveBotName(botTarget.serverConfig.settings.botName),
+                label: localizedBotName(botTarget.serverConfig.settings.botName, m),
                 target: "SettingsBot",
                 disabled: noServerTargets,
                 ...(botTarget.serverConfig.settings.botEnabled === true ? {} : { value: gt`Off` }),

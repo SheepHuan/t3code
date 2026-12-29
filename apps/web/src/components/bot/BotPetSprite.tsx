@@ -8,12 +8,14 @@ import {
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { observeResize } from "../../lib/observeResize";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import type { BotPetVisualState } from "./botPetState";
 
 const POINTER_LOOK_THROTTLE_MS = 75;
 const POINTER_LOOK_IDLE_RESET_MS = 2_600;
+const POINTER_LOOK_WORKING_RESET_MS = 1_100;
 const POINTER_LOOK_DEADZONE_SQ = 14 * 14;
 const HOVER_WAVE_COOLDOWN_MS = 1_500;
 
@@ -22,9 +24,12 @@ interface ActiveGesture {
   readonly frame: number;
 }
 
+type CursorLookVisualState = "idle" | "working";
+
 interface LookCell {
   readonly row: 9 | 10;
   readonly col: number;
+  readonly visualState: CursorLookVisualState;
 }
 
 function animationForVisualState(visualState: BotPetVisualState): BotPetSpriteSheetAnimation {
@@ -112,14 +117,24 @@ export function BotPetSprite({
   const baseAnimation: BotPetSpriteSheetAnimation =
     overrideAnimation ?? animationForVisualState(visualState);
   const activeGesture = canAnimate && interactive ? gesture : null;
+  const lookVisualState: CursorLookVisualState | null =
+    visualState === "idle" || visualState === "working" ? visualState : null;
   const canLookAtCursor =
     canAnimate &&
     interactive &&
     overrideAnimation === undefined &&
     rows >= BOT_PET_SPRITESHEET_V2_ROWS &&
-    visualState === "idle" &&
+    lookVisualState !== null &&
     activeGesture === null;
-  const activeLookCell = canLookAtCursor ? lookCell : null;
+
+  if (lookCell !== null && (!canLookAtCursor || lookCell.visualState !== lookVisualState)) {
+    setLookCell(null);
+  }
+
+  const activeLookCell =
+    canLookAtCursor && lookCell !== null && lookCell.visualState === lookVisualState
+      ? lookCell
+      : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- steps a one-shot hover-wave or click-jump gesture on discrete intervals
   useEffect(() => {
@@ -148,7 +163,14 @@ export function BotPetSprite({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks pointer position on ownerWindow for v2 16-direction cursor look
   useEffect(() => {
-    if (!canLookAtCursor) return;
+    if (!canLookAtCursor || lookVisualState === null) return;
+    lastPointerAtRef.current = Number.NEGATIVE_INFINITY;
+    const resetMs =
+      lookVisualState === "working" ? POINTER_LOOK_WORKING_RESET_MS : POINTER_LOOK_IDLE_RESET_MS;
+    let cachedCenter: { readonly x: number; readonly y: number } | null = null;
+    const invalidateCenter = () => {
+      cachedCenter = null;
+    };
 
     const scheduleIdleReturn = () => {
       if (lookResetTimerRef.current !== null) {
@@ -157,25 +179,36 @@ export function BotPetSprite({
       lookResetTimerRef.current = ownerWindow.setTimeout(() => {
         lookResetTimerRef.current = null;
         setLookCell(null);
-      }, POINTER_LOOK_IDLE_RESET_MS);
+      }, resetMs);
     };
 
     const onPointerMove = (event: PointerEvent) => {
       const now = ownerWindow.performance.now();
       if (now - lastPointerAtRef.current < POINTER_LOOK_THROTTLE_MS) return;
       lastPointerAtRef.current = now;
-      const node = containerRef.current;
-      if (node === null) return;
-      const rect = node.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dx = event.clientX - (rect.left + rect.width / 2);
-      const dy = event.clientY - (rect.top + rect.height / 2);
+      if (cachedCenter === null) {
+        const node = containerRef.current;
+        if (node === null) return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        cachedCenter = {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+      }
+      const dx = event.clientX - cachedCenter.x;
+      const dy = event.clientY - cachedCenter.y;
       if (dx * dx + dy * dy < POINTER_LOOK_DEADZONE_SQ) return;
       const next = resolveSpriteSheetLookCell(dx, dy, rows);
       if (next === null) return;
       scheduleIdleReturn();
       setLookCell((current) =>
-        current !== null && current.row === next.row && current.col === next.col ? current : next,
+        current !== null &&
+        current.row === next.row &&
+        current.col === next.col &&
+        current.visualState === lookVisualState
+          ? current
+          : { ...next, visualState: lookVisualState },
       );
     };
 
@@ -187,17 +220,28 @@ export function BotPetSprite({
       setLookCell(null);
     };
 
-    ownerWindow.addEventListener("pointermove", onPointerMove, { passive: true });
+    const node = containerRef.current;
+    const observedElements =
+      node === null ? [] : node.parentElement !== null ? [node, node.parentElement] : [node];
+    const stopObservingResize =
+      observedElements.length > 0 ? observeResize(observedElements, invalidateCenter) : () => {};
+
+    ownerWindow.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    ownerWindow.addEventListener("resize", invalidateCenter, { passive: true });
+    ownerWindow.addEventListener("scroll", invalidateCenter, { passive: true, capture: true });
     ownerWindow.document.documentElement.addEventListener("pointerleave", onPointerLeave);
     return () => {
-      ownerWindow.removeEventListener("pointermove", onPointerMove);
+      stopObservingResize();
+      ownerWindow.removeEventListener("pointermove", onPointerMove, { capture: true });
+      ownerWindow.removeEventListener("resize", invalidateCenter);
+      ownerWindow.removeEventListener("scroll", invalidateCenter, { capture: true });
       ownerWindow.document.documentElement.removeEventListener("pointerleave", onPointerLeave);
       if (lookResetTimerRef.current !== null) {
         ownerWindow.clearTimeout(lookResetTimerRef.current);
         lookResetTimerRef.current = null;
       }
     };
-  }, [canLookAtCursor, ownerWindow, rows]);
+  }, [canLookAtCursor, lookVisualState, ownerWindow, rows]);
 
   const handlePointerEnter = () => {
     if (!canAnimate || !interactive || overrideAnimation !== undefined) return;

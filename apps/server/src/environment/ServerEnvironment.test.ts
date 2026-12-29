@@ -151,6 +151,8 @@ it.layer(
         expect(descriptor.capabilities).toMatchObject({
           multiRepositoryWorkspaces: true,
           repositoryTags: true,
+          botPets: true,
+          botPetSpritesheet: true,
           skillSync: true,
           skillMarketplace: true,
           settledWorktreeCleanup: true,

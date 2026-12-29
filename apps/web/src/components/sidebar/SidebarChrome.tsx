@@ -1,7 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import {
-  DEFAULT_BOT_NAME,
-  effectiveBotName,
   isMeituanServiceEnabled,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -28,7 +26,7 @@ import {
   EyeOffIcon,
   MessageSquareIcon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 import { lazy, memo, Suspense, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -40,7 +38,7 @@ import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntri
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { hasMcpFailuresAtom } from "../../state/presentation";
-import { resolveBotTarget } from "../../lib/bot";
+import { DEFAULT_BOT_NAME_MSG, localizedBotName, resolveBotTarget } from "../../lib/bot";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useServerConfigs } from "../../state/entities";
@@ -365,12 +363,15 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
       : environmentIds;
   const effectivePreferredEnvironmentId =
     preferredEnvironmentId ?? preferences.environmentId ?? primaryEnvironmentId;
+  const m = useMessages();
   const botTarget = resolveBotTarget({
     connectedEnvironmentIds: visibleConnectedEnvironmentIds,
     serverConfigs,
     preferredEnvironmentId: effectivePreferredEnvironmentId,
   });
-  const botLabel = botTarget ? effectiveBotName(botTarget.settings.botName) : DEFAULT_BOT_NAME;
+  const botLabel = botTarget
+    ? localizedBotName(botTarget.settings.botName, m)
+    : m(DEFAULT_BOT_NAME_MSG);
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);

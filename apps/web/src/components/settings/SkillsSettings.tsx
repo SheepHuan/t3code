@@ -1,8 +1,9 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
@@ -62,10 +63,30 @@ import {
 } from "lucide-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { skillAtoms, useSkillActions } from "../../state/skills";
+import {
+  skillAtoms,
+  skillUpdatePolicyPermissionsAtom,
+  useMergedSkillsRegistry,
+  useSkillActions,
+  useSkillSyncBridgeStatus,
+} from "../../state/skills";
+import { useMergedTagRegistry } from "../../state/tags";
+import { SkillCliExportControls, SkillScopePropagationEditor } from "../skills/SkillPolicyEditors";
+import {
+  buildWorkbenchSkillItems,
+  parseSkillSettingsHash,
+  pickPreferredSkillEnvironmentId,
+  type WorkbenchSkillItem,
+} from "../skills/skillsWorkbench.logic";
+import {
+  useSkillsWorkbenchOverrides,
+  type SkillWorkbenchEnvironment,
+} from "../skills/skillsWorkbenchOverrides";
+import { RefreshIcon } from "../ui/refresh-icon";
 import { useEnvironmentScope } from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -359,7 +380,7 @@ export function Targets({
     </div>
   );
 }
-export type InstallDraft = Extract<SkillAction, { type: "install" }>;
+type InstallDraft = Extract<SkillAction, { type: "install" }>;
 
 export function InstallDialog({
   data,
@@ -833,8 +854,8 @@ function OriginDialog({
     </Dialog>
   );
 }
-export type AdoptionPreview = { skill: DiscoveredSkill; preview: SkillInspection };
-export function AdoptDialog({
+type AdoptionPreview = { skill: DiscoveredSkill; preview: SkillInspection };
+function AdoptDialog({
   items,
   data,
   mutate,
@@ -1982,7 +2003,7 @@ export function SkillRow({
     </article>
   );
 }
-export function SourceEditor({
+function SourceEditor({
   source,
   mutate,
   disabled,
@@ -2164,7 +2185,7 @@ export function SourceEditor({
   );
 }
 
-export function TargetEditor({ mutate, disabled }: { mutate: Mutate; disabled: boolean }) {
+function TargetEditor({ mutate, disabled }: { mutate: Mutate; disabled: boolean }) {
   const t = useUiTranslation();
   const [label, setLabel] = useState("");
   const [directory, setDirectory] = useState("");
@@ -2321,7 +2342,7 @@ export function AddSource({
   );
 }
 
-export function OperationHistory({
+function OperationHistory({
   data,
   mutate,
   canManage,
@@ -3432,7 +3453,54 @@ function EnvironmentSkills({
     </div>
   );
 }
-function SyncedEnvironmentSkillsSettings({
+const ALLOW_SKILL_SETTING_PERMISSION_ATOM = Atom.make(true);
+const NO_SKILL_SETTING_PERMISSION_ATOM = Atom.make(false);
+const NO_ENV_SETTINGS_ATOM = Atom.make(null);
+
+type SyncedSettingsTab = "policies" | "sources" | "targets" | "discovered" | "logs";
+
+function movePolicyListboxFocus(event: KeyboardEvent<HTMLElement>): void {
+  if (
+    event.key !== "ArrowDown" &&
+    event.key !== "ArrowUp" &&
+    event.key !== "Home" &&
+    event.key !== "End"
+  ) {
+    return;
+  }
+  const options = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]:not([disabled])'),
+  );
+  if (options.length === 0) return;
+  const currentIndex = options.findIndex((element) => element === document.activeElement);
+  let nextIndex = 0;
+  if (event.key === "ArrowDown") {
+    nextIndex = currentIndex >= 0 ? (currentIndex + 1) % options.length : 0;
+  } else if (event.key === "ArrowUp") {
+    nextIndex =
+      currentIndex >= 0 ? (currentIndex - 1 + options.length) % options.length : options.length - 1;
+  } else if (event.key === "End") {
+    nextIndex = options.length - 1;
+  }
+  event.preventDefault();
+  options[nextIndex]?.focus();
+}
+
+function hashMatchRelevance(item: WorkbenchSkillItem, environmentId: EnvironmentId): number {
+  let score = 0;
+  if (item.definitionEnvironmentIds.has(environmentId) || item.installations.has(environmentId)) {
+    score += 4;
+  }
+  if (item.installations.get(environmentId)?.installedDigest != null) {
+    score += 2;
+  }
+  if (item.originEnvironmentId === environmentId) {
+    score += 1;
+  }
+  return score;
+}
+
+export function SyncedEnvironmentSkillsSettings({
   environmentId,
   connected,
 }: {
@@ -3443,29 +3511,158 @@ function SyncedEnvironmentSkillsSettings({
   const gt = useGT();
   const resolve = useMessages();
   const tabsId = useId();
-  const [tab, setTab] = useState<"sources" | "targets">("sources");
-  const [savingBridgeOptIn, setSavingBridgeOptIn] = useState(false);
+  const overrides = useSkillsWorkbenchOverrides();
+  const hash = useLocation({ select: (location) => location.hash });
+  const hashSkillName = parseSkillSettingsHash(hash);
 
-  const query = useEnvironmentQuery(serverEnvironment.skills({ environmentId, input: {} }));
-  const envSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const permitted = useAtomValue(serverEnvironment.mutateSkills.permissionAtom(environmentId));
-  const canSetBridgeOptIn = useAtomValue(skillAtoms.setBridgeOptIn.permissionAtom(environmentId));
-  const command = useAtomCommand(serverEnvironment.mutateSkills);
-  const skillActions = useSkillActions();
+  const [prevHash, setPrevHash] = useState(hash);
+  const [tab, setTab] = useState<SyncedSettingsTab>("policies");
+  const [policySearch, setPolicySearch] = useState("");
+  const [selectedPolicySkillKey, setSelectedPolicySkillKey] = useState<string | null>(null);
+  if (prevHash !== hash) {
+    setPrevHash(hash);
+    if (hashSkillName !== null) {
+      setTab("policies");
+      setPolicySearch("");
+      setSelectedPolicySkillKey(null);
+    }
+  }
+  const [savingBridgeOptIn, setSavingBridgeOptIn] = useState(false);
+  const [selectedDiscoveredPaths, setSelectedDiscoveredPaths] = useState<ReadonlyArray<string>>([]);
+  const [previews, setPreviews] = useState<AdoptionPreview[] | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
+  const [installDraft, setInstallDraft] = useState<InstallDraft | null>(null);
+
+  const { environments: liveEnvironments } = useEnvironments();
+  const liveRegistry = useMergedSkillsRegistry();
+  const liveTagRegistry = useMergedTagRegistry();
+  const liveBridgeStatus = useSkillSyncBridgeStatus();
+  const liveActions = useSkillActions();
+  const language = useClientSettings((settings) => settings.uiLanguage);
+
+  const registry = overrides?.registry ?? liveRegistry;
+  const tagRegistry = overrides?.tagRegistry ?? liveTagRegistry;
+  const bridgeStatus = overrides?.bridgeStatus ?? liveBridgeStatus;
+  const skillActions = overrides?.actions ?? liveActions;
+
+  const query = useEnvironmentQuery(
+    overrides?.legacySnapshots === undefined
+      ? serverEnvironment.skills({ environmentId, input: {} })
+      : null,
+  );
+  const envSettings = useAtomValue(
+    overrides?.bridgeOptInByEnvironment !== undefined
+      ? NO_ENV_SETTINGS_ATOM
+      : serverEnvironment.settingsValueAtom(environmentId),
+  );
+  const overrideCanManage =
+    overrides?.permissions?.canManageByEnvironment?.get(environmentId) ??
+    overrides?.permissions?.canManage;
+  const permitted = useAtomValue(
+    overrideCanManage !== undefined
+      ? overrideCanManage
+        ? ALLOW_SKILL_SETTING_PERMISSION_ATOM
+        : NO_SKILL_SETTING_PERMISSION_ATOM
+      : serverEnvironment.mutateSkills.permissionAtom(environmentId),
+  );
+  const canSetBridgeOptIn = useAtomValue(
+    overrides?.permissions?.canSetBridgeOptIn !== undefined
+      ? overrides.permissions.canSetBridgeOptIn
+        ? ALLOW_SKILL_SETTING_PERMISSION_ATOM
+        : NO_SKILL_SETTING_PERMISSION_ATOM
+      : skillAtoms.setBridgeOptIn.permissionAtom(environmentId),
+  );
   const meituanEnabled = useEnvironmentSettings(
     environmentId,
     (settings) => settings.meituanIntegrationEnabled,
   );
 
-  const canManage = permitted && connected;
-  const bridgeOptIn = envSettings?.skillSyncBridgeOptIn === true;
-  const mutate: Mutate = async (input) =>
-    (await command({ environmentId, input }))._tag === "Success";
+  const environmentLabels =
+    overrides?.environmentLabels ??
+    new Map<EnvironmentId, string>(
+      liveEnvironments.map((env) => [env.environmentId, env.label] as const),
+    );
+  const connectedEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
+    overrides?.environments ??
+    liveEnvironments
+      .filter(
+        (env) =>
+          env.connection.phase === "connected" &&
+          env.serverConfig?.environment.capabilities.skillSync === true,
+      )
+      .map((env) => ({
+        environmentId: env.environmentId,
+        label: env.label,
+        connected: true,
+      }));
+  const effectiveConnectedEnvs: ReadonlyArray<SkillWorkbenchEnvironment> =
+    connectedEnvironments.length > 0
+      ? connectedEnvironments
+      : [
+          {
+            environmentId,
+            label: environmentLabels.get(environmentId) ?? environmentId,
+            connected,
+          },
+        ];
+  const connectedEnvIds = effectiveConnectedEnvs.map((env) => env.environmentId);
+  const useLivePolicyPermissions =
+    overrides?.permissions?.canUpdatePolicy === undefined &&
+    overrides?.permissions?.canUpdatePolicyByEnvironment === undefined;
+  const livePolicyPermissions = useAtomValue(
+    skillUpdatePolicyPermissionsAtom(
+      useLivePolicyPermissions ? environmentIdsKey(connectedEnvIds) : "",
+    ),
+  );
+  const writablePolicyEnvIds = new Set<EnvironmentId>();
+  for (let index = 0; index < effectiveConnectedEnvs.length; index += 1) {
+    const env = effectiveConnectedEnvs[index]!;
+    if (!env.connected) continue;
+    const allowed =
+      overrides?.permissions?.canUpdatePolicyByEnvironment?.get(env.environmentId) ??
+      overrides?.permissions?.canUpdatePolicy ??
+      livePolicyPermissions[index] === true;
+    if (allowed) writablePolicyEnvIds.add(env.environmentId);
+  }
 
-  const data = query.data
+  const currentEnvironment: SkillWorkbenchEnvironment = effectiveConnectedEnvs.find(
+    (env) => env.environmentId === environmentId,
+  ) ?? {
+    environmentId,
+    label: environmentLabels.get(environmentId) ?? environmentId,
+    connected,
+  };
+
+  const canManage = permitted && connected;
+  const bridgeOptIn =
+    overrides?.bridgeOptInByEnvironment !== undefined
+      ? overrides.bridgeOptInByEnvironment.get(environmentId) === true
+      : envSettings?.skillSyncBridgeOptIn === true;
+  const mutate: Mutate = async (input) => {
+    const result = await skillActions.mutate({ environmentId, input });
+    if (result._tag === "Success") return true;
+    const detail = thrownErrorMessage(squashAtomCommandFailure(result), resolve);
+    toastManager.add({
+      type: "error",
+      title: gt`Could not update skills`,
+      description: detail ?? undefined,
+    });
+    return false;
+  };
+  const inspect: Inspect = async (input) => {
+    const result = await skillActions.inspect({ environmentId, input });
+    return result._tag === "Success" ? result.value : null;
+  };
+
+  const rawData =
+    overrides?.legacySnapshots !== undefined
+      ? overrides.legacySnapshots.get(environmentId)
+      : query.data;
+  const data = rawData
     ? {
-        ...query.data,
-        sources: query.data.sources.map((source) =>
+        ...rawData,
+        sources: rawData.sources.map((source) =>
           source.kind === "mtskills" && !meituanEnabled ? { ...source, enabled: false } : source,
         ),
       }
@@ -3473,6 +3670,57 @@ function SyncedEnvironmentSkillsSettings({
   const visibleSources =
     data?.sources.filter((source) => source.kind !== "mtskills" || source.enabled) ?? [];
   const skillsEnabled = visibleSources.some((source) => source.kind === "mtskills");
+
+  const environmentSkillItems = buildWorkbenchSkillItems(registry).filter(
+    (item) => item.kind === "shared" || item.originEnvironmentId === environmentId,
+  );
+  const policySkillNameCounts = new Map<string, number>();
+  for (const item of environmentSkillItems) {
+    const normalizedName = item.definition.meta.value.name.trim().toLowerCase();
+    policySkillNameCounts.set(normalizedName, (policySkillNameCounts.get(normalizedName) ?? 0) + 1);
+  }
+  const policyQuery = policySearch.trim().toLowerCase();
+  const filteredPolicyItems =
+    policyQuery.length === 0
+      ? environmentSkillItems
+      : environmentSkillItems.filter((item) => {
+          const name = item.definition.meta.value.name.toLowerCase();
+          const desc = item.definition.meta.value.description.toLowerCase();
+          return name.includes(policyQuery) || desc.includes(policyQuery);
+        });
+  const hashMatchedItem =
+    hashSkillName !== null
+      ? ([...environmentSkillItems]
+          .filter((item) => item.definition.meta.value.name.trim().toLowerCase() === hashSkillName)
+          .sort((left, right) => {
+            const scoreDiff =
+              hashMatchRelevance(right, environmentId) - hashMatchRelevance(left, environmentId);
+            if (scoreDiff !== 0) return scoreDiff;
+            if (left.kind !== right.kind) return left.kind === "shared" ? -1 : 1;
+            return left.key < right.key ? -1 : left.key > right.key ? 1 : 0;
+          })[0] ?? null)
+      : null;
+  const visibleHashMatchedItem =
+    hashMatchedItem !== null && filteredPolicyItems.some((item) => item.key === hashMatchedItem.key)
+      ? hashMatchedItem
+      : null;
+  const activePolicyItem: WorkbenchSkillItem | null =
+    (selectedPolicySkillKey !== null
+      ? filteredPolicyItems.find((item) => item.key === selectedPolicySkillKey)
+      : undefined) ??
+    visibleHashMatchedItem ??
+    filteredPolicyItems[0] ??
+    null;
+
+  const activePolicyPrimaryEnvId =
+    activePolicyItem !== null
+      ? pickPreferredSkillEnvironmentId(activePolicyItem, connectedEnvIds, {
+          writableEnvironmentIds: writablePolicyEnvIds,
+          definitionEnvironmentIds: activePolicyItem.definitionEnvironmentIds,
+        })
+      : null;
+  const canUpdateActivePolicy =
+    activePolicyPrimaryEnvId !== null && writablePolicyEnvIds.has(activePolicyPrimaryEnvId);
 
   const handleBridgeOptInChange = async (checked: boolean) => {
     if (!canSetBridgeOptIn || !connected || savingBridgeOptIn) return;
@@ -3492,18 +3740,45 @@ function SyncedEnvironmentSkillsSettings({
     }
   };
 
+  const unmanagedDiscovered = (data?.discovered ?? []).filter((skill) => !skill.external);
+  const selectedDiscovered = unmanagedDiscovered.filter((skill) =>
+    selectedDiscoveredPaths.includes(skill.path),
+  );
+  const handleAdopt = async (skills: ReadonlyArray<DiscoveredSkill>) => {
+    if (!canManage || previewing || skills.length === 0) return;
+    setPreviewing(true);
+    setPreviewError(false);
+    const items: AdoptionPreview[] = [];
+    for (const skill of skills) {
+      const preview = await inspect({ type: "adopt", path: skill.path });
+      if (preview) items.push({ skill, preview });
+      else setPreviewError(true);
+    }
+    setPreviewing(false);
+    if (items.length > 0) setPreviews(items);
+  };
+
+  const tabDefinitions: ReadonlyArray<{ readonly id: SyncedSettingsTab; readonly label: string }> =
+    [
+      { id: "policies", label: gt`Policies & export` },
+      { id: "sources", label: t("Installation sources") },
+      { id: "targets", label: t("Usage locations") },
+      { id: "discovered", label: gt`Local discovery` },
+      { id: "logs", label: gt`Sync & logs` },
+    ];
+
   return (
     <div className="min-w-0 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div className="min-w-0 space-y-1">
-          <h3 className="text-sm font-medium text-foreground">{gt`Skills workbench`}</h3>
+          <h3 className="text-sm font-medium text-foreground">{gt`Skills`}</h3>
           <p className="text-xs text-muted-foreground">
-            {gt`Manage cross-environment sync, propagation policies, tag scopes, conflicts, and CLI exports in the dedicated workbench.`}
+            {gt`Browse skills, inspect SKILL.md documentation, and discover marketplace packages in the Skills page.`}
           </p>
         </div>
-        <Button size="sm" variant="default" render={<Link to="/skills" />}>
+        <Button size="sm" variant="outline" render={<Link to="/skills" />}>
           <BookOpenIcon />
-          {gt`Open Skills workbench`}
+          {gt`Open Skills`}
         </Button>
       </div>
 
@@ -3524,142 +3799,534 @@ function SyncedEnvironmentSkillsSettings({
         />
       </div>
 
-      {!data ? (
-        <p role={query.error ? "alert" : "status"} className="text-sm text-muted-foreground">
-          {t(
-            !connected
-              ? "Environment disconnected"
-              : query.error
-                ? "Skills could not be loaded. Reconnect the environment and retry."
-                : "Loading skills...",
-          )}
-        </p>
-      ) : (
-        <div className="space-y-4">
-          <div
-            role="tablist"
-            aria-label={gt`Local skill host operations`}
-            className="flex shrink-0 gap-4 border-b border-border"
-          >
-            {(["sources", "targets"] as const).map((item, index, list) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                id={`${tabsId}-${item}`}
-                aria-controls={`${tabsId}-${item}-panel`}
-                aria-selected={tab === item}
-                tabIndex={tab === item ? 0 : -1}
-                onClick={() => setTab(item)}
-                onKeyDown={(event) => {
-                  const offset =
-                    event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-                  if (!offset) return;
-                  event.preventDefault();
-                  const nextIndex = (index + offset + list.length) % list.length;
-                  setTab(list[nextIndex]!);
-                  (
-                    event.currentTarget.parentElement?.children[nextIndex] as
-                      | HTMLElement
-                      | undefined
-                  )?.focus();
-                }}
-                className={
-                  tab === item
-                    ? "cursor-pointer border-b-2 border-primary py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
-                    : "cursor-pointer border-b-2 border-transparent py-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                }
-              >
-                {t(item === "sources" ? "Installation sources" : "Usage locations")}
-              </button>
-            ))}
-          </div>
+      <div className="space-y-4">
+        <div
+          role="tablist"
+          aria-label={gt`Local skill host operations`}
+          className="flex shrink-0 gap-4 overflow-x-auto border-b border-border"
+        >
+          {tabDefinitions.map((item, index, list) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`${tabsId}-${item.id}`}
+              aria-controls={`${tabsId}-${item.id}-panel`}
+              aria-selected={tab === item.id}
+              tabIndex={tab === item.id ? 0 : -1}
+              onClick={() => setTab(item.id)}
+              onKeyDown={(event) => {
+                const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                if (!offset) return;
+                event.preventDefault();
+                const nextIndex = (index + offset + list.length) % list.length;
+                setTab(list[nextIndex]!.id);
+                (
+                  event.currentTarget.parentElement?.children[nextIndex] as HTMLElement | undefined
+                )?.focus();
+              }}
+              className={
+                tab === item.id
+                  ? "shrink-0 cursor-pointer border-b-2 border-primary py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+                  : "shrink-0 cursor-pointer border-b-2 border-transparent py-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              }
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
 
-          {tab === "sources" ? (
-            <div
-              role="tabpanel"
-              id={`${tabsId}-sources-panel`}
-              aria-labelledby={`${tabsId}-sources`}
-            >
-              {visibleSources.map((source) => (
-                <SourceEditor
-                  key={`${source.id}:${source.enabled}:${source.label}:${source.executable}:${source.registry}`}
-                  source={source}
-                  mutate={mutate}
-                  disabled={!canManage}
-                />
-              ))}
-              <details className="py-4">
-                <summary className="cursor-pointer text-sm font-medium">{t("Add source")}</summary>
-                <AddSource mutate={mutate} disabled={!canManage} meituanEnabled={skillsEnabled} />
-              </details>
-            </div>
-          ) : (
-            <div
-              role="tabpanel"
-              id={`${tabsId}-targets-panel`}
-              aria-labelledby={`${tabsId}-targets`}
-            >
-              {skillTargetGroups(data.targets).map((group) => {
-                const name = group.targets
-                  .map((target) =>
-                    target.id === "directory:shared" ? t("Shared skills") : target.label,
-                  )
-                  .join(" · ");
-                return (
-                  <div key={group.directory} className="space-y-1.5 border-b border-border py-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-medium">{name}</h4>
-                        {!group.enabled && (
-                          <Badge variant="secondary">
-                            <BanIcon />
-                            {t("Disabled")}
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {!group.shared && !group.hasSkills && (
-                          <Action
-                            label={t("Remove location {name}", { name })}
-                            disabled={!canManage}
-                            onClick={() =>
-                              void mutate({ type: "target.remove", targetId: group.targets[0]!.id })
+        {tab === "policies" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-policies-panel`}
+            aria-labelledby={`${tabsId}-policies`}
+            className="space-y-4"
+          >
+            {environmentSkillItems.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {gt`No synced skills on this environment yet.`}
+              </p>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-[minmax(200px,0.75fr)_minmax(0,1.25fr)]">
+                <div className="flex flex-col gap-2">
+                  <InputGroup>
+                    <InputGroupAddon>
+                      <SearchIcon aria-hidden="true" />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      size="sm"
+                      aria-label={gt`Filter skills for policy settings`}
+                      placeholder={gt`Filter skills`}
+                      value={policySearch}
+                      onChange={(event) => setPolicySearch(event.target.value)}
+                    />
+                  </InputGroup>
+                  {filteredPolicyItems.length === 0 ? (
+                    <p className="px-2.5 py-4 text-xs text-muted-foreground">
+                      {gt`No matching skills`}
+                    </p>
+                  ) : (
+                    <div
+                      role="listbox"
+                      aria-label={gt`Skills policy list`}
+                      onKeyDown={movePolicyListboxFocus}
+                      className="flex max-h-96 flex-col gap-0.5 overflow-y-auto"
+                    >
+                      {filteredPolicyItems.map((item) => {
+                        const selected = activePolicyItem?.key === item.key;
+                        const normalizedName = item.definition.meta.value.name.trim().toLowerCase();
+                        const isDuplicateName =
+                          (policySkillNameCounts.get(normalizedName) ?? 0) > 1;
+                        const holderEnvLabels = Array.from(
+                          new Set([...item.definitionEnvironmentIds, ...item.installations.keys()]),
+                        ).map((id) => environmentLabels.get(id) ?? id);
+                        const duplicateDiscriminator =
+                          holderEnvLabels.length > 0
+                            ? holderEnvLabels.join(", ")
+                            : item.definition.meta.value.source.locator || item.skillId;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            tabIndex={selected ? 0 : -1}
+                            data-settings-skill-row={item.key}
+                            onClick={() => setSelectedPolicySkillKey(item.key)}
+                            className={
+                              selected
+                                ? "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg bg-accent px-2.5 py-2 text-left text-xs font-medium text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                                : "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                             }
                           >
-                            <Trash2Icon />
-                          </Action>
-                        )}
-                        <Switch
-                          aria-label={t("Enable location {name}", { name })}
-                          checked={group.enabled}
-                          disabled={!canManage}
-                          onCheckedChange={(enabled) =>
-                            void mutate({
-                              type: "target.configure",
-                              targetId: group.targets[0]!.id,
-                              enabled,
-                            })
-                          }
-                        />
-                      </div>
+                            <span className="truncate font-mono text-foreground">
+                              {item.definition.meta.value.name}
+                            </span>
+                            <span className="truncate text-2xs text-muted-foreground">
+                              {item.kind === "local-only" ? gt`Local only` : gt`Synced`} ·{" "}
+                              {t(skillPolicies[item.definition.meta.value.policy])}
+                            </span>
+                            {isDuplicateName ? (
+                              <span
+                                data-privacy={holderEnvLabels.length > 0 ? "project" : undefined}
+                                className="truncate font-mono text-2xs text-muted-foreground/80"
+                              >
+                                {duplicateDiscriminator}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
                     </div>
-                    <p className="font-mono text-xs text-muted-foreground wrap-anywhere">
-                      {group.directory}
-                    </p>
+                  )}
+                </div>
+
+                {activePolicyItem !== null ? (
+                  <div className="flex flex-col gap-5 rounded-lg border border-border/70 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+                      <div className="min-w-0">
+                        <h4 className="truncate font-mono text-sm font-semibold text-foreground">
+                          {activePolicyItem.definition.meta.value.name}
+                        </h4>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {activePolicyItem.definition.meta.value.source.sourceId}
+                          {activePolicyItem.definition.meta.value.source.locator
+                            ? ` · ${activePolicyItem.definition.meta.value.source.locator}`
+                            : ""}
+                        </p>
+                      </div>
+                      <Badge variant="outline" size="sm">
+                        {activePolicyItem.definition.desiredRelease.value.digest.slice(0, 8)}
+                      </Badge>
+                    </div>
+
+                    <SkillScopePropagationEditor
+                      key={`${activePolicyItem.key}:${activePolicyItem.definition.propagation.clock.physicalMs}:${activePolicyItem.definition.propagation.clock.logical}:${activePolicyItem.definition.scope.clock.physicalMs}:${activePolicyItem.definition.scope.clock.logical}:${activePolicyItem.definition.meta.clock.physicalMs}:${activePolicyItem.definition.meta.clock.logical}`}
+                      item={activePolicyItem}
+                      connectedEnvironments={effectiveConnectedEnvs}
+                      environmentLabels={environmentLabels}
+                      tagRegistry={tagRegistry}
+                      primaryActionEnvId={activePolicyPrimaryEnvId}
+                      writablePolicyEnvIds={writablePolicyEnvIds}
+                      canUpdatePolicy={canUpdateActivePolicy}
+                    />
+
+                    <SkillCliExportControls
+                      item={activePolicyItem}
+                      environment={currentEnvironment}
+                      installation={activePolicyItem.installations.get(environmentId)}
+                    />
                   </div>
-                );
-              })}
-              <details className="py-4">
-                <summary className="cursor-pointer text-sm font-medium">
-                  {t("Add usage location")}
-                </summary>
-                <TargetEditor mutate={mutate} disabled={!canManage} />
-              </details>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "sources" ? (
+          <div role="tabpanel" id={`${tabsId}-sources-panel`} aria-labelledby={`${tabsId}-sources`}>
+            {!data ? (
+              <p role={query.error ? "alert" : "status"} className="text-sm text-muted-foreground">
+                {t(
+                  !connected
+                    ? "Environment disconnected"
+                    : query.error
+                      ? "Skills could not be loaded. Reconnect the environment and retry."
+                      : "Loading skills...",
+                )}
+              </p>
+            ) : (
+              <>
+                {visibleSources.map((source) => (
+                  <SourceEditor
+                    key={`${source.id}:${source.enabled}:${source.label}:${source.executable}:${source.registry}`}
+                    source={source}
+                    mutate={mutate}
+                    disabled={!canManage}
+                  />
+                ))}
+                <details className="py-4">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    {t("Add source")}
+                  </summary>
+                  <AddSource mutate={mutate} disabled={!canManage} meituanEnabled={skillsEnabled} />
+                </details>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "targets" ? (
+          <div role="tabpanel" id={`${tabsId}-targets-panel`} aria-labelledby={`${tabsId}-targets`}>
+            {!data ? (
+              <p role={query.error ? "alert" : "status"} className="text-sm text-muted-foreground">
+                {t(
+                  !connected
+                    ? "Environment disconnected"
+                    : query.error
+                      ? "Skills could not be loaded. Reconnect the environment and retry."
+                      : "Loading skills...",
+                )}
+              </p>
+            ) : (
+              <>
+                {skillTargetGroups(data.targets).map((group) => {
+                  const name = group.targets
+                    .map((target) =>
+                      target.id === "directory:shared" ? t("Shared skills") : target.label,
+                    )
+                    .join(" · ");
+                  return (
+                    <div
+                      key={group.directory}
+                      className="space-y-1.5 border-b border-border py-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-medium">{name}</h4>
+                          {!group.enabled && (
+                            <Badge variant="secondary">
+                              <BanIcon />
+                              {t("Disabled")}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!group.shared && !group.hasSkills && (
+                            <Action
+                              label={t("Remove location {name}", { name })}
+                              disabled={!canManage}
+                              onClick={() =>
+                                void mutate({
+                                  type: "target.remove",
+                                  targetId: group.targets[0]!.id,
+                                })
+                              }
+                            >
+                              <Trash2Icon />
+                            </Action>
+                          )}
+                          <Switch
+                            aria-label={t("Enable location {name}", { name })}
+                            checked={group.enabled}
+                            disabled={!canManage}
+                            onCheckedChange={(enabled) =>
+                              void mutate({
+                                type: "target.configure",
+                                targetId: group.targets[0]!.id,
+                                enabled,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <p className="font-mono text-xs text-muted-foreground wrap-anywhere">
+                        {group.directory}
+                      </p>
+                    </div>
+                  );
+                })}
+                <details className="py-4">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    {t("Add usage location")}
+                  </summary>
+                  <TargetEditor mutate={mutate} disabled={!canManage} />
+                </details>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "discovered" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-discovered-panel`}
+            aria-labelledby={`${tabsId}-discovered`}
+            className="space-y-5"
+          >
+            {!data ? (
+              <p role={query.error ? "alert" : "status"} className="text-sm text-muted-foreground">
+                {t(
+                  !connected
+                    ? "Environment disconnected"
+                    : query.error
+                      ? "Skills could not be loaded. Reconnect the environment and retry."
+                      : "Loading skills...",
+                )}
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold text-foreground">
+                    {gt`Unmanaged local skills`}
+                  </h4>
+                  <div className="flex items-center gap-2">
+                    {selectedDiscovered.length > 0 ? (
+                      <Button
+                        size="sm"
+                        variant="default"
+                        disabled={!canManage || previewing}
+                        onClick={() => void handleAdopt(selectedDiscovered)}
+                      >
+                        {gt`Adopt selected (${{ count: selectedDiscovered.length }})`}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canManage}
+                      onClick={() => void mutate({ type: "refresh" })}
+                    >
+                      <RefreshCwIcon />
+                      {gt`Refresh`}
+                    </Button>
+                  </div>
+                </div>
+
+                {previewError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {gt`Some previews failed. Only reviewed skills can be adopted.`}
+                  </p>
+                ) : null}
+
+                {data.discovered.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    {gt`No unmanaged skills discovered on this environment.`}
+                  </p>
+                ) : (
+                  <div>
+                    {data.discovered.map((skill) => (
+                      <DiscoveredSkillRow
+                        key={skill.identity ?? skill.path}
+                        skill={skill}
+                        name={skill.name}
+                        inspect={inspect}
+                        fileManager={null}
+                        canManage={canManage}
+                        selected={selectedDiscoveredPaths.includes(skill.path)}
+                        onSelect={(checked) =>
+                          setSelectedDiscoveredPaths((current) =>
+                            checked
+                              ? [...new Set([...current, skill.path])]
+                              : current.filter((path) => path !== skill.path),
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {data.skills.length > 0 ? (
+                  <div className="flex flex-col gap-2 border-t border-border pt-4">
+                    <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      {gt`Managed skills on this environment`}
+                    </h4>
+                    <div className="divide-y divide-border">
+                      {data.skills.map((skill) => (
+                        <div
+                          key={skill.id}
+                          className="flex flex-wrap items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-mono text-sm font-medium text-foreground">
+                              {skill.name}
+                            </p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {skill.description}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!canManage}
+                              onClick={async () => {
+                                const confirmed = await requestConfirmDialog(
+                                  gt`Stop managing ${{ name: skill.name }} and keep its files at the linked locations?`,
+                                );
+                                if (confirmed) {
+                                  await mutate({ type: "unmanage", id: skill.id, restore: false });
+                                }
+                              }}
+                            >
+                              {gt`Stop managing`}
+                            </Button>
+                            {(skill.backups?.length ?? 0) > 0 ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={!canManage}
+                                onClick={async () => {
+                                  const confirmed = await requestConfirmDialog(
+                                    gt`Restore the original locations of ${{ name: skill.name }} and stop managing it?`,
+                                  );
+                                  if (confirmed) {
+                                    await mutate({ type: "unmanage", id: skill.id, restore: true });
+                                  }
+                                }}
+                              >
+                                {gt`Restore original locations`}
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="xs"
+                              variant="destructive-outline"
+                              disabled={!canManage}
+                              onClick={async () => {
+                                const confirmed = await requestConfirmDialog(
+                                  gt`Uninstall ${{ name: skill.name }} across synced environments and remove its managed links? Original adoption backups will be restored.`,
+                                  { variant: "destructive" },
+                                );
+                                if (confirmed) {
+                                  await mutate({ type: "remove", id: skill.id });
+                                }
+                              }}
+                            >
+                              {gt`Uninstall`}
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "logs" ? (
+          <div
+            role="tabpanel"
+            id={`${tabsId}-logs-panel`}
+            aria-labelledby={`${tabsId}-logs`}
+            className="space-y-6"
+          >
+            <div className="flex flex-col gap-3 border-b border-border pb-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold text-foreground">
+                  {gt`Cross-environment client bridge`}
+                </h4>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bridgeStatus.running}
+                  onClick={() => void skillActions.reconcileNow(undefined)}
+                >
+                  <RefreshIcon refreshing={bridgeStatus.running} />
+                  {bridgeStatus.running ? gt`Syncing...` : gt`Sync now`}
+                </Button>
+              </div>
+              <div className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2">
+                <div>
+                  <span className="font-medium text-foreground">{gt`Last reconciled:`}</span>{" "}
+                  {bridgeStatus.lastReconciledAt
+                    ? new Date(bridgeStatus.lastReconciledAt).toLocaleString(language)
+                    : gt`Not reconciled yet`}
+                </div>
+                <div>
+                  <span className="font-medium text-foreground">{gt`Pending environments:`}</span>{" "}
+                  {bridgeStatus.pendingEnvironmentIds.length > 0 ? (
+                    <span data-privacy="project">
+                      {bridgeStatus.pendingEnvironmentIds
+                        .map((id) => environmentLabels.get(id) ?? id)
+                        .join(", ")}
+                    </span>
+                  ) : (
+                    gt`None`
+                  )}
+                </div>
+              </div>
+              {bridgeStatus.activeTransfer !== null ? (
+                <p role="status" className="text-xs text-foreground">
+                  {gt`Transferring ${{ skillId: bridgeStatus.activeTransfer.skillId }} (${{ completed: bridgeStatus.activeTransfer.completedChunks }}/${{ total: bridgeStatus.activeTransfer.totalChunks }} chunks)`}
+                </p>
+              ) : null}
+              {bridgeStatus.lastError !== null ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {bridgeStatus.lastError}
+                </p>
+              ) : null}
             </div>
-          )}
-        </div>
-      )}
+
+            {data ? (
+              <div className="space-y-3">
+                <h4 className="text-sm font-semibold text-foreground">
+                  {gt`Environment operations`}
+                </h4>
+                <OperationHistory
+                  data={data}
+                  mutate={mutate}
+                  canManage={canManage}
+                  onEditInstall={(draft) => setInstallDraft(draft)}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {previews !== null && data !== null ? (
+        <AdoptDialog
+          items={previews}
+          data={data}
+          mutate={mutate}
+          onClose={() => {
+            setPreviews(null);
+            setSelectedDiscoveredPaths([]);
+          }}
+        />
+      ) : null}
+
+      {installDraft !== null && data !== null ? (
+        <InstallDialog
+          data={data}
+          mutate={mutate}
+          initialDraft={installDraft}
+          onClose={() => setInstallDraft(null)}
+        />
+      ) : null}
     </div>
   );
 }

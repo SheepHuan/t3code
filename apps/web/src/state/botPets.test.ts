@@ -350,4 +350,78 @@ describe("botPets web state", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(runReconcile).toHaveBeenCalledTimes(4);
   });
+
+  it("ignores unchanged-signature notifications during retry backoff and after exhausting max retries", async () => {
+    vi.useFakeTimers();
+    using _restoreTimers: Disposable = {
+      [Symbol.dispose]() {
+        vi.useRealTimers();
+      },
+    };
+
+    const {
+      registry,
+      capableEnvironmentIdsAtom,
+      mergedCatalogAtom,
+      getEnvironmentSnapshotAtom,
+      subscribeAtomChanges,
+      setEnvSnapshot,
+    } = makeTestAtoms();
+
+    setEnvSnapshot(ENV_A, [makeManifest({ id: PET_ALPHA, digest: DIGEST_SHARED })]);
+    setEnvSnapshot(ENV_B, []);
+    registry.set(capableEnvironmentIdsAtom, [ENV_A, ENV_B]);
+
+    const writePermissionsAtom = Atom.make<ReadonlyMap<EnvironmentId, boolean>>(
+      new Map([
+        [ENV_A, true],
+        [ENV_B, true],
+      ]),
+    );
+
+    const runReconcile = vi.fn().mockResolvedValue({
+      _tag: "Success",
+      value: {
+        failures: [{ stage: "sync-apply", environmentId: ENV_B, error: new Error("rejected") }],
+        pendingEnvironmentIds: [],
+      },
+    });
+
+    const stop = createBotPetBridgeSync({
+      registry,
+      capableEnvironmentIdsAtom,
+      mergedCatalogAtom,
+      getEnvironmentSnapshotAtom,
+      writePermissionsAtom,
+      subscribeAtomChanges,
+      runReconcile,
+    });
+    using _stopSync: Disposable = { [Symbol.dispose]: stop };
+
+    // Initial attempt after 250ms debounce fails -> schedules 1s backoff.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(runReconcile).toHaveBeenCalledTimes(1);
+
+    // Emit an unchanged-signature notification at +100ms; must NOT reset the 1s backoff to 250ms.
+    await vi.advanceTimersByTimeAsync(100);
+    registry.set(capableEnvironmentIdsAtom, [ENV_A, ENV_B]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(runReconcile).toHaveBeenCalledTimes(1);
+
+    // Exhaust all 5 bounded backoff retries (1s + 2s + 4s + 8s + 16s = 31s total).
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runReconcile).toHaveBeenCalledTimes(6);
+
+    // Unchanged-signature notifications after retry exhaustion must NOT bypass the retry cap.
+    registry.set(capableEnvironmentIdsAtom, [ENV_A, ENV_B]);
+    registry.set(
+      writePermissionsAtom,
+      new Map([
+        [ENV_A, true],
+        [ENV_B, true],
+      ]),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(runReconcile).toHaveBeenCalledTimes(6);
+  });
 });

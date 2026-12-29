@@ -121,6 +121,27 @@ export function formatGitActionElapsed(
   return resolve(msg`${{ minutes }}m ${{ seconds }}s`);
 }
 
+function canCreatePullRequestFromStatus(
+  gitStatus: VcsStatusResult,
+  hasPrimaryRemote: boolean,
+  pullRequestsEnabled: boolean,
+): boolean {
+  const hasBranch = gitStatus.refName !== null;
+  const hasOpenPr = gitStatus.pr?.state === "open";
+  const isBehind = gitStatus.behindCount > 0;
+  const hasDefaultBranchDelta = (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0;
+  const canPushWithoutUpstream = hasPrimaryRemote && !gitStatus.hasUpstream;
+  return (
+    hasBranch &&
+    !hasOpenPr &&
+    pullRequestsEnabled &&
+    hasPrimaryRemote &&
+    hasDefaultBranchDelta &&
+    !isBehind &&
+    (gitStatus.hasUpstream || canPushWithoutUpstream)
+  );
+}
+
 export function buildMenuItems(
   gitStatus: VcsStatusResult | null,
   isBusy: boolean,
@@ -135,7 +156,6 @@ export function buildMenuItems(
   const hasChanges = gitStatus.hasWorkingTreeChanges;
   const hasOpenPr = gitStatus.pr?.state === "open";
   const isBehind = gitStatus.behindCount > 0;
-  const hasDefaultBranchDelta = (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0;
   const canPushWithoutUpstream = hasPrimaryRemote && !gitStatus.hasUpstream;
   const canCommit = !isBusy && hasChanges;
   const canPush =
@@ -145,12 +165,7 @@ export function buildMenuItems(
     gitStatus.aheadCount > 0 &&
     (gitStatus.hasUpstream || canPushWithoutUpstream);
   const canCreatePr =
-    !isBusy &&
-    hasBranch &&
-    !hasOpenPr &&
-    hasDefaultBranchDelta &&
-    !isBehind &&
-    (gitStatus.hasUpstream || canPushWithoutUpstream);
+    !isBusy && canCreatePullRequestFromStatus(gitStatus, hasPrimaryRemote, pullRequestsEnabled);
 
   const commitItem: GitActionMenuItem = {
     id: "commit",
@@ -318,6 +333,31 @@ export function hasUsableGitMenuContent(input: {
     input.canPublishRepository ||
     input.hasNotice ||
     (input.canWriteSourceControl && input.menuItems.some((item) => !item.disabled))
+  );
+}
+
+export function showsInlineCreatePrAction(input: {
+  readonly gitStatus: VcsStatusResult | null;
+  readonly canWriteSourceControl: boolean;
+  readonly pullRequestsEnabled: boolean;
+  readonly isBusy?: boolean;
+}): boolean {
+  const { gitStatus, canWriteSourceControl, pullRequestsEnabled, isBusy = false } = input;
+  if (!canWriteSourceControl || isBusy || !pullRequestsEnabled || gitStatus === null) {
+    return false;
+  }
+  if (!gitStatus.isRepo || !gitStatus.hasPrimaryRemote) {
+    return false;
+  }
+  if (canCreatePullRequestFromStatus(gitStatus, gitStatus.hasPrimaryRemote, pullRequestsEnabled)) {
+    return true;
+  }
+  return (
+    gitStatus.refName !== null &&
+    gitStatus.pr?.state !== "open" &&
+    gitStatus.behindCount === 0 &&
+    gitStatus.hasWorkingTreeChanges &&
+    !gitStatus.isDefaultRef
   );
 }
 
@@ -736,8 +776,8 @@ export function resolveChangesTotals(
   };
 }
 
-/** Subagents (local or remotely delegated), read-only workspaces, and side chats must not run git init. */
-export function canThreadInitializeGit(
+/** Subagents (local or remotely delegated), read-only workspaces, and side chats cannot mutate workspace repositories. */
+export function canThreadMutateWorkspace(
   thread:
     | {
         readonly lineage?:
@@ -758,5 +798,20 @@ export function canThreadInitializeGit(
     thread?.lineage?.readOnlyWorkspace === true ||
     thread?.lineage?.sideChat === true ||
     thread?.delegatedFrom != null
+  );
+}
+
+/** Managed worktrees and bound workspaces are created from Git repositories and must not run git init if cleaned up. */
+export function canThreadInitializeGit(
+  thread:
+    | (Parameters<typeof canThreadMutateWorkspace>[0] & {
+        readonly worktreePath?: string | null | undefined;
+        readonly workspace?: unknown;
+      })
+    | null
+    | undefined,
+): boolean {
+  return (
+    canThreadMutateWorkspace(thread) && thread?.worktreePath == null && thread?.workspace == null
   );
 }

@@ -4,12 +4,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  effectiveBotName,
-  type EnvironmentId,
-  type ServerSettingsPatch,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ServerSettingsPatch, type ThreadId } from "@t3tools/contracts";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -31,8 +26,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { BotInboxCard, BotSettledReceiptRow } from "./BotInboxCard";
 import {
+  DEFAULT_BOT_NAME_MSG,
   buildMobileBriefActiveThreads,
   formatMobileCompactAge,
+  localizedBotName,
   type ActiveBotTarget,
   type MobileBriefThreadStatus,
 } from "./bot.logic";
@@ -295,7 +292,9 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   };
 
   const dispatchBotName =
-    dispatchTarget !== null ? effectiveBotName(dispatchTarget.settings.botName) : gt`Bot`;
+    dispatchTarget !== null
+      ? localizedBotName(dispatchTarget.settings.botName, m)
+      : m(DEFAULT_BOT_NAME_MSG);
 
   const handoffPlaceholder =
     dispatchTarget !== null && isMultiMachine
@@ -633,7 +632,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                     envOptimistic?.botGlobalSupervision ?? target.settings.botGlobalSupervision;
                   const autoRemediate =
                     envOptimistic?.botAutoRemediate ?? target.settings.botAutoRemediate;
-                  const targetBotName = effectiveBotName(target.settings.botName);
+                  const targetBotName = localizedBotName(target.settings.botName, m);
                   return (
                     <View
                       key={target.environmentId}

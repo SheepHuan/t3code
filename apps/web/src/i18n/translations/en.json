@@ -450,7 +450,6 @@
   "06862a1f626f2db3": "Could not send the files to the page",
   "67287dc43398c14f": "Unencrypted HTTP",
   "068936885f990c0e": "Review dismissed",
-  "069b6cfcc5f09a83": "Manage skills",
   "06a651fec1e45057": ["Could not check T3 Connect: ", ["detail"]],
   "06a6837ef2355d03": "Checking saved environments on this device.",
   "06a8cac168bb5f7d": [
@@ -903,7 +902,6 @@
   ],
   "0c09a0edd1762e4d": "Not reported",
   "0c165251a06f10f1": "New file",
-  "0c2102111c6006b9": "Installation sources",
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0c2a66276421595f": "Start Tailscale to set up HTTPS access through MagicDNS.",
   "0c2beb684fd0c722": [["label"], " did not answer"],
@@ -1461,15 +1459,11 @@
   "13f6f077f06181c6": "Local copy name",
   "13f9759a2a13e064": "Move to bottom drawer",
   "140911a2b1ea09ab": "Inspection detected stalled progress. Confirm to resume.",
-  "1409177b8b064f9f": [
-    "Provider management permission is required on ",
-    ["environment"],
-    " to browse, add sources, or install skills from the marketplace."
-  ],
   "1436d705d1050f37": "changed the state",
   "143cfe80090c5c1f": "Shopping",
   "144142ac0ee6dd52": ["Play ", ["name"]],
   "144c36399c2bc6d0": "Filter by environment",
+  "f5ce9654c7ce3532": "Sync skills",
   "144f557f22b0e0e0": "The host key changed. Verify the new link on the host before replacing its saved key.",
   "145baffff9aafcf6": "Start a new chat to switch providers",
   "145e1f7503ba3b2c": [
@@ -1735,7 +1729,6 @@
   ],
   "17c9ab9aeaeaba26": ["Remove ", ["label"]],
   "17cd422cc04c96ad": [["name"], " is low on memory"],
-  "17dbfd1ebbe8c415": "Scope & Propagation",
   "1808c52b96bc27fa": [
     "All required PRs for #",
     ["issueId"],
@@ -1761,7 +1754,6 @@
     }
   ],
   "182883a609f139c2": "Continue with ChatGPT",
-  "182d82cabdf64ee5": "Local versions",
   "1848ff3b0cb52b7b": "Start without repository",
   "18592efd7024bc8e": [
     "Commit, push & create ",
@@ -1780,7 +1772,6 @@
   "18617c48ad63b6fb": "Fork from the last response",
   "186228412d569286": ["Connected · ", ["latency"], " ms"],
   "186789c94ac9930b": "Usage: Period: 7 days",
-  "18688ebbddc1a1b0": "Skills could not be loaded for this environment.",
   "186de0880630db0b": "Open preview automatically when this action runs",
   "18712fecfd17db77": ["Link ", ["count"], " skills"],
   "187648445dbb3bbb": "Enter a Git clone URL and press Enter to continue.",
@@ -1946,6 +1937,7 @@
   "1a8f76b3aee18b3c": "Checking current installation",
   "1ab7245a1a413ac2": "Context merged back. Your next message will include it.",
   "1ab7c97e1b849090": "Unable to read package file from this environment.",
+  "7247f2b257f7d39c": "Mixed propagation",
   "1ab7dd271817a331": "Reset delete confirmation to default",
   "1ad453f8658db1fe": "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
   "1ae0f59f32d82ff4": "Reset to default",
@@ -2394,7 +2386,6 @@
   "200b118f02777c45": "Add",
   "200ff55eaf23c2f1": [["provider"], " is unavailable."],
   "2011a2b6ad6ad620": [["label"], ". Show details"],
-  "2012dbbec43be157": "Skill management sections",
   "2015dc02d7941a79": "Screenshot unavailable",
   "2019a2d3476a23e3": [
     "Connect to ",
@@ -2519,6 +2510,13 @@
   "217b8df0fc8e3f8c": "Clipboard API is unavailable while copying MCP URL.",
   "2180c614357e7441": ["Reset ", ["name"]],
   "2188eee8f81b0f51": "Open subagent",
+  "933c4daa7a25d05f": [
+    "Sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2188f8c4a49df39f": "pull request pr guided review guide preferences taste prompt custom",
   "2189dabefce2613a": "Voice transcription failed. Check the destination in Settings → Voice.",
   "21909c9df33e218b": "Actions",
@@ -2668,6 +2666,39 @@
   ],
   "23461ee9ffbb6b52": "Failed to dismiss the question.",
   "234d583b2b80fdae": "Preview truncated for large file.",
+  "88093362d32e1535": "No environments are currently associated with this skill.",
+  "cec28c05363ccc7d": "Propagation policy, CLI export toggles, and sync participation are managed in Settings.",
+  "ac7f65043537a8d4": "Open Skill Settings",
+  "22e110c95daa6cdb": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    ": Local edits differ from the synced release."
+  ],
+  "62a0c885d6088658": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    ": Concurrent releases diverged across environments."
+  ],
+  "946149a949b29028": [
+    "Updated",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "2354a8fa6832f30f": ["Turn ", ["server"], " back on for agents in T3 Code"],
   "23556f5bd5185c9e": "Take a screenshot of the device",
@@ -3198,6 +3229,15 @@
   "2a16b188e087c33f": "Resume memory",
   "2a1ec0dca9cd50a0": "Transcript",
   "2a2714241a93ff0b": "All tags",
+  "d300346acbda9e57": "No tags (inactive)",
+  "dca6b14568bff949": "Mixed across definitions",
+  "bea8da9ebd65efe0": "Policy",
+  "10316a11834fd9c2": "Edit in Settings",
+  "8c862579486f8e92": "Description / SKILL.md",
+  "ce414fdbf55b702a": "Loading SKILL.md...",
+  "847bcb2f632a7e12": "No description provided for this skill.",
+  "8bef64091e49fbe0": ["Environment sync (", ["count"], ")"],
+  "7b8e43ff40faa763": "Capabilities & files",
   "2a287253db74a15e": [
     "Linked environments is not available on ",
     ["label"],
@@ -3371,6 +3411,7 @@
   "2b820a4804d61410": "The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting.",
   "2b8428279389cdb2": "Could not connect environment",
   "2b903c50e700cfb4": "bot name nickname display mention",
+  "93e869ba6fd75b7f": "bot pet style hakimi kangaroo dewey pixel cat custom photo upload sync appearance",
   "2b918a120ee107fa": "streaming screen sharing privacy secrets",
   "2b9999cdd82a2860": ["Use ", ["version"], " for full support."],
   "2ba9d34961bf8a86": "Composer: Previous Worktree",
@@ -3530,11 +3571,6 @@
   "2d88cd7fbd517a40": "Reset panel animations to default",
   "2d911c334e9f2a0d": "Checking Codex.",
   "2d951e0612bc14d6": "Copy link",
-  "2d99bda95e63ddf8": [
-    "Connect a Git repository or marketplace.json catalog on ",
-    ["environment"],
-    "."
-  ],
   "2dabec80d98ce6b2": ["Split Terminal Horizontally (", ["shortcut"], ")"],
   "2daed4667c7dad3b": "default workspace mode draft local worktree",
   "2dbbedc82a1e6f3b": "Voice transcription was cancelled.",
@@ -3643,7 +3679,6 @@
     ]
   ],
   "2f0365a92862cf13": "Tool",
-  "2f04a057140716e2": "Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.",
   "2f0c483a5aea8b35": "Artwork",
   "2f1902bea5d4da3c": "Failed to delete threads",
   "2f1c1777be8c3b27": [
@@ -3857,7 +3892,6 @@
   "320abbac2c297ca3": "Enable network access?",
   "320bac1830ec4217": "Older comments could not be read",
   "32137d14e14a2f21": "Secure or remove pending keys before sending.",
-  "321d46bc167be951": ["Local only · ", ["environment"]],
   "321e5c241d85226d": "No available models. Set up a provider first.",
   "322059d6f238fa35": "Signed in, but the token saved below is used while it can be read.",
   "322ac4ef68a717f0": "Mixed across selected machines",
@@ -3878,7 +3912,7 @@
   "3260726e13a6882b": "Install T3 Code on your phone and sign in to T3 Connect to get push notifications and Live Activities.",
   "3265f726f24d1ffb": "Generating 5 pet states…",
   "0ad910f869a8a3f1": "Jump preview",
-  "f44ecf4edbe3075f": "Hover to wave, click to jump, or move your cursor around while idle.",
+  "7a39148bedadad10": "Hover to wave, click to jump, or move your cursor around while idle or working.",
   "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
   "32714b603fb8d007": [
     "Running: ",
@@ -3929,7 +3963,6 @@
   "32feae8ee4fd81eb": "Updates",
   "33097b99f6ffff3b": "The file is unavailable on this computer.",
   "330a7924408d8b10": ["Updated ", ["date"]],
-  "330f55c60f03a9a7": "Environment Sync & CLI Export",
   "3316830c005e8daf": "Search engine",
   "331d927b0401fd43": "Theme includes are nested too deeply.",
   "331f9006b4859f9c": "Newest shown",
@@ -4179,7 +4212,6 @@
   "3643c52a8a8c82e8": "Read process diagnostics, resource history, and usage totals.",
   "3645943f4c91d7ff": "mic input audio device order priority preferred",
   "3646ab3a86dc88c4": "Permission",
-  "364f81db0662a717": "Install a skill or adopt local discoveries from Manage to get started.",
   "3668294eefc55e68": "Your session on this environment cannot change its settings.",
   "366db3049be070cc": "Exposed on all interfaces.",
   "366e6c777b0ab795": ["Show details: ", ["title"]],
@@ -4189,6 +4221,30 @@
   "368555ae3a707e23": "Failed to copy file path to the clipboard.",
   "368639f5fb5b6e49": ["Pull request ", ["pullRequest"]],
   "368eb73a01ecd1b4": "Sync",
+  "09c451e033c0d80e": "More skill actions",
+  "f9bf52db6bce03df": "Edit policy & settings",
+  "daeee88368d03928": "Copy skill name",
+  "06ad953103373329": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " definition"],
+        "other": [["count"], " definitions"]
+      }
+    ]
+  ],
+  "79ffc779b271fe0b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " file"],
+        "other": [["count"], " files"]
+      }
+    ]
+  ],
+  "dc91123526c1d378": "Skill detail tabs",
   "36987d1a45cb9d35": "Update the selected environment to choose a single suggestion source.",
   "36a3e7febd54104c": "Checking machines…",
   "36ab1fcfd7366db9": "Select 0, 1, or multiple repositories for this draft.",
@@ -4345,6 +4401,7 @@
   "38bddb27443e301f": "Preview limited: this Word document has unsupported archive paths.",
   "38cbf60286c00f12": "Updated this app",
   "38cff4f1fa314e4a": "Restore",
+  "ca578ba02a3af481": "Could not update skills",
   "38d0ce562f196c74": "Copy your code",
   "38d3b175ee996092": "Account usage from Cursor",
   "38d6f9a6c39ef905": "Waiting",
@@ -4378,7 +4435,6 @@
   "390d94095c04309a": "Reset file tree layout to default",
   "390ef0d79b238cff": "Check linked pull requests",
   "391039d1a7a1a337": "An accessibility call",
-  "3912c117190957f7": "Client-bridge sync opt-in",
   "39195783757e5b70": [
     {
       "t": "span",
@@ -4593,7 +4649,6 @@
     ]
   ],
   "3b020e1cfbe7b7de": "Refreshing stack… Showing saved data.",
-  "3b0c5231dea5471b": "Filter by tag group",
   "3b0f1659172107e4": "All kinds",
   "3b1102df77761fb7": "Nothing here waits on you.",
   "3b14d39c5094189f": "Linked items",
@@ -4707,7 +4762,6 @@
     }
   ],
   "3c49349959e8c1d3": "Cancelled",
-  "3c4d9d6cc8bc7ac0": ["Remove target ", ["name"]],
   "3c4da94a008519d5": [
     "Add an \"origin\" remote before creating a ",
     [
@@ -5783,7 +5837,6 @@
       }
     ]
   ],
-  "4b074188993aa9b0": "Concurrent releases diverged across environments.",
   "4b0ef52b4752c1fd": "Connected · Needs attention",
   "4b158536bcdefb51": "Relay rejected the cloud session token.",
   "4b1741f3c194a123": "Delete unchanged worktrees",
@@ -5805,7 +5858,6 @@
     ]
   ],
   "4b4f2abe09e6fc61": "Decrease Git fetch interval",
-  "4b517b20cb47f309": "Content & Versions",
   "4b615738deb70c94": "Update all",
   "4b79ca149209a529": "Use each machine's worktree cleanup settings.",
   "4b7dbf58080ff51b": "Resize browser viewport from bottom edge",
@@ -6375,7 +6427,6 @@
   "51b1b6bc6e23c1e5": "Resolved (portable)",
   "51b6768e2444e508": "Fit each thread",
   "51b74d20061e5f02": "PAIRCODE",
-  "51b8ff262e7f5865": "Capabilities",
   "51bac5d7ec223674": "All environments",
   "51bd15d8252ba5c0": "File Picker: Toggle",
   "51c0d509f6ccc110": "Pause on host low power",
@@ -6511,6 +6562,34 @@
   "5316e9d9a5da0eb9": [["value"], "s"],
   "531d6135bd5925a8": "Checking for more…",
   "531e210b7726057a": "Open legacy settings",
+  "04f0293bfa8051ec": [
+    "Connect a Git repository or marketplace.json catalog on",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
+  "e68b9290759e8eca": [
+    "Provider management permission is required on",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ",
+    "to browse, add sources, or install skills from the marketplace."
+  ],
+  "1abe0298632bd680": "Multi-version",
   "531e92cd18322177": "Deregistering…",
   "5323bc0a3c5da090": "Failed to remove backend.",
   "5330d83faeb09d76": "Reset skills in slash menu to default",
@@ -6526,7 +6605,6 @@
   "5366f6bf29b3653b": "Unable to open logs folder.",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "536e6b51857fe979": "Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.",
-  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
   "537b13fd9a0e132a": "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
   "537cb48a8fd3a338": "Failed to copy workspace path to the clipboard.",
   "537e46319d96bb6d": [["share"], " of tokens · ", ["cost"]],
@@ -6625,7 +6703,6 @@
     " first."
   ],
   "54875d6deb404711": "Composer: Stash",
-  "548aaf47a2ff1ba1": "This skill is set to local-only and stays isolated on its origin environment.",
   "5493cb026f922103": "Wait for the full response",
   "5493cf82a84deb83": ["Removed ", ["item"], "."],
   "54aa046892677e0e": "Try again",
@@ -6773,6 +6850,11 @@
   "56aab9a5adf8bd92": "Could not load machine requests:",
   "56b08973f1be2a25": "Feedback sent to OpenAI",
   "56b74515b80d312a": "Search skills",
+  "949a62297ff4f474": "Search skills, or enter #tag",
+  "3da5b37c0ca3a403": "Sort by",
+  "7bfe6d72241ff293": "Filters",
+  "d290cf921347d28d": "Scope",
+  "89826e47020820af": "Tag group",
   "56bee13ecd65205d": "Stored securely, never shown to the agent",
   "56bf3393b6277ba5": ["Could not disconnect the SSH environment: ", ["cause"]],
   "56c3b13e8577388f": "Delivery check",
@@ -6855,6 +6937,7 @@
   "57b997ea239b01eb": "The environment did not receive credentials for this request.",
   "57b9b005b24f55c5": "Plain text",
   "57c4e6708495cd47": ["Installed ", ["installed"], " · Desired ", ["desired"]],
+  "725fd270ba1aac62": "CLI export disabled for tag-scoped skills",
   "57c78e9c8d07f649": [
     ["policy"],
     " Nightly builds are not available; switch to Stable to keep getting updates."
@@ -7044,6 +7127,7 @@
   "5a9826a78cce7d62": ["Connected · ", ["count"], " pending · Error"],
   "5a9986463ab5864b": "Arrange the file tree and diff or file preview top to bottom or side by side.",
   "5ab4f7226fc8001a": "bot pet style per environment device override custom",
+  "1a31e9b1cd95cab5": "bot pet style device client local override hakimi kangaroo dewey pixel cat follow environment",
   "5ab61492f25b40ff": [
     [
       "status",
@@ -7182,7 +7266,6 @@
   "5cf7212ba26f2046": "Resize Sidebar",
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
   "5d0073f8f89c6872": "Launch a project thread",
-  "5d014ba3dc1bd0d9": ["Enable target ", ["name"]],
   "5d029724f9064b65": "Text appears once the agent finishes its turn.",
   "5d09342051320986": "Use the project checkout",
   "5d1c75098c21a509": "This pairing link has an invalid backend host.",
@@ -7334,6 +7417,7 @@
   "5f4980dd0a7a9aaf": "Push to default ref?",
   "5f4b5c713e83e97f": "Running terminals",
   "5f52bf4c2e46a72f": "Standard prompt instructions",
+  "ec29847f38706aae": "Inspect environment",
   "5f56e603cfa1d39e": "Multiple hosts match this SSH destination. Select the environment to edit its hosts.",
   "5f6677bb0fcc46da": "New todo",
   "5f669fd5872b89f4": "Hold webhook requests while this environment is offline",
@@ -7361,6 +7445,8 @@
   "5faaba2f94d48413": "Shorten comment",
   "5fb57d41f6b19fc6": "Could not delete action",
   "5fbf6f305c3ee350": "Sync & logs",
+  "4b16ef20fcf1ec1f": "Browse skills, inspect SKILL.md documentation, and discover marketplace packages in the Skills page.",
+  "d00f53c721336f3d": "Open Skills",
   "5fc39e81d8249875": "Environments",
   "5fd3e9d8430ef53c": "Queued",
   "5fd60ee78c90ba20": "Its other sessions here end too.",
@@ -7401,6 +7487,7 @@
   "5fff69737b24d87d": "Draft",
   "6017236e639518e9": [["label"], ": Not ready. ", ["message"]],
   "6020eee942ef7e7b": "Discover",
+  "45ce51c4d9f78517": "Skill settings",
   "602dbc9e83d974ac": "Custom model",
   "6038bf222888a552": "sidebar inactivity days no activity automatically",
   "6040bfe66c32b5d2": "Workspace query failed.",
@@ -7563,6 +7650,10 @@
   "62f675cebd956a18": "Turned off",
   "62fa1bcd43970758": "Uploaded attachment expired. Remove it and attach it again.",
   "62faaeab964090b2": "Agent only",
+  "96c019db59855ded": "Copied skill name",
+  "f3a955ebcf5534ff": "Restore panel",
+  "bf0d72f1d1aae1e4": "Close details",
+  "60c2029e51657440": "Resolve conflict",
   "63017a5a1c6eb4e8": "Offline",
   "6310c1ab1a2e49df": "Awaiting input",
   "6319cbefc79efd83": "Open VSX returned an unexpectedly large detail response.",
@@ -7937,7 +8028,7 @@
   "6736fa884520a914": "Projects · after your first agent is ready",
   "6742274b2a6874d7": "Open parent agent in this chat",
   "67470327cb21eb7f": "new worktrees start remote origin latest fetched branch local",
-  "674a06a6b0479a5a": "Toggle sidebar",
+  "a0254fe6ea981ad9": "Skills breadcrumb",
   "674a29fb4e5363b0": [
     "Check the environment's network connection to ",
     ["providerName"],
@@ -8369,6 +8460,17 @@
   "6ba7e766f511cbeb": "SSH password (optional)",
   "6baed3f72fae8556": "Agent profiles",
   "6bb464666d35beac": "Roll back",
+  "5bbf2eac46cb9e21": "Not synced",
+  "ec414104fe9414b1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " env synced"],
+        "other": [["count"], " envs synced"]
+      }
+    ]
+  ],
   "6bb4f61dd7ada5b5": "You're set.",
   "6bbf019322d4310a": "$0 cap",
   "6bc7d41e095831d3": "Show all",
@@ -8730,11 +8832,6 @@
   "6ff164d8395e780b": "Could not bind WeChat",
   "70072b424c800470": ["Stop subagent ", ["threadTitle"]],
   "70088606cb5fb2ec": "Unlocked",
-  "7008e11eb1cfa3ca": [
-    "Upgrade server on ",
-    ["environments"],
-    " to enable cross-environment skill sync."
-  ],
   "701de6101d333379": ["referenced this from ", ["source"]],
   "70249ee06d111daf": ["Resume ", ["name"], " supervision"],
   "702991d004304b1c": "waiting",
@@ -8922,7 +9019,6 @@
   "7239f580049cef8d": "Include history",
   "68f616beb44f7d1b": "All sources",
   "72459557623bb3a4": "Reset font smoothing to default",
-  "724782e99d238c43": "Add CLI target",
   "724c25945d4c04d5": ["The configured ", ["name"], " binary is unavailable."],
   "724d858915fac684": "Review",
   "725e0b814b03df29": "Simulator input is unavailable",
@@ -9217,7 +9313,6 @@
   "75dd3c31eac27ae9": ["Work item: ", ["title"]],
   "75e52cedfdbdcedd": "Failed to parse patch. Showing raw patch.",
   "75ec6d7388a5eaff": "Failed to move cursor",
-  "75eebef7da96d050": ["Participate in client-bridge sync on ", ["environment"]],
   "75f79257fbe9b637": "Enter an official registry ID and any local executable or auth override.",
   "75fbeae8ec601c58": "Versions unavailable",
   "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
@@ -9386,7 +9481,6 @@
     ]
   ],
   "77ce0bd6f40f4c08": "Give it a name without spaces.",
-  "77d0a14c1c5a4b2e": "Local CLI targets",
   "77d412cf9a4857cc": "This disk image is encrypted.",
   "77d79ca6dc445eb7": "SSH bridge peer tokens",
   "77db329b7ed9ed27": "Loading commit...",
@@ -9727,6 +9821,7 @@
     ]
   ],
   "7ab0d7609f0957f2": "Attachments still uploading",
+  "ea2ea258a89fe292": "Bot",
   "7ab488b03598cc62": [
     "Undid archive of ",
     [
@@ -9979,6 +10074,7 @@
   "7e8476e7306acabe": "Let this project run its worktree commands?",
   "7e8a1d4610743a59": "Reset default workspace to default",
   "7e9756c206a36d27": "Local only",
+  "bc8a80b073b7c898": "Synced",
   "7e9bfc5116140d9e": "Use without project",
   "7ea5b962a95cb8a4": "Clarification added to the Bot prompt",
   "7eaa841d81fefcf1": "Stop recording the preview browser",
@@ -10071,6 +10167,7 @@
     ]
   ],
   "7fc6ab44dc0a9d9e": "Adjust your search or filters to see other skills.",
+  "034c0083df00ddc3": "Install a skill or adopt local discoveries in Settings to get started.",
   "7fd3d4fd65a0e9aa": "New thread worktrees: main/master only",
   "7fd508716da071e1": "Compact idle threads",
   "7fd6e543b3d475d1": [["value"], "h"],
@@ -10353,7 +10450,6 @@
   "83e9890e28774019": "Version pill",
   "83f1507db48c66df": "resets now",
   "84041b30b35338f4": "Start new thread",
-  "840eef902c987b29": "Environment disconnected.",
   "842d1da3568f931c": ["Changes apply to ", ["destination"]],
   "842e4cebfe93d23f": ["Code from ", ["host"]],
   "8431b608a2a2db79": "The side chat was created, but it did not reach this client.",
@@ -10391,6 +10487,8 @@
     ]
   ],
   "84b6f85d5647816e": "All trusted",
+  "128499de97e6cec0": "Mixed update policies",
+  "d87f14c8d9a1e099": "Overview",
   "84ba1ade86e347d3": [["target"], " cannot link back: your session there cannot create links."],
   "84baa2333caecc21": [
     "Auto-retry paused after ",
@@ -11439,7 +11537,6 @@
   "92e7ba839f4303ed": "Couldn’t remove theme",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "92ec6fee3f2afee1": "Sign in to T3 Connect before adding or rejecting a machine.",
-  "92edc0b5b449b42c": "No tags",
   "93036f2435b870e2": "Could not remove SSH host",
   "93195db6f63012c0": "Unavailable",
   "931f5dd977eb31b5": [
@@ -11814,7 +11911,6 @@
   "979d6b104c558b6b": "Added to the Todo list",
   "97a623ff8f124677": "A project checkout or a fresh worktree, with the model you chose.",
   "97a84ccdc8d2fb00": "Pin tag",
-  "97ac088390149e77": "Include this environment in trusted-all sync across non-peered hosts.",
   "97b38194c60f3fc7": ["Disconnect ", ["tracker"]],
   "97b85134b9d73306": "Responsive",
   "97ba8746cc9e95ad": "Connection was closed",
@@ -12276,7 +12372,6 @@
   "9dbc2a4add6ed9b7": "Download video",
   "9dbe8b76006179c9": "Connection failed",
   "9dc15b1cc789df52": ["Recent updates (", ["count"], ")"],
-  "9dcb40019d26da95": "Open Skills workbench",
   "9dd213c5175c8eca": "Select all",
   "9dd3469b2a5a9163": "Notifications with sound",
   "9dd53d8800e2c835": "Intel build on Apple Silicon",
@@ -12341,7 +12436,6 @@
   ],
   "9e74c68221906af9": "Start a supervised thread for this newly assigned issue?",
   "9e804a6f336ca577": "Approval requested",
-  "9e82ef0d2a22c2b5": "Local edits differ from the synced release.",
   "9e8470dfcf1004d6": "Settle thread",
   "9e9790c111ff47b6": "This disk image uses APFS, which cannot be previewed yet.",
   "9e9ada12d7c7276a": "Voice input is not available",
@@ -12846,7 +12940,6 @@
   "a4737907fab5726a": "The folder for threads without a project has not reached this device yet. Try again.",
   "a47b852425d1385a": "Merged",
   "a480b18658a30b68": "Open link",
-  "a482fe49db14831d": "Skills workbench",
   "a48b34d1adb829b6": "Adding...",
   "a49146194dd37d55": "Waits for the current turn to finish, then starts a new turn.",
   "a4929d2246c030dc": [
@@ -13222,7 +13315,6 @@
   ],
   "a8db80235fa5f820": "Reset skipped runs kept to default",
   "a8dcf2b2c9819649": "Copy",
-  "a8e5742243fafb8c": "CLI targets",
   "a8e582922e9a7ff3": "Allowed",
   "a8ecaafbda7d8e05": "Updating queued message",
   "a8ee96b0bd7d584c": "One moment.",
@@ -13846,6 +13938,46 @@
   ],
   "b0cbc9acb4698e63": "Color",
   "b0d11ed06458a0c9": "Skill details",
+  "c0b09ae7505ba04f": [
+    "Provider management permission is required to install skills on",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "."
+  ],
+  "5be32c3d9fca145a": [
+    "Loading sources for",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "..."
+  ],
+  "f98e52cbbd86d983": [
+    "Upgrade server on",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ",
+    "to enable cross-environment skill sync."
+  ],
   "b0dca0cc483e966f": "Device stream found no network candidates yet. Retrying…",
   "b0ddc339e97e7f96": ["Compact ", ["tokens"], " tokens of history before sending"],
   "b0e31fd17b86d6cb": "Suspended",
@@ -14402,7 +14534,6 @@
   "b807a3aa7498cd0a": "Photos",
   "b807c0ec8ad11835": "Add",
   "b80b9f86f2172c46": "All projects",
-  "7bfe6d72241ff293": "Filters",
   "675ede491f84a4d3": "Issues assigned to me",
   "b811b5f23bd8c714": ["Permissions have changed for ", ["label"]],
   "b8133cbddabf812f": "Issue and revoke credentials for other clients.",
@@ -14789,7 +14920,6 @@
   "bdcf2d9ad92a7764": "Unchanged lines are unavailable in a file with cut lines.",
   "bdd4f321d5e8a584": "The settings update failed.",
   "bdd6eaf3cddc8c35": ["PR #", ["number"], " · Closed"],
-  "bdd9d29335cb297f": "No skill-sync capable environments are currently connected.",
   "bde5b19a84d2c099": [
     "Updated this app and ",
     [
@@ -15381,6 +15511,7 @@
   "c5757f1eaada0f60": "New tag",
   "c57cf74f4032f4ac": "Set on the environment",
   "c5848590b4afbff0": "Provider and model",
+  "d84a7d8cf3a9aa8c": "Hakimi",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
   "c5883735186dbe90": "As a thread",
   "c58b93a7d1fc5b54": "Issue",
@@ -15945,10 +16076,10 @@
   "cc77c26c4fff0e27": "Choose the completed ONES state",
   "cc77db78ab83646f": "Status",
   "cc79e9adf707d227": ["From ", ["sources"]],
-  "cc8a819391dcd29e": "Select a skill to inspect its scope, sync status, and files.",
   "cc8b5716a766fe74": "The file is still loading. Try again in a moment.",
   "cc8f5047ecbc7757": "This workbook has no visible sheets.",
   "cc9224da387bf655": "Could not update sync participation",
+  "8bf28f8377815010": "Policies & export",
   "cc9dd50b81f36873": "Unable to load image.",
   "cc9ec44bfc79dea6": "Group pull requests",
   "cca4308fd3271348": "Join a shared thread",
@@ -16063,7 +16194,6 @@
   "cdbde8a55afbeccc": "Add one here, or from the servers your agents use below.",
   "cdc4bd4153a3c440": "New thread mode",
   "cdcb2966c3be8c9f": ["Preparing ", ["name"]],
-  "cdd0ab2bbae3d1a2": "Connect an environment that supports skill sync to manage local sources, targets, and discoveries.",
   "cddefc89c74b753c": "Provider updates failed",
   "cde589a75b36d8bb": "File copied",
   "cdf3d054142d3cdc": [
@@ -16121,7 +16251,6 @@
   "ce5c14971ba74aae": [["label"], ": ", ["used"], "% used"],
   "ce5ca2a15e248983": "Recent Threads: Previous",
   "ce6972cd8f367f64": ["Could not send ", ["signal"]],
-  "ce8a1a586afc3b6b": "Loading environment skills...",
   "ce96b983f10b7034": "Terminal close confirmation",
   "ce96fc01807cae19": "Online",
   "ceadee7225c4cd7f": ["Could not clear vcs refs: ", ["cause"]],
@@ -16574,6 +16703,7 @@
   "d3712f31ab236465": "This file is unavailable.",
   "d37284be709c98cf": "Could not install update",
   "d39f4427827563b3": "Load more",
+  "41362c3eb9981207": "Marketplace preview",
   "d3a1b1f242b3cb78": ["The file was not found on ", ["machine"], " at ", ["path"], "."],
   "d3a26798256de86d": [
     [
@@ -16975,6 +17105,7 @@
   "d7dd8bda8962c48f": "Pasted text",
   "d7df88d3f5e7494c": "Updated",
   "d7e008e3e7f88ed4": ["Created ", ["time"]],
+  "7d1a1205fb299105": "Bot",
   "d7e20b83b8345d80": "Another viewer has control",
   "d7e8ecca12b8195f": "Linked machines",
   "d7ed4bbe19b84933": ["Model: ", ["name"]],
@@ -17210,6 +17341,10 @@
   "dacf5e91681c0bf1": "Back",
   "dad537d19fd2b20d": [["free"], " free of ", ["total"]],
   "dae9fb43371fc6a3": "Local skill host operations",
+  "1d637eda5a083ffa": "No synced skills on this environment yet.",
+  "11cc2e46f17271eb": "Filter skills for policy settings",
+  "b093ffe5d41c1019": "Filter skills",
+  "d6316b5e0f7e2783": "Skills policy list",
   "db00c929f2ff47c0": "Steer or start",
   "db135655b9ec1f23": [["percent"], "% used · 1 disk · ", ["name"]],
   "db156f54150910d9": [
@@ -17485,16 +17620,6 @@
   "de73b1bff7627382": "Complete it in the matching tab in Zen Browser on your computer, then hand the tab back to the agent.",
   "de748d475a22455f": [["count"], " MB"],
   "de77a717df4b04a4": ["Update available: install ", ["version"], "."],
-  "de7f446026fe37da": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " skill"],
-        "other": [["count"], " skills"]
-      }
-    ]
-  ],
   "de83551dc1d3e27f": "open linked item",
   "de8fbb2569e34724": "Favorites not saved",
   "de9855441857d0f2": "No matching image files.",
@@ -17573,6 +17698,16 @@
   "dfeb121b3d5b58c6": ["Update T3 Code on ", ["environment"]],
   "dfed99393c514126": "This environment session has expired. Refresh the page or pair this device again.",
   "dfeea1317a02336a": "Could not roll back skill version",
+  "14e104b2f31738fe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " snapshot"],
+        "other": [["count"], " snapshots"]
+      }
+    ]
+  ],
   "dff03ea9a1e7f90c": "Close right panel",
   "dff11c9fb579760b": "Failed to reorder pinned threads",
   "dff23614ef9faa84": "Could not revoke pairing link",
@@ -17621,7 +17756,6 @@
   "e08b80d1dd34d864": "Failed to load refs.",
   "e092f36585c645c5": "Type a port number to forward it",
   "e09807e6d18df9b1": "Uploading runtime to the SSH host",
-  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
   "e0aa6fd386bfdbbc": "New thread each run",
   "e0b808b15d869b20": "Search matches",
   "e0b83984bb26f730": "Stable",
@@ -17857,6 +17991,49 @@
   ],
   "e366b11c57011953": "Clear tags",
   "e367113a55139373": "No local CLI export targets configured on this environment.",
+  "ac73b2e0e244560f": "Tags updated for writable definitions",
+  "e651840d296e40de": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " definition on a read-only or offline environment was skipped."],
+        "other": [["count"], " definitions on read-only or offline environments were skipped."]
+      }
+    ]
+  ],
+  "7ffdedd688a80585": "Tags updated",
+  "b68a6199d7dbde11": [
+    "Partially updated tags (",
+    ["succeeded"],
+    " succeeded, ",
+    ["failed"],
+    " failed)"
+  ],
+  "ec5f9a36dafc69bf": "Could not update tags",
+  "5d923d20dccfdc0a": "Full provider management access is required to change tags.",
+  "7535fcd1d32190fe": "Edit effective tags",
+  "aa2cef02fa5b9b59": "Search tags",
+  "d305efbf5448ae48": "Effective tags",
+  "7264756944235b8c": "No tag groups created yet.",
+  "87657a96e70abb40": "No matching tags.",
+  "42552ce794c6b1e1": "Definitions currently have different tag scopes. Saving applies your selection to all writable definitions.",
+  "f0ded0983459c009": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " definition on a read-only or offline environment will not be updated."
+        ],
+        "other": [
+          ["count"],
+          " definitions on read-only or offline environments will not be updated."
+        ]
+      }
+    ]
+  ],
   "e373254ff67db148": [
     "Merged ",
     ["merged"],
@@ -18013,7 +18190,6 @@
   "e51036642a853dac": "Couldn't search thread messages.",
   "e516960215bf709e": "Add a project before importing sessions.",
   "e5178e2feb17b236": "Connecting...",
-  "e51b0cbeb3a47ad6": ["Sent to ", ["name"]],
   "e51c447fc7c634c6": "Idle minutes",
   "e52142cc42fac170": "The earlier edit was saved. Review your newer changes and save again.",
   "e52585cdfcf317cf": "Finish sign-in",
@@ -18494,6 +18670,20 @@
   "ea8581ebb8f9741b": "This name is already used above.",
   "ea8701b3facb4a6f": "This client isn't listed by any connected environment.",
   "ea8f9e590847b239": "Failed to create and switch ref.",
+  "1a3962726749abcc": [
+    "Open ",
+    [
+      "term",
+      "select",
+      {
+        "cr": "change request",
+        "mr": "merge request",
+        "other": "pull request"
+      }
+    ],
+    " #",
+    ["number"]
+  ],
   "ea9332c4741b2afe": "Sync now",
   "ea95b748abde863c": [
     "View stack #",
@@ -18634,7 +18824,6 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "ec537f9a128255ed": "Snapshot is no longer available.",
   "ec53e7669c2028c5": ["Downloading ", ["percent"], "%"],
-  "ec55ad6de4c07aad": ["Loading sources for ", ["environment"], "..."],
   "ec57a04292f780c5": "Enabling stack auto-merge...",
   "ec5e89ce54bc1048": "Create link",
   "ec64197f38b8217c": "Done",
@@ -18775,6 +18964,7 @@
   "edba9adaa9e24170": "Pet name",
   "edbb6302eec8dfd6": ["Map ", ["model"], " to model"],
   "edbf20fd9c940163": "Clear filters",
+  "11fc845fa09bd155": "Synced across environments",
   "edc549cc4889ea3a": "Unlock viewport aspect ratio",
   "edc61db5a86061b3": "Auto-compact after",
   "edd2ca03885c8c63": "The path is a directory or special file, not a regular file.",
@@ -19706,7 +19896,6 @@
   "fad02ca165bc267f": "Running its own steps",
   "fad1f29684c130f6": ["May still have access to ", ["environments"], "."],
   "fad27a16da82f2b0": "Use your ChatGPT subscription.",
-  "fad98a96d422d1ce": "Manage cross-environment sync, propagation policies, tag scopes, conflicts, and CLI exports in the dedicated workbench.",
   "faddd2cd3785f761": "Nothing waits on you.",
   "faeae1a4eb3f9ca2": "Unsupported diff format. Showing raw patch.",
   "faee49a94a7f52f7": ["Resets in ", ["duration"], " · ", ["time"]],
@@ -19956,11 +20145,6 @@
     " in this session. ",
     ["name"],
     " is standing by."
-  ],
-  "fe17ae1d08780393": [
-    "Provider management permission is required to install skills on ",
-    ["environment"],
-    "."
   ],
   "fe1dd442722d35a9": "Could not read T3 Connect link state.",
   "fe1fbe68bd6d5208": "restarts after the servers",

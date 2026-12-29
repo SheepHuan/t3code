@@ -1,8 +1,9 @@
-import { DEFAULT_BOT_NAME } from "@t3tools/contracts";
+import { useMessages } from "gt-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import { APP_DISPLAY_NAME } from "~/branding";
+import { DEFAULT_BOT_NAME_MSG } from "../../lib/bot";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { registerMenuAction } from "../../shortcuts/dispatcher";
 import {
@@ -134,6 +135,7 @@ export async function openBotCompanionPopout(): Promise<boolean> {
  * global shortcut / Window menu `toggle-bot-panel` action. Zero subscriptions while closed.
  */
 export function BotCompanionPopoutHost() {
+  const m = useMessages();
   const popout = useSyncExternalStore(subscribe, getSnapshot, () => null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Electron's Window menu & OS global shortcut action
@@ -145,7 +147,7 @@ export function BotCompanionPopoutHost() {
 
   return createPortal(
     <>
-      <title>{`${APP_DISPLAY_NAME} · ${DEFAULT_BOT_NAME}`}</title>
+      <title>{`${APP_DISPLAY_NAME} · ${m(DEFAULT_BOT_NAME_MSG)}`}</title>
       <OwnerWindowContext value={popout.window}>
         <PortalContainerContext value={popout.popups}>
           <SharedTooltipProvider>

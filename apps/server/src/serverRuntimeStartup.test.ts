@@ -689,6 +689,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
         git,
         layerStubVcsDriverRegistry,
         FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
       ]),
     );
     const projects = ["/slow", "/fast"].map((workspaceRoot) => ({
@@ -792,6 +793,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         git,
         layerStubVcsDriverRegistry,
         FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
       ]),
     );
     const project = (workspaceRoot: string, archivedAt?: IsoDateTime | null) => ({
@@ -903,6 +905,7 @@ it.effect(
           git,
           layerStubVcsDriverRegistry,
           FileSystem.layerNoop({ realPath: Effect.succeed }),
+          Path.layer,
         ]),
       );
       const projects = ["/quiet", "/dirty"].map((workspaceRoot) => ({
@@ -993,6 +996,7 @@ it.effect(
           git,
           layerStubVcsDriverRegistry,
           FileSystem.layerNoop({ realPath: Effect.succeed }),
+          Path.layer,
         ]),
       );
       const projects = [{ id: ProjectId.make("/unreachable"), workspaceRoot: "/unreachable" }];

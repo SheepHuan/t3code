@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2ThreadShell,
   PullRequestListEntry,
+  RunId,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
+  isRewatchableAutoMergeCancellation,
   threadPullRequestKeyOf,
   threadPullRequestsOf,
   visibleThreadPullRequests,
@@ -25,11 +27,17 @@ export const PR_FAULT_MAX_ESCALATIONS = 2;
 const PR_FAULT_ESCALATION_COOLDOWN_MS = 10 * 60_000;
 export const MAX_PERSISTED_PR_FAULT_ENTRIES = 500;
 export const MAX_PERSISTED_FAILED_RUN_WAKE_KEYS = 500;
+export const MAX_PERSISTED_COMPLETED_DELIVERY_WAKES = 500;
+const MAX_LOCAL_DELIVERY_FINGERPRINT_FILES = 50;
 
 export type PullRequestFaultKind = "failing" | "conflicting" | "changes-requested";
 
 export function isExplicitlyUnwatchedPullRequest(link: ThreadPullRequestLink): boolean {
-  return link.watch === undefined && link.endedWatch !== undefined;
+  return (
+    link.watch === undefined &&
+    link.endedWatch !== undefined &&
+    !isRewatchableAutoMergeCancellation(link)
+  );
 }
 
 export function extractOpenPullRequestFaults(
@@ -138,7 +146,7 @@ export function isAutoWatchableOpenPullRequest(link: ThreadPullRequestLink): boo
     link.snapshot.state === "open" &&
     link.snapshot.isDraft !== true &&
     link.watch === undefined &&
-    link.endedWatch === undefined
+    !isExplicitlyUnwatchedPullRequest(link)
   );
 }
 
@@ -205,15 +213,14 @@ export function openNonDraftPullRequests(
 export function isHandedBackOpenPullRequest(link: ThreadPullRequestLink): boolean {
   return (
     link.source !== "stack-dismissed" &&
-    link.watch === undefined &&
-    link.endedWatch !== undefined &&
+    isExplicitlyUnwatchedPullRequest(link) &&
     link.snapshot !== null &&
     link.snapshot.state === "open" &&
     link.snapshot.isDraft !== true &&
     link.snapshot.checksState !== "failing" &&
     link.snapshot.mergeability !== "conflicting" &&
     link.snapshot.reviewDecision !== "changes-requested" &&
-    (link.snapshot.checksState === "passing" || link.endedWatch.passed === true)
+    (link.snapshot.checksState === "passing" || link.endedWatch?.passed === true)
   );
 }
 
@@ -235,11 +242,22 @@ export function isPostUnwatchConflictCandidate(input: {
     return false;
   }
   if (allLinks.some((link) => link.source === "stack-dismissed")) return false;
-  if (botThreadLinks.some((link) => link.endedWatch !== undefined)) return false;
+  if (
+    botThreadLinks.some(
+      (link) => link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link),
+    )
+  ) {
+    return false;
+  }
   return (
-    activeThreadLinks.some((link) => link.endedWatch !== undefined) &&
+    activeThreadLinks.some(
+      (link) => link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link),
+    ) &&
     !activeThreadLinks.some(
-      (link) => link.endedWatch !== undefined && link.endedWatch.conflicting === true,
+      (link) =>
+        link.endedWatch !== undefined &&
+        !isRewatchableAutoMergeCancellation(link) &&
+        link.endedWatch.conflicting === true,
     )
   );
 }
@@ -328,6 +346,8 @@ const PersistedPrFaultEntry = Schema.Struct({
   escalatedCount: Schema.Number,
   lastEscalatedAtMs: Schema.Number,
   blockerEscalated: Schema.Boolean,
+  /** Set when checks re-enter `pending` (e.g. `ci_rerun`) on the same head so a second failure re-wakes. */
+  checksRearmed: Schema.optional(Schema.Boolean),
 });
 export type PersistedPrFaultEntry = typeof PersistedPrFaultEntry.Type;
 
@@ -345,11 +365,38 @@ const FailedRunWakeKeys = Schema.Array(Schema.String).pipe(
   Schema.withDecodingDefault(Effect.succeed([])),
 );
 
+const PersistedCompletedDeliveryWakeEncoded = Schema.Struct({
+  threadId: Schema.String,
+  lastRunId: Schema.String,
+  branchFingerprint: Schema.String,
+});
+
+const PersistedCompletedDeliveryWake = Schema.Struct({
+  threadId: ThreadIdSchema,
+  lastRunId: Schema.String,
+  branchFingerprint: Schema.String,
+});
+export type PersistedCompletedDeliveryWake = typeof PersistedCompletedDeliveryWake.Type;
+
+const trimCompletedDeliveryWakes = <T>(entries: ReadonlyArray<T>): ReadonlyArray<T> =>
+  entries.slice(-MAX_PERSISTED_COMPLETED_DELIVERY_WAKES);
+
+const CompletedDeliveryWakes = Schema.Array(PersistedCompletedDeliveryWakeEncoded).pipe(
+  Schema.decodeTo(
+    Schema.Array(PersistedCompletedDeliveryWake),
+    SchemaTransformation.transform({
+      decode: trimCompletedDeliveryWakes,
+      encode: trimCompletedDeliveryWakes,
+    }),
+  ),
+);
+
 const SupervisionReconcileState = Schema.Struct({
   version: Schema.Literal(1),
   prFaults: Schema.Array(PersistedPrFaultEntry),
   deliveryExceptions: Schema.optional(Schema.Array(Schema.String)),
   failedRunWakeKeys: FailedRunWakeKeys,
+  completedDeliveryWakes: Schema.optional(CompletedDeliveryWakes),
 });
 
 export const decodeSupervisionReconcileState = Schema.decodeUnknownOption(
@@ -371,6 +418,7 @@ interface EvaluatePrFaultActionInput {
   readonly current: {
     readonly headSha: string | null;
     readonly faultSignature: string;
+    readonly currentChecksFailing?: boolean | undefined;
   };
   readonly currentRunId: string | null;
   readonly nowMs: number;
@@ -399,6 +447,9 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
   const sameHead = existing !== undefined && headShaCompatible(existing.headSha, current.headSha);
   const adoptedHeadOnly =
     existing !== undefined && existing.headSha === null && current.headSha !== null;
+  const currentChecksFailing =
+    current.currentChecksFailing ?? current.faultSignature.split(",").includes("failing");
+  const rearmedByChecksRerun = existing?.checksRearmed === true && currentChecksFailing;
 
   if (existing?.blockerEscalated === true) {
     return adoptedHeadOnly ? "adopt_head_only" : "skip";
@@ -411,7 +462,10 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
       sameHead &&
       (existing.lastAction === "attention_card" || existing.lastAction === "blocker")
     ) {
-      if (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId) {
+      if (
+        rearmedByChecksRerun ||
+        (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId)
+      ) {
         return "record_attention_card";
       }
       return adoptedHeadOnly ? "adopt_head_only" : "skip";
@@ -425,7 +479,10 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
 
   if (existing !== undefined && existing.lastAction === "lane_wake" && sameSignature) {
     if (sameHead) {
-      if (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId) {
+      if (
+        rearmedByChecksRerun ||
+        (allowRetryAfterRun && currentRunId !== null && currentRunId !== existing.lastRunId)
+      ) {
         return "wake_lane";
       }
       return adoptedHeadOnly ? "adopt_head_only" : "skip";
@@ -437,4 +494,148 @@ export function evaluatePrFaultAction(input: EvaluatePrFaultActionInput): PrFaul
   }
 
   return "wake_lane";
+}
+
+export interface LocalDeliveryCheckoutStatus {
+  readonly cwd: string;
+  readonly isIsolatedWorktree: boolean;
+  readonly isRepo: boolean;
+  readonly hasOriginRemote: boolean;
+  readonly isDefaultBranch: boolean;
+  readonly branch: string | null;
+  readonly headSha?: string | null | undefined;
+  readonly hasWorkingTreeChanges: boolean;
+  readonly workingTreeFiles: ReadonlyArray<{
+    readonly path: string;
+    readonly insertions: number;
+    readonly deletions: number;
+  }>;
+  readonly hasUpstream: boolean;
+  readonly aheadCount: number;
+  readonly aheadOfDefaultCount: number;
+}
+
+export interface LocalDeliveryState {
+  readonly branchFingerprint: string;
+  readonly summary: string;
+}
+
+/**
+ * Excludes plan-mode, pending-plan, pending-request, user-stopped, quiet, and background-wake
+ * completions so on-demand delivery-gate wakes only inspect ordinary interactive coding turns.
+ */
+export function isCompletedThreadShellDeliveryEligible(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "interactionMode"
+    | "hasActionableProposedPlan"
+    | "pendingRuntimeRequest"
+    | "latestRunStopRequested"
+    | "latestRunQuiet"
+    | "latestRunBackgroundWake"
+  >,
+): boolean {
+  return (
+    shell.interactionMode !== "plan" &&
+    shell.hasActionableProposedPlan !== true &&
+    shell.pendingRuntimeRequest === null &&
+    shell.latestRunStopRequested !== true &&
+    shell.latestRunQuiet !== true &&
+    shell.latestRunBackgroundWake !== true
+  );
+}
+
+/**
+ * Evaluates local Git checkouts of a completed thread without an open PR.
+ * Returns null when no remote-backed repository has uncommitted edits, unpushed commits, or
+ * (for an isolated worktree with no prior PRs) pushed commits ahead of the default branch.
+ */
+export function evaluateLocalGitDeliveryState(input: {
+  readonly checkouts: ReadonlyArray<LocalDeliveryCheckoutStatus>;
+  readonly hasAnyLinkedPr: boolean;
+  readonly hasPriorDeliveryWake?: boolean | undefined;
+}): LocalDeliveryState | null {
+  const deliverable: Array<{
+    readonly cwd: string;
+    readonly fingerprint: string;
+    readonly summary: string;
+  }> = [];
+
+  for (const checkout of input.checkouts) {
+    if (!checkout.isRepo || !checkout.hasOriginRemote) continue;
+    const hasWorkingTreeChanges = checkout.hasWorkingTreeChanges;
+    const hasUnpushedCommits = checkout.aheadCount > 0;
+    const hasPushedBranchWithoutPr =
+      (checkout.isIsolatedWorktree || input.hasPriorDeliveryWake === true) &&
+      !input.hasAnyLinkedPr &&
+      !checkout.isDefaultBranch &&
+      checkout.aheadOfDefaultCount > 0;
+    if (!hasWorkingTreeChanges && !hasUnpushedCommits && !hasPushedBranchWithoutPr) continue;
+
+    const sortedFiles = checkout.workingTreeFiles
+      .map((file) => `${file.path}:${file.insertions}:${file.deletions}`)
+      .toSorted();
+    const boundedFiles =
+      sortedFiles.length <= MAX_LOCAL_DELIVERY_FINGERPRINT_FILES
+        ? sortedFiles.join(",")
+        : `${sortedFiles.slice(0, MAX_LOCAL_DELIVERY_FINGERPRINT_FILES).join(",")},+${sortedFiles.length - MAX_LOCAL_DELIVERY_FINGERPRINT_FILES}`;
+    const fingerprint = [
+      checkout.cwd,
+      checkout.branch ?? "(detached)",
+      checkout.headSha ?? "",
+      checkout.hasUpstream ? "u1" : "u0",
+      `a${checkout.aheadCount}`,
+      `d${checkout.aheadOfDefaultCount}`,
+      hasWorkingTreeChanges ? "w1" : "w0",
+      `f${sortedFiles.length}:${boundedFiles}`,
+    ].join("|");
+
+    const parts: Array<string> = [];
+    if (hasWorkingTreeChanges) {
+      const fileCount = checkout.workingTreeFiles.length;
+      parts.push(
+        fileCount > 0
+          ? `${fileCount} uncommitted ${fileCount === 1 ? "file" : "files"}`
+          : "uncommitted working-tree changes",
+      );
+    }
+    if (hasUnpushedCommits) {
+      parts.push(
+        `${checkout.aheadCount} unpushed ${checkout.aheadCount === 1 ? "commit" : "commits"}`,
+      );
+    } else if (hasPushedBranchWithoutPr) {
+      parts.push(
+        `${checkout.aheadOfDefaultCount} ${checkout.aheadOfDefaultCount === 1 ? "commit" : "commits"} ahead of default branch with no open PR`,
+      );
+    }
+    const branchLabel = checkout.branch === null ? "detached HEAD" : `branch "${checkout.branch}"`;
+    deliverable.push({
+      cwd: checkout.cwd,
+      fingerprint,
+      summary: `${branchLabel}: ${parts.join(", ")}`,
+    });
+  }
+
+  if (deliverable.length === 0) return null;
+  deliverable.sort((left, right) => left.cwd.localeCompare(right.cwd));
+  return {
+    branchFingerprint: deliverable.map((entry) => entry.fingerprint).join("\n"),
+    summary: deliverable.map((entry) => entry.summary).join("; "),
+  };
+}
+
+export function shouldSkipCompletedDeliveryWake(
+  existing: PersistedCompletedDeliveryWake | undefined,
+  input: {
+    readonly runId: RunId;
+    readonly branchFingerprint: string;
+    readonly deferredLocal: boolean;
+  },
+): boolean {
+  if (input.deferredLocal) return true;
+  if (existing === undefined) return false;
+  return (
+    existing.lastRunId === String(input.runId) ||
+    existing.branchFingerprint === input.branchFingerprint
+  );
 }

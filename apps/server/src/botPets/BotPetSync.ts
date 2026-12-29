@@ -35,6 +35,17 @@ const PEER_BOT_PET_SYNC_RETRY_DELAYS = [
   Duration.seconds(30),
 ] as const;
 
+const extractHttpStatus = (record: {
+  readonly status?: unknown;
+  readonly response?: { readonly status?: unknown } | undefined;
+  readonly reason?: { readonly response?: { readonly status?: unknown } | undefined } | undefined;
+}): number | null => {
+  if (typeof record.status === "number") return record.status;
+  if (typeof record.response?.status === "number") return record.response.status;
+  if (typeof record.reason?.response?.status === "number") return record.reason.response.status;
+  return null;
+};
+
 const isNonRetryablePeerRejection = (cause: Cause.Cause<unknown>): boolean => {
   const err = Cause.squash(cause);
   if (!Predicate.isObject(err)) return false;
@@ -42,6 +53,7 @@ const isNonRetryablePeerRejection = (cause: Cause.Cause<unknown>): boolean => {
     readonly _tag?: unknown;
     readonly status?: unknown;
     readonly response?: { readonly status?: unknown } | undefined;
+    readonly reason?: { readonly response?: { readonly status?: unknown } | undefined } | undefined;
   };
   if (
     record._tag === "EnvironmentHttpForbiddenError" ||
@@ -51,12 +63,7 @@ const isNonRetryablePeerRejection = (cause: Cause.Cause<unknown>): boolean => {
   ) {
     return true;
   }
-  const status =
-    typeof record.status === "number"
-      ? record.status
-      : typeof record.response?.status === "number"
-        ? record.response.status
-        : null;
+  const status = extractHttpStatus(record);
   return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429;
 };
 
@@ -67,14 +74,10 @@ const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
     readonly _tag?: unknown;
     readonly status?: unknown;
     readonly response?: { readonly status?: unknown } | undefined;
+    readonly reason?: { readonly response?: { readonly status?: unknown } | undefined } | undefined;
   };
   if (record._tag === "EnvironmentHttpNotFoundError") return true;
-  const status =
-    typeof record.status === "number"
-      ? record.status
-      : typeof record.response?.status === "number"
-        ? record.response.status
-        : null;
+  const status = extractHttpStatus(record);
   return status === 404 || status === 405 || status === 501;
 };
 
@@ -111,6 +114,11 @@ const make = Effect.gen(function* () {
       if (resolved.capabilities !== undefined && resolved.capabilities.botPets !== true) {
         return "skipped" as const;
       }
+      const peerSupportsSpritesheet = resolved.capabilities?.botPetSpritesheet === true;
+      const filterCompatibleManifests = (manifests: ReadonlyArray<BotPetPackManifest>) =>
+        peerSupportsSpritesheet
+          ? manifests
+          : manifests.filter((pack) => pack.format !== "spritesheet");
 
       const localSnapshot = yield* botPetService.snapshot;
       const authHeaders = {
@@ -127,7 +135,7 @@ const make = Effect.gen(function* () {
       const response = yield* client.peerLink
         .botPetsSync({
           headers: {},
-          payload: { manifests: [...localSnapshot.packs] },
+          payload: { manifests: [...filterCompatibleManifests(localSnapshot.packs)] },
         })
         .pipe(Effect.timeout(PEER_BOT_PET_SYNC_TIMEOUT));
 
@@ -156,7 +164,7 @@ const make = Effect.gen(function* () {
         const pack = yield* botPetService
           .getPack({ id: ref.id, digest: ref.digest })
           .pipe(Effect.orElseSucceed(() => null));
-        if (pack !== null) {
+        if (pack !== null && (peerSupportsSpritesheet || pack.manifest.format !== "spritesheet")) {
           yield* pushSinglePack(pack);
         }
       }
@@ -211,7 +219,11 @@ const make = Effect.gen(function* () {
       const peerDigests = new Set(
         peerSnapshot.packs.filter((pack) => pack.deletedAt === null).map((pack) => pack.digest),
       );
-      const peerDiff = mergeBotPetManifests(peerSnapshot.packs, localAfter.packs, peerDigests);
+      const peerDiff = mergeBotPetManifests(
+        peerSnapshot.packs,
+        filterCompatibleManifests(localAfter.packs),
+        peerDigests,
+      );
       if (peerDiff.changed.length > 0) {
         const pushed = yield* client.peerLink
           .botPetsSync({
@@ -225,7 +237,7 @@ const make = Effect.gen(function* () {
         const pack = yield* botPetService
           .getPack({ id: ref.id, digest: ref.digest })
           .pipe(Effect.orElseSucceed(() => null));
-        if (pack !== null) {
+        if (pack !== null && (peerSupportsSpritesheet || pack.manifest.format !== "spritesheet")) {
           yield* pushSinglePack(pack);
         }
       }
