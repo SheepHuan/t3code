@@ -456,10 +456,9 @@ import {
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
-import { BotDetailsPanel, type BotDetailsPanelRuntime } from "./bot/BotDetailsPanel";
+import { BotDetailsPanel } from "./bot/BotDetailsPanel";
 import { BotMissionDetailsCard, type BotMissionDetailsState } from "./bot/BotMissionDetailsCard";
 import type { BotPetVisualState } from "./bot/botPetState";
-import { BotQueueDock } from "./bot/BotQueueDock";
 import { resolveBotDetailsVisibility } from "./bot/botDetailsItems";
 import { resolveThreadDetailsVisibility } from "./chat/threadDetailsItems";
 import { NoActiveThreadState } from "./NoActiveThreadState";
@@ -653,9 +652,7 @@ type ChatViewProps =
       botSubHeader?: ReactNode;
       botPetVisualState?: BotPetVisualState | undefined;
       botActiveTaskCount?: number | undefined;
-      botDetailsRuntime?: BotDetailsPanelRuntime;
       botMissionDetails?: BotMissionDetailsState;
-      botComposerAccessory?: ReactNode;
       routeKind: "server";
       draftId?: never;
     }
@@ -673,9 +670,7 @@ type ChatViewProps =
       botSubHeader?: never;
       botPetVisualState?: never;
       botActiveTaskCount?: never;
-      botDetailsRuntime?: never;
       botMissionDetails?: never;
-      botComposerAccessory?: never;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -781,9 +776,7 @@ export default function ChatView(props: ChatViewProps) {
     botSubHeader,
     botPetVisualState,
     botActiveTaskCount,
-    botDetailsRuntime,
     botMissionDetails,
-    botComposerAccessory,
   } = props;
   const embedded = parentPanel !== undefined;
   const hideLegacyBotChrome = botPage && hideLegacyBotDetails !== false;
@@ -4363,9 +4356,6 @@ export default function ChatView(props: ChatViewProps) {
       .getState()
       .setThreadPanelOpen(activeThreadRef, threadPanelPresentation, open);
   });
-  const openBotDetailsPanelStable = useStableCallback(() => {
-    setBotDetailsPanelOpenStable(true);
-  });
   const closePopoverAfterBotHandoffStable = useStableCallback(() => {
     if (threadPanelPresentation !== "popover" || !activeThreadRef) return;
     useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
@@ -4700,21 +4690,6 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
   ) : null;
-  // In the v2 Watching rail (`botMissionDetails`), pending decisions live in `BotPendingSummaryBar`
-  // and `BotReviewView` rather than the Watching drawer, so only legacy `botDetailsRuntime` badges it.
-  const botInboxBadge =
-    botMissionDetails !== undefined ? undefined : botDetailsRuntime?.inbox.badge;
-  const botThreadPanelBadge =
-    botInboxBadge !== undefined && botInboxBadge.count > 0
-      ? {
-          count: botInboxBadge.count,
-          tone: botInboxBadge.danger
-            ? ("danger" as const)
-            : botInboxBadge.urgent
-              ? ("warning" as const)
-              : ("default" as const),
-        }
-      : null;
   const showBotHeaderPanelControls = botMissionDetails !== undefined || !hideLegacyBotChrome;
   // The Bot page keeps only the thread-details and split-panel toggles in the header.
   const botHeaderPanelControls = (
@@ -4724,7 +4699,6 @@ export default function ChatView(props: ChatViewProps) {
       showThreadPanelControl={showBotHeaderPanelControls}
       showTerminalControl={false}
       showRightPanelControl
-      threadPanelBadge={botThreadPanelBadge}
       rightPanelAvailable
     />
   );
@@ -4733,18 +4707,6 @@ export default function ChatView(props: ChatViewProps) {
     presentation: threadPanelPresentation,
     setOpen: setBotDetailsPanelOpenStable,
   };
-  const effectiveBotComposerAccessory =
-    botComposerAccessory ??
-    (botPage &&
-    !hideLegacyBotChrome &&
-    botDetailsRuntime !== undefined &&
-    !inlineDetailsPanelOpen ? (
-      <BotQueueDock
-        inbox={botDetailsRuntime.inbox}
-        onOpenPanel={openBotDetailsPanelStable}
-        onOpenLane={botDetailsRuntime.onOpenLane}
-      />
-    ) : null);
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
@@ -5291,7 +5253,6 @@ export default function ChatView(props: ChatViewProps) {
                                   (activeThread !== undefined &&
                                     botLaneTargetThreadId(activeThread.id) !== null)
                                 }
-                                botComposerAccessory={effectiveBotComposerAccessory}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
@@ -5615,7 +5576,6 @@ export default function ChatView(props: ChatViewProps) {
                     handle={threadPanelPopoverHandle}
                     environmentId={detailsEnvironmentId}
                     threadId={detailsThreadId}
-                    taskList={botDetailsVisibility.tasks ? detailsTaskList : null}
                     details={botMissionDetails}
                     onHandoffStarted={
                       threadPanelPresentation === "popover"
@@ -5630,7 +5590,6 @@ export default function ChatView(props: ChatViewProps) {
                     environmentId={detailsEnvironmentId}
                     threadId={detailsThreadId}
                     taskList={detailsTaskList}
-                    botRuntime={botDetailsRuntime}
                     backgroundWork={backgroundWork}
                   />
                 ) : (

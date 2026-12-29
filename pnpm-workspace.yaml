@@ -227,13 +227,6 @@ packageExtensions:
     peerDependenciesMeta:
       electron:
         optional: true
-  # The tarball's web sources import React types from its isolated package directory.
-  "react-native-enriched-markdown@1.2.0-t3.18":
-    peerDependencies:
-      "@types/react": "*"
-    peerDependenciesMeta:
-      "@types/react":
-        optional: true
   "@react-navigation/native-stack@*":
     dependencies:
       "@react-navigation/core": 7.24.0

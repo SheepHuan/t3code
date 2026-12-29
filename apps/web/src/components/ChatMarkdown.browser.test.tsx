@@ -541,7 +541,6 @@ describe("ChatMarkdown workspace file opens", () => {
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
-      keepSelectionOnOpenThreadKey: null,
     });
     useRightPanelStore.setState({ byThreadKey: {} });
 

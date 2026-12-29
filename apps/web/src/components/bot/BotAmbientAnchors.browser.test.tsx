@@ -1,4 +1,4 @@
-// oxlint-disable t3code/no-mock-soup-in-tests -- renders the ambient entry anchors against mocked aggregated multi-environment Bot data, matching BotMissionPanel.browser.test.tsx.
+// oxlint-disable t3code/no-mock-soup-in-tests -- renders the ambient entry anchors against mocked aggregated multi-environment Bot data, matching BotMissionDetailsCard.browser.test.tsx.
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,

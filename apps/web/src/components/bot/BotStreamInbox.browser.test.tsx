@@ -13,7 +13,6 @@ import { act, render } from "../../../test/render";
 import { BotInboxPanel } from "./BotInboxPanel";
 import { BotEnvironmentSwitcher } from "./BotEnvironmentSwitcher";
 import { DraftBotSupervisionToggle } from "./DraftBotSupervisionToggle";
-import { BotQueueDock } from "./BotQueueDock";
 import { BotRouterHeaderTrailing } from "./BotRouterHeader";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useBotInboxActions } from "./useBotInboxActions";
@@ -27,9 +26,7 @@ const state = vi.hoisted(() => ({
   commands: {} as Record<string, ReturnType<typeof vi.fn>>,
   onOpenLane: vi.fn(),
   onOpenLedger: vi.fn(),
-  onOpenPanel: vi.fn(),
   onOpenMemory: vi.fn(),
-  onFocusItem: vi.fn(),
   navigate: vi.fn(),
   canUpdateBotSettings: true,
   serverConfigs: new Map() as ReadonlyMap<string, { readonly settings: unknown }>,
@@ -203,39 +200,8 @@ const lane = {
   lanePath: null,
 };
 
-const laneWith = (input: {
-  readonly id: string;
-  readonly title: string;
-  readonly laneStatus?: string | null;
-  readonly targetStatus?: string;
-  readonly targetHasPendingApprovals?: boolean;
-  readonly targetHasPendingUserInput?: boolean;
-}) => ({
-  targetThreadId: ThreadId.make(`thread:${input.id}`),
-  laneThreadId: ThreadId.make(`bot:lane:thread:${input.id}`),
-  targetTitle: input.title,
-  laneStatus: input.laneStatus ?? null,
-  laneExists: true,
-  bypassedEventCount: 0,
-  escalatedEventCount: 0,
-  lastEventAt: null,
-  lastEventSummary: null,
-  lanePath: null,
-  ...(input.targetStatus === undefined ? {} : { targetStatus: input.targetStatus }),
-  ...(input.targetHasPendingApprovals === undefined
-    ? {}
-    : { targetHasPendingApprovals: input.targetHasPendingApprovals }),
-  ...(input.targetHasPendingUserInput === undefined
-    ? {}
-    : { targetHasPendingUserInput: input.targetHasPendingUserInput }),
-});
-
 const laneDot = (container: Element) =>
   container.querySelector<HTMLElement>('span[aria-hidden][class*="rounded-full"]')?.className ?? "";
-
-const dockDotClass = (container: HTMLElement) =>
-  container.querySelector<HTMLElement>("[data-bot-queue-dock] [class*='bg-current']")?.className ??
-  "";
 
 const WORK_ITEM_ID = WorkItemId.make("wi:1");
 const MCM_THREAD = ThreadId.make("thread:mcm");
@@ -291,13 +257,11 @@ const overview = (
 
 function Harness({
   overview,
-  directOpenDock = false,
   isLoading = false,
   error = null,
   onRetry,
 }: {
   readonly overview: BotRouterOverviewSnapshot | null;
-  readonly directOpenDock?: boolean;
   readonly isLoading?: boolean;
   readonly error?: string | null;
   readonly onRetry?: () => void;
@@ -318,12 +282,6 @@ function Harness({
         highlightedItemId={null}
         onOpenLane={(laneThreadId) => state.onOpenLane(laneThreadId)}
         onOpenLedger={() => state.onOpenLedger()}
-      />
-      <BotQueueDock
-        inbox={inbox}
-        {...(directOpenDock ? { onOpenPanel: () => state.onOpenPanel() } : {})}
-        onFocusItem={(itemId) => state.onFocusItem(itemId)}
-        onOpenLane={(laneThreadId) => state.onOpenLane(laneThreadId)}
       />
       <BotRouterHeaderTrailing onToggleMissionPanel={() => state.onOpenMemory()} />
     </>
@@ -356,9 +314,7 @@ function reset() {
   state.commands = {};
   state.onOpenLane.mockClear();
   state.onOpenLedger.mockClear();
-  state.onOpenPanel.mockClear();
   state.onOpenMemory.mockClear();
-  state.onFocusItem.mockClear();
   state.navigate.mockClear();
   state.toastAdd.mockClear();
   state.canUpdateBotSettings = true;
@@ -472,24 +428,6 @@ it("spins only the running card's primary action", async () => {
   await act(async () => pending.resolve(triageSuccess("start_lane")));
 });
 
-it("expands the queue dock and focuses a pending card", async () => {
-  reset();
-  state.overview = overview([triageItem("triage:1", "Fix the narrow card")], [lane]);
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const trigger = screen.container.querySelector<HTMLButtonElement>(
-    "[data-bot-queue-dock] > button",
-  )!;
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  await act(() => trigger.click());
-  expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  await userEvent.click(page.getByRole("button", { name: "Fix the narrow card" }));
-  expect(state.onFocusItem).toHaveBeenCalledWith("triage:1");
-});
-
 it("keeps Open thread on an escalated approval whose lane does not exist", async () => {
   reset();
   state.overview = overview([approvalItem], [{ ...lane, laneExists: false }]);
@@ -577,16 +515,13 @@ it("groups repeated mentions and milestones for one thread and clears them in on
   ]);
 
   await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} directOpenDock />,
+    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
     { router: false },
   );
 
   expect(screen.container.querySelectorAll("[data-bot-update-group-key]")).toHaveLength(1);
   expect(screen.container.textContent).toContain("×3");
   expect(screen.container.textContent).toContain("Milestone ready · 2 mentions");
-
-  await userEvent.click(page.getByRole("button", { name: /Open panel/ }));
-  expect(state.onOpenPanel).toHaveBeenCalledTimes(1);
 
   await userEvent.click(page.getByRole("button", { name: "Clear all" }));
   expect(state.commands.dismissInboxItems).toHaveBeenCalledWith({
@@ -841,152 +776,6 @@ it("offers starter prompts and supervision scope in the empty Bot welcome", asyn
   });
   await userEvent.click(prompt);
   expect(onSelectPrompt).toHaveBeenCalledWith("Check open pull requests and failing checks");
-});
-
-it("reports completed and idle lanes as supervised tasks rather than running", async () => {
-  reset();
-  state.overview = overview(
-    [],
-    [
-      lane,
-      laneWith({
-        id: "completed",
-        title: "Completed work",
-        laneStatus: "completed",
-        targetStatus: "completed",
-      }),
-    ],
-  );
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "2 supervised tasks",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-muted-foreground");
-
-  // With decisions present the expanded dock names the group Supervised tasks.
-  state.overview = overview([approvalItem], [lane]);
-  await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  const trigger = screen.container.querySelector<HTMLButtonElement>(
-    "[data-bot-queue-dock] > button",
-  )!;
-  await act(() => trigger.click());
-  expect(screen.container.textContent).toContain("Supervised tasks");
-  expect(screen.container.querySelector('[class*="bg-muted-foreground/50"]')).not.toBeNull();
-});
-
-it("shows a failed lane on a completed target as a muted supervision error, not a failed task", async () => {
-  reset();
-  state.overview = overview(
-    [],
-    [
-      laneWith({
-        id: "completed",
-        title: "Completed work",
-        targetStatus: "completed",
-        laneStatus: "failed",
-      }),
-    ],
-  );
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 supervised task",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-muted-foreground");
-
-  const trigger = screen.container.querySelector<HTMLButtonElement>(
-    "[data-bot-queue-dock] > button",
-  )!;
-  await act(() => trigger.click());
-  expect(screen.container.textContent).toContain("Completed work");
-  expect(screen.container.textContent).toContain("Supervision error");
-});
-
-it("maps running, failed, and attention lanes to their own dock states", async () => {
-  reset();
-  state.overview = overview(
-    [],
-    [laneWith({ id: "running", title: "Running", targetStatus: "running" })],
-  );
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 task running",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-success");
-
-  state.overview = overview(
-    [],
-    [laneWith({ id: "failed", title: "Failed", targetStatus: "failed" })],
-  );
-  await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 task failed",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-destructive");
-
-  state.overview = overview(
-    [],
-    [
-      laneWith({
-        id: "approval",
-        title: "Needs approval",
-        targetHasPendingApprovals: true,
-      }),
-    ],
-  );
-  await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 task needs input",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-warning");
-});
-
-it("prioritizes failed and attention lanes over running lanes in the queue dock", async () => {
-  reset();
-  state.overview = overview(
-    [],
-    [
-      laneWith({ id: "running", title: "Running", targetStatus: "running" }),
-      laneWith({ id: "failed", title: "Failed", targetStatus: "failed" }),
-    ],
-  );
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 task failed",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-destructive");
-
-  state.overview = overview(
-    [],
-    [
-      laneWith({ id: "running", title: "Running", targetStatus: "running" }),
-      laneWith({
-        id: "approval",
-        title: "Needs approval",
-        targetHasPendingApprovals: true,
-      }),
-    ],
-  );
-  await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
-    "1 task needs input",
-  );
-  expect(dockDotClass(screen.container)).toContain("text-warning");
 });
 
 it("continues a matched active thread and keeps Start new thread in the overflow menu", async () => {

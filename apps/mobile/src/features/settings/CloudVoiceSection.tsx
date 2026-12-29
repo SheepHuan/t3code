@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { cloudSpeechDisclosure } from "@t3tools/shared/speech";
+import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
 import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
@@ -340,7 +340,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
                   Dialog.confirm({
                     title: t("Use {provider} for dictation?", { provider: label }),
                     message: t("{disclosure} Select This device to stop sharing.", {
-                      disclosure: cloudSpeechDisclosure(provider, environment.label, t),
+                      disclosure: cloudSpeechDisclosure(provider, environment.label, messages),
                     }),
                     confirmText: t("Use {provider}", { provider: label }),
                     onConfirm: () => enable(pendingCloudVoiceChoice(id, provider)),
@@ -356,7 +356,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     const label = CLOUD_SPEECH_LABELS[provider];
     const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
     const routed = provider === "openrouter";
-    const disclosure = cloudSpeechDisclosure(provider, environment.label, t);
+    const disclosure = cloudSpeechDisclosure(provider, environment.label, messages);
     const key = saved[provider];
     const isActive = active?.provider === provider;
     const original = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];

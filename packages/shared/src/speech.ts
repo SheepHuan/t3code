@@ -1,6 +1,4 @@
 import {
-  CLOUD_SPEECH_PROVIDER_NAMES,
-  type CloudSpeechProvider,
   SPEECH_MAX_OPTIONS_BYTES,
   type SpeechCustomWords,
   type SpeechAudioEncoding,
@@ -8,27 +6,10 @@ import {
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { translateUi, type UiTranslator } from "./uiLocale.ts";
 import recommendationPolicy from "./speechRecommendationPolicy.json" with { type: "json" };
 
 const decodeOptions = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechTranscriptionOptions));
 const encodeOptions = Schema.encodeSync(Schema.fromJsonString(SpeechTranscriptionOptions));
-
-export function cloudSpeechDisclosure(
-  provider: CloudSpeechProvider,
-  environment: string,
-  t: UiTranslator = translateUi.bind(null, "en"),
-) {
-  return provider === "openrouter"
-    ? t(
-        "After you stop, {environment} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention.",
-        { environment },
-      )
-    : t(
-        "After you stop, {environment} sends your recording and vocabulary hints, including project names, to {provider}.",
-        { environment, provider: CLOUD_SPEECH_PROVIDER_NAMES[provider] },
-      );
-}
 
 export type SpeechRecommendationRole = "recommended" | "faster" | "accurate";
 type RecommendationModel = {

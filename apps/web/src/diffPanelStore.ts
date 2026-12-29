@@ -76,10 +76,8 @@ interface DiffPanelStoreState {
   selectCommit: (
     ref: ScopedThreadRef,
     sha: string,
-    options?: { readonly keepSelectionOnOpen?: boolean; readonly repositoryPath?: string | null },
+    options?: { readonly repositoryPath?: string | null },
   ) => void;
-  keepSelectionOnOpenThreadKey: string | null;
-  consumeKeepSelectionOnOpen: (ref: ScopedThreadRef) => boolean;
   selectTurnRepository: (ref: ScopedThreadRef, turnId: RunId, repository: string | null) => void;
   selectGitRepository: (ref: ScopedThreadRef, repositoryPath: string | null) => void;
   reconcileTurnSelection: (ref: ScopedThreadRef, availableTurnIds: ReadonlyArray<RunId>) => void;
@@ -151,7 +149,6 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         })),
       byThreadKey: {},
       defaultScope: "branch",
-      keepSelectionOnOpenThreadKey: null,
       branchBaseRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
       selectGitScope: (ref, scope) => set((state) => withScope(state, ref, scope)),
@@ -238,10 +235,9 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
             ref,
             state.selectedRepositoryByThreadKey[scopedThreadKey(ref)],
           );
-          const { keepSelectionOnOpen = false, repositoryPath } = options ?? {};
+          const { repositoryPath } = options ?? {};
           const baseRef = branchBaseRef(state, threadKey);
           return {
-            keepSelectionOnOpenThreadKey: keepSelectionOnOpen ? threadKey : null,
             byThreadKey: {
               ...state.byThreadKey,
               [threadKey]: { kind: "commit", sha, baseRef },
@@ -258,16 +254,6 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
                 }),
           };
         }),
-      consumeKeepSelectionOnOpen: (ref) => {
-        const state = get();
-        if (
-          state.keepSelectionOnOpenThreadKey !==
-          repositoryDiffKey(ref, state.selectedRepositoryByThreadKey[scopedThreadKey(ref)])
-        )
-          return false;
-        set({ keepSelectionOnOpenThreadKey: null });
-        return true;
-      },
       selectGitRepository: (ref, repositoryPath) =>
         set((state) => ({
           gitRepositoryPathByThreadKey: withGitRepositoryPath(

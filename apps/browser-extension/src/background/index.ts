@@ -34,7 +34,6 @@ const registry = new TabRegistry({
   onCapture: (threadId, tabId) => frames?.requestCapture(threadId, tabId),
   onClosed: (tab) => {
     frames?.release(tab.threadId, tab.tabId);
-    diagnostics.forget(tab.browserTabId);
   },
 });
 

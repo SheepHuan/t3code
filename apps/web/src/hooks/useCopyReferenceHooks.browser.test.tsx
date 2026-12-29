@@ -64,7 +64,6 @@ function resetStores() {
     defaultScope: "branch",
     branchBaseRefByThreadKey: {},
     gitRepositoryPathByThreadKey: {},
-    keepSelectionOnOpenThreadKey: null,
   });
 }
 

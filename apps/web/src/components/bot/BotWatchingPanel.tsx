@@ -16,6 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  type BotSupervisionLaneSummary,
   CommandId,
   type EnvironmentId,
   type ProjectId,
@@ -44,8 +45,16 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import type { BotMissionPanelRuntime } from "./BotMissionPanel";
 import { contractLinePreview, parseLaneContract } from "./botSuperAgent.logic";
+import type { BotInboxActions } from "./useBotInboxActions";
+
+export interface BotWatchingRuntime {
+  readonly botName: string;
+  readonly onRetryOverview: () => void;
+  readonly inbox: BotInboxActions;
+  readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
+  readonly onOpenLane: (laneThreadId: ThreadId) => void;
+}
 
 const EMPTY_WORK_ITEMS: readonly WorkItemSummary[] = [];
 const EMPTY_FLEET: BotMissionFleetModel = {
@@ -119,7 +128,7 @@ function WatchingLaneGoal({
   );
 }
 
-export interface BotWatchingPanelProps extends BotMissionPanelRuntime {
+export interface BotWatchingPanelProps extends BotWatchingRuntime {
   readonly environmentId: EnvironmentId;
   readonly onOpenWatchdog: () => void;
   readonly onHandoffStarted?: (() => void) | undefined;

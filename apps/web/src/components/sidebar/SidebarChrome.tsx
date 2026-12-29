@@ -312,8 +312,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   const isSettingsRoute = pathname.startsWith("/settings");
   const isSkillsRoute = pathname === "/skills" || pathname.startsWith("/skills/");
   const isPullRequestsRoute = pathname === "/pull-requests";
-  const isRequirementsRoute =
-    pathname === "/requirements" || pathname === "/issues" || isLedgerRoute;
+  const isRequirementsRoute = pathname === "/requirements" || isLedgerRoute;
   const isUsageRoute = pathname === "/usage";
   const isThreadsRoute =
     !isBotRoute &&

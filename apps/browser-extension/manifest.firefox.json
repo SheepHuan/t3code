@@ -20,8 +20,7 @@
     "webRequest",
     "contextualIdentities",
     "cookies",
-    "storage",
-    "alarms"
+    "storage"
   ],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": {

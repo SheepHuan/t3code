@@ -388,7 +388,7 @@ overrides:
   '@vercel/routing-utils>path-to-regexp': 6.3.0
   '@vercel/config>zod': 4.6.7
 
-packageExtensionsChecksum: sha256-kUmxwCM6LvoHSgImiktwXMngALReCmeDlLrQ1h5NunM=
+packageExtensionsChecksum: sha256-+QxxsncD0Vkxq+BSSYHy2Rimf5X5J7WkbHvWbO8y1Sk=
 
 pnpmfileChecksum: sha256-GQA18gTClz4XS740ZxNkw/0IwmGWPucnkrTRd5bf1/w=
 

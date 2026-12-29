@@ -15,7 +15,6 @@ import {
   type RequirementSearchPatch,
 } from "../components/requirements/requirementPanelSearch";
 import {
-  ISSUES_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
   REQUIREMENTS_PANEL_REF,
   selectActiveRightPanelSurface,
@@ -100,7 +99,7 @@ export function useOpenIssueLink(
         : navigate({ to: "/requirements", search: destination.search }));
       return true;
     }
-    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || resolvedPanelRef === ISSUES_PANEL_REF) {
+    if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF) {
       useRightPanelStore
         .getState()
         .openIssue(REQUIREMENTS_PANEL_REF, { ...surface, environmentId });

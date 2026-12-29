@@ -3,25 +3,21 @@ import { useGT } from "gt-react";
 import type { ComponentProps, RefObject } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
-import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
 import { THREAD_DETAILS_CARD_GAP } from "../chat/threadDetailsCardLayout";
 import { Popover, PopoverCreateHandle, PopoverPopup } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
 import { resolveBotDetailsVisibility } from "./botDetailsItems";
 import { BotMemoryInstructionsPanel, type BotMemoryTab } from "./BotMemoryInstructionsPanel";
-import type { BotMissionPanelRuntime, BotMissionPanelTab } from "./BotMissionPanel";
-import { BotWatchingPanel } from "./BotWatchingPanel";
+import { BotWatchingPanel, type BotWatchingRuntime } from "./BotWatchingPanel";
 
-export type BotMissionDetailsView = "mission" | "memory" | "settings";
+export type BotMissionDetailsView = "mission" | "memory";
 
 export interface BotMissionDetailsState {
-  readonly runtime: BotMissionPanelRuntime;
+  readonly runtime: BotWatchingRuntime;
   readonly view: BotMissionDetailsView;
-  readonly missionTab: BotMissionPanelTab;
   readonly memoryTab: BotMemoryTab;
   readonly onViewChange: (view: BotMissionDetailsView) => void;
-  readonly onMissionTabChange: (tab: BotMissionPanelTab) => void;
   readonly onMemoryTabChange: (tab: BotMemoryTab) => void;
   readonly onOpenWatchdog?: (() => void) | undefined;
 }
@@ -69,7 +65,6 @@ interface BotMissionDetailsCardProps extends Pick<
 > {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly taskList?: TaskListPlan | null | undefined;
   readonly details: BotMissionDetailsState;
   readonly onHandoffStarted?: (() => void) | undefined;
 }
@@ -118,8 +113,6 @@ export function BotMissionFallbackPopover({
   onHandoffStarted,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly threadId?: ThreadId | undefined;
-  readonly taskList?: TaskListPlan | null | undefined;
   readonly anchor: RefObject<Element | null>;
   readonly handle?: ReturnType<typeof PopoverCreateHandle> | undefined;
   readonly open: boolean;
