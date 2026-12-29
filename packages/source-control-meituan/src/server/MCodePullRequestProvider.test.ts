@@ -4,7 +4,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { VcsProcessExitError } from "@t3tools/contracts";
+import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as TestHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as MCodeCli from "./MCodeCli.ts";
@@ -979,6 +979,11 @@ const makeProvider = (input: {
 }) =>
   Effect.gen(function* () {
     const calls: ReadonlyArray<string>[] = [];
+    const gitRequests: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly allowNonZeroExit: boolean;
+      readonly routine: boolean;
+    }> = [];
     const hostLayer = TestHost.layer({
       process: {
         run: (request) => {
@@ -1001,16 +1006,33 @@ const makeProvider = (input: {
         execute: (request) =>
           Effect.suspend(() => {
             calls.push(request.args);
+            gitRequests.push({
+              args: request.args,
+              allowNonZeroExit: request.allowNonZeroExit === true,
+              routine: request.routine === true,
+            });
             const response = input.git?.(request.args) ?? null;
-            return response === null
-              ? Effect.die(new Error("Unexpected git command"))
-              : Effect.succeed(gitOutput(response.stdout ?? "", response.exitCode ?? 0));
+            if (response === null) return Effect.die(new Error("Unexpected git command"));
+            const exitCode = response.exitCode ?? 0;
+            if (exitCode !== 0 && request.allowNonZeroExit !== true) {
+              return Effect.fail(
+                new GitCommandError({
+                  operation: request.operation,
+                  command: "git",
+                  cwd: request.cwd,
+                  argumentCount: request.args.length,
+                  exitCode,
+                  detail: "Git command failed.",
+                }),
+              );
+            }
+            return Effect.succeed(gitOutput(response.stdout ?? "", exitCode));
           }),
       },
     });
     const layer = Layer.merge(MCodeCli.layer.pipe(Layer.provide(hostLayer)), hostLayer);
     const provider = yield* Provider.make.pipe(Effect.provide(layer));
-    return { provider, calls };
+    return { provider, calls, gitRequests };
   });
 
 const remoteLine =
@@ -1148,7 +1170,7 @@ describe("Meituan merge commit anchors", () => {
     Effect.gen(function* () {
       const headSha = "a".repeat(40);
       const squashSha = "e".repeat(40);
-      const { provider } = yield* makeProvider({
+      const { provider, gitRequests } = yield* makeProvider({
         pr: mergedPullRequest({ fromRef: { ...pullRequest.fromRef, commitId: headSha } }),
         git: (args) => {
           if (args[0] === "remote") return { stdout: remoteLine };
@@ -1173,6 +1195,15 @@ describe("Meituan merge commit anchors", () => {
       const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
       expect(summary.mergeCommitSha).toBe(squashSha);
       expect(summary.mergedAt).toBe("2026-10-16T19:00:00.000Z");
+      expect(gitRequests.length).toBeGreaterThan(0);
+      expect(gitRequests.every((request) => request.allowNonZeroExit && request.routine)).toBe(
+        true,
+      );
+      expect(
+        gitRequests.some(
+          (request) => request.args[0] === "merge-base" && request.args[1] === "--is-ancestor",
+        ),
+      ).toBe(true);
     }),
   );
 

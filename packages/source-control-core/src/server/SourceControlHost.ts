@@ -93,6 +93,8 @@ export class SourceControlHost extends Context.Service<
         readonly args: ReadonlyArray<string>;
         readonly maxOutputBytes?: number;
         readonly appendTruncationMarker?: boolean;
+        readonly allowNonZeroExit?: boolean;
+        readonly routine?: boolean;
       }) => Effect.Effect<SourceControlGitOutput, GitCommandError>;
       readonly resolveCommit: (input: {
         readonly cwd: string;

@@ -22,23 +22,31 @@ export const resolveLocalMergeAnchor = Effect.fn("mcodeMergeCommit.resolveLocalM
     if (input.host === null) return EMPTY_ANCHOR;
     const host = input.host;
     const execute = (args: ReadonlyArray<string>): Effect.Effect<GitAnchorCommandResult, never> =>
-      host.git.execute({ operation: "getChangeRequest", cwd: input.cwd, args }).pipe(
-        Effect.map((result) => ({
-          exitCode: Number(result.exitCode),
-          stdout: result.stdout,
-          stderr: result.stderr,
-        })),
-        Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
-          () =>
-            Effect.succeed({
-              exitCode: 1,
-              stdout: "",
-              stderr: "",
-            } satisfies GitAnchorCommandResult),
-        ),
-        Effect.orDie,
-      );
+      host.git
+        .execute({
+          operation: "getChangeRequest",
+          cwd: input.cwd,
+          args,
+          allowNonZeroExit: true,
+          routine: true,
+        })
+        .pipe(
+          Effect.map((result) => ({
+            exitCode: Number(result.exitCode),
+            stdout: result.stdout,
+            stderr: result.stderr,
+          })),
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () =>
+              Effect.succeed({
+                exitCode: 1,
+                stdout: "",
+                stderr: "",
+              } satisfies GitAnchorCommandResult),
+          ),
+          Effect.orDie,
+        );
     const remotes = yield* execute(["remote", "-v"]);
     if (remotes.exitCode !== 0) return EMPTY_ANCHOR;
     const match = matchRemoteForRepository(remotes.stdout, input.repository);

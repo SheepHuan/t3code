@@ -26767,11 +26767,18 @@ describe("Bot Wave 3 supervision regressions", () => {
         const quietProjectId = ProjectId.make("project:quiet-mcode");
         const openPrProjectId = ProjectId.make("project:open-draft");
         const errorProjectId = ProjectId.make("project:transient-error");
-        const botShell = makeThreadShell({
-          id: botThreadId,
-          projectId: ProjectId.make("project:scratch"),
-          title: "Bot",
-        });
+        const watchedProjectId = ProjectId.make("project:watched-open");
+        const truncatedProjectId = ProjectId.make("project:truncated-open");
+        const watchedPrLink = makePullRequestLink(902, "open", { watched: true });
+        const truncatedPrLink = makePullRequestLink(903, "open", { watched: true });
+        const makeBotShell = (pullRequests: ReadonlyArray<ThreadPullRequestLink>) =>
+          makeThreadShell({
+            id: botThreadId,
+            projectId: ProjectId.make("project:scratch"),
+            title: "Bot",
+            pullRequests,
+          });
+        const botShell = makeBotShell([watchedPrLink, truncatedPrLink]);
         const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([[botThreadId, botShell]]);
         const projectList: ReadonlyArray<OrchestrationProjectShell> = [
           {
@@ -26810,6 +26817,30 @@ describe("Bot Wave 3 supervision regressions", () => {
               name: "transient-error",
             },
           } as unknown as OrchestrationProjectShell,
+          {
+            id: watchedProjectId,
+            title: "Watched Open",
+            workspaceRoot: "/tmp/watched-open",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/watched-open",
+              provider: "github",
+              owner: "acme",
+              name: "watched-open",
+            },
+          } as unknown as OrchestrationProjectShell,
+          {
+            id: truncatedProjectId,
+            title: "Truncated Open",
+            workspaceRoot: "/tmp/truncated-open",
+            archivedAt: null,
+            repositoryIdentity: {
+              canonicalKey: "github.com/acme/truncated-open",
+              provider: "github",
+              owner: "acme",
+              name: "truncated-open",
+            },
+          } as unknown as OrchestrationProjectShell,
         ];
         const listedCounts = new Map<ProjectId, number>();
         const draftPr: PullRequestListEntry = {
@@ -26834,6 +26865,38 @@ describe("Bot Wave 3 supervision regressions", () => {
           viewerReviewRequested: false,
           labels: [],
           checksState: "passing",
+        };
+        const watchedPr: PullRequestListEntry = {
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId: watchedProjectId,
+          projectTitle: TrimmedNonEmptyString.make("Watched Open"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(902),
+          title: TrimmedNonEmptyString.make("Watched PR 902"),
+          url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/902"),
+          author: null,
+          headBranch: GitRefName.make("feat/pr-902"),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        };
+        const truncatedPr: PullRequestListEntry = {
+          ...watchedPr,
+          projectId: truncatedProjectId,
+          projectTitle: TrimmedNonEmptyString.make("Truncated Open"),
+          number: PositiveInt.make(903),
+          title: TrimmedNonEmptyString.make("Truncated PR 903"),
+          url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/903"),
+          headBranch: GitRefName.make("feat/pr-903"),
         };
         const layer = BotSweeper.layer.pipe(
           Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
@@ -26927,6 +26990,26 @@ describe("Bot Wave 3 supervision regressions", () => {
                         nextCursors: {},
                       };
                     }
+                    if (input.projectId === watchedProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [watchedPr],
+                        errors: [],
+                        truncated: false,
+                        nextCursors: {},
+                      };
+                    }
+                    if (input.projectId === truncatedProjectId) {
+                      return {
+                        viewers: {},
+                        providers: [],
+                        entries: [truncatedPr],
+                        errors: [],
+                        truncated: true,
+                        nextCursors: {},
+                      };
+                    }
                     return {
                       viewers: {},
                       providers: [],
@@ -26971,43 +27054,57 @@ describe("Bot Wave 3 supervision regressions", () => {
           const sweeper = yield* BotSweeper.BotSweeper;
           yield* sweeper.start();
 
-          // t=10m: initial sweep lists all three projects.
+          // t=10m: initial sweep lists all five projects.
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 1);
           assert.equal(listedCounts.get(openPrProjectId), 1);
           assert.equal(listedCounts.get(errorProjectId), 1);
+          assert.equal(listedCounts.get(watchedProjectId), 1);
+          assert.equal(listedCounts.get(truncatedProjectId), 1);
 
-          // t=20m: quiet project is in 20m backoff; open-draft and erroring projects keep 10m cadence.
+          // t=20m: quiet and watched projects enter 20m backoff; draft, erroring, and truncated keep 10m cadence.
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 1);
           assert.equal(listedCounts.get(openPrProjectId), 2);
           assert.equal(listedCounts.get(errorProjectId), 2);
+          assert.equal(listedCounts.get(watchedProjectId), 1);
+          assert.equal(listedCounts.get(truncatedProjectId), 2);
 
-          // t=30m: quiet project becomes due (after 20m) and advances to 40m backoff.
+          // t=30m: quiet and watched projects become due (after 20m) and advance to 40m backoff.
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 2);
           assert.equal(listedCounts.get(openPrProjectId), 3);
           assert.equal(listedCounts.get(errorProjectId), 3);
+          assert.equal(listedCounts.get(watchedProjectId), 2);
+          assert.equal(listedCounts.get(truncatedProjectId), 3);
 
-          // t=40m, 50m, 60m: quiet project stays backed off during the 40m window.
+          // t=40m, 50m, 60m: quiet and watched projects stay backed off during the 40m window.
           yield* TestClock.adjust("10 minutes");
           yield* TestClock.adjust("10 minutes");
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 2);
+          assert.equal(listedCounts.get(watchedProjectId), 2);
+          assert.equal(listedCounts.get(truncatedProjectId), 6);
 
-          // t=70m: quiet project becomes due (after 40m) and advances to 60m cap.
+          // t=70m: quiet and watched projects become due (after 40m) and advance to 60m cap.
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 3);
+          assert.equal(listedCounts.get(watchedProjectId), 3);
+          assert.equal(listedCounts.get(truncatedProjectId), 7);
 
-          // t=80m..120m: quiet project stays backed off for 50m of the 60m cap.
+          // t=80m..120m: quiet and watched projects stay backed off for 50m of the 60m cap.
           for (let index = 0; index < 5; index++) {
             yield* TestClock.adjust("10 minutes");
           }
           assert.equal(listedCounts.get(quietProjectId), 3);
+          assert.equal(listedCounts.get(watchedProjectId), 3);
+          assert.equal(listedCounts.get(truncatedProjectId), 12);
 
-          // t=130m: quiet project becomes due at the 60m cap.
+          // t=130m: quiet and watched projects become due at the 60m cap.
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 4);
+          assert.equal(listedCounts.get(watchedProjectId), 4);
+          assert.equal(listedCounts.get(truncatedProjectId), 13);
 
           // New supervised thread activity in the quiet project immediately bypasses backoff at t=140m.
           shells.set(
@@ -27021,6 +27118,18 @@ describe("Bot Wave 3 supervision regressions", () => {
           );
           yield* TestClock.adjust("10 minutes");
           assert.equal(listedCounts.get(quietProjectId), 5);
+          assert.equal(listedCounts.get(watchedProjectId), 4);
+          assert.equal(listedCounts.get(truncatedProjectId), 14);
+
+          // Unwatching the previously watched open PR breaks the watched project's backoff immediately
+          // at t=150m, and the now-unmonitored open PR keeps it on 10m cadence at t=160m.
+          shells.set(botThreadId, makeBotShell([truncatedPrLink]));
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(watchedProjectId), 5);
+          assert.equal(listedCounts.get(truncatedProjectId), 15);
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(listedCounts.get(watchedProjectId), 6);
+          assert.equal(listedCounts.get(truncatedProjectId), 16);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
