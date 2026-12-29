@@ -2552,6 +2552,9 @@ describe("BotSweeper", () => {
     readonly getShellSnapshot?:
       | ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"]
       | undefined;
+    readonly getThreadsWithPullRequests?:
+      | ProjectionStore.ProjectionStoreV2["Service"]["getThreadsWithPullRequests"]
+      | undefined;
     readonly getThreadShell?:
       | ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"]
       | undefined;
@@ -2609,6 +2612,9 @@ describe("BotSweeper", () => {
           ...(input.getShellSnapshot === undefined
             ? {}
             : { getShellSnapshot: input.getShellSnapshot }),
+          ...(input.getThreadsWithPullRequests === undefined
+            ? {}
+            : { getThreadsWithPullRequests: input.getThreadsWithPullRequests }),
         }),
       ),
       Layer.provide(
@@ -5526,6 +5532,247 @@ describe("BotSweeper", () => {
 
           shells.set(botThreadId, { ...botShell, deletedAt: NOW_UTC });
           assert.isFalse(yield* verifyStillEligible!());
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "narrows periodic PR sweeps to listed unsettled shells and reads all PR links from the PR index",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweeper-pr-index-",
+        });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        const botThreadId = ThreadId.make("thread:bot-pr-index");
+        const supervisedThreadId = ThreadId.make("thread:supervised-pr-index");
+        const settledThreadId = ThreadId.make("thread:settled-pr-index");
+        const subagentThreadId = ThreadId.make("thread:subagent-pr-index");
+        const laneThreadId = botLaneThreadIdFor(supervisedThreadId);
+        const projectId = ProjectId.make("project:app");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const supervisedShell = makeThreadShell({
+          id: supervisedThreadId,
+          projectId,
+          title: "Supervised",
+          branch: "feat/supervised",
+          status: "completed",
+        });
+        const settledShell = makeThreadShell({
+          id: settledThreadId,
+          projectId,
+          title: "Settled",
+          status: "completed",
+          settledAt: NOW_UTC,
+          pullRequests: [
+            makePullRequestLink(902, "open", { watched: true }),
+            makePullRequestLink(903, "open", { endedWatch: true }),
+          ],
+        });
+        const subagentShell = makeThreadShell({
+          id: subagentThreadId,
+          projectId,
+          title: "Subagent",
+          relationshipToParent: "subagent",
+          status: "completed",
+          pullRequests: [makePullRequestLink(901, "open", { watched: true })],
+        });
+        const laneShell = makeThreadShell({
+          id: laneThreadId,
+          projectId,
+          title: "Lane",
+          status: "completed",
+          pullRequests: [makePullRequestLink(903, "open")],
+        });
+        const shells = [botShell, supervisedShell, settledShell, subagentShell, laneShell];
+        const snapshotCalls: Array<ProjectionStore.ShellSnapshotOptions | undefined> = [];
+        const prIndexCalls: Array<{
+          readonly threadId?: ThreadId | undefined;
+          readonly options?:
+            | { readonly includeArchived?: boolean; readonly watchedOnly?: boolean }
+            | undefined;
+        }> = [];
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly number: number | undefined;
+          readonly eligible: boolean;
+        }> = [];
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+        const makeListedPr = (
+          number: number,
+          overrides?: { readonly mergeability?: "conflicting" | "mergeable" },
+        ): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(number),
+          title: TrimmedNonEmptyString.make(`PR ${number}`),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+          author: null,
+          headBranch: GitRefName.make(`feat/pr-${number}`),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: overrides?.mergeability ?? "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        });
+        const isSettledShell = (shell: OrchestrationV2ThreadShell) =>
+          shell.settledOverride === "settled" ||
+          (shell.settledOverride !== "active" && shell.settledAt !== null);
+        const getShellSnapshot: ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"] = (
+          options,
+        ) => {
+          snapshotCalls.push(options);
+          const requested = options?.threadIds === undefined ? null : new Set(options.threadIds);
+          const threads = shells.filter((shell) => {
+            if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
+            if (requested !== null && !requested.has(shell.id)) return false;
+            if (
+              options?.listedOnly === true &&
+              (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true)
+            ) {
+              return false;
+            }
+            if (options?.unsettledOnly === true && isSettledShell(shell)) return false;
+            return true;
+          });
+          return Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            threads,
+            archivedThreads: [],
+          } as never);
+        };
+        const getThreadsWithPullRequests: ProjectionStore.ProjectionStoreV2["Service"]["getThreadsWithPullRequests"] =
+          (threadId, options) => {
+            prIndexCalls.push({ threadId, options });
+            const matching = shells
+              .filter(
+                (shell) =>
+                  (threadId === undefined || shell.id === threadId) &&
+                  (options?.includeArchived === true ||
+                    (shell.deletedAt === null && shell.archivedAt === null)) &&
+                  (options?.watchedOnly !== true ||
+                    (shell.pullRequests ?? []).some(
+                      (link) => link.source !== "stack-dismissed" && link.watch !== undefined,
+                    )),
+              )
+              .map((shell) => ({
+                id: shell.id,
+                projectId: shell.projectId,
+                lineage: shell.lineage,
+                settledOverride: shell.settledOverride,
+                settledAt: shell.settledAt,
+                pullRequests: shell.pullRequests ?? [],
+              }));
+            return Effect.succeed(matching as never);
+          };
+        const watchLayer = Layer.succeed(
+          PullRequestWatchService.PullRequestWatchService,
+          PullRequestWatchService.PullRequestWatchService.of({
+            setWatching: (
+              input: Parameters<
+                PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+              >[0],
+            ) =>
+              (input.verifyStillEligible === undefined
+                ? Effect.succeed(true)
+                : input.verifyStillEligible()
+              ).pipe(
+                Effect.map((eligible) => {
+                  watchCalls.push({
+                    threadId: input.threadId,
+                    number: input.target.url?.startsWith("https://github.com/acme/app/pull/")
+                      ? Number(input.target.url.slice("https://github.com/acme/app/pull/".length))
+                      : undefined,
+                    eligible,
+                  });
+                  return { watching: true, wasWatching: false } as never;
+                }),
+              ),
+          } as never),
+        );
+        const layer = makeBotSweeperTestLayer({
+          baseDir,
+          scratchRootDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botWatchedThreadIds: [supervisedThreadId],
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          botShell,
+          shells,
+          projectShells: [appProject],
+          getShellSnapshot,
+          getThreadsWithPullRequests,
+          pullRequestWatchLayer: watchLayer,
+          listPullRequests: () =>
+            Effect.succeed({
+              viewers: {},
+              providers: [],
+              entries: [
+                makeListedPr(901),
+                makeListedPr(902),
+                makeListedPr(903, { mergeability: "conflicting" }),
+              ],
+              errors: [],
+              truncated: false,
+              nextCursors: {},
+            }),
+          backgroundPolicyShouldRun: true,
+        });
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust("10 minutes");
+
+          assert.isTrue(snapshotCalls.length > 0);
+          for (const call of snapshotCalls) {
+            assert.deepEqual(call, {
+              location: "active",
+              listedOnly: true,
+              unsettledOnly: true,
+              threadIds: [supervisedThreadId],
+            });
+          }
+          assert.isTrue(
+            prIndexCalls.some((call) => call.threadId === undefined && call.options === undefined),
+          );
+          assert.isTrue(
+            prIndexCalls.some(
+              (call) => call.threadId === undefined && call.options?.watchedOnly === true,
+            ),
+          );
+          assert.deepEqual(watchCalls, [{ threadId: botThreadId, number: 903, eligible: true }]);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

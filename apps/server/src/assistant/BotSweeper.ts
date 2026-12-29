@@ -282,6 +282,19 @@ const make = Effect.gen(function* () {
         Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed({ ok: false as const }),
       ),
     );
+  type PullRequestThreadLinks = {
+    readonly id: ThreadId;
+    readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+  };
+  const readPullRequestThreadLinks = (options?: { readonly watchedOnly?: boolean }) =>
+    typeof projections.getThreadsWithPullRequests === "function"
+      ? projections.getThreadsWithPullRequests(undefined, options).pipe(
+          Effect.map((threads): ReadonlyArray<PullRequestThreadLinks> => threads),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+          ),
+        )
+      : Effect.succeed(null);
   const isLiveSupervisedShell = (shell: OrchestrationV2ThreadShell | null) =>
     shell !== null &&
     shell.deletedAt === null &&
@@ -697,22 +710,57 @@ const make = Effect.gen(function* () {
         (id) => id !== botThreadId && !isBotLaneThreadId(id) && !excludedIds.has(id),
       );
       if (!settings.botGlobalSupervision && candidateWatchedIds.length === 0) return;
-      const snapshot = yield* projections
-        .getShellSnapshot({ location: "active" })
-        .pipe(Effect.orElseSucceed(() => null));
-      const allActiveThreads =
-        snapshot === null
-          ? []
-          : snapshot.threads.filter(
-              (thread) => thread.deletedAt === null && thread.archivedAt === null,
-            );
       const candidateWatchedIdSet = settings.botGlobalSupervision
         ? null
         : new Set(candidateWatchedIds);
+      const snapshotEffect = projections.getShellSnapshot(
+        settings.botGlobalSupervision
+          ? { location: "active", listedOnly: true, unsettledOnly: true }
+          : {
+              location: "active",
+              listedOnly: true,
+              unsettledOnly: true,
+              threadIds: candidateWatchedIds,
+            },
+      );
+      // Every PR-link consumer also looks at subagent, lane, and settled threads, so read those
+      // through the pull-request index instead of loading full shells.
+      const [snapshot, indexedPullRequestThreads] = yield* Effect.all(
+        [
+          snapshotEffect.pipe(Effect.orElseSucceed(() => null)),
+          readPullRequestThreadLinks(),
+        ] as const,
+        { concurrency: "unbounded" },
+      );
+      const pullRequestThreads =
+        indexedPullRequestThreads ??
+        (yield* projections.getShellSnapshot({ location: "active" }).pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.map((fallback) =>
+            fallback === null
+              ? null
+              : fallback.threads.filter(
+                  (thread) => thread.deletedAt === null && thread.archivedAt === null,
+                ),
+          ),
+        ));
+      const allPullRequestThreads = pullRequestThreads ?? [];
       const activeThreads =
+        snapshot === null
+          ? []
+          : snapshot.threads.filter(
+              (thread) =>
+                thread.deletedAt === null &&
+                thread.archivedAt === null &&
+                (candidateWatchedIdSet === null || candidateWatchedIdSet.has(thread.id)),
+            );
+      const activeThreadLinkViews =
         candidateWatchedIdSet === null
-          ? allActiveThreads
-          : allActiveThreads.filter((thread) => candidateWatchedIdSet.has(thread.id));
+          ? allPullRequestThreads
+          : allPullRequestThreads.filter((thread) => candidateWatchedIdSet.has(thread.id));
+      const pullRequestThreadById = new Map(
+        allPullRequestThreads.map((thread) => [thread.id, thread] as const),
+      );
 
       const watchedPullRequestKeys = new Set<string>();
       const watchedPullRequestSources: Array<PullRequestWatchIdentity> = [];
@@ -725,7 +773,7 @@ const make = Effect.gen(function* () {
       const isPullRequestWatched = (source: PullRequestWatchIdentity): boolean =>
         watchedPullRequestKeys.has(threadPullRequestKeyOf(source)) ||
         watchedPullRequestSources.some((watched) => threadPullRequestKeysEqual(watched, source));
-      for (const thread of allActiveThreads) {
+      for (const thread of allPullRequestThreads) {
         for (const link of threadPullRequestsOf(thread)) {
           if (link.watch != null) rememberWatchedPullRequest(link);
         }
@@ -995,7 +1043,7 @@ const make = Effect.gen(function* () {
               if (isPullRequestWatched(prIdentity)) {
                 continue;
               }
-              const activeLinksForPr = allActiveThreads
+              const activeLinksForPr = allPullRequestThreads
                 .filter((thread) => thread.id !== botThreadId)
                 .flatMap((thread) =>
                   threadPullRequestsOf(thread).filter((link) =>
@@ -1019,9 +1067,7 @@ const make = Effect.gen(function* () {
                   right: OrchestrationV2ThreadShell,
                 ) => (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0);
                 const laneShellFor = (thread: OrchestrationV2ThreadShell) =>
-                  allActiveThreads.find(
-                    (candidate) => candidate.id === botLaneThreadIdFor(thread.id),
-                  );
+                  pullRequestThreadById.get(botLaneThreadIdFor(thread.id));
                 const matchingThread =
                   supervisedActiveThreads
                     .filter(
@@ -1071,7 +1117,26 @@ const make = Effect.gen(function* () {
                   ) {
                     return false;
                   }
-                  if (typeof projections.getShellSnapshot === "function") {
+                  const watchedThreadsNow = yield* readPullRequestThreadLinks({
+                    watchedOnly: true,
+                  });
+                  if (watchedThreadsNow !== null) {
+                    if (
+                      watchedThreadsNow.some(
+                        (thread) =>
+                          thread.id !== botThreadId &&
+                          threadPullRequestsOf(thread).some(
+                            (link) =>
+                              link.source !== "stack-dismissed" &&
+                              link.watch !== undefined &&
+                              link.endedWatch === undefined &&
+                              threadPullRequestKeysEqual(link, pr),
+                          ),
+                      )
+                    ) {
+                      return false;
+                    }
+                  } else if (typeof projections.getShellSnapshot === "function") {
                     const snapshotNow = yield* projections
                       .getShellSnapshot({ location: "active" })
                       .pipe(Effect.orElseSucceed(() => null));
@@ -1195,7 +1260,7 @@ const make = Effect.gen(function* () {
               }
 
               // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
-              const alreadyHandled = activeThreads.some((thread) =>
+              const alreadyHandled = activeThreadLinkViews.some((thread) =>
                 threadPullRequestsOf(thread).some(
                   (link) =>
                     ((link.source !== "stack-dismissed" && link.watch != null) ||
@@ -1371,8 +1436,25 @@ const make = Effect.gen(function* () {
     }
 
     const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const staleThreadIds = settings.botGlobalSupervision
+      ? undefined
+      : settings.botWatchedThreadIds.filter(
+          (id) =>
+            id !== botThreadId &&
+            !isBotLaneThreadId(id) &&
+            !settings.botExcludedThreadIds.includes(id),
+        );
+    if (staleThreadIds !== undefined && staleThreadIds.length === 0) {
+      alertedStaleRuns.clear();
+      return;
+    }
     const snapshot = yield* projections
-      .getShellSnapshot({ location: "active" })
+      .getShellSnapshot({
+        location: "active",
+        listedOnly: true,
+        unsettledOnly: true,
+        ...(staleThreadIds === undefined ? {} : { threadIds: staleThreadIds }),
+      })
       .pipe(Effect.orElseSucceed(() => null));
     if (snapshot === null) return;
 
