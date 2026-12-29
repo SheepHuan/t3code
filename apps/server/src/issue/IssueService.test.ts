@@ -203,6 +203,9 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
 
 interface MakeServiceInput {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
+  readonly rootIdentities?:
+    | Readonly<Record<string, RepositoryIdentity | null>>
+    | ((cwd: string, options?: { readonly refresh?: boolean }) => RepositoryIdentity | null);
   readonly refreshedProject?: () => OrchestrationProjectShell;
   readonly trackers: ReadonlyArray<IssueTrackerApi>;
   readonly bindings?: Record<string, IssueTrackerProjectBinding>;
@@ -218,8 +221,11 @@ interface MakeServiceInput {
 function projectServiceTestLayer(
   projects: ReadonlyArray<OrchestrationProjectShell>,
   refreshedProject?: () => OrchestrationProjectShell,
+  rootIdentities?: MakeServiceInput["rootIdentities"],
 ) {
-  const seededIdentities = new Map<string, RepositoryIdentity | null>();
+  const seededIdentities = new Map<string, RepositoryIdentity | null>(
+    typeof rootIdentities === "function" ? [] : Object.entries(rootIdentities ?? {}),
+  );
   for (const project of projects) {
     if (project.repositoryIdentity != null) {
       seededIdentities.set(project.workspaceRoot, project.repositoryIdentity);
@@ -231,7 +237,12 @@ function projectServiceTestLayer(
   const identityResolver = Layer.succeed(
     RepositoryIdentityResolver.RepositoryIdentityResolver,
     RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-      resolve: (cwd) => Effect.succeed(seededIdentities.get(cwd) ?? null),
+      resolve: (cwd, options) =>
+        Effect.succeed(
+          typeof rootIdentities === "function"
+            ? (rootIdentities(cwd, options) ?? seededIdentities.get(cwd) ?? null)
+            : (seededIdentities.get(cwd) ?? null),
+        ),
     }),
   );
   const enrichmentLayer = ProjectEnrichmentService.layer.pipe(
@@ -278,6 +289,7 @@ function projectServiceTestLayer(
               projectId: project.id,
               title: project.title,
               workspaceRoot: project.workspaceRoot,
+              ...(project.workspaceConfig ? { workspaceConfig: project.workspaceConfig } : {}),
               defaultModelSelection: project.defaultModelSelection,
               scripts: project.scripts,
               createdAt: project.createdAt,
@@ -341,7 +353,11 @@ function makeServiceLayer(input: MakeServiceInput) {
   const gitWorkflowLayer = GitWorkflow.layerGitOnly.pipe(
     Layer.provide(Layer.mergeAll(gitDriverLayer, vcsRegistryLayer, nodeLayer)),
   );
-  const projectLayer = projectServiceTestLayer(input.projects, input.refreshedProject);
+  const projectLayer = projectServiceTestLayer(
+    input.projects,
+    input.refreshedProject,
+    input.rootIdentities,
+  );
   const sourceControlRegistryLayer = Layer.effect(
     SourceControlProviderRegistry.SourceControlProviderRegistry,
     SourceControlProviderRegistry.makeWithProviders([]),
@@ -443,11 +459,16 @@ function makeServiceLayer(input: MakeServiceInput) {
           IssueTrackerRegistry.IssueTrackerRegistry,
           IssueTrackerRegistry.fromTrackers(input.trackers),
         ),
-        projectServiceTestLayer(input.projects, input.refreshedProject),
+        projectServiceTestLayer(input.projects, input.refreshedProject, input.rootIdentities),
         Layer.succeed(
           RepositoryIdentityResolver.RepositoryIdentityResolver,
           RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-            resolve: () => Effect.succeed(null),
+            resolve: (cwd, options) =>
+              Effect.succeed(
+                typeof input.rootIdentities === "function"
+                  ? input.rootIdentities(cwd, options)
+                  : (input.rootIdentities?.[cwd] ?? null),
+              ),
           }),
         ),
       ),
@@ -1275,6 +1296,159 @@ describe("IssueService scope project ranking", () => {
         scope: "acme/web",
       });
       expect(candidates.map((candidate) => candidate.id)).toEqual(["first", "second"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "discovers git-host scopes from workspaceConfig.roots when the container workspaceRoot is not a repository",
+    () =>
+      Effect.gen(function* () {
+        const listedScopes: string[] = [];
+        const webRoot = "/code/web";
+        const apiRoot = "/code/api";
+        const multi = project({
+          id: "multi-container",
+          title: "web + api",
+          workspaceRoot: "/workspaces/multi-container",
+          workspaceConfig: {
+            version: 1,
+            roots: [
+              {
+                id: "root-1",
+                alias: "web",
+                sourcePath: webRoot,
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write",
+              },
+              {
+                id: "root-2",
+                alias: "api",
+                sourcePath: apiRoot,
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write",
+              },
+            ],
+          } as never,
+        });
+        const service = yield* makeService({
+          projects: [multi],
+          rootIdentities: {
+            [webRoot]: {
+              provider: SourceControlProviderKind.make("github"),
+              canonicalKey: "github.com/acme/web",
+              displayName: "acme/web",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/acme/web.git",
+              },
+            },
+            [apiRoot]: {
+              provider: SourceControlProviderKind.make("github"),
+              canonicalKey: "github.com/acme/api",
+              displayName: "acme/api",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/acme/api.git",
+              },
+            },
+          },
+          trackers: [
+            fakeTracker({
+              listIssues: (input) =>
+                Effect.sync(() => {
+                  listedScopes.push(input.scope);
+                  return { items: [issue("1")], nextCursor: null };
+                }),
+            }),
+          ],
+        });
+
+        const listed = yield* service.list({ state: "open" });
+        expect(listedScopes.toSorted()).toEqual(["acme/api", "acme/web"]);
+        expect(listed.scopes?.map((scope) => scope.scope).toSorted()).toEqual([
+          "acme/api",
+          "acme/web",
+        ]);
+        const candidates = yield* service.projectsForScope({
+          tracker: GITHUB,
+          host: "github.com",
+          scope: "acme/api",
+        });
+        expect(candidates.map((candidate) => candidate.id)).toEqual(["multi-container"]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("refreshes child workspaceConfig.roots identities before authorizing writes", () =>
+    Effect.gen(function* () {
+      const apiRoot = "/code/api";
+      let cachedRepo = "acme/old";
+      let liveRepo = "acme/old";
+      let writeCalls = 0;
+      const multi = project({
+        id: "multi-write",
+        title: "multi-write",
+        workspaceRoot: "/workspaces/multi-write",
+        workspaceConfig: {
+          version: 1,
+          roots: [
+            {
+              id: "root-1",
+              alias: "api",
+              sourcePath: apiRoot,
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write",
+            },
+          ],
+        } as never,
+      });
+      const identityFor = (repo: string): RepositoryIdentity => ({
+        provider: SourceControlProviderKind.make("github"),
+        canonicalKey: `github.com/${repo}`,
+        displayName: repo,
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: `https://github.com/${repo}.git`,
+        },
+      });
+      const service = yield* makeService({
+        projects: [multi],
+        rootIdentities: (cwd, options) => {
+          if (cwd !== apiRoot) return null;
+          if (options?.refresh === true) cachedRepo = liveRepo;
+          return identityFor(cachedRepo);
+        },
+        trackers: [
+          fakeTracker({
+            setState: () =>
+              Effect.sync(() => {
+                writeCalls += 1;
+              }),
+          }),
+        ],
+      });
+
+      const oldRef = {
+        projectId: multi.id,
+        tracker: GITHUB,
+        scope: "acme/old",
+        key: "1",
+      };
+      yield* service.setState({ ...oldRef, state: "In Progress" });
+      expect(writeCalls).toBe(1);
+
+      liveRepo = "acme/new";
+      const stale = yield* Effect.flip(service.setState({ ...oldRef, state: "Closed" }));
+      expect(stale._tag).toBe("IssueOperationError");
+      expect(writeCalls).toBe(1);
+
+      yield* service.setState({ ...oldRef, scope: "acme/new", state: "Closed" });
+      expect(writeCalls).toBe(2);
     }).pipe(Effect.scoped),
   );
 

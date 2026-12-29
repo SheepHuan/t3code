@@ -466,14 +466,65 @@ const make = Effect.gen(function* () {
                 if (!requirements) return standalone;
                 const repositoryIdentity =
                   project.repositoryIdentity ??
-                  (yield* repositoryIdentities.resolve(project.workspaceRoot));
-                const shell = { ...project, repositoryIdentity };
-                const gitBindings = resolveGitHostBindings(shell);
-                const { sources, failure } = yield* requirements.forProject(shell);
-                const requirementProvider = projectIssueProvider(
-                  repositoryIssueKind(repositoryIdentity),
-                  sources,
+                  (yield* repositoryIdentities.resolve(
+                    project.workspaceRoot,
+                    filter.refreshRepository ? { refresh: true } : undefined,
+                  ));
+                const extraPaths = [
+                  ...new Set([
+                    ...(project.workspaceConfig?.roots ?? []).map((root) => root.sourcePath),
+                    ...(project.trackedFolders ?? []).map((folder) => folder.path),
+                  ]),
+                ].filter((folderPath) => folderPath !== project.workspaceRoot);
+                const extraRoots = yield* Effect.forEach(
+                  extraPaths,
+                  (folderPath) =>
+                    repositoryIdentities
+                      .resolve(folderPath, filter.refreshRepository ? { refresh: true } : undefined)
+                      .pipe(Effect.map((identity) => ({ cwd: folderPath, identity }))),
+                  { concurrency: SCOPE_CONCURRENCY },
                 );
+                const resolvedRoots = [
+                  { cwd: project.workspaceRoot, identity: repositoryIdentity },
+                  ...extraRoots,
+                ];
+                const allIdentities = resolvedRoots
+                  .map((root) => root.identity)
+                  .filter((identity) => identity !== null);
+                const shell = { ...project, repositoryIdentity };
+                const seenGitBindings = new Set<string>();
+                const gitBindings = allIdentities
+                  .flatMap((identity) =>
+                    resolveGitHostBindings({ ...project, repositoryIdentity: identity }),
+                  )
+                  .filter((binding) => {
+                    const key = JSON.stringify([
+                      binding.tracker,
+                      binding.host.toLowerCase(),
+                      binding.scope.toLowerCase(),
+                    ]);
+                    if (seenGitBindings.has(key)) return false;
+                    seenGitBindings.add(key);
+                    return true;
+                  });
+                const {
+                  sources,
+                  provider: requirementProviderFromSources,
+                  failure,
+                } = yield* requirements.forProject(shell, {
+                  roots: resolvedRoots,
+                  refreshRepository: filter.refreshRepository === true,
+                });
+                const primaryRepositoryKind =
+                  allIdentities
+                    .map((identity) => repositoryIssueKind(identity))
+                    .find((kind) => projectIssueProvider(kind, []) !== undefined) ??
+                  allIdentities
+                    .map((identity) => repositoryIssueKind(identity))
+                    .find((kind) => kind !== undefined);
+                const requirementProvider =
+                  requirementProviderFromSources ??
+                  projectIssueProvider(primaryRepositoryKind, sources);
                 if (failure)
                   errors.push({
                     projectId: project.id,

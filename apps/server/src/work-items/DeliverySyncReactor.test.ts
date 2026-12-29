@@ -3929,3 +3929,51 @@ it.effect(
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
+
+it.effect(
+  "surfaces the underlying sync error message and persists syncError when manual refresh fails",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      yield* insertWorkItem(test.item());
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failIssueRead("invalid-target");
+
+      const manual = yield* Effect.result(sync.refresh(test.item().id));
+      expect(manual._tag).toBe("Failure");
+      if (manual._tag === "Failure") {
+        expect(isWorkItemError(manual.failure)).toBe(true);
+        expect(manual.failure.code).toBe("execution");
+        expect(manual.failure.message).toBe(
+          "Could not synchronize delivery: issue read (invalid-target). Configure an issue source for this project first.",
+        );
+      }
+      expect(test.item().delivery?.syncError).toBe(
+        "Could not synchronize delivery: issue read (invalid-target). Configure an issue source for this project first.",
+      );
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "preserves an unresolved revert verification warning in syncError when manual refresh fails",
+  () => {
+    const revertWarning =
+      "Could not verify deployment of PR #12: commit abc1234 reverted it (Revert #12). Confirm whether to redeploy or reopen the issue.";
+    const test = setup("meituan", 2, false, "meituanIntegrationEnabled", {
+      delivery: { syncError: revertWarning },
+    });
+    return Effect.gen(function* () {
+      yield* insertWorkItem(test.item());
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failIssueRead("unavailable");
+
+      const manual = yield* Effect.result(sync.refresh(test.item().id));
+      expect(manual._tag).toBe("Failure");
+      if (manual._tag === "Failure") {
+        expect(manual.failure.message).toContain("issue read (unavailable)");
+      }
+      expect(test.item().delivery?.syncError).toBe(revertWarning);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);

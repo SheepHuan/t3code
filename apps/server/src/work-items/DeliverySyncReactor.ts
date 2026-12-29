@@ -121,6 +121,11 @@ const isConfirmableTerminalMcmFailure = (cause: unknown): boolean =>
 const isRevertVerificationError = (error: string | null | undefined): boolean =>
   typeof error === "string" && REVERT_VERIFICATION_ERROR.test(error);
 
+const shouldPersistSyncError = (
+  currentSyncError: string | null | undefined,
+  nextSyncError: string,
+): boolean => currentSyncError !== nextSyncError && !isRevertVerificationError(currentSyncError);
+
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
     const operation = error.operation === "setState" ? "setState" : "read";
@@ -1598,7 +1603,7 @@ export const layer = Layer.effect(
                               return { kind: "skipped" as const };
                             if (
                               current.delivery !== undefined &&
-                              current.delivery.syncError !== syncError
+                              shouldPersistSyncError(current.delivery.syncError, syncError)
                             ) {
                               current = yield* items.recordDelivery(current.id, current.version, {
                                 ...current.delivery,
@@ -1660,11 +1665,27 @@ export const layer = Layer.effect(
                       ) {
                         return;
                       }
+                      let latest = current.value;
+                      const syncError = syncErrorMessage(cause);
+                      if (
+                        latest.delivery !== undefined &&
+                        shouldPersistSyncError(latest.delivery.syncError, syncError)
+                      ) {
+                        const recorded = yield* items
+                          .recordDelivery(latest.id, latest.version, {
+                            ...latest.delivery,
+                            syncError,
+                          })
+                          .pipe(Effect.option);
+                        if (Option.isSome(recorded)) {
+                          latest = recorded.value;
+                        }
+                      }
                       yield* recordFailureBackoff(
                         id,
                         initial.projectId,
                         initial.version,
-                        current.value.version,
+                        latest.version,
                         previousBackoff,
                         cause,
                       );
@@ -1685,7 +1706,7 @@ export const layer = Layer.effect(
           ? cause
           : new WorkItemError({
               code: "execution",
-              message: "Could not refresh delivery progress.",
+              message: syncErrorMessage(cause),
               cause,
             }),
       ),

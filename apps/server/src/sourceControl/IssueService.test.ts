@@ -1019,4 +1019,509 @@ describe("IssueService Meituan cache", () => {
       expect(test.calls.reads).toBe(1);
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   });
+
+  it.effect(
+    "discovers and reads issue sources across workspaceConfig.roots when the container workspaceRoot is not a repository",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("multi-netflow");
+        const containerRoot = "/workspaces/multi-netflow";
+        const netflowRoot = "/code/beidou-netflow";
+        const opsRoot = "/code/netflow-operation";
+        const netflowIdentity = {
+          provider: SourceControlProviderKind.make("meituan"),
+          canonicalKey: "git.sankuai.com/sa/beidou-netflow",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "ssh://git@git.sankuai.com/sa/beidou-netflow.git",
+          },
+          origin: {
+            canonicalKey: "git.sankuai.com/sa/beidou-netflow",
+            remoteUrl: "ssh://git@git.sankuai.com/sa/beidou-netflow.git",
+          },
+        };
+        const opsIdentity = {
+          provider: SourceControlProviderKind.make("meituan"),
+          canonicalKey: "git.sankuai.com/sa/netflow-operation",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "ssh://git@git.sankuai.com/sa/netflow-operation.git",
+          },
+          origin: {
+            canonicalKey: "git.sankuai.com/sa/netflow-operation",
+            remoteUrl: "ssh://git@git.sankuai.com/sa/netflow-operation.git",
+          },
+        };
+        const multiProject = {
+          id: projectId,
+          title: "beidou-netflow + netflow-operation",
+          workspaceRoot: containerRoot,
+          repositoryIdentity: null,
+          workspaceConfig: {
+            version: 1,
+            roots: [
+              {
+                id: "root-1" as never,
+                alias: "beidou-netflow",
+                sourcePath: netflowRoot,
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write" as const,
+              },
+              {
+                id: "root-2" as never,
+                alias: "netflow-operation",
+                sourcePath: opsRoot,
+                description: "",
+                defaultSelected: true,
+                accessIntent: "write" as const,
+              },
+            ],
+          },
+          scripts: [],
+          defaultModelSelection: null,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+        const readCwds: string[] = [];
+        const provider = fakeSourceControlProvider("meituan", {
+          repositoryNameFromRemoteUrl: Provider.repositoryPathFromRemoteUrl,
+          discoverIssueSources: ({ cwd }) =>
+            Effect.succeed(
+              cwd === netflowRoot || cwd === opsRoot
+                ? [{ provider: "meituan" as const, host: "mep.sankuai.com", scope: "6259" }]
+                : [],
+            ),
+          issueBoard: {
+            search: () => Effect.succeed({ issues: [], hasMore: false }),
+            read: ({ cwd, source, id }) => {
+              readCwds.push(cwd);
+              return Effect.succeed({
+                id,
+                url: `https://mep.sankuai.com/app/ones/space/${source.scope}/workItem/requirement/detail/${id}`,
+                title: `Issue ${id}`,
+                state: "开发",
+                stateCategory: "doing",
+                type: "REQUIREMENT",
+                assignees: [],
+                priority: "P2",
+                updatedAt: "2026-12-28T00:00:00Z",
+                body: "",
+                bodyFormat: "html",
+                transitions: [],
+              });
+            },
+            people: () => Effect.die("unexpected people"),
+            metadata: () => Effect.die("unexpected metadata"),
+            create: () => Effect.die("unexpected create"),
+            setState: () => Effect.die("unexpected setState"),
+          },
+        });
+        const meituanHost = {
+          kind: SourceControlProviderKind.make("meituan"),
+          name: "Meituan",
+          baseUrl: "https://git.sankuai.com",
+        };
+        const service = yield* Service.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              KeyValueStore.layerMemory,
+              NodeCrypto.layer,
+              Settings.ServerSettingsService.layerTest({
+                meituanIntegrationEnabled: true,
+                meituanRequirementsEnabled: true,
+              }),
+              Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+              Layer.succeed(Projects.ProjectService, {
+                listShells: () => Effect.succeed([multiProject]),
+                getShell: (id: ProjectId, cwd?: string) => {
+                  if (id !== projectId) return Effect.succeedNone;
+                  if (cwd === netflowRoot)
+                    return Effect.succeedSome({
+                      ...multiProject,
+                      workspaceRoot: netflowRoot,
+                      repositoryIdentity: netflowIdentity,
+                    });
+                  if (cwd === opsRoot)
+                    return Effect.succeedSome({
+                      ...multiProject,
+                      workspaceRoot: opsRoot,
+                      repositoryIdentity: opsIdentity,
+                    });
+                  return Effect.succeedSome(multiProject);
+                },
+              } as unknown as Projects.ProjectService["Service"]),
+              Layer.succeed(Providers.SourceControlProviderRegistry, {
+                resolveLink: () => Effect.undefined,
+                get: () => Effect.succeed(provider),
+                resolveHandle: ({
+                  cwd,
+                  context,
+                }: {
+                  readonly cwd: string;
+                  readonly context?: Provider.SourceControlProviderContext | null;
+                }) => {
+                  if (cwd === containerRoot) {
+                    return Effect.fail(
+                      new SourceControlProviderError({
+                        provider: SourceControlProviderKind.make("unknown"),
+                        cwd,
+                        operation: "detectProvider",
+                        detail: "No supported VCS repository was detected.",
+                        cause: new VcsUnsupportedOperationError({
+                          operation: "VcsDriverRegistry.resolve",
+                          kind: VcsDriverKind.make("unknown"),
+                          detail: "No supported VCS repository was detected.",
+                        }),
+                      }),
+                    );
+                  }
+                  return Effect.succeed({
+                    provider,
+                    context: context ?? {
+                      remoteName: "origin",
+                      remoteUrl:
+                        cwd === netflowRoot
+                          ? netflowIdentity.locator.remoteUrl
+                          : opsIdentity.locator.remoteUrl,
+                      provider: meituanHost,
+                    },
+                  });
+                },
+              } as unknown as Providers.SourceControlProviderRegistry["Service"]),
+            ),
+          ),
+        );
+
+        const [listed] = yield* service.sources({ projectIds: [projectId] });
+        expect(listed).toEqual({
+          projectId,
+          provider: "meituan",
+          repository: "sa/beidou-netflow",
+          sources: [{ provider: "meituan", host: "mep.sankuai.com", scope: "6259" }],
+          manual: false,
+        });
+
+        const tracker = yield* service.trackerSources;
+        expect((yield* tracker.forProject(multiProject)).sources).toEqual([
+          { provider: "meituan", host: "mep.sankuai.com", scope: "6259" },
+        ]);
+
+        const detail = yield* service.read({
+          projectId,
+          provider: "meituan",
+          scope: "6259",
+          id: "97069924",
+        });
+        expect(detail.id).toBe("97069924");
+        expect(readCwds).toEqual([netflowRoot]);
+      }),
+  );
+
+  it.effect(
+    "preserves configured sources in mixed-provider workspaces, surfaces partial failures as unavailable, and falls back when the primary folder is missing",
+    () =>
+      Effect.gen(function* () {
+        const mixedId = ProjectId.make("mixed-workspace");
+        const partialId = ProjectId.make("partial-failure");
+        const missingPrimaryId = ProjectId.make("missing-primary");
+        const containerRoot = "/workspaces/container";
+        const ghRoot = "/code/github-fork";
+        const mepRootA = "/code/mep-a";
+        const mepRootB = "/code/mep-b";
+        const ghIdentity = {
+          provider: SourceControlProviderKind.make("github"),
+          canonicalKey: "github.com/org/parent",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "upstream",
+            remoteUrl: "https://github.com/org/parent.git",
+          },
+          origin: {
+            canonicalKey: "github.com/me/fork",
+            remoteUrl: "https://github.com/me/fork.git",
+          },
+        };
+        const mepIdentity = (repo: string) => ({
+          provider: SourceControlProviderKind.make("meituan"),
+          canonicalKey: `git.sankuai.com/sa/${repo}`,
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `ssh://git@git.sankuai.com/sa/${repo}.git`,
+          },
+          origin: {
+            canonicalKey: `git.sankuai.com/sa/${repo}`,
+            remoteUrl: `ssh://git@git.sankuai.com/sa/${repo}.git`,
+          },
+        });
+        const makeMulti = (
+          id: ProjectId,
+          rootPaths: ReadonlyArray<string>,
+          primary = containerRoot,
+        ) => ({
+          id,
+          title: id,
+          workspaceRoot: primary,
+          repositoryIdentity: null,
+          workspaceConfig: {
+            version: 1,
+            roots: rootPaths.map((sourcePath, index) => ({
+              id: `root-${index + 1}` as never,
+              alias: `root-${index + 1}`,
+              sourcePath,
+              description: "",
+              defaultSelected: true,
+              accessIntent: "write" as const,
+            })),
+          },
+          scripts: [],
+          defaultModelSelection: null,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        });
+        let mixedRoots = [ghRoot, mepRootA];
+        const mixedProject = () => makeMulti(mixedId, mixedRoots);
+        const partialProject = makeMulti(partialId, [mepRootA, mepRootB]);
+        const missingPrimaryProject = makeMulti(missingPrimaryId, [mepRootA], "/deleted/primary");
+
+        const ghHost = {
+          kind: SourceControlProviderKind.make("github"),
+          name: "GitHub",
+          baseUrl: "https://github.com",
+        };
+        const mepHost = {
+          kind: SourceControlProviderKind.make("meituan"),
+          name: "Meituan",
+          baseUrl: "https://git.sankuai.com",
+        };
+        const readBoard = (providerName: "github" | "meituan") => ({
+          search: () => Effect.succeed({ issues: [], hasMore: false }),
+          read: ({ source, id }: { readonly source: IssueSource; readonly id: string }) =>
+            Effect.succeed({
+              id,
+              url:
+                providerName === "meituan"
+                  ? `https://mep.sankuai.com/app/ones/space/${source.scope}/workItem/requirement/detail/${id}`
+                  : `https://${source.host}/${source.scope}/issues/${id}`,
+              title: `${source.provider}:${source.scope}`,
+              state: "open",
+              stateCategory: "doing" as const,
+              type: "REQUIREMENT",
+              assignees: [],
+              priority: "P2",
+              updatedAt: "2026-12-28T00:00:00Z",
+              body: "",
+              bodyFormat: "markdown" as const,
+              transitions: [],
+            }),
+          people: () => Effect.die("unexpected people"),
+          metadata: () => Effect.die("unexpected metadata"),
+          create: () => Effect.die("unexpected create"),
+          setState: () => Effect.die("unexpected setState"),
+        });
+        const ghProvider = fakeSourceControlProvider("github", {
+          repositoryNameFromRemoteUrl: Provider.repositoryPathFromRemoteUrl,
+          issueBoard: readBoard("github"),
+        });
+        const mepProvider = fakeSourceControlProvider("meituan", {
+          repositoryNameFromRemoteUrl: Provider.repositoryPathFromRemoteUrl,
+          discoverIssueSources: ({ cwd }) =>
+            cwd === mepRootB
+              ? Effect.fail(
+                  new SourceControlProviderError({
+                    provider: SourceControlProviderKind.make("meituan"),
+                    cwd,
+                    operation: "discoverIssueSources",
+                    detail: "Temporary discovery error",
+                  }),
+                )
+              : Effect.succeed([
+                  { provider: "meituan" as const, host: "mep.sankuai.com", scope: "100" },
+                ]),
+          issueBoard: readBoard("meituan"),
+        });
+
+        const settingsLayer = Settings.ServerSettingsService.layerTest({
+          meituanIntegrationEnabled: true,
+          meituanRequirementsEnabled: true,
+          issueProjectSources: {
+            [mixedId]: [{ provider: "meituan", host: "mep.sankuai.com", scope: "6259" }],
+          },
+        });
+        const envLayer = Layer.mergeAll(
+          KeyValueStore.layerMemory,
+          NodeCrypto.layer,
+          settingsLayer,
+          Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedNone,
+          } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          Layer.succeed(Projects.ProjectService, {
+            listShells: () =>
+              Effect.succeed([mixedProject(), partialProject, missingPrimaryProject]),
+            getShell: (id: ProjectId, cwd?: string, lookup?: string) => {
+              const shell =
+                id === mixedId
+                  ? mixedProject()
+                  : id === partialId
+                    ? partialProject
+                    : id === missingPrimaryId
+                      ? missingPrimaryProject
+                      : null;
+              if (!shell) return Effect.succeedNone;
+              if (id === missingPrimaryId && cwd === undefined && lookup !== "peek") {
+                return Effect.fail(
+                  new SourceControlProviderError({
+                    provider: SourceControlProviderKind.make("meituan"),
+                    cwd: "/deleted/primary",
+                    operation: "readProject",
+                    detail: "primary directory missing",
+                  }),
+                );
+              }
+              if (cwd === ghRoot)
+                return Effect.succeedSome({
+                  ...shell,
+                  workspaceRoot: ghRoot,
+                  repositoryIdentity: ghIdentity,
+                });
+              if (cwd === mepRootA)
+                return Effect.succeedSome({
+                  ...shell,
+                  workspaceRoot: mepRootA,
+                  repositoryIdentity: mepIdentity("mep-a"),
+                });
+              if (cwd === mepRootB)
+                return Effect.succeedSome({
+                  ...shell,
+                  workspaceRoot: mepRootB,
+                  repositoryIdentity: mepIdentity("mep-b"),
+                });
+              return Effect.succeedSome(shell);
+            },
+          } as unknown as Projects.ProjectService["Service"]),
+          Layer.succeed(Providers.SourceControlProviderRegistry, {
+            resolveLink: () => Effect.undefined,
+            get: (kind: SourceControlProviderKind) =>
+              Effect.succeed(kind === "github" ? ghProvider : mepProvider),
+            resolveHandle: ({
+              cwd,
+              context,
+            }: {
+              readonly cwd: string;
+              readonly context?: Provider.SourceControlProviderContext | null;
+            }) => {
+              if (cwd === containerRoot) {
+                return Effect.fail(
+                  new SourceControlProviderError({
+                    provider: SourceControlProviderKind.make("unknown"),
+                    cwd,
+                    operation: "detectProvider",
+                    detail: "No supported VCS repository was detected.",
+                    cause: new VcsUnsupportedOperationError({
+                      operation: "VcsDriverRegistry.resolve",
+                      kind: VcsDriverKind.make("unknown"),
+                      detail: "No supported VCS repository was detected.",
+                    }),
+                  }),
+                );
+              }
+              if (cwd === ghRoot) {
+                return Effect.succeed({
+                  provider: ghProvider,
+                  context: context ?? {
+                    remoteName: "origin",
+                    remoteUrl: ghIdentity.origin.remoteUrl,
+                    provider: ghHost,
+                  },
+                });
+              }
+              return Effect.succeed({
+                provider: mepProvider,
+                context: context ?? {
+                  remoteName: "origin",
+                  remoteUrl:
+                    cwd === mepRootB
+                      ? "ssh://git@git.sankuai.com/sa/mep-b.git"
+                      : "ssh://git@git.sankuai.com/sa/mep-a.git",
+                  provider: mepHost,
+                },
+              });
+            },
+          } as unknown as Providers.SourceControlProviderRegistry["Service"]),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* Service.IssueService;
+          const settings = yield* Settings.ServerSettingsService;
+
+          // Mixed [github, meituan] honors explicit MEP configuration regardless of root order.
+          expect(
+            (yield* service.read({
+              projectId: mixedId,
+              provider: "meituan",
+              scope: "6259",
+              id: "1",
+            })).title,
+          ).toBe("meituan:6259");
+
+          // Clearing manual config on [github-fork, meituan] selects GitHub and skips tracker
+          // discovery so fork upstream bindings remain intact in tracker IssueService.
+          yield* settings.updateSettings({ issueProjectSources: { [mixedId]: [] } });
+          const tracker = yield* service.trackerSources;
+          expect(yield* tracker.forProject(mixedProject())).toEqual({
+            sources: [],
+            provider: "github",
+          });
+
+          // Reversed [meituan, github] falls back to GitHub when Meituan requirements are disabled.
+          mixedRoots = [mepRootA, ghRoot];
+          yield* settings.updateSettings({ meituanRequirementsEnabled: false });
+          expect((yield* service.sources({ projectIds: [mixedId] }))[0]?.sources).toEqual([
+            { provider: "github", host: "github.com", scope: "me/fork" },
+          ]);
+          yield* settings.updateSettings({ meituanRequirementsEnabled: true });
+
+          // Partial discovery failure: healthy root A serves 100, unmatched target returns
+          // unavailable (not invalid-target) so DeliverySyncReactor retries instead of parking.
+          expect(
+            (yield* service.read({
+              projectId: partialId,
+              provider: "meituan",
+              scope: "100",
+              id: "1",
+            })).title,
+          ).toBe("meituan:100");
+          const missed = yield* service
+            .read({ projectId: partialId, provider: "meituan", scope: "6259", id: "1" })
+            .pipe(Effect.flip);
+          expect(missed.reason).toBe("unavailable");
+          const [partialListed] = yield* service.sources({ projectIds: [partialId] });
+          expect(partialListed?.sources).toEqual([
+            { provider: "meituan", host: "mep.sankuai.com", scope: "100" },
+          ]);
+          expect(partialListed?.error).toBeTruthy();
+
+          // Missing primary folder falls back to peek so healthy child roots remain readable.
+          expect(
+            (yield* service.read({
+              projectId: missingPrimaryId,
+              provider: "meituan",
+              scope: "100",
+              id: "1",
+            })).title,
+          ).toBe("meituan:100");
+        }).pipe(
+          Effect.provide(
+            Layer.effect(Service.IssueService, Service.make).pipe(Layer.provideMerge(envLayer)),
+          ),
+        );
+      }),
+  );
 });
