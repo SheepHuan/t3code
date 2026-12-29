@@ -1,11 +1,15 @@
 import {
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type RepositoryIdentity,
+  type ThreadPullRequestLink,
   type VcsListRefsResult,
   type VcsRef,
+  type VcsStatusResult,
   type ProjectId,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { gitCommandErrorDetail, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
 import * as Schema from "effect/Schema";
@@ -511,8 +515,170 @@ export function resolveBranchTriggerLabel(
 export function resolveBranchToolbarPrBranch(input: {
   activeThreadBranch: string | null;
   resolvedActiveBranch: string | null;
+  isRepositoryScoped?: boolean;
 }): string | null {
+  if (input.isRepositoryScoped) {
+    return input.resolvedActiveBranch;
+  }
   return input.activeThreadBranch === input.resolvedActiveBranch ? input.activeThreadBranch : null;
+}
+
+export function findWorkspaceRepositoryIdentity(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projects: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly workspaceRoot: string;
+    readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
+  }>;
+  readonly sourcePathsAtBind: ReadonlyArray<string>;
+  readonly checkoutRoot: string | null | undefined;
+  readonly isSoleWorkspaceResource: boolean;
+  readonly activeProjectIdentity: RepositoryIdentity | null | undefined;
+}): RepositoryIdentity | null {
+  const {
+    environmentId,
+    projects,
+    sourcePathsAtBind,
+    checkoutRoot,
+    isSoleWorkspaceResource,
+    activeProjectIdentity,
+  } = input;
+  const matched = projects.find(
+    (candidate) =>
+      candidate.environmentId === environmentId &&
+      candidate.repositoryIdentity != null &&
+      (sourcePathsAtBind.some(
+        (path) =>
+          candidate.workspaceRoot === path || candidate.repositoryIdentity?.rootPath === path,
+      ) ||
+        (checkoutRoot != null &&
+          (candidate.workspaceRoot === checkoutRoot ||
+            candidate.repositoryIdentity.rootPath === checkoutRoot))),
+  )?.repositoryIdentity;
+  return matched ?? (isSoleWorkspaceResource ? (activeProjectIdentity ?? null) : null);
+}
+
+export function matchWorkspaceRepositoryPullRequestLinks(input: {
+  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink>;
+  readonly branchPrUrl: string | null;
+  readonly repositoryIdentity: RepositoryIdentity | null;
+  readonly resourceName: string | null;
+  readonly isSoleWorkspaceResource: boolean;
+  readonly activeBranch: string | null;
+  readonly isDefaultBranch: boolean;
+}): ReadonlyArray<ThreadPullRequestLink> {
+  if (input.pullRequests.length === 0) return [];
+  if (input.branchPrUrl !== null) {
+    const parsedBranchPr = sourceControlClients.parseChangeRequestUrl(input.branchPrUrl)?.link;
+    if (parsedBranchPr === undefined) return [];
+    const targetHost = (parsedBranchPr.authority ?? parsedBranchPr.host).toLowerCase();
+    const targetRepository = parsedBranchPr.repository.toLowerCase();
+    return input.pullRequests.filter(
+      (link) =>
+        link.host.toLowerCase() === targetHost &&
+        link.repository.toLowerCase() === targetRepository,
+    );
+  }
+  if (input.activeBranch === null) return [];
+  if (input.repositoryIdentity !== null && input.repositoryIdentity.provider !== undefined) {
+    const client = sourceControlClients.get(input.repositoryIdentity.provider);
+    const repoMatches = input.pullRequests.filter((link) => {
+      const parsed = sourceControlClients.parseChangeRequestUrl(link.url);
+      return (
+        parsed !== null &&
+        parsed.definition.kind === input.repositoryIdentity!.provider &&
+        client.isChangeRequestInRepository(input.repositoryIdentity!, parsed.link)
+      );
+    });
+    const activeRepoMatches = repoMatches.filter((link) => link.source !== "stack-dismissed");
+    const exactBranchMatches = activeRepoMatches.filter(
+      (link) => link.snapshot?.headBranch === input.activeBranch,
+    );
+    if (exactBranchMatches.length > 0) return exactBranchMatches;
+    return input.isDefaultBranch ? [] : activeRepoMatches.filter((link) => link.snapshot === null);
+  }
+  const normalizedResourceName = input.resourceName?.toLowerCase() ?? null;
+  return input.pullRequests.filter((link) => {
+    if (link.snapshot?.headBranch !== input.activeBranch) return false;
+    if (input.isSoleWorkspaceResource) return true;
+    return (
+      normalizedResourceName !== null &&
+      link.repository.split("/").at(-1)?.toLowerCase() === normalizedResourceName
+    );
+  });
+}
+
+export function resolveBranchToolbarDisplayedPullRequest(input: {
+  readonly isRepositoryScoped: boolean;
+  readonly activeBranch: string | null;
+  readonly branchPr: VcsStatusResult["pr"];
+  readonly repositoryLinks: ReadonlyArray<ThreadPullRequestLink>;
+  readonly currentLinkedPr: ThreadPullRequestLink | null;
+  readonly linkedPr: VcsStatusResult["pr"];
+}): {
+  readonly currentLink: ThreadPullRequestLink | null;
+  readonly pr: VcsStatusResult["pr"];
+  readonly number: number | undefined;
+  readonly url: string | undefined;
+  readonly usedLinkedStatus: boolean;
+} {
+  const { isRepositoryScoped, activeBranch, branchPr, repositoryLinks, currentLinkedPr, linkedPr } =
+    input;
+  if (isRepositoryScoped && branchPr !== null) {
+    if (
+      currentLinkedPr !== null &&
+      sourceControlClients.isSameChangeRequest(branchPr.url, currentLinkedPr.url)
+    ) {
+      return {
+        currentLink: currentLinkedPr,
+        pr: linkedPr ?? branchPr,
+        number: currentLinkedPr.number,
+        url: currentLinkedPr.url,
+        usedLinkedStatus: linkedPr !== null,
+      };
+    }
+    const matchingBranchLink =
+      repositoryLinks.find(
+        (link) =>
+          link.source !== "stack-dismissed" &&
+          sourceControlClients.isSameChangeRequest(branchPr.url, link.url),
+      ) ?? null;
+    return {
+      currentLink: matchingBranchLink,
+      pr: branchPr,
+      number: matchingBranchLink?.number ?? branchPr.number,
+      url: matchingBranchLink?.url ?? branchPr.url,
+      usedLinkedStatus: false,
+    };
+  }
+  if (
+    isRepositoryScoped &&
+    linkedPr !== null &&
+    activeBranch !== null &&
+    linkedPr.headRef !== activeBranch
+  ) {
+    return {
+      currentLink: null,
+      pr: null,
+      number: undefined,
+      url: undefined,
+      usedLinkedStatus: false,
+    };
+  }
+  const pr =
+    linkedPr ??
+    (currentLinkedPr === null ||
+    (branchPr !== null &&
+      sourceControlClients.isSameChangeRequest(branchPr.url, currentLinkedPr.url))
+      ? branchPr
+      : null);
+  return {
+    currentLink: currentLinkedPr,
+    pr,
+    number: currentLinkedPr?.number ?? pr?.number,
+    url: currentLinkedPr?.url ?? pr?.url,
+    usedLinkedStatus: linkedPr !== null,
+  };
 }
 
 export function resolveLocalCheckoutBranchMismatch(input: {
