@@ -12,10 +12,11 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -29,6 +30,10 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useEnvironments } from "../../state/environments";
 import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../state/global-environment-filter";
+import {
   skillEnvironmentIdsKey,
   skillMarketplaceEnvironmentIdsAtom,
   skillMarketplacePermissionsAtom,
@@ -37,6 +42,7 @@ import {
   useSkillSyncBridgeStatus,
 } from "../../state/skills";
 import { useMergedTagRegistry } from "../../state/tags";
+import { useWorkspaceState } from "../../state/workspace";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { MarketplaceDiscoverView } from "./MarketplaceDiscoverView";
 import { SkillDetailSheet } from "./SkillDetailSheet";
@@ -124,12 +130,19 @@ export function SkillsScreen(props: {
   const navigation = useNavigation();
   const route = useRoute();
   const { environments } = useEnvironments();
+  const { environments: workspaceEnvironments } = useWorkspaceState();
+  const knownEnvironmentIds = useMemo(
+    () => workspaceEnvironments.filter((env) => env.isEnabled).map((env) => env.environmentId),
+    [workspaceEnvironments],
+  );
+  const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
   const registry = useMergedSkillsRegistry();
   const bridgeStatus = useSkillSyncBridgeStatus();
   const tagRegistry = useMergedTagRegistry();
   const actions = useSkillActions();
 
   const initialEnvironmentId = props.initialEnvironmentId ?? null;
+  const usesGlobalEnvironmentScope = initialEnvironmentId === null;
   const [activeTab, setActiveTab] = useState<SkillsTab>("installed");
   const [discoverEnvId, setDiscoverEnvId] = useState<EnvironmentId | null>(null);
   const [discoverRefreshToken, setDiscoverRefreshToken] = useState(0);
@@ -143,10 +156,13 @@ export function SkillsScreen(props: {
   if (environmentFilterState.source !== initialEnvironmentId) {
     setEnvironmentFilterState({ source: initialEnvironmentId, value: initialEnvironmentId });
   }
-  const environmentFilter =
+  const explicitEnvironmentFilter =
     environmentFilterState.source === initialEnvironmentId
       ? environmentFilterState.value
       : initialEnvironmentId;
+  const environmentFilter =
+    explicitEnvironmentFilter ??
+    (usesGlobalEnvironmentScope ? globalEnvFilter.selectedSingleEnvironmentId : null);
   const setEnvironmentFilter = (value: EnvironmentId | null) => {
     setEnvironmentFilterState({ source: initialEnvironmentId, value });
   };
@@ -164,12 +180,15 @@ export function SkillsScreen(props: {
   const marketplacePermissions = useAtomValue(
     skillMarketplacePermissionsAtom(skillEnvironmentIdsKey(marketplaceEnvIds)),
   );
-  const marketplaceEnvironments: ReadonlyArray<MobileMarketplaceEnvironmentOption> =
+  const allMarketplaceEnvironments: ReadonlyArray<MobileMarketplaceEnvironmentOption> =
     marketplaceEnvIds.map((envId, index) => ({
       environmentId: envId,
       label: environmentLabels.get(envId) ?? envId,
       canUseMarketplace: marketplacePermissions[index] === true,
     }));
+  const marketplaceEnvironments = usesGlobalEnvironmentScope
+    ? filterVisibleEnvironments(allMarketplaceEnvironments, globalEnvFilter.excludedEnvironmentIds)
+    : allMarketplaceEnvironments;
   const activeDiscoverEnvId = resolveMarketplaceTargetEnvironmentId({
     marketplaceEnvironments,
     selectedEnvironmentId: discoverEnvId,
@@ -193,7 +212,7 @@ export function SkillsScreen(props: {
       connected: true,
     }));
 
-  const effectiveEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary> =
+  const rawEffectiveEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary> =
     connectedSkillSyncEnvironments.length > 0
       ? connectedSkillSyncEnvironments
       : registry.connectedEnvironmentIds.map((environmentId) => ({
@@ -201,12 +220,33 @@ export function SkillsScreen(props: {
           label: environmentLabels.get(environmentId) ?? environmentId,
           connected: true,
         }));
+  const effectiveEnvironments = usesGlobalEnvironmentScope
+    ? filterVisibleEnvironments(rawEffectiveEnvironments, globalEnvFilter.excludedEnvironmentIds)
+    : rawEffectiveEnvironments;
 
   const legacyEnvironmentLabels = Array.from(registry.legacyEnvironmentIds).map(
     (environmentId) => environmentLabels.get(environmentId) ?? environmentId,
   );
 
-  const allItems = buildMobileSkillItems(registry);
+  const rawItems = buildMobileSkillItems(registry);
+  const allItems =
+    usesGlobalEnvironmentScope && globalEnvFilter.isFiltered && explicitEnvironmentFilter === null
+      ? rawItems.filter((item) => {
+          if (globalEnvFilter.visibleEnvironmentIds.length === 0) return false;
+          if (item.kind === "local-only") {
+            return !globalEnvFilter.excludedEnvironmentIds.has(item.originEnvironmentId);
+          }
+          const envScope = item.definition.scope.value.environments;
+          if (envScope.mode === "all") return true;
+          if (envScope.ids.some((id) => !globalEnvFilter.excludedEnvironmentIds.has(id))) {
+            return true;
+          }
+          for (const id of item.installations.keys()) {
+            if (!globalEnvFilter.excludedEnvironmentIds.has(id)) return true;
+          }
+          return false;
+        })
+      : rawItems;
   const attentionCount = countAttentionSkills(allItems);
   const filteredItems = filterMobileSkillItems(
     allItems,
@@ -237,11 +277,18 @@ export function SkillsScreen(props: {
   }
 
   const hasActiveFilters =
-    search.trim().length > 0 || environmentFilter !== null || tagFilter !== null || onlyAttention;
+    search.trim().length > 0 ||
+    environmentFilter !== null ||
+    (usesGlobalEnvironmentScope && globalEnvFilter.isFiltered) ||
+    tagFilter !== null ||
+    onlyAttention;
 
   const clearFilters = () => {
     setSearch("");
     setEnvironmentFilter(null);
+    if (usesGlobalEnvironmentScope && globalEnvFilter.isFiltered) {
+      globalEnvFilter.clearEnvironmentFilter();
+    }
     setTagFilter(null);
     setOnlyAttention(false);
   };
@@ -476,34 +523,41 @@ export function SkillsScreen(props: {
                   </View>
 
                   <View className="flex-row flex-wrap items-center gap-2">
-                    <Menu
-                      actions={[
-                        {
-                          id: "__all__",
-                          title: gt`All environments`,
-                          state: environmentFilter === null ? "on" : "off",
-                        },
-                        ...effectiveEnvironments.map((env) => ({
-                          id: env.environmentId,
-                          title: env.label,
-                          state:
-                            environmentFilter === env.environmentId
-                              ? ("on" as const)
-                              : ("off" as const),
-                        })),
-                      ]}
-                      onPressAction={({ nativeEvent }) => {
-                        const id = nativeEvent.event;
-                        setEnvironmentFilter(id === "__all__" ? null : (id as EnvironmentId));
-                      }}
-                    >
-                      <Chip
-                        label={activeEnvironmentLabel}
-                        icon="desktopcomputer"
-                        trailingIcon="chevron.down"
-                        selected={environmentFilter !== null}
+                    {usesGlobalEnvironmentScope ? (
+                      <GlobalEnvironmentPill
+                        compact
+                        onManageEnvironments={() => navigation.navigate("SettingsEnvironments")}
                       />
-                    </Menu>
+                    ) : (
+                      <Menu
+                        actions={[
+                          {
+                            id: "__all__",
+                            title: gt`All environments`,
+                            state: environmentFilter === null ? "on" : "off",
+                          },
+                          ...effectiveEnvironments.map((env) => ({
+                            id: env.environmentId,
+                            title: env.label,
+                            state:
+                              environmentFilter === env.environmentId
+                                ? ("on" as const)
+                                : ("off" as const),
+                          })),
+                        ]}
+                        onPressAction={({ nativeEvent }) => {
+                          const id = nativeEvent.event;
+                          setEnvironmentFilter(id === "__all__" ? null : (id as EnvironmentId));
+                        }}
+                      >
+                        <Chip
+                          label={activeEnvironmentLabel}
+                          icon="desktopcomputer"
+                          trailingIcon="chevron.down"
+                          selected={environmentFilter !== null}
+                        />
+                      </Menu>
+                    )}
 
                     {tagRegistry.tags.length > 0 ? (
                       <Menu

@@ -17,6 +17,8 @@ export interface AppBarAction {
   readonly iconScale?: number;
   /** Android: always in the overflow menu, never a toolbar button. */
   readonly overflowOnly?: boolean;
+  /** Android: stays directly visible alongside primary menus on compact widths. */
+  readonly primaryInCompactAndroid?: boolean;
   /** iOS: false shares one glass capsule with neighbouring items. Defaults to true. */
   readonly separateBackground?: boolean;
 }

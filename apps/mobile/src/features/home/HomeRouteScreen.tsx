@@ -10,6 +10,10 @@ import { Keyboard, Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  DEFAULT_SIDEBAR_GROUP_BY,
+  DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE,
+} from "@t3tools/contracts/settings";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -21,6 +25,7 @@ import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { filterVisibleEnvironments } from "../../state/global-environment-filter";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -63,6 +68,7 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
+import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
 import { createNewTaskDraft } from "../../state/use-composer-drafts";
 import type { PickerSubmissionResult } from "../tags/RepositoryScopePickerSheet";
@@ -83,6 +89,7 @@ export function HomeRouteScreen() {
   const visible = useHomeRouteVisible();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [localSearchQuery, setLocalSearchQuery] = useState("");
+  const [searchMessages, setSearchMessages] = useState(true);
   const searchQuery =
     Platform.OS === "android" ? primarySidebarSearchQuery : (threadsTab?.query ?? localSearchQuery);
   // From the query, not its setters, which the native search bar and recents bypass. Results
@@ -197,15 +204,62 @@ export function HomeRouteScreen() {
   };
   const {
     options: listOptions,
+    excludedEnvironmentIds,
+    isEnvironmentFiltered,
     setSelectedEnvironmentId,
     setSelectedProjectKeys,
+    clearEnvironmentFilter,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
-  const visibleThreads = threads.filter((thread) => !isMobileBotThread(thread, serverConfigs));
-  const visibleProjects = useMemo(
+  const nonBotThreads = threads.filter((thread) => !isMobileBotThread(thread, serverConfigs));
+  const visibleThreads = useMemo(
+    () => filterVisibleEnvironments(nonBotThreads, excludedEnvironmentIds),
+    [excludedEnvironmentIds, nonBotThreads],
+  );
+  const nonBotProjects = useMemo(
     () => filterMobileNonBotProjects(projects, threads, serverConfigs),
     [projects, serverConfigs, threads],
   );
+  const visibleProjects = useMemo(
+    () => filterVisibleEnvironments(nonBotProjects, excludedEnvironmentIds),
+    [excludedEnvironmentIds, nonBotProjects],
+  );
+  const visiblePendingTasks = useMemo(
+    () => filterVisibleEnvironments(pendingTasks, excludedEnvironmentIds),
+    [excludedEnvironmentIds, pendingTasks],
+  );
+  const visibleEnvironments = useMemo(
+    () => filterVisibleEnvironments(environments, excludedEnvironmentIds),
+    [environments, excludedEnvironmentIds],
+  );
+  const hasUnfilteredThreads =
+    nonBotThreads.some((thread) => thread.archivedAt === null) || pendingTasks.length > 0;
+  const shelfCountNow = useThreadListNow(visibleThreads);
+  const headerShelfCounts = useMemo(() => {
+    let working = 0;
+    let snoozed = 0;
+    let settled = 0;
+    const nowMs = Date.parse(shelfCountNow);
+    for (const thread of visibleThreads) {
+      if (thread.archivedAt !== null) continue;
+      if (thread.settledAt !== null) {
+        settled += 1;
+        continue;
+      }
+      if (
+        thread.snoozedUntil !== null &&
+        Number.isFinite(nowMs) &&
+        Date.parse(thread.snoozedUntil) > nowMs
+      ) {
+        snoozed += 1;
+        continue;
+      }
+      if (thread.latestRun?.status === "running") {
+        working += 1;
+      }
+    }
+    return { working, snoozed, settled };
+  }, [shelfCountNow, visibleThreads]);
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -254,16 +308,17 @@ export function HomeRouteScreen() {
       ),
   );
   const permittedProjectEnvironments = useEnvironmentsWithScope(
-    environments,
+    visibleEnvironments,
     AuthOrchestrationOperateScope,
   );
   const addProjectEnvironmentId = homeAddProjectTarget(
-    environments,
+    visibleEnvironments,
     permittedProjectEnvironments,
     selectedEnvironmentId,
   );
   const selectionResetKey = JSON.stringify([
     selectedEnvironmentId,
+    [...excludedEnvironmentIds].sort(),
     selectedProjectScopes.map((scope) => scope.key),
     searchQuery.trim(),
   ]);
@@ -298,15 +353,12 @@ export function HomeRouteScreen() {
             openSettings(navigation, "SettingsEnvironments");
           }}
           onOpenSettings={Platform.OS === "android" ? () => selectTab("settings") : undefined}
+          shelfCounts={headerShelfCounts}
+          searchMessages={searchMessages}
+          onToggleSearchMessages={() => setSearchMessages((current) => !current)}
           homeActions={
             Platform.OS === "android"
               ? [
-                  {
-                    id: "command-palette",
-                    title: t("Command palette"),
-                    icon: "keyboard",
-                    onPress: openCommandPalette,
-                  },
                   {
                     id: "add-project",
                     title: t("Add project"),
@@ -319,6 +371,12 @@ export function HomeRouteScreen() {
                         StackActions.push("AddProject", { environmentId: addProjectEnvironmentId }),
                       );
                     },
+                  },
+                  {
+                    id: "command-palette",
+                    title: t("Command palette"),
+                    icon: "keyboard",
+                    onPress: openCommandPalette,
                   },
                   {
                     id: "archive",
@@ -365,10 +423,20 @@ export function HomeRouteScreen() {
         <HomeScreen
           bulkActions={threadListActions}
           catalogState={catalogState}
-          environments={environments}
+          environments={visibleEnvironments}
+          excludedEnvironmentIds={excludedEnvironmentIds}
+          hasUnfilteredThreads={hasUnfilteredThreads}
+          hiddenProjectKeys={hiddenProjectKeys}
+          isEnvironmentFiltered={isEnvironmentFiltered}
           onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
           onArchiveThread={archiveThread}
+          onClearEnvironmentFilter={clearEnvironmentFilter}
           onDeleteThread={confirmDeleteThread}
+          onProjectsChange={setSelectedProjectKeys}
+          onResetGrouping={() => {
+            setSidebarGroupBy(DEFAULT_SIDEBAR_GROUP_BY);
+            setSidebarTagMembershipMode(DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE);
+          }}
           onSettleThread={settleThread}
           onSnoozeThread={snoozeThread}
           onUnsnoozeThread={unsnoozeThread}
@@ -401,15 +469,24 @@ export function HomeRouteScreen() {
           onPickerResolved={handlePickerResolved}
           onSelectionChange={setSelection}
           onStartNewTask={startNewTask}
-          pendingTasks={pendingTasks}
+          pendingTasks={visiblePendingTasks}
+          projectFilterOptions={projectFilterOptions}
           projectGroupingMode={listOptions.projectGroupingMode}
           projects={visibleProjects}
           projectSortOrder={listOptions.projectSortOrder}
           searchQuery={searchQuery}
+          searchMessages={searchMessages}
           selectedEnvironmentId={selectedEnvironmentId}
+          selectedProjectKeys={selectedProjectScopes.map((scope) => scope.key)}
           selectedProjectScopes={selectedProjectScopes}
           selection={effectiveSelection}
           threads={visibleThreads}
+          viewOptions={{
+            groupBy: sidebarGroupBy,
+            membershipMode: sidebarTagMembershipMode,
+            onGroupByChange: setSidebarGroupBy,
+            onMembershipModeChange: setSidebarTagMembershipMode,
+          }}
           visible={visible}
         />
       </>

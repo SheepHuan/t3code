@@ -60,6 +60,8 @@ export function ComposerInlineControl(props: {
   readonly suffixWidth?: number;
   /** Show only the icon and chevron; the label still names the control for accessibility. */
   readonly iconOnly?: boolean;
+  /** Render a compact pill surface with a tighter icon + short label layout for single-line composers. */
+  readonly compact?: boolean;
   readonly maxWidth?: ViewStyle["maxWidth"];
   readonly onPress?: () => void;
   readonly selected?: boolean;
@@ -76,6 +78,92 @@ export function ComposerInlineControl(props: {
     props.size,
     { scale, smallIconSize },
   );
+  const effectiveIconSize = props.compact ? Math.min(iconSize, 16) : iconSize;
+  const effectiveChevronSize = props.compact ? Math.min(chevronSize, 11) : chevronSize;
+  const content = (
+    <>
+      {props.renderIcon ? (
+        // minWidth, not width: an account tab beside the logo makes the icon wider.
+        <View
+          className="shrink-0 items-center justify-center"
+          style={{ minWidth: effectiveIconSize, height: effectiveIconSize }}
+        >
+          {props.renderIcon(effectiveIconSize)}
+        </View>
+      ) : props.icon ? (
+        <SymbolView
+          name={props.icon}
+          size={effectiveIconSize}
+          tintColorClassName={
+            props.tone === "warning"
+              ? "accent-warning-foreground"
+              : props.emphasized || props.selected
+                ? "accent-icon"
+                : "accent-icon-muted"
+          }
+          type="monochrome"
+        />
+      ) : null}
+      {props.iconOnly ? null : (
+        <Animated.View
+          className="min-w-0 shrink"
+          entering={animatesLabel && !reducedMotion ? INLINE_CONTROL_LABEL_ENTERING : undefined}
+        >
+          <Text
+            className={cn(
+              props.compact
+                ? "text-xs font-t3-medium"
+                : props.size === "large"
+                  ? "text-base font-t3-medium"
+                  : "text-sm font-t3-medium",
+              props.tone === "warning"
+                ? "text-warning-foreground"
+                : props.emphasized || props.selected
+                  ? "text-foreground"
+                  : "text-foreground-muted",
+            )}
+            numberOfLines={1}
+            ellipsizeMode={props.labelEllipsizeMode}
+          >
+            {props.label}
+          </Text>
+        </Animated.View>
+      )}
+      {!props.iconOnly && props.suffix ? (
+        <View
+          className={cn("min-w-0", props.suffixWidth === undefined ? "shrink" : "shrink-0")}
+          style={{ width: props.suffixWidth }}
+        >
+          {props.suffix}
+        </View>
+      ) : null}
+      {props.showChevron === false ? null : (
+        <View
+          className={cn(
+            "shrink-0",
+            !props.iconOnly &&
+              !props.compact &&
+              (props.chevronDirection === "right" && !props.suffix
+                ? Platform.OS === "android"
+                  ? "-ms-2"
+                  : "-ms-1"
+                : Platform.OS === "android"
+                  ? "-ms-1"
+                  : "-ms-0.5"),
+          )}
+        >
+          <SymbolView
+            name={props.chevronDirection === "right" ? "chevron.right" : "chevron.down"}
+            size={effectiveChevronSize}
+            tintColorClassName={
+              props.emphasized || props.selected ? "accent-icon" : "accent-icon-muted"
+            }
+            type="monochrome"
+          />
+        </View>
+      )}
+    </>
+  );
   return (
     <Animated.View
       style={{
@@ -90,7 +178,11 @@ export function ComposerInlineControl(props: {
         accessibilityState={
           props.static ? undefined : { disabled: props.disabled, selected: props.selected }
         }
-        className="h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
+        className={
+          props.compact
+            ? "h-[44px] flex-row items-center justify-center rounded-xl px-1 active:opacity-70"
+            : "h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
+        }
         disabled={props.disabled || props.static}
         onPress={props.onPress}
         style={{
@@ -99,79 +191,12 @@ export function ComposerInlineControl(props: {
           ...(borderRadius !== undefined ? { borderRadius } : null),
         }}
       >
-        {props.renderIcon ? (
-          // minWidth, not width: an account tab beside the logo makes the icon wider.
-          <View
-            className="shrink-0 items-center justify-center"
-            style={{ minWidth: iconSize, height: iconSize }}
-          >
-            {props.renderIcon(iconSize)}
+        {props.compact ? (
+          <View className="max-w-full flex-row items-center gap-1.5 rounded-lg border border-border-subtle bg-screen/75 px-2 py-1">
+            {content}
           </View>
-        ) : props.icon ? (
-          <SymbolView
-            name={props.icon}
-            size={iconSize}
-            tintColorClassName={
-              props.tone === "warning"
-                ? "accent-warning-foreground"
-                : props.emphasized || props.selected
-                  ? "accent-icon"
-                  : "accent-icon-muted"
-            }
-            type="monochrome"
-          />
-        ) : null}
-        {props.iconOnly ? null : (
-          <Animated.View
-            className="shrink"
-            entering={animatesLabel && !reducedMotion ? INLINE_CONTROL_LABEL_ENTERING : undefined}
-          >
-            <Text
-              className={cn(
-                props.size === "large" ? "text-base font-t3-medium" : "text-sm font-t3-medium",
-                props.tone === "warning"
-                  ? "text-warning-foreground"
-                  : props.emphasized || props.selected
-                    ? "text-foreground"
-                    : "text-foreground-muted",
-              )}
-              numberOfLines={1}
-              ellipsizeMode={props.labelEllipsizeMode}
-            >
-              {props.label}
-            </Text>
-          </Animated.View>
-        )}
-        {!props.iconOnly && props.suffix ? (
-          <View
-            className={cn("min-w-0", props.suffixWidth === undefined ? "shrink" : "shrink-0")}
-            style={{ width: props.suffixWidth }}
-          >
-            {props.suffix}
-          </View>
-        ) : null}
-        {props.showChevron === false ? null : (
-          <View
-            className={cn(
-              !props.iconOnly &&
-                (props.chevronDirection === "right" && !props.suffix
-                  ? Platform.OS === "android"
-                    ? "-ms-2"
-                    : "-ms-1"
-                  : Platform.OS === "android"
-                    ? "-ms-1"
-                    : "-ms-0.5"),
-            )}
-          >
-            <SymbolView
-              name={props.chevronDirection === "right" ? "chevron.right" : "chevron.down"}
-              size={chevronSize}
-              tintColorClassName={
-                props.emphasized || props.selected ? "accent-icon" : "accent-icon-muted"
-              }
-              type="monochrome"
-            />
-          </View>
+        ) : (
+          content
         )}
       </Pressable>
     </Animated.View>

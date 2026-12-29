@@ -52,6 +52,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     } | null,
     commands: {} as Record<string, ReturnType<typeof vi.fn>>,
     permissions: true,
+    excludedEnvironmentIds: new Set<string>(),
     threadShells: [] as ReadonlyArray<unknown>,
     retryEnvironment: vi.fn(),
     backListeners: new Set<() => boolean>(),
@@ -506,6 +507,27 @@ vi.mock("./BotMissionInspector", () => ({
   ),
   botMissionTabForView: () => "queue",
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- isolates global environment filter state inside this mocked harness.
+vi.mock("../../state/global-environment-filter", () => ({
+  filterVisibleEnvironments: <T extends { readonly environmentId: string }>(
+    items: ReadonlyArray<T>,
+    excluded: ReadonlySet<string>,
+  ) => (excluded.size === 0 ? items : items.filter((item) => !excluded.has(item.environmentId))),
+  useGlobalEnvironmentFilter: (knownIds: ReadonlyArray<string>) => {
+    const excluded = new Set(
+      [...mocks.excludedEnvironmentIds].filter((id) => knownIds.includes(id)),
+    );
+    const visibleIds = knownIds.filter((id) => !excluded.has(id));
+    return {
+      excludedEnvironmentIds: excluded,
+      visibleEnvironmentIds: visibleIds,
+      selectedSingleEnvironmentId:
+        excluded.size > 0 && visibleIds.length === 1 ? (visibleIds[0] ?? null) : null,
+      isFiltered: knownIds.length > 0 && visibleIds.length < knownIds.length,
+      clearEnvironmentFilter: vi.fn(),
+    };
+  },
+}));
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- isolates BotBriefSheet's native menu dependency inside this mocked harness, matching ./BotMissionInspector.
 vi.mock("./BotBriefSheet", () => ({
   BotBriefSheet: ({
@@ -578,6 +600,7 @@ beforeEach(() => {
   mocks.threadRoute = null;
   mocks.commands = {};
   mocks.permissions = true;
+  mocks.excludedEnvironmentIds = new Set();
   mocks.threadShells = [];
   mocks.retryEnvironment.mockClear();
   mocks.backListeners.clear();
@@ -1511,6 +1534,43 @@ it("opens the Daily Brief sheet from the header action, More menu, and cross-mac
   expect(briefBannerButton).not.toBeNull();
   act(() => briefBannerButton!.click());
   expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
+});
+
+it("respects visible environments from the global filter when switching environments", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "connected" },
+    { environmentId: "env-c", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Machine A" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Machine B" },
+  });
+  mocks.serverConfigs.set("env-c", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Gamma" },
+    environment: { label: "Machine C" },
+  });
+
+  // Hide Machine A globally -> BotRouteScreen lands on Machine B and excludes Machine A from switcher.
+  mocks.excludedEnvironmentIds = new Set(["env-a"]);
+  renderScreenContent();
+  expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("Beta");
+  expect(
+    container.querySelector('button[role="menuitemradio"][aria-label="Machine A"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('button[role="menuitemradio"][aria-label="Machine B"]'),
+  ).not.toBeNull();
+  const optionC = container.querySelector<HTMLButtonElement>(
+    'button[role="menuitemradio"][aria-label="Machine C"]',
+  );
+  expect(optionC).not.toBeNull();
+  act(() => optionC!.click());
+  expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith("env-c");
 });
 
 // Keep fixture imports referenced for type checking.

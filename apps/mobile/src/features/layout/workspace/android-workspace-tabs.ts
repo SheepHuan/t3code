@@ -44,14 +44,6 @@ export function androidWorkspaceTabNavigationState(
   columns = false,
 ) {
   const home = androidWorkspaceNavigationState(state);
-  if (tab === "bot") {
-    const existingBot = state.routes.find((route) => route.name === "Bot");
-    return {
-      ...home,
-      index: 1,
-      routes: [...home.routes, existingBot ?? { key: "Bot-workspace", name: "Bot" }],
-    };
-  }
   if (tab !== "settings") return home;
   const page = columns
     ? rememberedSettingsPage(workspaceSelectionsIn(state.routes, {}))
