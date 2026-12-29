@@ -5,7 +5,10 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
-import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  isMultiRootProject,
+  resolveThreadRepositoryPaths,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   getThreadSortTimestamp,
@@ -111,10 +114,12 @@ const projectSortRanksAtomFamily = Atom.family(
     return Atom.make((get): ProjectSortRanks => {
       const projects = get(environmentProjects.projectsAtom);
       const fallbackTimestampByKey = new Map<string, number>();
+      const projectByKey = new Map<string, (typeof projects)[number]>();
       const singleProjectKeyByEnvPath = new Map<string, string>();
       const finiteTimestamps = new Set<number>();
       for (const project of projects) {
         const projectKey = `${project.environmentId}\0${project.id}`;
+        projectByKey.set(projectKey, project);
         const fallback =
           (sortOrder === "created_at"
             ? toSortableTimestamp(project.createdAt)
@@ -127,20 +132,6 @@ const projectSortRanksAtomFamily = Atom.family(
           if (normalized) {
             singleProjectKeyByEnvPath.set(`${project.environmentId}:${normalized}`, projectKey);
           }
-        }
-      }
-      const constituentKeysByContainerKey = new Map<string, ReadonlyArray<string>>();
-      for (const project of projects) {
-        if (!isMultiRootProject(project)) continue;
-        const targets: string[] = [];
-        for (const root of project.workspaceConfig?.roots ?? []) {
-          if (root.defaultSelected === false) continue;
-          const normalized = normalizeProjectPathForComparison(root.sourcePath);
-          const singleKey = singleProjectKeyByEnvPath.get(`${project.environmentId}:${normalized}`);
-          if (singleKey !== undefined) targets.push(singleKey);
-        }
-        if (targets.length > 0) {
-          constituentKeysByContainerKey.set(`${project.environmentId}\0${project.id}`, targets);
         }
       }
 
@@ -168,12 +159,15 @@ const projectSortRanksAtomFamily = Atom.family(
         const projectKey = `${thread.environmentId}\0${thread.projectId}`;
         if (!fallbackTimestampByKey.has(projectKey)) continue;
         const timestamp = getThreadSortTimestamp(thread, sortOrder);
-        recordThreadTimestamp(projectKey, timestamp);
-        const constituentKeys = constituentKeysByContainerKey.get(projectKey);
-        if (constituentKeys !== undefined) {
-          for (const constituentKey of constituentKeys) {
-            recordThreadTimestamp(constituentKey, timestamp);
+        const ownerProject = projectByKey.get(projectKey);
+        if (ownerProject !== undefined && isMultiRootProject(ownerProject)) {
+          const threadPaths = resolveThreadRepositoryPaths(thread, ownerProject);
+          for (const path of threadPaths) {
+            const singleKey = singleProjectKeyByEnvPath.get(`${thread.environmentId}:${path}`);
+            if (singleKey !== undefined) recordThreadTimestamp(singleKey, timestamp);
           }
+        } else {
+          recordThreadTimestamp(projectKey, timestamp);
         }
       }
       for (const timestamp of maxThreadTimestampByKey.values()) {

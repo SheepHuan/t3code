@@ -818,6 +818,7 @@ export function buildThreadListItems(input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   }> | null;
+  readonly matchesProjectScope?: ((thread: EnvironmentThreadShell) => boolean) | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
@@ -868,6 +869,7 @@ export function buildThreadListItems(input: {
     now,
     environmentId: input.environmentId,
     scopedProjectKeys,
+    matchesProjectScope: input.matchesProjectScope,
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,

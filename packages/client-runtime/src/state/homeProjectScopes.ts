@@ -17,7 +17,7 @@ import {
   resolveScratchProjectScopeKey,
 } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
-import { isMultiRootProject } from "./repositoryScopePicker.ts";
+import { isMultiRootProject, resolveThreadRepositoryPaths } from "./repositoryScopePicker.ts";
 import { getThreadSortTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 /** The project choices of a mobile thread list's filter: one per project group. */
@@ -147,6 +147,11 @@ export function sortHomeProjectScopes(input: {
         addScopeKey(scopeKeysByEnvPath, `${project.environmentId}:${normalized}`, scope.key);
     }
   }
+  const projectByKey = new Map<string, EnvironmentProject>();
+  for (const project of input.allProjects ?? []) {
+    projectByKey.set(projectKey(project.environmentId, project.id), project);
+  }
+  const containerScopeKeysByProjectRef = new Map<string, Set<string>>();
   for (const project of input.allProjects ?? []) {
     if (!isMultiRootProject(project)) continue;
     const containerKey = projectKey(project.environmentId, project.id);
@@ -156,7 +161,7 @@ export function sortHomeProjectScopes(input: {
       const matched = scopeKeysByEnvPath.get(`${project.environmentId}:${normalized}`);
       if (!matched) continue;
       for (const scopeKey of matched) {
-        addScopeKey(scopeKeysByProjectRef, containerKey, scopeKey);
+        addScopeKey(containerScopeKeysByProjectRef, containerKey, scopeKey);
       }
     }
   }
@@ -173,14 +178,22 @@ export function sortHomeProjectScopes(input: {
 
   for (const thread of input.threads) {
     if (thread.archivedAt !== null) continue;
-    recordActivity(
-      scopeKeysByProjectRef.get(projectKey(thread.environmentId, thread.projectId)),
-      getThreadSortTimestamp(thread, input.projectSortOrder),
-    );
+    const timestamp = getThreadSortTimestamp(thread, input.projectSortOrder);
+    const refKey = projectKey(thread.environmentId, thread.projectId);
+    const directScopeKeys = scopeKeysByProjectRef.get(refKey);
+    if (directScopeKeys !== undefined) {
+      recordActivity(directScopeKeys, timestamp);
+      continue;
+    }
+    const threadPaths = resolveThreadRepositoryPaths(thread, projectByKey.get(refKey));
+    for (const path of threadPaths) {
+      recordActivity(scopeKeysByEnvPath.get(`${thread.environmentId}:${path}`), timestamp);
+    }
   }
   for (const pendingTask of input.pendingTasks) {
+    const refKey = projectKey(pendingTask.environmentId, pendingTask.projectId);
     recordActivity(
-      scopeKeysByProjectRef.get(projectKey(pendingTask.environmentId, pendingTask.projectId)),
+      scopeKeysByProjectRef.get(refKey) ?? containerScopeKeysByProjectRef.get(refKey),
       Date.parse(pendingTask.createdAt),
     );
   }

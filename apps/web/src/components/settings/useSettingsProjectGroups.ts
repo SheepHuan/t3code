@@ -5,8 +5,11 @@ import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useProjects } from "../../state/entities";
 
-export function useSettingsProjectGroups() {
-  const projects = useProjects().filter((project) => !isMultiRootProject(project));
+function useBuiltSettingsProjectGroups(includeMultiRoot: boolean) {
+  const allProjects = useProjects();
+  const projects = includeMultiRoot
+    ? allProjects
+    : allProjects.filter((project) => !isMultiRootProject(project));
   // Avoid object selector identities that rebuild groups and every settings row on each write.
   const sidebarProjectGroupingMode = useClientSettings(
     (settings) => settings.sidebarProjectGroupingMode,
@@ -27,4 +30,13 @@ export function useSettingsProjectGroups() {
     },
     m,
   ).sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+export function useSettingsProjectGroups() {
+  return useBuiltSettingsProjectGroups(false);
+}
+
+/** Includes legacy multi-root containers so explicit deep links still resolve. */
+export function useAllSettingsProjectGroups() {
+  return useBuiltSettingsProjectGroups(true);
 }

@@ -378,10 +378,7 @@ export function DraftHeroHeadline({
     setTagPopoverOpen(false);
   };
 
-  const applySelectedProjects = (
-    nextProjects: readonly (typeof projects)[number][],
-    customGroupTitle?: string | null,
-  ) => {
+  const applySelectedProjects = (nextProjects: readonly (typeof projects)[number][]) => {
     if (!draftId || nextProjects.length === 0) return;
     pendingScratchRef.current = null;
     const targetEnvironmentId = nextProjects[0]!.environmentId;
@@ -419,13 +416,12 @@ export function DraftHeroHeadline({
       seedDraftModelSelection(draftId, resolved.projectRef);
       return;
     }
-    const resolvedTitle = customGroupTitle?.trim() || null;
     if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
       void openProjectDraft(resolved.primaryProjectRef, {
         logicalProjectKey: resolved.logicalProjectKey,
         envMode: "worktree",
         selectedProjectIds: resolved.selectedProjectIds,
-        groupTitle: resolvedTitle,
+        groupTitle: null,
         initialScratchTagIds: null,
       });
       return;
@@ -437,7 +433,7 @@ export function DraftHeroHeadline({
       {
         envMode: "worktree",
         selectedProjectIds: resolved.selectedProjectIds,
-        groupTitle: resolvedTitle,
+        groupTitle: null,
         initialScratchTagIds: null,
       },
     );
@@ -453,7 +449,7 @@ export function DraftHeroHeadline({
         const found = envProjects.find((candidate) => candidate.id === id);
         return found ? [found] : [];
       });
-      applySelectedProjects(chosenProjects, null);
+      applySelectedProjects(chosenProjects);
       return;
     }
 

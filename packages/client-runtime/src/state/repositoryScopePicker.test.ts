@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  createThreadProjectScopeMatcher,
   derivePickerRepositories,
   deriveRepositoryUsageStats,
   deriveTagBoundRepositories,
@@ -27,6 +28,7 @@ import {
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
   resolveTagQuickStartAction,
+  resolveThreadRepositoryPaths,
   sameRepositoryUsageLookup,
   type PickerProject,
   type RepositoryUsageThread,
@@ -1596,9 +1598,82 @@ describe("expandScopedProjectRefsWithMultiRootContainers", () => {
     expect(expandScopedProjectRefsWithMultiRootContainers([alphaGm5], allProjects)).toEqual([
       { environmentId: envGM5, projectId: alphaGm5.id },
       { environmentId: envGM5, projectId: matchingCombo.id },
+      { environmentId: envGM5, projectId: inactiveRootCombo.id },
     ]);
     expect(expandScopedProjectRefsWithMultiRootContainers([scratchGm5], allProjects)).toEqual([
       { environmentId: envGM5, projectId: scratchGm5.id },
+    ]);
+  });
+
+  it("matches historical multi-repo threads by actual thread bindings/config even after container roots change", () => {
+    const repoA = makeProject({ env: envGM5, id: "repo-a", title: "A", root: "/work/a" });
+    const repoB = makeProject({ env: envGM5, id: "repo-b", title: "B", root: "/work/b" });
+    const repoC = makeProject({ env: envGM5, id: "repo-c", title: "C", root: "/work/c" });
+    const editedContainer: PickerProject = {
+      ...makeProject({
+        env: envGM5,
+        id: "combo-ac",
+        title: "A + C",
+        root: "/state/workspaces/projects/combo-ac",
+      }),
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("ra"),
+            alias: "A",
+            sourcePath: "/work/a",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+          {
+            id: WorkspaceRootId.make("rb"),
+            alias: "B",
+            sourcePath: "/work/b",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: false,
+          },
+          {
+            id: WorkspaceRootId.make("rc"),
+            alias: "C",
+            sourcePath: "/work/c",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    };
+    const allProjects = [repoA, repoB, repoC, editedContainer];
+    // Historical thread bound to A + B before the container switched to A + C.
+    const historicalThread = {
+      environmentId: envGM5,
+      projectId: editedContainer.id,
+      workspace: {
+        bindings: [{ sourcePathAtBind: "/work/a" }, { sourcePathAtBind: "/work/b" }],
+      },
+    };
+    expect(resolveThreadRepositoryPaths(historicalThread, editedContainer)).toEqual([
+      "/work/a",
+      "/work/b",
+    ]);
+
+    const matchA = createThreadProjectScopeMatcher([repoA], allProjects);
+    const matchB = createThreadProjectScopeMatcher([repoB], allProjects);
+    const matchC = createThreadProjectScopeMatcher([repoC], allProjects);
+
+    expect(matchA(historicalThread)).toBe(true);
+    expect(matchB(historicalThread)).toBe(true);
+    expect(matchC(historicalThread)).toBe(false);
+
+    // Server candidate expansion includes the container for B even though B is now unchecked.
+    expect(
+      expandScopedProjectRefsWithMultiRootContainers([repoB], allProjects, [historicalThread]),
+    ).toEqual([
+      { environmentId: envGM5, projectId: repoB.id },
+      { environmentId: envGM5, projectId: editedContainer.id },
     ]);
   });
 });

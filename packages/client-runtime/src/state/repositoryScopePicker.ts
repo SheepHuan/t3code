@@ -3,6 +3,7 @@ import {
   isListedThreadLineage,
   isOlderSettledThreadShell,
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
+  ProjectId,
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
   resolveTagDraftScopeDefault,
@@ -451,19 +452,145 @@ export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig
   return project.workspaceConfig !== undefined && project.workspaceConfig.roots.length >= 2;
 }
 
+export type ThreadRepositoryPathInput = {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: string;
+  readonly workspaceConfiguration?:
+    | {
+        readonly roots: ReadonlyArray<{
+          readonly sourcePath: string;
+          readonly defaultSelected?: boolean | undefined;
+        }>;
+      }
+    | undefined;
+  readonly workspace?:
+    | {
+        readonly bindings?: ReadonlyArray<{ readonly sourcePathAtBind: string }> | undefined;
+      }
+    | undefined;
+};
+
+type ScopeProjectLike = Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
+  Partial<
+    Pick<EnvironmentProject, "workspaceConfig" | "isScratch" | "title" | "repositoryIdentity">
+  >;
+
 /**
- * Expands a single-repository project selection to include hidden multi-root container projects
- * on the same environment whose active roots contain any selected repository path.
+ * Resolves a thread's normalized repository source paths in canonical ownership priority:
+ * 1) `workspace.bindings[].sourcePathAtBind`
+ * 2) `workspaceConfiguration.roots` (enabled roots)
+ * 3) owning project's `workspaceConfig.roots` or `workspaceRoot`
+ */
+export function resolveThreadRepositoryPaths(
+  thread: ThreadRepositoryPathInput,
+  project: ScopeProjectLike | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  const add = (rawPath: string) => {
+    const normalized = normalizeProjectPathForComparison(rawPath);
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    paths.push(normalized);
+  };
+
+  const bindings = thread.workspace?.bindings;
+  if (bindings !== undefined && bindings.length > 0) {
+    for (const binding of bindings) add(binding.sourcePathAtBind);
+    return paths;
+  }
+
+  const threadRoots = thread.workspaceConfiguration?.roots;
+  if (threadRoots !== undefined && threadRoots.length > 0) {
+    for (const root of threadRoots) {
+      if (root.defaultSelected === false) continue;
+      add(root.sourcePath);
+    }
+    return paths;
+  }
+
+  if (
+    project !== undefined &&
+    !isScratchLikeProject({
+      ...(project.isScratch === undefined ? {} : { isScratch: project.isScratch }),
+      title: project.title ?? "",
+      workspaceRoot: project.workspaceRoot,
+      repositoryIdentity: project.repositoryIdentity ?? null,
+    })
+  ) {
+    const projectRoots = project.workspaceConfig?.roots;
+    if (projectRoots !== undefined && projectRoots.length > 0) {
+      for (const root of projectRoots) {
+        if (root.defaultSelected === false) continue;
+        add(root.sourcePath);
+      }
+    } else {
+      add(project.workspaceRoot);
+    }
+  }
+
+  return paths;
+}
+
+/**
+ * Builds a thread-level predicate matching single-repo selections against both direct project
+ * membership and historical/active multi-repo threads' actual repository ownership.
+ */
+export function createThreadProjectScopeMatcher(
+  selectedProjects: ReadonlyArray<
+    Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
+      Partial<Pick<EnvironmentProject, "isScratch">>
+  >,
+  allProjects: ReadonlyArray<ScopeProjectLike>,
+): (thread: ThreadRepositoryPathInput) => boolean {
+  const directProjectKeys = new Set<string>();
+  const selectedPathsByEnv = new Map<EnvironmentId, Set<string>>();
+
+  for (const project of selectedProjects) {
+    directProjectKeys.add(`${project.environmentId}:${project.id}`);
+    if (project.isScratch === true) continue;
+    const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
+    if (!normalizedPath) continue;
+    let paths = selectedPathsByEnv.get(project.environmentId);
+    if (paths === undefined) {
+      paths = new Set<string>();
+      selectedPathsByEnv.set(project.environmentId, paths);
+    }
+    paths.add(normalizedPath);
+  }
+
+  if (selectedPathsByEnv.size === 0) {
+    return (thread) => directProjectKeys.has(`${thread.environmentId}:${thread.projectId}`);
+  }
+
+  const projectByKey = new Map<string, ScopeProjectLike>();
+  for (const project of allProjects) {
+    projectByKey.set(`${project.environmentId}:${project.id}`, project);
+  }
+
+  return (thread) => {
+    const key = `${thread.environmentId}:${thread.projectId}`;
+    if (directProjectKeys.has(key)) return true;
+    const targetPaths = selectedPathsByEnv.get(thread.environmentId);
+    if (targetPaths === undefined) return false;
+    const threadPaths = resolveThreadRepositoryPaths(thread, projectByKey.get(key));
+    return threadPaths.some((path) => targetPaths.has(path));
+  };
+}
+
+/**
+ * Expands a single-repository project selection to include candidate multi-root container projects
+ * on the same environment for server queries (search, archive, older settled pagination).
+ * Includes containers with any matching root (even disabled ones, for historical threads) plus
+ * containers referenced by loaded threads whose actual bindings/config match.
  */
 export function expandScopedProjectRefsWithMultiRootContainers(
   selectedProjects: ReadonlyArray<
     Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
       Partial<Pick<EnvironmentProject, "isScratch">>
   >,
-  allProjects: ReadonlyArray<
-    Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
-      Partial<Pick<EnvironmentProject, "workspaceConfig" | "isScratch">>
-  >,
+  allProjects: ReadonlyArray<ScopeProjectLike>,
+  loadedThreads?: ReadonlyArray<ThreadRepositoryPathInput>,
 ): ScopedProjectRef[] {
   const refs: ScopedProjectRef[] = [];
   const seen = new Set<string>();
@@ -491,19 +618,28 @@ export function expandScopedProjectRefsWithMultiRootContainers(
 
   if (selectedPathsByEnv.size === 0) return refs;
 
+  const projectByKey = new Map<string, ScopeProjectLike>();
   for (const candidate of allProjects) {
+    projectByKey.set(`${candidate.environmentId}:${candidate.id}`, candidate);
     if (candidate.isScratch === true || !isMultiRootProject(candidate)) continue;
     const targetPaths = selectedPathsByEnv.get(candidate.environmentId);
     if (targetPaths === undefined) continue;
     const roots = candidate.workspaceConfig?.roots ?? [];
-    if (
-      roots.some(
-        (root) =>
-          root.defaultSelected !== false &&
-          targetPaths.has(normalizeProjectPathForComparison(root.sourcePath)),
-      )
-    ) {
+    if (roots.some((root) => targetPaths.has(normalizeProjectPathForComparison(root.sourcePath)))) {
       addRef(candidate.environmentId, candidate.id);
+    }
+  }
+
+  if (loadedThreads !== undefined) {
+    for (const thread of loadedThreads) {
+      const key = `${thread.environmentId}:${thread.projectId}`;
+      if (seen.has(key)) continue;
+      const targetPaths = selectedPathsByEnv.get(thread.environmentId);
+      if (targetPaths === undefined) continue;
+      const threadPaths = resolveThreadRepositoryPaths(thread, projectByKey.get(key));
+      if (threadPaths.some((path) => targetPaths.has(path))) {
+        addRef(thread.environmentId, projectByKey.get(key)?.id ?? ProjectId.make(thread.projectId));
+      }
     }
   }
 

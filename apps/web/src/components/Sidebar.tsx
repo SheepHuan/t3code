@@ -85,12 +85,14 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
+import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 import {
   deriveTagBoundRepositories,
-  expandScopedProjectRefsWithMultiRootContainers,
   isMultiRootProject,
   orderPickerEnvironments,
   resolveTagQuickStartAction,
+  resolveThreadRepositoryPaths,
+  type ThreadRepositoryPathInput,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   buildSidebarGroupedSections,
@@ -503,6 +505,7 @@ interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly observedThreads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly matchesProjectScope: ((thread: ThreadRepositoryPathInput) => boolean) | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly preserveMovedKeys: ReadonlySet<string>;
@@ -553,6 +556,7 @@ function routeThreadOnly(
 function useSidebarThreads(input: {
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly matchesProjectScope: ((thread: ThreadRepositoryPathInput) => boolean) | null;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
@@ -573,6 +577,7 @@ function useSidebarThreads(input: {
   const {
     projectScopeKey,
     scopedProjectKeys,
+    matchesProjectScope,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -645,6 +650,7 @@ function useSidebarThreads(input: {
     threads,
     observedThreads: input.observedThreads,
     scopedProjectKeys,
+    matchesProjectScope,
     delegatedUnderParent,
     preserveMovedKeys,
     serverConfigs,
@@ -805,6 +811,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
     scopedProjectKeys,
+    matchesProjectScope,
     delegatedUnderParent,
     serverConfigs,
     optimisticDrop,
@@ -821,6 +828,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     threads,
     now: preciseNow,
     scopedProjectKeys,
+    matchesProjectScope,
     delegatedUnderParent,
     workingShelfEnabled,
     sortActiveBySend,
@@ -1381,15 +1389,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
   const scopeGroups = pickableProjectGroups(projectGroups);
-  const resolveProjectScope = (keys: readonly string[]) =>
-    resolveSidebarProjectScope({
-      groups: projectGroups,
-      allProjects,
-      keys,
-      settings: projectGroupingSettings,
-      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
-    });
-  const chosenProjectScope = resolveProjectScope(persistedProjectScopeKeys);
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const allThreads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
@@ -1407,6 +1406,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : observedThreads.filter((thread) => isVisibleEnvironment(thread.environmentId));
   const botProjectKeys = collectBotProjectKeys(environmentThreads, serverConfigs);
   const threads = environmentThreads.filter((thread) => !isBotThread(thread, serverConfigs));
+  const resolveProjectScope = (keys: readonly string[]) =>
+    resolveSidebarProjectScope({
+      groups: projectGroups,
+      allProjects,
+      loadedThreads: threads,
+      keys,
+      settings: projectGroupingSettings,
+      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
+    });
+  const chosenProjectScope = resolveProjectScope(persistedProjectScopeKeys);
   const sidebarObservedThreads = observedThreads.filter(
     (thread) => !isBotThread(thread, allServerConfigs),
   );
@@ -1473,6 +1482,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeKeyInPlace,
     isSearching: isSearchingThreads,
     scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
+    matchesProjectScope: chosenProjectScope.matchesThread,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) => {
@@ -1486,16 +1496,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : undefined;
     },
   });
-  const revealProjectGroup =
-    revealHiddenThread === null
-      ? undefined
-      : scopeGroups.find((group) =>
-          expandScopedProjectRefsWithMultiRootContainers(group.memberProjects, allProjects).some(
-            (ref) =>
-              ref.environmentId === revealHiddenThread.environmentId &&
-              ref.projectId === revealHiddenThread.projectId,
-          ),
-        );
+  const revealProjectGroup = (() => {
+    if (revealHiddenThread === null) return undefined;
+    const direct = scopeGroups.find((group) =>
+      group.memberProjectRefs.some(
+        (ref) =>
+          ref.environmentId === revealHiddenThread.environmentId &&
+          ref.projectId === revealHiddenThread.projectId,
+      ),
+    );
+    if (direct !== undefined) return direct;
+    const threadPaths = new Set(
+      resolveThreadRepositoryPaths(
+        revealHiddenThread,
+        projectByKey.get(`${revealHiddenThread.environmentId}:${revealHiddenThread.projectId}`),
+      ),
+    );
+    if (threadPaths.size === 0) return undefined;
+    return scopeGroups.find((group) =>
+      group.memberProjects.some(
+        (member) =>
+          member.environmentId === revealHiddenThread.environmentId &&
+          !member.isScratch &&
+          threadPaths.has(normalizeProjectPathForComparison(member.workspaceRoot)),
+      ),
+    );
+  })();
   // A thread of an archived or missing project has no scope to add, so all projects show.
   const widenedProjectScopeKeys =
     revealHiddenThread === null
@@ -1507,6 +1533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups: scopedProjectGroups,
     scopedProjectRefs,
     scopedProjectKeys,
+    matchesThread: matchesProjectScope,
   } = widenedProjectScopeKeys === null
     ? chosenProjectScope
     : resolveProjectScope(widenedProjectScopeKeys);
@@ -1605,6 +1632,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     environmentIds: connectedEnvironmentIds.filter((id) => readableEnvironmentIds.has(id)),
     environmentLabelById,
     projectKeys: scopedProjectKeys,
+    matchesProjectScope,
     hasEnvironmentFilter: hasActiveEnvironmentFilter,
     query: threadSearchQuery,
     onClearFilters: () => {
@@ -1761,6 +1789,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = useSidebarThreads({
     projectScopeKey,
     scopedProjectKeys,
+    matchesProjectScope,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,

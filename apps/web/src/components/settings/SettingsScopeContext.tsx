@@ -9,7 +9,7 @@ import { environmentCatalog } from "../../connection/catalog";
 import { type EnvironmentPresentation, useEnvironments } from "../../state/environments";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { getProjectFileQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
+import { useAllSettingsProjectGroups, useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
   applyPendingScopedWrites,
   pendingScopedWritesAtom,
@@ -65,6 +65,8 @@ function useMemberProjectFiles(scope: ReturnType<typeof resolveSettingsScope>) {
 
 function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, selectEnvironment: boolean) {
   const groups = useSettingsProjectGroups();
+  const allGroups = useAllSettingsProjectGroups();
+  const resolveGroups = rawSearch.project ? allGroups : groups;
   const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;
   const { environments: orderedEnvironments } = useEnvironments();
   const environmentById = new Map(
@@ -83,12 +85,12 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, selectEnvironm
   const search = selectEnvironment
     ? selectSingleEnvironmentScope(
         rawSearch,
-        resolveSettingsScope(rawSearch, groups, availableEnvironments, m),
+        resolveSettingsScope(rawSearch, resolveGroups, availableEnvironments, m),
         availableEnvironments,
         localEnvironmentId,
       )
     : rawSearch;
-  const scope = resolveSettingsScope(search, groups, availableEnvironments, m);
+  const scope = resolveSettingsScope(search, resolveGroups, availableEnvironments, m);
   const projectFiles = useMemberProjectFiles(scope);
   const pendingWrites = useAtomValue(pendingScopedWritesAtom);
   const selected = selectScopedSettingsEnvironments(

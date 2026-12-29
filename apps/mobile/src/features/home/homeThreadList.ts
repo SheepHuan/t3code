@@ -5,8 +5,10 @@ import {
   resolveScratchProjectScopeKey,
 } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  createThreadProjectScopeMatcher,
   expandScopedProjectRefsWithMultiRootContainers,
   isMultiRootProject,
+  type ThreadRepositoryPathInput,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadSearchScope } from "@t3tools/client-runtime/state/thread-search";
@@ -64,9 +66,22 @@ export function homeProjectDisplayNamesByKey(
 export function expandHomeProjectFilterRefs(
   selectedScopes: ReadonlyArray<HomeProjectScopes.HomeProjectScope>,
   allProjects: ReadonlyArray<EnvironmentProject>,
+  loadedThreads?: ReadonlyArray<ThreadRepositoryPathInput>,
 ): ReadonlyArray<ScopedProjectRef> | null {
   if (selectedScopes.length === 0) return null;
   return expandScopedProjectRefsWithMultiRootContainers(
+    selectedScopes.flatMap((scope) => scope.projects),
+    allProjects,
+    loadedThreads,
+  );
+}
+
+export function createHomeProjectFilterMatcher(
+  selectedScopes: ReadonlyArray<HomeProjectScopes.HomeProjectScope>,
+  allProjects: ReadonlyArray<EnvironmentProject>,
+): ((thread: ThreadRepositoryPathInput) => boolean) | null {
+  if (selectedScopes.length === 0) return null;
+  return createThreadProjectScopeMatcher(
     selectedScopes.flatMap((scope) => scope.projects),
     allProjects,
   );

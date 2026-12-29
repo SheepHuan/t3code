@@ -2485,11 +2485,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Append instructions to the naming prompt.": "将指令追加到命名提示词中。",
   "Mixed. Enter instructions for all selected targets.":
     "所选目标的值不同。请输入应用于全部所选目标的指令。",
-  "Create group": "创建分组",
   "Creating...": "正在创建…",
   "Select environment": "选择环境",
-  "Group name": "分组名称",
-  "Remove {name} from group": "从分组移除 {name}",
   "Combine with {name}": "与 {name} 组合",
   "Start ({count})": "开始（{count}）",
   "Choose up to 16 repositories from one environment.": "请选择同一环境中的仓库，最多 16 个。",
@@ -2511,10 +2508,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Enter a name and directory for every repository.": "请填写每个仓库的名称和目录。",
   "Repository names must be unique.": "仓库名称不能重复。",
   "Choose each repository directory only once.": "仓库目录不能重复选择。",
-  "Choose a primary repository.": "请选择主仓库。",
   "Could not create group.": "无法创建分组。",
-  "Group created. Open it from the project list to continue.":
-    "分组已创建，可从项目列表打开后继续。",
   "Run in repositories": "执行仓库范围",
   "All repositories": "全部仓库",
   "Select at least one repository.": "请至少选择一个仓库。",
@@ -2537,10 +2531,6 @@ const zhCN: Readonly<Record<string, string>> = {
     "自动删除已合并到 main 或 master 的本地分支及工作树。保留项目目录、有未提交改动、已锁定或正在使用的工作树，以及远程分支。",
   "Keeps project checkouts, uncommitted changes, locked worktrees, and active work. Remote branches are kept.":
     "保留项目目录、有未提交改动、已锁定或正在使用的工作树，以及远程分支。",
-  "New tasks use these repositories. Existing tasks keep their bound group.":
-    "新会话使用这些仓库，已有会话保留已绑定的分组。",
-  "Primary repository": "主仓库",
-  "Make primary": "设为主仓库",
   "Repository name": "仓库名称",
   "Repository directory": "仓库目录",
   "Directory on this environment": "此环境中的目录",

@@ -229,11 +229,18 @@ function UnifiedRequirementBoard({
     (environment) => !filterEnvironmentId || environment.environmentId === filterEnvironmentId,
   );
   const allProjects = useProjects().filter(
-    (project) => !project.isScratch && project.archivedAt === null && !isMultiRootProject(project),
+    (project) => !project.isScratch && project.archivedAt === null,
   );
   const projects = allProjects.filter((project) =>
     visibleEnvironments.some((environment) => environment.environmentId === project.environmentId),
   );
+  const selectableProjects = projects.filter(
+    (project) =>
+      !isMultiRootProject(project) ||
+      (projectFilter?.projectId === project.id &&
+        projectFilter.environmentId === project.environmentId),
+  );
+  const createProjects = projects.filter((project) => !isMultiRootProject(project));
   const environmentLabel = (id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id)?.label ?? id;
   const sourceThread = useThreadShell(
@@ -595,7 +602,7 @@ function UnifiedRequirementBoard({
       title: t("All projects"),
       state: projectFilter === null ? ("on" as const) : ("off" as const),
     },
-    ...projects.map((project) => ({
+    ...selectableProjects.map((project) => ({
       id: `project:${projectKey(project)}`,
       title: `${environmentLabel(project.environmentId)} · ${project.title}`,
       state:
@@ -1045,12 +1052,14 @@ function UnifiedRequirementBoard({
       )}
       {createSheetOpen ? (
         <RequirementCreateSheet
-          projects={projects}
+          projects={createProjects}
           environmentLabel={environmentLabel}
           defaultProject={
-            selectedProject ??
-            projects.find((project) => project.environmentId === environmentId) ??
-            projects[0]
+            (selectedProject && !isMultiRootProject(selectedProject)
+              ? selectedProject
+              : undefined) ??
+            createProjects.find((project) => project.environmentId === environmentId) ??
+            createProjects[0]
           }
           defaultSource={source === "all" ? "local" : source}
           busy={busy}

@@ -53,7 +53,7 @@ import {
   projectGroupTitleNeedsUpdate,
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
+import { useAllSettingsProjectGroups } from "./useSettingsProjectGroups";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { CheckIcon } from "lucide-react";
 import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -186,7 +186,7 @@ export function ProjectSettingsPanel({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const groups = useSettingsProjectGroups();
+  const groups = useAllSettingsProjectGroups();
   const pathname = useLocation({ select: (location) => location.pathname });
 
   const selected = groups.find((group) => group.projectKey === projectKey) ?? null;
