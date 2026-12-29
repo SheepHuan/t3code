@@ -26,7 +26,7 @@ import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { ThreadWorktreeRestore } from "../workspace/ThreadWorktreeRestore.ts";
-import { WorktreeRecreateError } from "../workspace/restoreMissingWorktree.ts";
+import { addSavedCheckout } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
@@ -354,21 +354,8 @@ export const layer: Layer.Layer<
         // The restore that follows needs index.lock.
         const options = { refreshIndexBeforeReturning: true };
         yield* gitWorkflow.pruneWorktrees({ cwd, path: checkoutPath, branch: refName });
-        const saved = yield* gitWorkflow.findSavedWorktreeHead({ cwd, path: checkoutPath });
+        const saved = yield* addSavedCheckout(gitWorkflow, checkout, options);
         if (saved !== null) {
-          // Git detaches HEAD for a ref outside refs/heads.
-          yield* gitWorkflow
-            .createWorktree({ cwd, refName: saved.refName, path: checkoutPath }, options)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorktreeRecreateError({
-                    worktreePath: checkoutPath,
-                    branch: saved.refName === saved.savedRef ? refName : saved.refName,
-                    cause,
-                  }),
-              ),
-            );
           restoredHeads.push({ cwd, saved });
         } else {
           yield* gitWorkflow.createWorktree({ cwd, refName, path: checkoutPath }, options);

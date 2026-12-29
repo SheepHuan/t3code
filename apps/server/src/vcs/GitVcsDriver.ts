@@ -1489,8 +1489,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // A checkpoint is not the user's Git command, so its ref writes don't run their hooks.
   const updateRef = ["-c", "core.hooksPath=/dev/null", "update-ref"] as const;
 
-  const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
-
   // Callers set core.quotePath: it keeps paths ASCII, so a chunk boundary cannot split a character.
   const streamLines = (
     operation: string,
@@ -1530,7 +1528,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       operation,
       cwd,
       [
-        ...(workTree === undefined ? [] : [...longPaths, `--work-tree=${workTree}`]),
+        ...(workTree === undefined ? [] : [`--work-tree=${workTree}`]),
         "-c",
         "core.quotePath=true",
         "ls-files",
@@ -1576,15 +1574,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const changes = yield* execute({
       operation,
       cwd,
-      args: [
-        ...longPaths,
-        "diff-index",
-        "--no-renames",
-        "--name-only",
-        commitOid,
-        "--",
-        ...ignoreFiles,
-      ],
+      args: ["diff-index", "--no-renames", "--name-only", commitOid, "--", ...ignoreFiles],
       maxOutputBytes: 1,
       outputMode: "truncate",
     });
@@ -1614,7 +1604,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const env = {
       GIT_INDEX_FILE: path.join(directory, "index"),
     };
-    const config = [...longPaths, ...indexConfig, "-c", "core.sparseCheckout=false"];
+    const config = [...indexConfig, "-c", "core.sparseCheckout=false"];
     yield* execute({
       operation,
       cwd,
@@ -3836,7 +3826,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd,
             args: [
-              ...longPaths,
               "-c",
               "submodule.recurse=true",
               "restore",
@@ -3931,16 +3920,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return yield* execute({
       operation,
       cwd,
-      args: [
-        ...longPaths,
-        "-c",
-        "core.safecrlf=false",
-        "update-index",
-        "--add",
-        "--replace",
-        "-z",
-        "--stdin",
-      ],
+      args: ["-c", "core.safecrlf=false", "update-index", "--add", "--replace", "-z", "--stdin"],
       stdin: untouched.map((entry) => `${entry.slice(prefix.length)}\0`).join(""),
       allowNonZeroExit: true,
       // It runs the capture's clean filters. A timeout fails the restore: on Windows the stopped
@@ -4394,7 +4374,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Submodules restore from their own checkpoints below. Under the user's submodule.recurse, Git
       // would detach their HEADs and overwrite edits, even in one without a checkpoint.
       const restore = [
-        ...longPaths,
         "-c",
         "submodule.recurse=false",
         "restore",
@@ -4614,7 +4593,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "update-index", "--index-info"],
+          args: ["update-index", "--index-info"],
           stdin: Array.from(stagedIgnored, (entry) => `${absent}\t${entry}\n`).join(""),
           onSpawn,
         });

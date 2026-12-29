@@ -11,9 +11,8 @@ import {
   type DesktopServerExposureState,
 } from "@t3tools/contracts";
 import {
-  disableTailscaleServe,
+  disableOwnedTailscaleServe,
   isTailscaleIpv4Address,
-  readTailscaleServeRoutesTo,
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as Cache from "effect/Cache";
@@ -35,39 +34,6 @@ import * as DesktopNetworkInterfaces from "./DesktopNetworkInterfaces.ts";
 import { resolveTailscaleAdvertisedEndpoints } from "./tailscaleEndpointProvider.ts";
 
 const TAILSCALE_STATUS_CACHE_TTL = Duration.seconds(60);
-
-const disableOwnedTailscaleServe = Effect.fn("desktop.serverExposure.disableOwnedTailscaleServe")(
-  function* (input: {
-    readonly servePort: number;
-    readonly target: { readonly host: string; readonly port: number };
-  }) {
-    const { servePort } = input;
-    const ours = yield* Effect.all(
-      [readTailscaleServeRoutesTo(input.target), readTailscaleStatus],
-      { concurrency: 2 },
-    ).pipe(
-      Effect.map(([routes, status]) =>
-        routes.some(
-          (entry) =>
-            entry.servePort === servePort &&
-            entry.mount === "/" &&
-            entry.owner === undefined &&
-            entry.ambiguous === undefined &&
-            entry.host?.toLowerCase() === status.magicDnsName?.toLowerCase(),
-        ),
-      ),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!ours) {
-      yield* Effect.logInfo("Tailscale Serve left on; its root route is not known to be ours", {
-        servePort,
-      });
-      return;
-    }
-    yield* disableTailscaleServe({ servePort });
-    yield* Effect.logInfo("Tailscale Serve disabled", { servePort });
-  },
-);
 
 const DESKTOP_LOOPBACK_HOST = "127.0.0.1";
 const DESKTOP_LAN_BIND_HOST = "0.0.0.0";

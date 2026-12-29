@@ -378,11 +378,7 @@ export const acpRegistryManagedBinaryDirectories = Effect.fn("acpRegistryManaged
           Effect.orElseSucceed(() => false),
           Effect.tap((exists) =>
             exists && receipt.value.distribution === "npx"
-              ? holdNpmInstall(
-                  input.platform === "win32"
-                    ? receipt.value.binDirectory
-                    : path.dirname(receipt.value.binDirectory),
-                )
+              ? holdNpmInstall(path.dirname(receipt.value.binDirectory))
               : Effect.void,
           ),
           npmSwapTurn.withPermits(1),

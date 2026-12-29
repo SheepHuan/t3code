@@ -29,6 +29,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { workspaceKey } from "../workspace/workspaceLease.ts";
 
 import {
   GitCommandError,
@@ -6821,11 +6822,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const wouldStripCommitMessage = Effect.fnUntraced(function* (cwd: string, message: string) {
     // Only `git config` honors GIT_CONFIG. Read the same settings as `git commit`.
     const env: NodeJS.ProcessEnv = { GIT_CONFIG: undefined };
-    if (hostPlatform === "win32") {
-      for (const key of Object.keys(yield* HostProcess.Environment)) {
-        if (key.toUpperCase() === "GIT_CONFIG") env[key] = undefined;
-      }
-    }
     const config = yield* runGitStdoutWithOptions(
       "GitVcsDriver.commit.cleanup",
       cwd,
@@ -12804,50 +12800,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  // Resolve symlinks on the nearest existing ancestor so symlinked parents and
-  // removed-then-recreated checkouts hash to the same saved-head ref prefix.
-  const canonicalWorkspaceKey = (worktreePath: string) =>
-    Effect.promise(async () => {
-      let candidate = worktreePath;
-      const missingSuffix: Array<string> = [];
-      let links = 0;
-      while (true) {
-        try {
-          const ancestor = await NodeFS.promises.realpath(candidate);
-          const up = missingSuffix.indexOf("..");
-          const rest = up < 0 ? [] : missingSuffix.splice(up + 1);
-          const resolved = path.resolve(ancestor, ...missingSuffix);
-          if (rest.length === 0) {
-            return hostPlatform === "win32" ? resolved.toLowerCase() : resolved;
-          }
-          candidate = [resolved, ...rest].join(path.sep);
-          missingSuffix.length = 0;
-          continue;
-        } catch (cause) {
-          if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-            break;
-          }
-        }
-        const linkPath = candidate.replace(path.sep === "/" ? /\/+$/ : /[/\\]+$/, "");
-        const parent = path.dirname(linkPath);
-        if (!linkPath || parent === linkPath) break;
-        const target = await NodeFS.promises.readlink(linkPath).catch(() => undefined);
-        if (target !== undefined) {
-          if (++links > 40) break;
-          candidate = path.isAbsolute(target) ? target : `${parent}${path.sep}${target}`;
-        } else {
-          missingSuffix.unshift(path.basename(linkPath));
-          candidate = parent;
-        }
-      }
-      const fallback = path.resolve(worktreePath);
-      return hostPlatform === "win32" ? fallback.toLowerCase() : fallback;
-    });
-
   // The ref's name holds the branch: a symbolic ref would dangle, and lose the commit, once that
   // branch is deleted. Keyed by path because T3 homes can share a repository.
   const savedHeadPrefix = (worktreePath: string) =>
-    canonicalWorkspaceKey(worktreePath).pipe(
+    workspaceKey(worktreePath).pipe(
       Effect.flatMap(sha256Hex),
       Effect.map((key) => `refs/t3/removed-worktrees/${key}/`),
     );

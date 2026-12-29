@@ -2,7 +2,6 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -64,10 +63,7 @@ const leaseKey = (cwd: string) =>
   });
 
 /** One key for every spelling of a workspace path, whether or not the folder exists. */
-export const workspaceKey = (cwd: string) =>
-  Effect.zipWith(HostProcess.isWindows, leaseKey(cwd), (isWindows, key) =>
-    isWindows ? key.toLowerCase() : key,
-  );
+export const workspaceKey = (cwd: string) => leaseKey(cwd);
 const makeKeyedLease = () => {
   const leases = new Map<
     string,

@@ -14,20 +14,20 @@ const ARG_MAX_BYTES = 1024 * 1024;
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
 /** Lazily loads `ffi-rs` and opens libSystem on first use; returns null if unavailable. */
-export const NativeBinding = Context.Reference<Pick<
-  typeof import("ffi-rs"),
-  "DataType" | "load"
-> | null>("t3/process/macProcessEnvironment/NativeBinding", {
-  defaultValue: () => {
-    try {
-      const loaded = requireForFfi("ffi-rs") as typeof import("ffi-rs");
-      loaded.open({ library: LIB_SYSTEM, path: "/usr/lib/libSystem.B.dylib" });
-      return loaded;
-    } catch {
-      return null;
-    }
+const NativeBinding = Context.Reference<Pick<typeof import("ffi-rs"), "DataType" | "load"> | null>(
+  "t3/process/macProcessEnvironment/NativeBinding",
+  {
+    defaultValue: () => {
+      try {
+        const loaded = requireForFfi("ffi-rs") as typeof import("ffi-rs");
+        loaded.open({ library: LIB_SYSTEM, path: "/usr/lib/libSystem.B.dylib" });
+        return loaded;
+      } catch {
+        return null;
+      }
+    },
   },
-});
+);
 
 type Binding = NonNullable<(typeof NativeBinding)["Service"]>;
 
@@ -68,22 +68,6 @@ function readProcessArguments<A>(
   }
   return processes;
 }
-
-/**
- * Each process's NUL-separated arguments and launch environment, as `ps -E` reads them. Setting
- * Node's `process.title` pads the arguments with NULs, where `ps` stops before the environment.
- * Processes that cannot be read are left out.
- */
-export const readMacProcessArguments = Effect.fn("process.readMacProcessArguments")(function* (
-  pids: ReadonlyArray<number>,
-) {
-  const binding = yield* NativeBinding;
-  if (binding === null || pids.length === 0) return new Map<number, string>();
-  // The buffer starts with the 32-bit argument count.
-  return readProcessArguments(binding, pids, (output, length) =>
-    output.toString("utf8", 4, length),
-  );
-});
 
 /**
  * The executable path and one launch-environment variable of a `KERN_PROCARGS2` buffer. The

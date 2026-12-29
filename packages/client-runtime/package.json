@@ -300,10 +300,6 @@
       "types": "./src/promptLinks.ts",
       "default": "./src/promptLinks.ts"
     },
-    "./composer-editor/code-fence": {
-      "types": "./src/composerEditor/codeFence.ts",
-      "default": "./src/composerEditor/codeFence.ts"
-    },
     "./composer-editor/trigger-continuation": {
       "types": "./src/composerEditor/triggerContinuation.ts",
       "default": "./src/composerEditor/triggerContinuation.ts"

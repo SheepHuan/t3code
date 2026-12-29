@@ -930,6 +930,8 @@ export interface ProviderAdapterSessionRuntime {
    * so that this one ends with it and serves no later session.
    */
   readonly retireProcess?: Effect.Effect<void>;
+  /** A steering interrupt can leave session-owned work that an explicit Stop must end. */
+  readonly closeSessionOnStop?: true;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,
@@ -1043,6 +1045,8 @@ export interface ProviderAdapterSessionRuntime {
   ) => Effect.Effect<void>;
   /** Whether the running provider can confirm which restart prompt it recorded. */
   readonly supportsRestartSteerReceipts?: () => boolean;
+  /** Native steers stay pending from submission until this session reports a receipt. */
+  readonly reportsSteerAcceptance?: boolean;
   readonly steerTurn: (
     input: ProviderAdapterSteerInput,
   ) => Effect.Effect<void, ProviderAdapterError>;

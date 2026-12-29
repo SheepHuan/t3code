@@ -14,7 +14,7 @@ const REASONING_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
   "thinking",
 ]);
 
-export { selectableProviderOptionChoices, serviceTierSpeed } from "@t3tools/shared/model";
+export { selectableProviderOptionChoices } from "@t3tools/shared/model";
 
 export function getProviderOptionDisplayLabel(
   descriptor: Pick<ProviderOptionDescriptor, "id" | "label">,
