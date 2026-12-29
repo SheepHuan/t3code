@@ -21,6 +21,7 @@ describe("ExecutionEnvironmentDescriptor", () => {
     expect(decodeDescriptor(descriptor).capabilities.meituanIntegration).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.skillSync).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.skillMarketplace).toBeUndefined();
+    expect(decodeDescriptor(descriptor).capabilities.botPetSpritesheet).toBeUndefined();
     expect(
       decodeDescriptor({
         ...descriptor,
@@ -44,6 +45,12 @@ describe("ExecutionEnvironmentDescriptor", () => {
         ...descriptor,
         capabilities: { ...descriptor.capabilities, assetsBatchCreateUrls: true },
       }).capabilities.assetsBatchCreateUrls,
+    ).toBe(true);
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, botPetSpritesheet: true },
+      }).capabilities.botPetSpritesheet,
     ).toBe(true);
     for (const installation of [
       { kind: "npx" },

@@ -210,6 +210,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   repositoryTags: Schema.optionalKey(Schema.Boolean),
   /** Server supports custom Bot pet packs (`botPets.*` RPCs and peer/client-bridge sync). */
   botPets: Schema.optionalKey(Schema.Boolean),
+  /** Server accepts `spritesheet` custom Bot pet packs in sync and upsert payloads. */
+  botPetSpritesheet: Schema.optionalKey(Schema.Boolean),
   skillSync: Schema.optionalKey(Schema.Boolean),
   skillMarketplace: Schema.optionalKey(Schema.Boolean),
   projectConfigurationImport: Schema.optionalKey(Schema.Boolean),
