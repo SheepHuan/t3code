@@ -142,4 +142,20 @@ describe("resolveRequirementsDestination", () => {
     expect(result.to).toBe("/bot");
     expect(result.search).toMatchObject({ env: "remote", view: "ledger" });
   });
+
+  it("stays on the standalone requirements board when visible environments exclude Bot-enabled machines", () => {
+    const search = { view: "list" as const };
+    const result = resolveRequirementsDestination({
+      connectedEnvironmentIds: [asEnvironmentId("local"), asEnvironmentId("plain")],
+      serverConfigs: new Map([
+        [asEnvironmentId("local"), config(true)],
+        [asEnvironmentId("plain"), config(false)],
+      ]),
+      preferredEnvironmentId: asEnvironmentId("local"),
+      visibleEnvironmentIds: [asEnvironmentId("plain")],
+      search,
+    });
+
+    expect(result).toEqual({ to: "/requirements", search });
+  });
 });

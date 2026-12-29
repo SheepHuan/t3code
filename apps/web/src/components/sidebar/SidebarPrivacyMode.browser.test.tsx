@@ -43,19 +43,32 @@ function cleanup() {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 }
 
-it("renders the unified left rail shortcuts without Archived and returns focus to Settings when leaving privacy mode", async () => {
+it("renders the unified left rail shortcuts with Bot in the upper rail and Usage in the lower rail above Settings", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
   await using screen = await renderRail();
   for (const name of [
     "Threads",
+    "Bot",
     "Pull requests",
     "Requirements & deliveries",
-    "Usage",
     "Skills",
+    "Usage",
     "Settings",
   ]) {
     await expect.element(screen.getByRole("button", { name })).toBeVisible();
   }
+  const railShortcuts = [...screen.container.querySelectorAll<HTMLElement>("[data-shortcut]")].map(
+    (element) => element.getAttribute("data-shortcut"),
+  );
+  expect(railShortcuts).toEqual([
+    "threads",
+    "bot",
+    "pullRequests",
+    "requirements",
+    "skills",
+    "usage",
+    "settings",
+  ]);
   expect(screen.container.querySelector('button[aria-label="Archived"]')).toBeNull();
   expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
 

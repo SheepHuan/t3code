@@ -268,6 +268,8 @@ export function PullRequestsPage() {
   const {
     capableEnvironments,
     capableProjects,
+    filteredOutByEnvironment,
+    clearEnvironmentFilter,
     scopedEnvironmentId,
     environmentKey,
     capabilityKnown,
@@ -1719,6 +1721,12 @@ export function PullRequestsPage() {
       ))}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={t("Loading pull requests…")} />
+      ) : filteredOutByEnvironment ? (
+        <PullRequestsUnavailableState
+          title={gt`No environments selected`}
+          error={gt`Clear the environment filter to view pull requests from all environments.`}
+          action={{ label: gt`Show all environments`, onClick: clearEnvironmentFilter }}
+        />
       ) : !pullRequestsSupported ? (
         <PullRequestsUnavailableState
           title={t("Pull requests unavailable")}

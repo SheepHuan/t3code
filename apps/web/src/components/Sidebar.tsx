@@ -167,7 +167,6 @@ import { ScratchThreadTagDialog, TagEditDialog } from "./ScratchThreadTagDialog"
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useScratchProject } from "../hooks/useScratchProject";
-import { SidebarViewOptionsMenu } from "./sidebar/SidebarViewOptionsMenu";
 import {
   SidebarTagGroupHeader,
   TAG_GROUP_DROP_PREFIX,
@@ -4421,6 +4420,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           isElectron={isElectron}
           preferredEnvironmentId={footerPreferredEnvironmentId}
           visibleEnvironmentIds={visibleEnvironmentIds}
+          environments={environments}
+          excludedEnvironmentIds={menuExcludedEnvironmentIds}
+          environmentMachineById={environmentMachineById}
+          onChangeEnvironmentFilter={changeEnvironmentFilter}
         />
         <div className="-ms-1 flex min-h-0 min-w-0 flex-1 flex-col [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden">
           <SidebarContent
@@ -4440,9 +4443,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <SidebarThreadHeader
                   projectScope={
                     <SidebarProjectScopeMenu
-                      environments={environments}
-                      excludedEnvironmentIds={menuExcludedEnvironmentIds}
-                      onChangeEnvironmentFilter={changeEnvironmentFilter}
                       scopeGroups={visibleScopeGroups}
                       scopedProjectGroups={scopedProjectGroups}
                       projectScopeKeys={projectScopeKeys}
@@ -4455,15 +4455,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       onSetProjectScopeKeys={setProjectScopeKeys}
                       onToggleProjectScopeKey={toggleProjectScopeKey}
                       onOpenProjectSettings={openProjectSettings}
-                    />
-                  }
-                  viewOptions={
-                    <SidebarViewOptionsMenu
                       shelfVisibility={shelfVisibility}
                       onShelfVisibilityChange={setShelfVisibility}
                       snoozedCount={snoozedThreads.length}
                       settledCount={settledCount}
                       archivedCount={archivedShelf.count}
+                      onAddProject={openAddProjectCommandPalette}
                     />
                   }
                   activeProjectScopeLabel={
@@ -4865,7 +4862,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 providerEntriesByEnvironment.get(thread.environmentId) ??
                                 EMPTY_PROVIDER_ENTRIES
                               }
-                              timestampFormat={timestampFormat}
                               onThreadClick={handleThreadClickStable}
                               onThreadActivate={navigateToThread}
                               onStartRename={startThreadRename}
@@ -4878,7 +4874,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onSettle={attemptSettleStable}
                               onActionSweepStart={startActionSweep}
                               onUnsettle={attemptUnsettle}
-                              onSnooze={attemptSnooze}
+                              onMarkUnread={markThreadUnread}
+                              onMarkRead={acknowledgeWoke}
                               onUnsnooze={attemptUnsnooze}
                               onUnpin={attemptUnpin}
                               onAcknowledgeWoke={acknowledgeWoke}

@@ -1,5 +1,11 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_BOT_NAME,
+  effectiveBotName,
+  isMeituanServiceEnabled,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -19,12 +25,11 @@ import {
   ChartNoAxesColumnIcon,
   ClipboardListIcon,
   SettingsIcon,
-  ChevronDownIcon,
   EyeOffIcon,
   MessageSquareIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { lazy, memo, Suspense, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -35,14 +40,20 @@ import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntri
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { hasMcpFailuresAtom } from "../../state/presentation";
+import { resolveBotTarget } from "../../lib/bot";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
+import { useServerConfigs } from "../../state/entities";
 import {
   useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  useEnvironmentMachines,
   usePrimaryEnvironmentId,
   usePullRequestsSupported,
 } from "../../state/environments";
+import { useGlobalEnvironmentFilter } from "../../lib/globalEnvironmentFilter";
 import { useRequirementsRouteTarget } from "../../lib/requirementsRoute";
+import { useUiStateStore } from "../../uiStateStore";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -62,7 +73,6 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
-import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
   SidebarMenu,
@@ -73,6 +83,7 @@ import {
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
+import { SidebarEnvironmentRailSwitcher } from "./SidebarEnvironmentFilter";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
@@ -122,7 +133,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
       <div
         className={cn(
-          "relative z-10 flex min-w-0 flex-1 items-center gap-2 [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden",
+          "relative z-10 flex min-w-0 flex-1 items-center gap-1.5 [[data-slot=sidebar-wrapper]:not([data-sidebar-drag-state=expanded])_[data-collapsible=icon]_&]:hidden [[data-sidebar-drag-state=collapsed]_&]:hidden",
           showMacosWindowControls ? "pl-(--workspace-controls-left)" : "pl-3",
         )}
       >
@@ -136,6 +147,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             </Badge>
           </div>
         ) : null}
+        <SidebarUpdatePill placement="header" />
       </div>
       <div
         className={cn(
@@ -161,28 +173,23 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   );
 });
 
-export function SidebarScopeTrigger({
-  icon,
-  trailing,
-  children,
-  className,
-  ...props
-}: ComponentProps<typeof Button> & {
-  icon: ReactNode;
-  trailing?: ReactNode;
-}) {
+function SidebarBotRailGlyph() {
   return (
-    <Button
-      {...props}
-      variant="ghost"
-      size="sm"
-      className={cn("min-w-0 max-w-full justify-start", className)}
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="size-4 shrink-0"
     >
-      {icon}
-      <span className="min-w-0 truncate">{children}</span>
-      {trailing}
-      <ChevronDownIcon className="text-muted-foreground" />
-    </Button>
+      <path d="M 4 14.8 C 4 10.2 4.5 6.1 5.9 4.2 C 6.8 3 8.4 4.1 9.5 6.2 C 10.9 5.7 13.1 5.7 14.5 6.2 C 15.6 4.1 17.2 3 18.1 4.2 C 19.5 6.1 20 10.2 20 14.8 C 20 18.4 18 20.4 15 20.6 L 9 20.6 C 6 20.4 4 18.4 4 14.8 Z" />
+      <circle cx="9.2" cy="12.9" r="1.05" fill="currentColor" stroke="none" />
+      <circle cx="14.8" cy="12.9" r="1.05" fill="currentColor" stroke="none" />
+      <path d="M 10.5 16 Q 12 17.1 13.5 16" strokeWidth="1.5" />
+    </svg>
   );
 }
 
@@ -234,7 +241,7 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-type SidebarRailRouteId = "pullRequests" | "requirements" | "usage" | "skills";
+type SidebarRailRouteId = "pullRequests" | "requirements" | "skills";
 
 interface SidebarRailRouteItem {
   readonly id: SidebarRailRouteId;
@@ -255,6 +262,10 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   preferredEnvironmentId,
   visibleEnvironmentIds,
   mergedSkillsRegistry,
+  environments,
+  excludedEnvironmentIds,
+  environmentMachineById,
+  onChangeEnvironmentFilter,
 }: {
   hasPendingAttention?: boolean;
   onCyclePendingAttention?: (() => boolean) | undefined;
@@ -262,6 +273,12 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
   mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
+  environments?:
+    | readonly { readonly environmentId: EnvironmentId; readonly label: string }[]
+    | undefined;
+  excludedEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+  environmentMachineById?: ReadonlyMap<EnvironmentId, EnvironmentMachineKind> | undefined;
+  onChangeEnvironmentFilter?: ((next: ReadonlySet<EnvironmentId>) => void) | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -283,6 +300,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   });
   const isLedgerRoute =
     pathname === "/bot" && new URLSearchParams(searchStr).get("view") === "ledger";
+  const isBotRoute = pathname === "/bot" && !isLedgerRoute;
   const isSettingsRoute = pathname.startsWith("/settings");
   const isSkillsRoute = pathname === "/skills" || pathname.startsWith("/skills/");
   const isPullRequestsRoute = pathname === "/pull-requests";
@@ -290,6 +308,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
     pathname === "/requirements" || pathname === "/issues" || isLedgerRoute;
   const isUsageRoute = pathname === "/usage";
   const isThreadsRoute =
+    !isBotRoute &&
     !isSettingsRoute &&
     !isSkillsRoute &&
     !isPullRequestsRoute &&
@@ -308,12 +327,43 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const serverConfigs = useServerConfigs();
+  const storeEnvironments = useEnvironmentIdentities();
+  const storeMachines = useEnvironmentMachines();
+  const effectiveEnvironments = environments ?? storeEnvironments;
+  const effectiveEnvironmentIds = effectiveEnvironments.map(
+    (environment) => environment.environmentId,
+  );
+  const globalEnvironmentFilter = useGlobalEnvironmentFilter(effectiveEnvironmentIds);
+  const effectiveExcludedEnvironmentIds =
+    excludedEnvironmentIds ?? globalEnvironmentFilter.excludedEnvironmentIds;
+  const effectiveMachineById = environmentMachineById ?? storeMachines;
+  const handleEnvironmentFilterChange =
+    onChangeEnvironmentFilter ??
+    ((next: ReadonlySet<EnvironmentId>) => {
+      if (preferences.environmentId !== undefined) {
+        setPreferences(({ environmentId: _old, ...rest }) => rest);
+      }
+      useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [...next] });
+    });
+  const effectiveVisibleEnvironmentIds =
+    visibleEnvironmentIds !== undefined
+      ? visibleEnvironmentIds
+      : effectiveExcludedEnvironmentIds.size > 0
+        ? effectiveEnvironmentIds.filter((id) => !effectiveExcludedEnvironmentIds.has(id))
+        : null;
   const visibleConnectedEnvironmentIds =
-    visibleEnvironmentIds != null
-      ? environmentIds.filter((id) => visibleEnvironmentIds.includes(id))
+    effectiveVisibleEnvironmentIds != null
+      ? environmentIds.filter((id) => effectiveVisibleEnvironmentIds.includes(id))
       : environmentIds;
   const effectivePreferredEnvironmentId =
     preferredEnvironmentId ?? preferences.environmentId ?? primaryEnvironmentId;
+  const botTarget = resolveBotTarget({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+    serverConfigs,
+    preferredEnvironmentId: effectivePreferredEnvironmentId,
+  });
+  const botLabel = botTarget ? effectiveBotName(botTarget.settings.botName) : DEFAULT_BOT_NAME;
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -330,6 +380,13 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
       if (onCyclePendingAttention?.()) return;
       setOpen(true);
     }
+  };
+  const handleBotClick = () => {
+    closeMobileSidebar();
+    void navigate({
+      to: "/bot",
+      search: botTarget ? { env: botTarget.environmentId } : {},
+    });
   };
   const handlePullRequestsClick = () => {
     closeMobileSidebar();
@@ -375,7 +432,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
         const destination = resolveRequirementsTarget(
           {},
           effectivePreferredEnvironmentId,
-          visibleEnvironmentIds,
+          effectiveVisibleEnvironmentIds,
         );
         void navigate(destination);
       },
@@ -400,15 +457,6 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
               : undefined,
         );
       },
-    });
-  }
-  if (!hiddenEntries.includes("usage")) {
-    routeItems.push({
-      id: "usage",
-      icon: <ChartNoAxesColumnIcon />,
-      label: t("Usage"),
-      current: isUsageRoute,
-      onClick: handleUsageClick,
     });
   }
   routeItems.push({
@@ -460,6 +508,24 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
               )}
             />
           ) : null}
+        </div>
+        <div className="relative" data-shortcut="bot">
+          <SharedTooltipTrigger
+            label={botLabel}
+            side="right"
+            render={
+              <SidebarMenuButton
+                aria-label={botLabel}
+                aria-current={isBotRoute ? "page" : undefined}
+                isActive={isBotRoute}
+                onClick={handleBotClick}
+                size="icon"
+                variant="rail"
+              />
+            }
+          >
+            <SidebarBotRailGlyph />
+          </SharedTooltipTrigger>
         </div>
         <DndContext
           sensors={sensors}
@@ -533,7 +599,34 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
       <div className="flex flex-col items-center gap-1.5 [-webkit-app-region:no-drag]">
         <SidebarMenu className="w-auto items-center">
           <SidebarHostPressureWarning placement="rail" />
-          <SidebarUpdatePill placement="rail" />
+          <SidebarEnvironmentRailSwitcher
+            environments={effectiveEnvironments}
+            connectedEnvironmentIds={new Set(environmentIds)}
+            excludedEnvironmentIds={effectiveExcludedEnvironmentIds}
+            machineByEnvironmentId={effectiveMachineById}
+            primaryEnvironmentId={primaryEnvironmentId}
+            onChange={handleEnvironmentFilterChange}
+          />
+          {!hiddenEntries.includes("usage") ? (
+            <SidebarMenuItem data-shortcut="usage" className="shrink-0">
+              <SharedTooltipTrigger
+                label={t("Usage")}
+                side="right"
+                render={
+                  <SidebarMenuButton
+                    aria-label={t("Usage")}
+                    aria-current={isUsageRoute ? "page" : undefined}
+                    isActive={isUsageRoute}
+                    onClick={handleUsageClick}
+                    size="icon"
+                    variant="rail"
+                  />
+                }
+              >
+                <ChartNoAxesColumnIcon />
+              </SharedTooltipTrigger>
+            </SidebarMenuItem>
+          ) : null}
           {privacyModeEnabled ? (
             <SidebarMenuItem className="shrink-0">
               <SharedTooltipTrigger

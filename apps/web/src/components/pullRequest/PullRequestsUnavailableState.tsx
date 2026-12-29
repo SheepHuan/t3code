@@ -13,6 +13,7 @@ import { PullRequestGlyph } from "./pullRequestIcons";
 export function PullRequestsUnavailableState({
   title,
   error,
+  action,
   onRetry,
   refreshing = false,
   host,
@@ -20,6 +21,7 @@ export function PullRequestsUnavailableState({
 }: {
   title?: string;
   error: string;
+  action?: { readonly label: string; readonly onClick: () => void };
   onRetry?: () => void;
   refreshing?: boolean;
   settingsEnvironmentId?: EnvironmentId;
@@ -41,8 +43,13 @@ export function PullRequestsUnavailableState({
         <EmptyTitle>{title ?? gt`Could not load pull requests`}</EmptyTitle>
         <EmptyDescription>{error}</EmptyDescription>
       </EmptyHeader>
-      {onRetry || host || settingsEnvironmentId ? (
+      {action || onRetry || host || settingsEnvironmentId ? (
         <div className="flex flex-wrap justify-center gap-2">
+          {action ? (
+            <Button size="sm" variant="outline" onClick={action.onClick}>
+              {action.label}
+            </Button>
+          ) : null}
           {settingsEnvironmentId ? (
             <Button
               size="sm"

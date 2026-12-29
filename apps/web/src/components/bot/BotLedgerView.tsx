@@ -47,6 +47,10 @@ import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { filterNonBotProjects } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
+import {
   resolveBotLedgerIssueUrlTarget,
   resolveDetailEnvironmentId,
 } from "../../lib/botLedgerRoute";
@@ -208,8 +212,14 @@ export function BotLedgerView({
       project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
   );
   const effectiveProjectId = todoProjectId ?? environmentProjects[0]?.id ?? null;
-  const connectedEnvironments = allEnvironments.filter((environment) =>
-    connectedEnvironmentIds.includes(environment.environmentId),
+  const { excludedEnvironmentIds: globalExcludedEnvironmentIds } = useGlobalEnvironmentFilter(
+    allEnvironments.map((environment) => environment.environmentId),
+  );
+  const connectedEnvironments = filterVisibleEnvironments(
+    allEnvironments.filter((environment) =>
+      connectedEnvironmentIds.includes(environment.environmentId),
+    ),
+    globalExcludedEnvironmentIds,
   );
 
   const rightPanelState = useRightPanelStore((state) =>

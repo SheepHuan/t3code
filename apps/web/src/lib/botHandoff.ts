@@ -1,21 +1,50 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, mSource } from "gt-react";
 
+import type { ComposerImageAttachment } from "../composerDraftStore";
 import type { MessageResolver } from "../i18n/messages";
 
+export interface BotHandoffPayload {
+  readonly prompt: string;
+  readonly images: ReadonlyArray<ComposerImageAttachment>;
+}
+
 /**
- * A hand-off clicked before the environment's Bot thread exists. The text is held here (not in the
- * composer, which needs a thread ref) until the Bot page finishes ensuring its thread.
+ * A hand-off clicked before the environment's Bot thread exists. Text and staged images are held
+ * here (not in the composer, which needs a thread ref) until the Bot page ensures its thread.
  */
-const pendingByEnvironment = new Map<string, string>();
+const pendingByEnvironment = new Map<string, BotHandoffPayload>();
 
 // A Bot page already mounted on `view=router` keeps its environment and thread, so a queued
 // hand-off would otherwise need a remount to be drained. The version lets it subscribe and react.
 const listeners = new Set<() => void>();
 let version = 0;
 
-export function queueBotHandoff(environmentId: EnvironmentId, prompt: string): void {
-  pendingByEnvironment.set(String(environmentId), prompt);
+function revokeUnusedPreviewUrls(
+  previous: ReadonlyArray<ComposerImageAttachment>,
+  next: ReadonlyArray<ComposerImageAttachment>,
+): void {
+  if (previous.length === 0) return;
+  const retained = new Set(next.map((image) => image.previewUrl));
+  for (const image of previous) {
+    if (image.previewUrl.startsWith("blob:") && !retained.has(image.previewUrl)) {
+      URL.revokeObjectURL(image.previewUrl);
+    }
+  }
+}
+
+export function queueBotHandoff(
+  environmentId: EnvironmentId,
+  prompt: string,
+  options?: { readonly images?: ReadonlyArray<ComposerImageAttachment> },
+): void {
+  const key = String(environmentId);
+  const images = options?.images ? [...options.images] : [];
+  const previous = pendingByEnvironment.get(key);
+  if (previous !== undefined) {
+    revokeUnusedPreviewUrls(previous.images, images);
+  }
+  pendingByEnvironment.set(key, { prompt, images });
   version += 1;
   for (const listener of listeners) listener();
 }
@@ -32,11 +61,11 @@ export function getBotHandoffVersion(): number {
   return version;
 }
 
-export function takeBotHandoff(environmentId: EnvironmentId): string | null {
+export function takeBotHandoff(environmentId: EnvironmentId): BotHandoffPayload | null {
   const key = String(environmentId);
-  const prompt = pendingByEnvironment.get(key) ?? null;
+  const payload = pendingByEnvironment.get(key) ?? null;
   pendingByEnvironment.delete(key);
-  return prompt;
+  return payload;
 }
 
 /**

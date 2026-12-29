@@ -66,6 +66,7 @@ export interface WorkbenchSkillStatusSummary {
 export interface WorkbenchSkillFilters {
   readonly search: string;
   readonly environmentId: EnvironmentId | null;
+  readonly allowedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
   readonly tagId: TagId | null;
   readonly onlyAttention: boolean;
 }
@@ -217,6 +218,23 @@ export function filterWorkbenchSkillItems(
   return items.filter((item) => {
     if (filters.onlyAttention && !classifyWorkbenchSkillStatus(item).needsAttention) {
       return false;
+    }
+    if (filters.allowedEnvironmentIds != null) {
+      if (item.kind === "local-only") {
+        if (!filters.allowedEnvironmentIds.has(item.originEnvironmentId)) return false;
+      } else {
+        const envScope = item.definition.scope.value.environments;
+        const matchesAnyAllowed =
+          envScope.mode === "all"
+            ? filters.allowedEnvironmentIds.size > 0
+            : envScope.ids.some((id) => filters.allowedEnvironmentIds!.has(id));
+        const installedOnAllowed = [...item.installations.keys()].some((id) =>
+          filters.allowedEnvironmentIds!.has(id),
+        );
+        if (!matchesAnyAllowed && !installedOnAllowed) {
+          return false;
+        }
+      }
     }
     if (filters.environmentId !== null) {
       if (item.kind === "local-only") {

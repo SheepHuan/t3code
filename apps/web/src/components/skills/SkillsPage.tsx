@@ -9,6 +9,10 @@ import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -271,7 +275,7 @@ function SkillsPageContent() {
     new Map<EnvironmentId, string>(
       environments.map((env) => [env.environmentId, env.label] as const),
     );
-  const connectedSkillSyncEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
+  const allConnectedSkillSyncEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
     overrides?.environments ??
     environments
       .filter(
@@ -284,28 +288,66 @@ function SkillsPageContent() {
         label: env.label,
         connected: true,
       }));
-  const fallbackRegistryEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
-    connectedSkillSyncEnvironments.length > 0
-      ? connectedSkillSyncEnvironments
+  const allFallbackRegistryEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
+    allConnectedSkillSyncEnvironments.length > 0
+      ? allConnectedSkillSyncEnvironments
       : registry.connectedEnvironmentIds.map((environmentId) => ({
           environmentId,
           label: environmentLabels.get(environmentId) ?? environmentId,
           connected: true,
         }));
-
-  const legacyEnvironmentLabels = Array.from(registry.legacyEnvironmentIds).map(
-    (environmentId) => environmentLabels.get(environmentId) ?? environmentId,
+  const knownSkillEnvironmentIds = [
+    ...new Set([
+      ...environments.map((env) => env.environmentId),
+      ...allFallbackRegistryEnvironments.map((env) => env.environmentId),
+      ...registry.connectedEnvironmentIds,
+    ]),
+  ];
+  const {
+    excludedEnvironmentIds: globalExcludedEnvironmentIds,
+    hasActiveFilter: hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter: clearGlobalEnvironmentFilter,
+  } = useGlobalEnvironmentFilter(knownSkillEnvironmentIds);
+  const fallbackRegistryEnvironments = filterVisibleEnvironments(
+    allFallbackRegistryEnvironments,
+    globalExcludedEnvironmentIds,
   );
+  const allowedEnvironmentIds = hasGlobalEnvironmentFilter
+    ? new Set(fallbackRegistryEnvironments.map((env) => env.environmentId))
+    : null;
+  const effectiveEnvironmentFilter =
+    environmentFilter !== null &&
+    (allowedEnvironmentIds === null || allowedEnvironmentIds.has(environmentFilter))
+      ? environmentFilter
+      : null;
+
+  const legacyEnvironmentLabels = Array.from(registry.legacyEnvironmentIds)
+    .filter((environmentId) => !globalExcludedEnvironmentIds.has(environmentId))
+    .map((environmentId) => environmentLabels.get(environmentId) ?? environmentId);
 
   const allItems = buildWorkbenchSkillItems(registry);
-  const attentionCount = allItems.filter(
+  const globallyScopedItems =
+    allowedEnvironmentIds !== null
+      ? filterWorkbenchSkillItems(
+          allItems,
+          {
+            search: "",
+            environmentId: null,
+            allowedEnvironmentIds,
+            tagId: null,
+            onlyAttention: false,
+          },
+          tagRegistry,
+        )
+      : allItems;
+  const attentionCount = globallyScopedItems.filter(
     (item) => classifyWorkbenchSkillStatus(item).needsAttention,
   ).length;
   const filteredItems = filterWorkbenchSkillItems(
-    allItems,
+    globallyScopedItems,
     {
       search,
-      environmentId: environmentFilter,
+      environmentId: effectiveEnvironmentFilter,
       tagId: tagFilter,
       onlyAttention,
     },
@@ -337,13 +379,20 @@ function SkillsPageContent() {
   const canInstallAnywhere = writableInstallEnvIds.size > 0;
 
   const hasActiveFilters =
-    search.trim().length > 0 || environmentFilter !== null || tagFilter !== null || onlyAttention;
+    search.trim().length > 0 ||
+    effectiveEnvironmentFilter !== null ||
+    hasGlobalEnvironmentFilter ||
+    tagFilter !== null ||
+    onlyAttention;
 
   const clearFilters = () => {
     setSearch("");
     setEnvironmentFilter(null);
     setTagFilter(null);
     setOnlyAttention(false);
+    if (hasGlobalEnvironmentFilter) {
+      clearGlobalEnvironmentFilter();
+    }
   };
 
   if (mode === "manage") {
@@ -351,7 +400,7 @@ function SkillsPageContent() {
       <SidebarInset className="flex h-(--app-viewport-height) min-w-0 flex-col overflow-hidden">
         <SkillsManageView
           environments={fallbackRegistryEnvironments}
-          initialEnvironmentId={environmentFilter}
+          initialEnvironmentId={effectiveEnvironmentFilter}
           environmentLabels={environmentLabels}
           legacyEnvironmentLabels={legacyEnvironmentLabels}
           onBack={() => setMode("workbench")}
@@ -484,7 +533,7 @@ function SkillsPageContent() {
 
             <div className="w-40 shrink-0">
               <Select
-                value={environmentFilter ?? "__all__"}
+                value={effectiveEnvironmentFilter ?? "__all__"}
                 onValueChange={(value) =>
                   setEnvironmentFilter(
                     !value || value === "__all__" ? null : (value as EnvironmentId),
@@ -493,9 +542,10 @@ function SkillsPageContent() {
               >
                 <SelectTrigger aria-label={gt`Filter by environment`}>
                   <SelectValue>
-                    {environmentFilter === null
+                    {effectiveEnvironmentFilter === null
                       ? gt`All environments`
-                      : (environmentLabels.get(environmentFilter) ?? environmentFilter)}
+                      : (environmentLabels.get(effectiveEnvironmentFilter) ??
+                        effectiveEnvironmentFilter)}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup alignItemWithTrigger={false}>
@@ -618,7 +668,7 @@ function SkillsPageContent() {
         <WorkbenchInstallModal
           environments={fallbackRegistryEnvironments}
           writableEnvIds={writableInstallEnvIds}
-          initialEnvironmentId={environmentFilter}
+          initialEnvironmentId={effectiveEnvironmentFilter}
           onClose={() => setInstallOpen(false)}
         />
       ) : null}

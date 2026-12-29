@@ -48,6 +48,11 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { useProjects, useServerConfigs } from "../../state/entities";
+import {
+  filterVisibleEnvironmentIds,
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
 import { resolveRequirementsDestination } from "../../lib/requirementsRoute";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
@@ -184,20 +189,31 @@ function isRequirementPanelSurface(surface: RightPanelSurface | null | undefined
 
 export function RequirementsPage() {
   const t = useUiTranslation();
+  const gt = useGT();
   const search = useSearch({ from: "/_chat/requirements" });
   const navigate = useNavigate({ from: "/requirements" });
   const redirect = useNavigate();
   const primary = usePrimaryEnvironmentId();
   const connected = useConnectedEnvironmentIds();
   const serverConfigs = useServerConfigs();
-  const environmentId =
-    search.environmentId ?? primary ?? search.detailEnvironmentId ?? connected[0];
+  const { excludedEnvironmentIds, hasActiveFilter, clearEnvironmentFilter } =
+    useGlobalEnvironmentFilter(connected);
+  const visibleConnected = filterVisibleEnvironmentIds(connected, excludedEnvironmentIds);
+  const pickVisibleEnvironment = (candidate: EnvironmentId | null | undefined) =>
+    candidate && visibleConnected.includes(candidate) ? candidate : undefined;
+  const environmentId = hasActiveFilter
+    ? (pickVisibleEnvironment(search.environmentId) ??
+      pickVisibleEnvironment(primary) ??
+      pickVisibleEnvironment(search.detailEnvironmentId) ??
+      visibleConnected[0])
+    : (search.environmentId ?? primary ?? search.detailEnvironmentId ?? connected[0]);
   // Bot-owned environments fold the board into the ledger; keep the old URL working by handing
   // the whole search over so deep links still open the same detail surface.
   const destination = resolveRequirementsDestination({
     connectedEnvironmentIds: connected,
     serverConfigs,
     preferredEnvironmentId: search.environmentId ?? search.detailEnvironmentId ?? primary,
+    visibleEnvironmentIds: hasActiveFilter ? visibleConnected : undefined,
     search,
   });
   const redirectsToBot = destination.to === "/bot";
@@ -211,6 +227,28 @@ export function RequirementsPage() {
     return (
       <SidebarInset className="flex h-(--app-viewport-height) items-center justify-center overflow-hidden">
         <Spinner />
+      </SidebarInset>
+    );
+  }
+  if (!environmentId && hasActiveFilter && connected.length > 0) {
+    return (
+      <SidebarInset className="flex h-(--app-viewport-height) overflow-hidden">
+        <Empty size="compact">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <ClipboardListIcon />
+            </EmptyMedia>
+            <EmptyTitle>{gt`No environments selected`}</EmptyTitle>
+            <EmptyDescription>
+              {gt`Clear the environment filter to view requirements from all environments.`}
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button size="sm" variant="outline" onClick={clearEnvironmentFilter}>
+              {gt`Show all environments`}
+            </Button>
+          </EmptyContent>
+        </Empty>
       </SidebarInset>
     );
   }
@@ -277,9 +315,15 @@ export function RequirementBoard({
   const narrow = useMediaQuery("max-sm");
   const { active: panelAnimationsActive, durationMs } = usePanelAnimationSettings();
   const { environments } = useEnvironments();
-  const onlineEnvironments = environments.filter(
+  const { excludedEnvironmentIds } = useGlobalEnvironmentFilter(
+    environments.map((environment) => environment.environmentId),
+  );
+  const allOnlineEnvironments = environments.filter(
     (environment) => environment.connection.phase === "connected",
   );
+  const onlineEnvironments = compact
+    ? allOnlineEnvironments
+    : filterVisibleEnvironments(allOnlineEnvironments, excludedEnvironmentIds);
   const filterEnvironmentId = compact ? fallbackEnvironmentId : search.environmentId;
   const queryEnvironmentId =
     filterEnvironmentId ?? (search.projectId ? fallbackEnvironmentId : undefined);

@@ -1,7 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { mSource } from "gt-react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import type { ComposerImageAttachment } from "../composerDraftStore";
 import type { MessageResolver } from "../i18n/messages";
 
 import {
@@ -16,6 +17,18 @@ import {
 
 const environmentId = (value: string) => value as EnvironmentId;
 
+function makeImage(id: string, previewUrl = `blob:${id}`): ComposerImageAttachment {
+  return {
+    type: "image",
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes: 128,
+    previewUrl,
+    file: new File([new Uint8Array([137, 80, 78, 71])], `${id}.png`, { type: "image/png" }),
+  };
+}
+
 describe("bot hand-off queue", () => {
   it("keeps pending prompts isolated per environment and drains each once", () => {
     const queued = environmentId("queue:queued");
@@ -24,17 +37,24 @@ describe("bot hand-off queue", () => {
     queueBotHandoff(queued, "first prompt");
 
     expect(takeBotHandoff(untouched)).toBeNull();
-    expect(takeBotHandoff(queued)).toBe("first prompt");
+    expect(takeBotHandoff(queued)).toEqual({ prompt: "first prompt", images: [] });
     expect(takeBotHandoff(queued)).toBeNull();
   });
 
-  it("replaces an older prompt for the same environment", () => {
+  it("replaces an older prompt for the same environment and revokes replaced image preview URLs", () => {
     const environment = environmentId("queue:replace");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      const oldImage = makeImage("old");
+      const newImage = makeImage("new");
+      queueBotHandoff(environment, "older", { images: [oldImage] });
+      queueBotHandoff(environment, "newer", { images: [newImage] });
 
-    queueBotHandoff(environment, "older");
-    queueBotHandoff(environment, "newer");
-
-    expect(takeBotHandoff(environment)).toBe("newer");
+      expect(revokeSpy).toHaveBeenCalledWith(oldImage.previewUrl);
+      expect(takeBotHandoff(environment)).toEqual({ prompt: "newer", images: [newImage] });
+    } finally {
+      revokeSpy.mockRestore();
+    }
   });
 
   it("notifies a mounted Bot page and bumps the version on every hand-off", () => {
@@ -52,7 +72,7 @@ describe("bot hand-off queue", () => {
     unsubscribe();
     queueBotHandoff(environment, "third");
     expect(versions).toHaveLength(2);
-    expect(takeBotHandoff(environment)).toBe("third");
+    expect(takeBotHandoff(environment)).toEqual({ prompt: "third", images: [] });
   });
 });
 
