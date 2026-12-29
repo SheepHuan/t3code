@@ -2926,7 +2926,20 @@ describe("merged local branch cleanup", () => {
         const report = yield* fixture.service.runNow;
         expect(report.counts.failed).toBe(0);
         expect(fixture.fetchCalls()).toBe(0);
-        yield* fixture.command(fixture.repo, ["branch", "new-candidate"]);
+        const candidateCommit = yield* fixture.command(fixture.repo, [
+          "commit-tree",
+          "main^{tree}",
+          "-p",
+          "main",
+          "-m",
+          "wip",
+        ]);
+        yield* fixture.command(fixture.repo, [
+          "branch",
+          "-f",
+          "new-candidate",
+          candidateCommit.stdout.trim(),
+        ]);
         expect((yield* fixture.service.runNow).counts.failed).toBe(1);
       }),
     ),
@@ -10007,6 +10020,9 @@ it.effect(
           "origin",
           `${fixture.repo}/missing-remote`,
         ]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
 
         const release = yield* Deferred.make<void>();
         const delivered = yield* Deferred.make<void>();
@@ -13704,12 +13720,24 @@ it.effect(
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
 
-        // Once all candidate branches are merged into local main, branch cleanup skips pullRequests.list.
-        fixture.setBeforeGitExecute(undefined);
+        // Once all candidate branches are merged into local main, branch cleanup skips pullRequests.list
+        // and remote main-branch discovery entirely.
+        let mainBranchesCalls = 0;
+        let remoteMainRefsCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mainBranches") mainBranchesCalls += 1;
+            if (input.operation === "StorageCleanup.remoteMainRefs") remoteMainRefsCalls += 1;
+          }),
+        );
         fixture.setOnPullRequestList(Effect.void);
+        const primaryRemoteCallsBefore = fixture.primaryRemoteCalls();
         yield* fixture.command(fixture.repo, ["merge", "--ff-only", "feature"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(0);
+        expect(remoteMainRefsCalls).toBe(0);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore);
 
         // An unmerged branch checked out in the project root must not trigger speculative PR listing.
         yield* fixture.command(fixture.repo, ["checkout", "-b", "project-root-wip"]);
@@ -13718,12 +13746,17 @@ it.effect(
         yield* fixture.command(fixture.repo, ["commit", "-m", "root wip"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(0);
+        expect(remoteMainRefsCalls).toBe(0);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore);
 
-        // A repository without main or master must not trigger speculative PR listing either.
+        // A repository without main or master must still inspect the remote without speculative PR listing.
         yield* fixture.command(fixture.repo, ["branch", "-m", "main", "develop"]);
         yield* fixture.command(fixture.repo, ["branch", "unmerged-only", "HEAD"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(1);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore + 1);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
