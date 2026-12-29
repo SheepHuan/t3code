@@ -185,7 +185,9 @@ function agentAwarenessPublishIdentity(
   if (state === null) {
     return "null";
   }
-  const { updatedAt: _updatedAt, ...meaningfulState } = state;
+  const { updatedAt: _updatedAt, modelTitle, ...rest } = state;
+  // The relay alerts on every result or wait it receives, and picking another model is not a new one.
+  const meaningfulState = isHeartbeatPhase(state.phase) ? { ...rest, modelTitle } : rest;
   // A child's next request reads the same as its last one, but it is a new
   // wait and must reach the phone.
   return JSON.stringify(

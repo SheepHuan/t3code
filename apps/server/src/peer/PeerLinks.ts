@@ -21,6 +21,7 @@ import {
   SSH_BRIDGE_INTERNAL_SCHEME,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -39,7 +40,6 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -50,6 +50,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import * as NodeNet from "node:net";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NoiseTrust from "../auth/noiseTrust.ts";
@@ -223,10 +224,26 @@ const failStorage = (cause: unknown) =>
     ),
   );
 
+/** Whether credentials sent to `url` cross the network unencrypted. */
+const sendsInClear = (url: string | URL) => {
+  if (typeof url === "string" && parseInternalSshBridgeUrl(url) !== null) return false;
+  const { protocol, hostname } = url instanceof URL ? url : new URL(url);
+  return protocol === "http:" && !isLocalLoopbackHost(hostname) && !isTailnetHost(hostname);
+};
+
+/**
+ * An RFC 1918 address, as a home or office LAN hands out. Not the shared
+ * 100.64.0.0/10 space carrier-grade NAT uses, nor link-local or test ranges:
+ * plain http to those can cross networks the user doesn't control.
+ */
+const isLanAddress = (host: string) =>
+  NodeNet.isIPv4(host) && /^(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\./.test(host);
+
 /**
  * The base URL a peer is reached at, preserving validated `/api/ssh-bridge/:bridgeId` prefixes and
  * internal `ssh-bridge://<bridgeId>` addresses while normalising ordinary URLs to their origin.
- * Plain http is accepted only where the network already encrypts: this machine, or a Tailscale address.
+ * The pairing code and then the link's token travel to it, so plain http off this machine and the
+ * tailnet is accepted only to a LAN address. A name is refused: DNS could resolve it to a public address.
  */
 const normalizePeerBaseUrl = Effect.fn("PeerLinks.normalizePeerBaseUrl")(function* (url: string) {
   const internalBridgeId = parseInternalSshBridgeUrl(url);
@@ -241,14 +258,10 @@ const normalizePeerBaseUrl = Effect.fn("PeerLinks.normalizePeerBaseUrl")(functio
       message: "That address is not an http or https address.",
     });
   }
-  if (
-    parsed.protocol === "http:" &&
-    !isLocalLoopbackHost(parsed.hostname) &&
-    !isTailnetHost(parsed.hostname)
-  ) {
+  if (sendsInClear(parsed) && !isLanAddress(parsed.hostname)) {
     return yield* new PeerLinkError({
       reason: "unreachable",
-      message: `${parsed.origin} is plain http, which would send the link's credentials unencrypted. Use its https address, or its Tailscale address.`,
+      message: `${parsed.origin} is plain http to an address outside the private LAN ranges (10.x, 172.16-31.x, 192.168.x), so the link's credentials could travel unencrypted across networks you don't control. Use its https address, its Tailscale name (.ts.net), or its address on your LAN.`,
     });
   }
   if (parsed.pathname.startsWith("/api/ssh-bridge")) {
@@ -263,6 +276,16 @@ const normalizePeerBaseUrl = Effect.fn("PeerLinks.normalizePeerBaseUrl")(functio
   }
   return parsed.origin;
 });
+
+/**
+ * The origins a link may use. Plain http counts only when nothing encrypted is
+ * offered, so an unreachable encrypted address never sends a pairing code or
+ * token in clear.
+ */
+const preferEncrypted = (origins: ReadonlyArray<string>) => {
+  const encrypted = origins.filter((origin) => !sendsInClear(origin));
+  return encrypted.length > 0 ? encrypted : origins;
+};
 
 /** The system error under a failed connection, such as ECONNREFUSED or ENOTFOUND. */
 const connectionCode = (cause: unknown) =>
@@ -843,9 +866,8 @@ const make = Effect.gen(function* () {
     name: string,
     bridgeToken?: string,
   ) {
-    const checked = yield* Effect.forEach(
-      urls,
-      (url) =>
+    const [valid, invalid] = Arr.separate(
+      yield* Effect.forEach(urls, (url) =>
         Effect.gen(function* () {
           const normalized = yield* normalizePeerBaseUrl(url);
           // Loopback is this machine, where anything may answer as the one picked.
@@ -859,6 +881,18 @@ const make = Effect.gen(function* () {
               message: `${normalized} is this machine, not ${name}.`,
             });
           }
+          return normalized;
+        }).pipe(Effect.result),
+      ),
+    );
+    // Each address is kept once, even when two spellings share a base URL.
+    const offered = [...new Set(valid)];
+    const candidates = preferEncrypted(offered);
+    const skipped = offered.filter((origin) => !candidates.includes(origin));
+    const checked = yield* Effect.forEach(
+      candidates,
+      (normalized) =>
+        Effect.gen(function* () {
           const descriptor = yield* probe(normalized, bridgeToken);
           if (descriptor.environmentId !== environmentId) {
             return yield* new PeerLinkError({
@@ -871,14 +905,18 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.result),
       { concurrency: "unbounded" },
     );
-    const matching = checked.flatMap((result) =>
-      Result.isSuccess(result) ? [result.success] : [],
-    );
+    const [matching, unanswered] = Arr.separate(checked);
     const first = matching[0];
     if (first === undefined) {
-      const failures = checked.flatMap((result) =>
-        Result.isFailure(result) ? [result.failure] : [],
-      );
+      const failures = [...invalid, ...unanswered];
+      if (skipped.length > 0) {
+        failures.push(
+          new PeerLinkError({
+            reason: "unreachable",
+            message: `Refused to fall back to plain http (${skipped.join(", ")}) while an encrypted address is configured. Enter the LAN address explicitly if you intend to link over plain http.`,
+          }),
+        );
+      }
       const answeredAs = failures.find((failure) => failure.answeredAs !== undefined)?.answeredAs;
       return yield* new PeerLinkError({
         reason: "unreachable",
@@ -886,9 +924,11 @@ const make = Effect.gen(function* () {
         ...(answeredAs === undefined ? {} : { answeredAs }),
       });
     }
-    // Each address is kept once, even when two spellings share a base URL.
-    const origins = [...new Set(matching.map((found) => found.origin))];
-    return { primary: first.origin, peer: first.descriptor, origins };
+    return {
+      primary: first.origin,
+      peer: first.descriptor,
+      origins: matching.map((found) => found.origin),
+    };
   });
 
   /** The peer at `url`, with every address checked for credentials first. */
@@ -896,9 +936,25 @@ const make = Effect.gen(function* () {
     urls: ReadonlyArray<string>,
     bridgeToken?: string,
   ) {
-    const origins = yield* Effect.forEach(urls, normalizePeerBaseUrl);
-    const primary = origins[0]!;
-    return { primary, peer: yield* probe(primary, bridgeToken), origins };
+    const offered = [...new Set(yield* Effect.forEach(urls, normalizePeerBaseUrl))];
+    const typed = offered[0]!;
+    // Loopback names this machine, so it is no encrypted route to one at a LAN address.
+    const origins = preferEncrypted(
+      sendsInClear(typed)
+        ? offered.filter(
+            (origin) =>
+              parseInternalSshBridgeUrl(origin) !== null ||
+              !isOwnLoopback(new URL(origin).hostname),
+          )
+        : offered,
+    );
+    // An encrypted address wins over a plain-http one typed first, which may well be offline.
+    const candidates = origins.includes(typed) ? [typed] : origins;
+    return yield* Effect.firstSuccessOf(
+      candidates.map((primary) =>
+        probe(primary, bridgeToken).pipe(Effect.map((peer) => ({ primary, peer, origins }))),
+      ),
+    );
   });
 
   const linkWith = Effect.fn("PeerLinks.link")(function* (
@@ -992,8 +1048,19 @@ const make = Effect.gen(function* () {
       stored !== undefined && DateTime.isGreaterThan(stored.expiresAt, yield* DateTime.now)
         ? stored
         : undefined;
-    if (keepLinked && current !== undefined && current.urls.includes(primary))
-      return { link: current, alreadyLinked: true };
+    if (keepLinked && current !== undefined) return { link: current, alreadyLinked: true };
+    // Never downgrade a stored encrypted link (active or expired) to plain http,
+    // even when picked by environmentId: the user must forget it first.
+    if (
+      stored !== undefined &&
+      sendsInClear(primary) &&
+      stored.urls.some((url) => !sendsInClear(url))
+    ) {
+      return yield* new PeerLinkError({
+        reason: "pairing_rejected",
+        message: `${stored.label} is already linked over an encrypted address (${stored.urls.join(", ")}), so it will not be replaced with plain http (${primary}). Forget that link first if you intend to switch to plain http.`,
+      });
+    }
     // Anything can answer as a linked machine, so an address alone renews its
     // link only where the link already reaches it, and never moves it.
     if (
@@ -1057,29 +1124,58 @@ const make = Effect.gen(function* () {
     // A token no row names could never be removed.
     const previous = yield* Effect.gen(function* () {
       const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
-      const previous = yield* readRow(peer.environmentId);
-      yield* sql`
-        INSERT INTO peer_environment_links (
-          environment_id, secret_name, bridge_secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced, noise_pin
-        ) VALUES (
-          ${linked.environmentId}, ${secretName}, ${bridgeSecretName}, ${linked.label}, ${urlsJson}, ${linked.access},
-          ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
-          ${DateTime.formatIso(now)}, NULL, 1, ${pinned?.pin ?? null}
+      const { previous, landed } = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const previous = yield* readRow(peer.environmentId);
+            // Another link can land during the sign-in, and plain http must not replace it unchecked.
+            const landed = sendsInClear(primary)
+              ? Option.filter(
+                  previous,
+                  ({ secret_name }) => Option.isNone(row) || secret_name !== row.value.secret_name,
+                )
+              : Option.none();
+            if (Option.isNone(landed)) {
+              yield* sql`
+                INSERT INTO peer_environment_links (
+                  environment_id, secret_name, bridge_secret_name, label, urls_json, access, linked_at, expires_at,
+                  last_reached_at, last_error, fenced, noise_pin
+                ) VALUES (
+                  ${linked.environmentId}, ${secretName}, ${bridgeSecretName}, ${linked.label}, ${urlsJson}, ${linked.access},
+                  ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
+                  ${DateTime.formatIso(now)}, NULL, 1, ${pinned?.pin ?? null}
+                )
+                ON CONFLICT (environment_id) DO UPDATE SET
+                  secret_name = excluded.secret_name,
+                  bridge_secret_name = excluded.bridge_secret_name,
+                  fenced = excluded.fenced,
+                  noise_pin = excluded.noise_pin,
+                  label = excluded.label,
+                  urls_json = excluded.urls_json,
+                  access = excluded.access,
+                  linked_at = excluded.linked_at,
+                  expires_at = excluded.expires_at,
+                  last_reached_at = excluded.last_reached_at,
+                  last_error = NULL
+              `;
+            }
+            return { previous, landed };
+          }),
         )
-        ON CONFLICT (environment_id) DO UPDATE SET
-          secret_name = excluded.secret_name,
-          bridge_secret_name = excluded.bridge_secret_name,
-          fenced = excluded.fenced,
-          noise_pin = excluded.noise_pin,
-          label = excluded.label,
-          urls_json = excluded.urls_json,
-          access = excluded.access,
-          linked_at = excluded.linked_at,
-          expires_at = excluded.expires_at,
-          last_reached_at = excluded.last_reached_at,
-          last_error = NULL
-      `.pipe(Effect.catch(failStorage));
+        .pipe(Effect.catchTags({ SqlError: failStorage }));
+      if (Option.isSome(landed)) {
+        // It may be encrypted, and this link's other addresses never saw the token.
+        yield* revokeAtPeer(
+          peer.environmentId,
+          landed.value.urls_json,
+          landed.value.noise_pin,
+          issued.access_token,
+        );
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message: `${peer.label} was linked again while this link was being made, so plain http (${primary}) did not replace it.`,
+        });
+      }
       return previous;
     }).pipe(
       Effect.onError(() =>
@@ -1094,10 +1190,23 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    // Linking again replaces the old token. A racing link may leave its own
-    // behind; it is unused either way.
+    // Linking again replaces the old token and ends its session there, through the address that
+    // just signed in: the old ones may be offline or plain http, and new alternates are unproven.
+    // A racing link may leave its own behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+      const token = yield* secrets
+        .get(previous.value.secret_name)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
       yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
+      if (Option.isSome(token)) {
+        yield* revokeAtPeer(
+          peer.environmentId,
+          yield* encodeUrls([primary]).pipe(Effect.catch(failStorage)),
+          pinned?.pin ?? null,
+          new TextDecoder().decode(token.value),
+          input.bridgeToken,
+        );
+      }
     }
     if (
       Option.isSome(previous) &&

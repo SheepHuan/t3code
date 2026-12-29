@@ -59,6 +59,7 @@ import {
   BranchIssuesUpdateInput,
 } from "@t3tools/contracts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
@@ -159,7 +160,7 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 const ProjectCloneTool = Tool.make("t3_project_clone", {
   ...shared,
   description:
-    "Clone a repository (`destinationPath` new or empty). Register after with `t3_project_create`, with the same `environmentId`.",
+    "Clone repo (`destinationPath` new/empty). Register after via `t3_project_create` with same `environmentId`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,
@@ -193,7 +194,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
       Schema.Array(Schema.Struct({ path: NonBlankString }))
         .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
         .annotate({
-          description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
+          description: "Tracked Git folders for worktrees (default: all, none if >8).",
         }),
     ),
   }),
@@ -207,26 +208,26 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     projectId: Schema.optional(ProjectId),
     projectIds: Schema.optional(
       Schema.Array(ProjectId).check(Schema.isMinLength(1), Schema.isMaxLength(16)).annotate({
-        description: "Single-repo project ids to launch together without a primary root.",
+        description: "Single-repo project ids launched together (no primary root).",
       }),
     ),
     repositoryKeys: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMinLength(1), Schema.isMaxLength(16))
         .annotate({
-          description: "Single-repo keys to launch together without a primary root.",
+          description: "Single-repo keys launched together (no primary root).",
         }),
     ),
     tagId: Schema.optional(
       TagId.annotate({
         description:
-          "Tag for a scratch launch (`scratch: true` or no repo target). Ignored when repositories are specified.",
+          "Tag for scratch launch (`scratch: true` or no repo target); ignored with repos.",
       }),
     ),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
         description:
-          "No project: a new Scratch folder. Not with `projectId`, `projectIds`, `repositoryKeys`, or `workspaceStrategy`.",
+          "New Scratch folder; incompatible with `projectId`, `projectIds`, `repositoryKeys`, `workspaceStrategy`.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -237,7 +238,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': new checkout from `baseRef` (omit for project default branch). Honor a requested base. Otherwise, independent work uses `remote/branch` (e.g. `origin/main`) with `startFromOrigin: true`; with no remote, local default. Unpublished or stacked work: local base, `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`. 'root': project checkout, the default, not your worktree. Uncommitted edits are not copied.",
+          "'worktree': new checkout from `baseRef` (default: project default). Honor requested base; else independent work uses `remote/branch` (e.g. `origin/main`, `startFromOrigin: true`) or local default if no remote; unpublished/stacked uses local base (`startFromOrigin: false`). 'existing_worktree': bind `worktreePath`. 'root': project checkout (default, not your worktree). Uncommitted edits stay out.",
       }),
     ),
     message: Schema.optional(
@@ -254,8 +255,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
-        description:
-          "Wake you once when its first run ends, only to act on its result. Best effort.",
+        description: "Wake you once when first run ends to act on result (best effort).",
       }),
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
@@ -274,6 +274,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
+    LaunchNotices.LaunchNotices,
     ManagedProjectFolders.ManagedProjectFolders,
     GitVcsDriver.GitVcsDriver,
     FileSystem.FileSystem,

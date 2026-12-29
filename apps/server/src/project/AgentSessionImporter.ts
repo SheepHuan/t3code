@@ -116,6 +116,22 @@ const messageEvents = (input: {
   readonly message: ImportedHistory.ImportedHistoryMessage;
 }) => ImportedHistory.importedMessageEvents({ prefix: IMPORT_EVENT_PREFIX, ...input });
 
+const importedContextUsage = (thread: AgentSessionScanner.AgentSessionThread) =>
+  thread.contextTokens === null ? null : { usedTokens: thread.contextTokens };
+
+const providerThreadEvent = (
+  threadId: ThreadId,
+  payload: OrchestrationV2ProviderThread,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`${IMPORT_EVENT_PREFIX}:provider-thread:${payload.id}`),
+  type: "provider-thread.updated",
+  threadId,
+  driver: payload.driver,
+  providerInstanceId: payload.providerInstanceId,
+  occurredAt: payload.updatedAt,
+  payload,
+});
+
 function historyTruncatedEvent(input: {
   readonly threadId: ThreadId;
   readonly at: DateTime.Utc;
@@ -311,16 +327,54 @@ const make = Effect.gen(function* () {
             const current = yield* threadCommands.withLock(
               threadId,
               Effect.gen(function* () {
-                const { messages: stored, runs } = yield* orchestrator.getThreadRecords(threadId, [
+                const {
+                  thread: lockedThread,
+                  messages: stored,
+                  runs,
+                  providerThreads,
+                } = yield* orchestrator.getThreadRecords(threadId, [
                   "messages",
                   "runs",
+                  "providerThreads",
                 ]);
                 const changed = thread.messages.flatMap((message, index) =>
                   stored[index]?.role === message.role && stored[index]?.text === message.text
                     ? []
                     : messageEvents({ threadId, index, message }),
                 );
-                if (changed.length === 0 && stored.length === thread.messages.length) return true;
+                // Import event ids name a message slot, and a slot's later revisions need their own.
+                const writeRevision = Effect.fnUntraced(function* (
+                  events: ReadonlyArray<OrchestrationV2DomainEvent>,
+                ) {
+                  if (events.length === 0) return;
+                  yield* eventSink.write({
+                    events: yield* Effect.forEach(events, (event) =>
+                      Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
+                        ...event,
+                        id,
+                      })),
+                    ),
+                  });
+                });
+                // Turns run here measure the context themselves.
+                const contextUsage = providerThreads
+                  .filter(
+                    (providerThread) =>
+                      runs.length === 0 &&
+                      providerThread.id === lockedThread.activeProviderThreadId &&
+                      (providerThread.contextUsage?.usedTokens ?? null) !== thread.contextTokens,
+                  )
+                  .map((providerThread) =>
+                    providerThreadEvent(threadId, {
+                      ...providerThread,
+                      contextUsage: importedContextUsage(thread),
+                      updatedAt: dateTime(thread.updatedAt),
+                    }),
+                  );
+                if (changed.length === 0 && stored.length === thread.messages.length) {
+                  yield* writeRevision(contextUsage);
+                  return true;
+                }
                 if (runs.length > 0) {
                   // Turns run here shift positions against a capped transcript window, so match
                   // by content: only a transcript message the thread lacks counts as skipped.
@@ -338,7 +392,7 @@ const make = Effect.gen(function* () {
                   return holdsAll ? null : false;
                 }
                 if (stored.length > thread.messages.length) return false;
-                const events = [
+                yield* writeRevision([
                   ...(thread.omittedMessageCount > 0
                     ? [
                         historyTruncatedEvent({
@@ -349,16 +403,8 @@ const make = Effect.gen(function* () {
                       ]
                     : []),
                   ...changed,
-                ];
-                // Import event ids name a message slot, and a slot's later revisions need their own.
-                yield* eventSink.write({
-                  events: yield* Effect.forEach(events, (event) =>
-                    Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
-                      ...event,
-                      id,
-                    })),
-                  ),
-                });
+                  ...contextUsage,
+                ]);
                 return true;
               }),
             );
@@ -431,6 +477,7 @@ const make = Effect.gen(function* () {
             lastRunOrdinal: null,
             handoffIds: [],
             forkedFrom: null,
+            contextUsage: importedContextUsage(thread),
             pendingBackgroundTasks: [],
             createdAt,
             updatedAt,
@@ -457,15 +504,7 @@ const make = Effect.gen(function* () {
             ...thread.messages.flatMap((message, index) =>
               messageEvents({ threadId, index, message }),
             ),
-            {
-              id: EventId.make(`${IMPORT_EVENT_PREFIX}:provider-thread:${providerThreadId}`),
-              type: "provider-thread.updated",
-              threadId,
-              driver,
-              providerInstanceId: thread.providerInstanceId,
-              occurredAt: updatedAt,
-              payload: providerThread,
-            },
+            providerThreadEvent(threadId, providerThread),
           ];
           // A deleted thread comes back as its transcript alone. Finish its purge, then create
           // it again in the tombstone: clients reload a thread whose replay holds a creation.

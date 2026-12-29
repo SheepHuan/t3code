@@ -138,6 +138,17 @@ const planFork = (
 it.effect("resets a fork's pin, snooze, settle and delegation state but keeps its origin", () =>
   Effect.gen(function* () {
     const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };
+    const watch = {
+      startedAt: "2026-06-10T12:00:00.000Z",
+      headSha: "abc123",
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      remarksThrough: "2026-06-10T12:00:00.000Z",
+      remarkIds: [],
+      conflicting: false,
+      wakes: 0,
+    };
     const sourceThread: OrchestrationV2AppThread = {
       ...makeSourceThread(),
       workspace: workspaceFixture(),
@@ -159,6 +170,24 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
         label: "Linked laptop",
         threadId: ThreadId.make("linked-moved-source"),
       },
+      movedFrom: {
+        environmentId: EnvironmentId.make("linked-environment"),
+        threadId: ThreadId.make("linked-original"),
+      },
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "acme/app",
+          number: 42,
+          url: "https://github.com/acme/app/pull/42",
+          source: "agent",
+          linkedAt: "2026-06-10T12:00:00.000Z",
+          snapshot: null,
+          stack: null,
+          watch,
+          endedWatch: watch,
+        },
+      ],
       historyOrigin: "v1_import",
       linkOrigin,
       tags: ["private"],
@@ -179,6 +208,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isUndefined(result.targetThread.delegatedFrom);
     assert.isUndefined(result.targetThread.launchedFrom);
     assert.isUndefined(result.targetThread.handoff);
+    assert.isUndefined(result.targetThread.movedFrom);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);

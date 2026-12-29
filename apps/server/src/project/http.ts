@@ -28,10 +28,12 @@ export const failProjectMutation = Effect.fn("environment.projects.failMutation"
   if (cause._tag === "ProjectNotEmptyError") {
     return yield* failEnvironmentInvalidRequest("project_not_empty");
   }
+  if (cause._tag === "ProjectInvalidError") {
+    return yield* failEnvironmentInvalidRequest("invalid_command", cause.detail);
+  }
   if (
     cause._tag === "ProjectNotFoundError" ||
     cause._tag === "ProjectConflictError" ||
-    cause._tag === "ProjectInvalidError" ||
     cause._tag === "ProjectWorkspaceRootChangeBlockedError"
   ) {
     return yield* failEnvironmentInvalidRequest("invalid_command");

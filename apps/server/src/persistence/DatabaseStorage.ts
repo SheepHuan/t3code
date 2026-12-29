@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -28,15 +29,21 @@ import { forkParked } from "../serverActivation.ts";
 
 // Without a backlog, new writes soon reuse free pages, so return only a few each minute.
 const RECLAIM_PAGES_PER_PASS = 1024;
-// A bigger batch costs about as much per page and only makes foreground writes wait longer.
-const RECLAIM_BATCH_SIZE = 4;
-// Freeing a page can take 0.02 ms or over 1 ms. Resting 3x as long holds the writer 25% of the time.
+// Every batch is a commit and a rest, and Windows rounds a short rest up to about 15 ms. Freeing a page can
+// take 0.02 ms or over 1 ms, so batches grow only while they hold the writer briefly.
+const RECLAIM_MIN_BATCH_SIZE = 4;
+const RECLAIM_MAX_BATCH_SIZE = 64;
+const RECLAIM_BATCH_TARGET_MS = 4;
+// Bounds a pass on a slow disk. A backlog has no bound: it has to drain.
+const RECLAIM_PASS_BUDGET_NANOS = 1_000_000_000n;
+// Passes that keep reaching the page limit are chasing churn that new writes would reuse.
+const RECLAIM_MAX_INTERVAL_MINUTES = 4;
+// Resting 3x as long as a batch took holds the writer 25% of the time.
 const RECLAIM_REST_FACTOR = 3;
 const COMPACTION_INTERVAL = Duration.hours(6);
 // A gated pass must retry soon after the host frees up, not skip a whole six-hour interval.
 const COMPACTION_DEFERRED_RETRY_INTERVAL = Duration.minutes(10);
 const RECLAIM_ACTIVE_INTERVAL = Duration.minutes(1);
-const RECLAIM_IDLE_INTERVAL = Duration.minutes(10);
 // Below this, old steps cost too little to delete.
 const MIN_BYTES_TO_PRUNE_STEPS = 1024 ** 3;
 const NO_STEPS_PRUNED = { deletedStepCount: 0, expiredOutputCount: 0, deletedNodeCount: 0 };
@@ -152,10 +159,12 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  // Succeeds with whether the pass stopped at the page limit.
   const reclaimPass = Effect.suspend(() => {
     let reclaimed = 0;
     let heldMs = 0;
     let paced = false;
+    let batchSize = RECLAIM_MIN_BATCH_SIZE;
     // Waiting for the writer is interruptible. Once posted, count the completed write before stopping.
     const reclaimBatch = Effect.fnUntraced(function* (pages: number) {
       const writer = yield* sql.reserve;
@@ -174,12 +183,13 @@ const make = Effect.gen(function* () {
     }, Effect.scoped);
     return Effect.gen(function* () {
       const { incrementalVacuum, pageSize } = yield* readLayout;
-      if (!incrementalVacuum) return 0;
+      if (!incrementalVacuum) return false;
       const pages = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
       const free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
       const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
-      let publishedAt = yield* Clock.monotonicTimeNanos;
+      const startedAt = yield* Clock.monotonicTimeNanos;
+      let publishedAt = startedAt;
       let walCheckedAt: bigint | undefined;
       while (reclaimed < limit) {
         // Immediately rejoining the writer queue increases foreground write latency.
@@ -188,14 +198,22 @@ const make = Effect.gen(function* () {
           yield* Effect.sleep(Math.max(2, heldMs * RECLAIM_REST_FACTOR));
         }
         const now = yield* Clock.monotonicTimeNanos;
+        if (!backlog && now - startedAt >= RECLAIM_PASS_BUDGET_NANOS) break;
         // Giving back a backlog can take hours. Settings shows it shrink.
         if (now - publishedAt >= 60_000_000_000n) {
           yield* publishStatus;
           publishedAt = now;
         }
-        const batch = Math.min(RECLAIM_BATCH_SIZE, limit - reclaimed);
+        const batch = Math.min(batchSize, limit - reclaimed);
         // A foreground write can reuse free pages between batches.
         if ((yield* reclaimBatch(batch)) < batch) break;
+        // Draining a backlog faster hands one checkpoint more pages, and writes can wait seconds for its sync.
+        // Doubling a batch about doubles its hold, so grow only from under half the target.
+        if (!backlog && heldMs < RECLAIM_BATCH_TARGET_MS / 2) {
+          batchSize = Math.min(RECLAIM_MAX_BATCH_SIZE, batchSize * 2);
+        } else if (heldMs > RECLAIM_BATCH_TARGET_MS) {
+          batchSize = Math.max(RECLAIM_MIN_BATCH_SIZE, batchSize / 2);
+        }
         // While a reader holds a snapshot, as the launcher's backup before an update does, the WAL only
         // grows. Checked after a batch, because it takes a commit to shrink the file once the reader ends.
         if (walCheckedAt === undefined || now - walCheckedAt >= 1_000_000_000n) {
@@ -203,7 +221,7 @@ const make = Effect.gen(function* () {
           if (yield* walOverLimit) break;
         }
       }
-      return reclaimed;
+      return !backlog && reclaimed >= RECLAIM_PAGES_PER_PASS;
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() =>
@@ -215,14 +233,26 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.catch((cause) =>
-        Effect.logWarning("Database space reclamation failed", { cause }).pipe(Effect.as(0)),
+        Effect.logWarning("Database space reclamation failed", { cause }).pipe(Effect.as(false)),
       ),
       // The pass owns the span; tracing each batch floods the server trace.
       Effect.withTracerEnabled(false),
       Effect.withSpan("DatabaseStorage.reclaim"),
     );
   });
-  const reclaim = reclaimPass.pipe(Effect.asVoid);
+
+  let intervalMinutes = 1;
+  let minutesUntilDue = 1;
+  // Runs every minute, so the published status stays current between passes.
+  const reclaimWhenDue = Effect.gen(function* () {
+    minutesUntilDue -= 1;
+    if (minutesUntilDue > 0) return;
+    const reachedLimit = yield* reclaimPass;
+    intervalMinutes = reachedLimit
+      ? Math.min(RECLAIM_MAX_INTERVAL_MINUTES, intervalMinutes * 2)
+      : 1;
+    minutesUntilDue = intervalMinutes;
+  });
 
   // Even a pass that deletes nothing scans the event store. Persist completion
   // so restarting does not trigger another scan before the six-hour interval.
@@ -273,7 +303,6 @@ const make = Effect.gen(function* () {
       result.deletedNodeCount > 0
     ) {
       yield* Effect.logInfo("Compacted orchestration history", result);
-      yield* reclaim;
     }
   }).pipe(
     Effect.catch((cause) =>
@@ -313,11 +342,11 @@ const make = Effect.gen(function* () {
       Effect.andThen(Effect.sleep(RECLAIM_ACTIVE_INTERVAL)),
       Effect.andThen(
         Effect.gen(function* () {
-          const reclaimedPages = (yield* canRunHostMaintenance)
-            ? yield* reclaimPass.pipe(Effect.tap(() => publishStatus))
-            : 0;
-          yield* Effect.sleep(reclaimedPages > 0 ? RECLAIM_ACTIVE_INTERVAL : RECLAIM_IDLE_INTERVAL);
-        }).pipe(Effect.forever),
+          if (yield* canRunHostMaintenance) {
+            yield* reclaimWhenDue;
+            yield* publishStatus;
+          }
+        }).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
       ),
     ),
   );
@@ -371,7 +400,7 @@ const make = Effect.gen(function* () {
   );
 
   return DatabaseStorage.of({
-    reclaim,
+    reclaim: Effect.asVoid(reclaimPass),
     status: SubscriptionRef.changes(statusRef),
     requestReclaim,
   });

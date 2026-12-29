@@ -3,7 +3,44 @@ import {
   type MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+
+export function isLaunchCompletion(
+  message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
+) {
+  return (
+    message.creationSource === "server" &&
+    message.notification?.source.kind === "system" &&
+    (message.notification.threads?.length ?? 0) > 0
+  );
+}
+
+export function isLaunchNoticeItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" && item.source.kind === "system" && (item.threads?.length ?? 0) > 0
+  );
+}
+
+export function isUnreadSteer(item: OrchestrationV2TurnItem) {
+  if (item.type === "notification") {
+    return isLaunchNoticeItem(item) && item.status === "pending";
+  }
+  return (
+    item.type === "user_message" &&
+    item.status === "pending" &&
+    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+  );
+}
+
+/** A question notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
+  );
+}
 
 export function isBufferedProviderNotification(
   message: Pick<

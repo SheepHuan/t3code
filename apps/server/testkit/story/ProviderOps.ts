@@ -47,6 +47,7 @@ export interface StartTurnCallView extends CallViewBase {
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly text: string;
+  readonly attachments: ReadonlyArray<string>;
   readonly model: string;
   readonly cwd: string | null;
   readonly providerThreadId: ProviderThreadId;
@@ -212,6 +213,15 @@ export const steerError =
       driver: call.driver,
       providerThreadId: call.providerThreadId,
       providerTurnId: call.providerTurnId,
+      cause,
+    });
+
+export const rollbackError =
+  (cause: string) =>
+  (call: RollbackThreadCallView): ProviderAdapter.ProviderAdapterRollbackThreadError =>
+    new ProviderAdapter.ProviderAdapterRollbackThreadError({
+      driver: call.driver,
+      providerThreadId: call.providerThreadId,
       cause,
     });
 

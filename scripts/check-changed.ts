@@ -228,6 +228,12 @@ const checkInput = new RegExp(
   `${generatedInput.source}|${declarationInput.source}|${envInput.source}`,
 );
 const inNodeModules = /(^|\/)node_modules\//;
+// Astro regenerates these declarations before checking them. Counting its own
+// outputs as inputs prevents a fresh worktree's first pass from being cached.
+const astroOutputs = new Set([
+  "apps/marketing/.astro/content.d.ts",
+  "apps/marketing/.astro/types.d.ts",
+]);
 
 const INPUT_CATEGORY_LABELS = {
   tracked: "tracked files",
@@ -285,6 +291,7 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
   }
   // A nested repository is listed by its directory, as the old pathspecs listed it.
   return files
+    .filter((file) => !astroOutputs.has(file))
     .filter((file) => !inNodeModules.test(file) && (file.endsWith("/") || checkInput.test(file)))
     .sort();
 });
@@ -423,18 +430,26 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return hash.digest("hex");
   });
   const inputSnapshot = Effect.gen(function* () {
-    const diffBytes = yield* git(root, [
-      "diff",
-      "--binary",
-      "--no-renames",
-      "--no-ext-diff",
-      "--no-textconv",
-      base,
-      "--",
-    ]);
-    // Raw bytes of changed files too: .gitattributes normalizes line endings in
-    // the diff, but the formatter reads the file as it is on disk.
-    const tracked = yield* hashFiles(yield* changedFiles, diffBytes);
+    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", base, "--"];
+    const raw = yield* git(root, ["diff", "--raw", "-z", "--no-abbrev", ...flags]);
+    // `-z` output is "<meta>\0<path>\0" per file, so splitting leaves one trailing "".
+    const records = raw.toString().split("\0");
+    const trailing = records.pop();
+    const paths = records.filter((_, i) => i % 2);
+    // Staging replaces Git's zero destination ID with a blob ID. Hash the modes
+    // and worktree bytes so staging an unchanged edit keeps the passing result.
+    const regular =
+      /^:((?:100644|100755|000000) (?:100644|100755|000000)) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+    const modes = records.filter((_, i) => i % 2 === 0).map((meta) => regular.exec(meta)?.[1]);
+    // Links, submodules, unmerged records and non-UTF8 paths still need the full patch.
+    const needsPatch =
+      trailing !== "" ||
+      records.length % 2 !== 0 ||
+      modes.includes(undefined) ||
+      paths.some((file) => file.includes("\uFFFD"));
+    const tracked = needsPatch
+      ? yield* hashFiles(yield* changedFiles, yield* git(root, ["diff", "--binary", ...flags]))
+      : yield* hashFiles(paths, Buffer.from(modes.join("\0")));
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
       untracked: [...(yield* untrackedFiles)],

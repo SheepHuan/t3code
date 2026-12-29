@@ -244,6 +244,7 @@ export const make = Effect.gen(function* () {
       linkedThreadRefreshes: true,
       worktreeForkCarryChanges: true,
       issueLinkedThreads: true,
+      guestShareList: true,
       gitLabIssueSummaries: true,
       reviewFileGroups: true,
       issueTrackerAccounts: true,

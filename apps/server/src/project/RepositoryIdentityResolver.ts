@@ -1,8 +1,12 @@
 import type { RepositoryIdentity, SourceControlProviderError } from "@t3tools/contracts";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
-import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
-import { canonicalRepositoryPath, normalizeGitRemoteUrl } from "@t3tools/shared/git";
+import { isScpLikeCloneUrl, withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
+import {
+  canonicalRepositoryPath,
+  canonicalScpRepositoryPath,
+  normalizeGitRemoteUrl,
+} from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -194,13 +198,17 @@ function pickPrimaryRemote(
 }
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
-  const canonicalPath = canonicalKey.split("/").slice(1).join("/");
+  const [host = "", ...segments] = canonicalKey.split("/");
+  const canonicalPath = segments.join("/");
   const displayPath = repositoryPathFromRemoteUrl(remoteUrl);
   if (displayPath === null) return canonicalPath;
+  const scp = isScpLikeCloneUrl(remoteUrl);
+  const expected = canonicalRepositoryPath(canonicalPath);
   // A host that names repositories literally keeps the `.git` the display path drops.
   return (
     [displayPath, `${displayPath}.git`].find(
-      (path) => canonicalRepositoryPath(path) === canonicalRepositoryPath(canonicalPath),
+      (path) =>
+        (scp ? canonicalScpRepositoryPath(host, path) : canonicalRepositoryPath(path)) === expected,
     ) ?? canonicalPath
   );
 }
@@ -344,6 +352,30 @@ const lstatIdentityStamp = (fileSystem: FileSystem.FileSystem, target: string) =
     Effect.orElseSucceed(() => undefined),
   );
 
+// Git finds a worktree by its .git entry and, before 2.38, any Git directory by its HEAD, here or in
+// a parent. Reading a link fails with NotFound only when there is no entry at all, so a dangling
+// symlink counts as one. Every other outcome leaves the answer to Git.
+const hasNoGitDirectory = Effect.fn("RepositoryIdentityResolver.hasNoGitDirectory")(
+  function* (cwd: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    let folder = yield* fileSystem.realPath(cwd);
+    while (true) {
+      for (const entry of [".git", "HEAD"]) {
+        const isMissing = yield* fileSystem.readLink(path.join(folder, entry)).pipe(
+          Effect.as(false),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+        );
+        if (!isMissing) return false;
+      }
+      const parent = path.dirname(folder);
+      if (parent === folder) return true;
+      folder = parent;
+    }
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 const statIdentityStamp = (fileSystem: FileSystem.FileSystem, target: string) =>
   fileSystem.stat(target).pipe(
     Effect.map(({ type, ino }) => `${type}:${Option.getOrUndefined(ino)}`),
@@ -370,7 +402,7 @@ const missingDirectory = Symbol("MissingDirectory");
 
 const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.resolveCacheKey", {
   attributes: routineSpan,
-})(function* (cwd: string) {
+})(function* (cwd: string, hadNoRepository = false) {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -382,6 +414,10 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     Effect.orElseSucceed(() => true),
   );
   if (!isFolder) return missingDirectory;
+
+  // Starting Git in a plain folder can take seconds on macOS. Only a folder Git already found
+  // nothing in pays for this walk.
+  if (hadNoRepository && (yield* hasNoGitDirectory(cwd))) return null;
 
   // git is always a real executable; cmd shell mode would split spaced paths on re-tokenization.
   const topLevelResult = yield* processRunner
@@ -662,6 +698,12 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
       onFailure: () => Duration.zero,
     });
 
+  // Outlives the short TTL of a miss, so the next lookup knows Git found nothing here.
+  const foldersWithoutRepository = yield* Cache.make({
+    capacity: cacheCapacity,
+    lookup: (_cwd: string) => Effect.succeed(true),
+  });
+
   // Global and system config can add a remote or an include to every repository. Git names
   // those files whether or not they exist yet; when it cannot, misses keep the short TTL.
   const sharedConfigFiles = yield* Effect.cached(
@@ -839,7 +881,13 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
             return entry.value;
           }
         }
-        const result = yield* resolveRepositoryIdentityCacheKey(cwd).pipe(
+        const hadNoRepository = yield* Cache.has(foldersWithoutRepository, cwd);
+        const result = yield* resolveRepositoryIdentityCacheKey(cwd, hadNoRepository).pipe(
+          Effect.tap((cacheKey) =>
+            cacheKey === null
+              ? Cache.set(foldersWithoutRepository, cwd, true)
+              : Cache.invalidate(foldersWithoutRepository, cwd),
+          ),
           Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
