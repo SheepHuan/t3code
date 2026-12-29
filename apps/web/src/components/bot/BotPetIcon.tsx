@@ -370,9 +370,9 @@ export function BotPetIcon({
   const spriteLayout = builtinHakimi ? BUILTIN_HAKIMI_SPRITE_LAYOUT : customPackUrls?.spriteLayout;
   const staticImageUrl = builtinHakimi
     ? hakimiIdleUrl
-    : customPackUrls === null
-      ? null
-      : (customPackUrls.byState[packStateKey] ?? customPackUrls.byState.idle ?? null);
+    : customPetId !== null
+      ? (customPackUrls?.byState[packStateKey] ?? customPackUrls?.byState.idle ?? hakimiIdleUrl)
+      : null;
 
   return (
     <span

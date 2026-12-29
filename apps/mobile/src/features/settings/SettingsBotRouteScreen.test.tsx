@@ -549,7 +549,7 @@ describe("SettingsBotRouteScreen", () => {
     expect(container.textContent).not.toContain("Mixed");
     expect(container.textContent).toContain("model-a");
     expect(container.textContent).toContain("Supervision model");
-    expect(container.textContent).toContain("Same as Bot");
+    expect(container.textContent).toContain("Same as Alpha");
     expect(container.textContent).not.toContain("Last hour");
     expandAdvanced();
     expect(container.textContent).toContain("Last hour");
@@ -802,7 +802,7 @@ describe("SettingsBotRouteScreen", () => {
     mocks.selectedTargets = [machineC];
     renderScreen("c");
 
-    const toggle = switchRow("Enable Bot");
+    const toggle = switchRow("Enable Gamma");
     expect(toggle?.dataset.value).toBe("false");
     await act(async () => toggle!.click());
     expect(writes()).toEqual([[{ environmentId: id("c"), patch: { botEnabled: true } }]]);

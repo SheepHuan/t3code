@@ -907,6 +907,7 @@ function BotAgentSettingsSection({
   };
 
   const commitName = () => {
+    if (nameDraft === botDisplayName) return;
     const stored = normalizeBotNameForStorage(nameDraft, defaultBotName);
     setNameDraft(effectiveBotName(stored, defaultBotName));
     if (stored === settings.botName) return;

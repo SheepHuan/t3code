@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { observeResize } from "../../lib/observeResize";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import type { BotPetVisualState } from "./botPetState";
@@ -166,6 +167,10 @@ export function BotPetSprite({
     lastPointerAtRef.current = Number.NEGATIVE_INFINITY;
     const resetMs =
       lookVisualState === "working" ? POINTER_LOOK_WORKING_RESET_MS : POINTER_LOOK_IDLE_RESET_MS;
+    let cachedCenter: { readonly x: number; readonly y: number } | null = null;
+    const invalidateCenter = () => {
+      cachedCenter = null;
+    };
 
     const scheduleIdleReturn = () => {
       if (lookResetTimerRef.current !== null) {
@@ -181,12 +186,18 @@ export function BotPetSprite({
       const now = ownerWindow.performance.now();
       if (now - lastPointerAtRef.current < POINTER_LOOK_THROTTLE_MS) return;
       lastPointerAtRef.current = now;
-      const node = containerRef.current;
-      if (node === null) return;
-      const rect = node.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dx = event.clientX - (rect.left + rect.width / 2);
-      const dy = event.clientY - (rect.top + rect.height / 2);
+      if (cachedCenter === null) {
+        const node = containerRef.current;
+        if (node === null) return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        cachedCenter = {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+      }
+      const dx = event.clientX - cachedCenter.x;
+      const dy = event.clientY - cachedCenter.y;
       if (dx * dx + dy * dy < POINTER_LOOK_DEADZONE_SQ) return;
       const next = resolveSpriteSheetLookCell(dx, dy, rows);
       if (next === null) return;
@@ -209,10 +220,21 @@ export function BotPetSprite({
       setLookCell(null);
     };
 
+    const node = containerRef.current;
+    const observedElements =
+      node === null ? [] : node.parentElement !== null ? [node, node.parentElement] : [node];
+    const stopObservingResize =
+      observedElements.length > 0 ? observeResize(observedElements, invalidateCenter) : () => {};
+
     ownerWindow.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    ownerWindow.addEventListener("resize", invalidateCenter, { passive: true });
+    ownerWindow.addEventListener("scroll", invalidateCenter, { passive: true, capture: true });
     ownerWindow.document.documentElement.addEventListener("pointerleave", onPointerLeave);
     return () => {
+      stopObservingResize();
       ownerWindow.removeEventListener("pointermove", onPointerMove, { capture: true });
+      ownerWindow.removeEventListener("resize", invalidateCenter);
+      ownerWindow.removeEventListener("scroll", invalidateCenter, { capture: true });
       ownerWindow.document.documentElement.removeEventListener("pointerleave", onPointerLeave);
       if (lookResetTimerRef.current !== null) {
         ownerWindow.clearTimeout(lookResetTimerRef.current);

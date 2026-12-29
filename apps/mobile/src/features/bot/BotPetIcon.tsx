@@ -351,20 +351,26 @@ function CustomBotPetGraphic({
   color,
   visualState,
   animated,
-  accent,
 }: {
   readonly petId: CustomBotPetId;
   readonly size: number;
   readonly color: string;
   readonly visualState: BotPetVisualState;
   readonly animated: boolean;
-  readonly accent: string;
 }) {
   const pack = useCustomBotPetPack(petId);
   const packState: BotPetPackState = visualState === "offline" ? "idle" : visualState;
   const frame = pack?.byState[packState] ?? pack?.byState.idle;
+  const opacity = visualState === "offline" ? 0.45 : 1;
   if (pack === null || frame === undefined) {
-    return <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />;
+    return (
+      <Image
+        source={HAKIMI_IDLE_ICON}
+        style={{ width: size, height: size, opacity }}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+    );
   }
   if (animated && pack.format === "spritesheet" && pack.sheet !== undefined) {
     return (
@@ -376,7 +382,6 @@ function CustomBotPetGraphic({
       />
     );
   }
-  const opacity = visualState === "offline" ? 0.45 : 1;
   if (pack.format === "webp" || pack.format === "spritesheet") {
     return (
       <Image
@@ -396,7 +401,12 @@ function CustomBotPetGraphic({
         color={color}
         onError={() => undefined}
         fallback={
-          <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />
+          <Image
+            source={HAKIMI_IDLE_ICON}
+            style={{ width: size, height: size, opacity }}
+            resizeMode="contain"
+            accessibilityIgnoresInvertColors
+          />
         }
       />
     </View>
@@ -444,7 +454,6 @@ export function BotPetIcon({
         color={color}
         visualState={visualState}
         animated={animated}
-        accent={accent}
       />
     );
   }

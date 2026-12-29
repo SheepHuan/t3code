@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { DEFAULT_BOT_NAME, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation } from "@tanstack/react-router";
 import { part, plural, useGT, useMessages } from "gt-react";
 import {
@@ -142,7 +142,7 @@ function resolveBotAnchorSummaryText(
 export function resolveBotAnchorAriaLabel(
   data: AllEnvironmentsBotData,
   gt: ReturnType<typeof useGT>,
-  defaultBotName = "Bot",
+  defaultBotName: string = DEFAULT_BOT_NAME,
 ): string {
   const botName = data.activeTarget?.botName ?? defaultBotName;
   const pendingCount = data.aggregated.totalPendingCount;

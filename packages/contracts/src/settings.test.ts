@@ -22,12 +22,17 @@ import {
   ClaudeSettings,
   DEFAULT_BOT_ACTIVITY_WINDOW,
   DEFAULT_BOT_ENTRY_PLACEMENT,
+  DEFAULT_BOT_NAME,
+  DEFAULT_BOT_NAME_ZH,
   DEFAULT_BOT_PET_STYLE,
   DEFAULT_SERVER_SETTINGS,
+  effectiveBotName,
   globalIdleCompaction,
   idleCompactionPatch,
   isBotActivityWithinWindow,
+  isDefaultBotName,
   normalizeBotEntryPlacement,
+  normalizeBotNameForStorage,
   readsIdleCompactionModes,
   requiredScopesForProjectMutation,
   requiredScopesForServerSettingsPatch,
@@ -1082,5 +1087,33 @@ describe("native subagent defaults and profile routing", () => {
       skills: { review: false },
       managedSkillIds: { [skillA]: true },
     });
+  });
+
+  it("resolves and normalizes default and localized Bot names", () => {
+    expect(isDefaultBotName(undefined)).toBe(true);
+    expect(isDefaultBotName("")).toBe(true);
+    expect(isDefaultBotName("   ")).toBe(true);
+    expect(isDefaultBotName(DEFAULT_BOT_NAME)).toBe(true);
+    expect(isDefaultBotName("bot")).toBe(false);
+    expect(isDefaultBotName(DEFAULT_BOT_NAME_ZH)).toBe(false);
+    expect(isDefaultBotName("七喜")).toBe(false);
+
+    expect(effectiveBotName(undefined)).toBe(DEFAULT_BOT_NAME);
+    expect(effectiveBotName("   ", DEFAULT_BOT_NAME_ZH)).toBe(DEFAULT_BOT_NAME_ZH);
+    expect(effectiveBotName("Bot", DEFAULT_BOT_NAME_ZH)).toBe(DEFAULT_BOT_NAME_ZH);
+    expect(effectiveBotName("bot", DEFAULT_BOT_NAME_ZH)).toBe("bot");
+    expect(effectiveBotName("七喜", DEFAULT_BOT_NAME_ZH)).toBe("七喜");
+
+    expect(normalizeBotNameForStorage("", DEFAULT_BOT_NAME_ZH)).toBe(DEFAULT_BOT_NAME);
+    expect(normalizeBotNameForStorage("  ", DEFAULT_BOT_NAME_ZH)).toBe(DEFAULT_BOT_NAME);
+    expect(normalizeBotNameForStorage("Bot", DEFAULT_BOT_NAME_ZH)).toBe(DEFAULT_BOT_NAME);
+    expect(normalizeBotNameForStorage("bot", DEFAULT_BOT_NAME_ZH)).toBe("bot");
+    expect(normalizeBotNameForStorage(DEFAULT_BOT_NAME_ZH, DEFAULT_BOT_NAME_ZH)).toBe(
+      DEFAULT_BOT_NAME,
+    );
+    expect(normalizeBotNameForStorage(DEFAULT_BOT_NAME_ZH, DEFAULT_BOT_NAME)).toBe(
+      DEFAULT_BOT_NAME_ZH,
+    );
+    expect(normalizeBotNameForStorage(" 七喜 ", DEFAULT_BOT_NAME_ZH)).toBe("七喜");
   });
 });

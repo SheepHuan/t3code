@@ -63,6 +63,25 @@ describe("botMention", () => {
       }),
     ).toBe(true);
 
+    // Custom Bot names should not match the Chinese default alias @哈基米.
+    expect(
+      parseLeadingBotMention({
+        text: "@哈基米 看看构建",
+        botName: "七喜",
+        botThreadId: BOT_THREAD_ID,
+        environmentId: ENV_ID,
+      }),
+    ).toBeNull();
+
+    expect(
+      messageMentionsBot({
+        text: "请 @哈基米 顺便盯一下 CI",
+        botName: "七喜",
+        botThreadId: BOT_THREAD_ID,
+        environmentId: ENV_ID,
+      }),
+    ).toBe(false);
+
     const chipHref = formatComposerContextHref(
       "thread",
       toKindScopedComposerContextId("thread", BOT_THREAD_ID),
