@@ -1147,6 +1147,31 @@ describe("AgentAwarenessRelay", () => {
   );
 
   it.effect(
+    "skips heartbeat sweeps for threads published within the minimum age window and renews them on the next sweep",
+    () =>
+      Effect.gen(function* () {
+        const { relay, publications } = yield* makeTestRelay();
+        yield* relay.start();
+
+        yield* TestClock.adjust("2 minutes");
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+
+        // At 4m, only 2 minutes have elapsed since publish, so the sweep skips it.
+        yield* TestClock.adjust("2 minutes");
+        yield* relay.drain;
+        assert.equal(publications.length, 1);
+
+        // At 8m (6 minutes since publish), the next sweep renews well inside the 10-minute stale window.
+        yield* TestClock.adjust("4 minutes");
+        yield* relay.drain;
+        assert.equal(publications.length, 2);
+        assert.equal(publications[1]?.state?.phase, "running");
+        assert.notEqual(publications[1]?.state?.updatedAt, publications[0]?.state?.updatedAt);
+      }),
+  );
+
+  it.effect(
     "re-reads a waiting thread without repeating its alert, so renames still reach it",
     () =>
       Effect.gen(function* () {
