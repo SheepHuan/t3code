@@ -174,6 +174,7 @@ const applicationServerSettingsTransferPolicy = {
   sourceControlHosts: "local",
   issueProjectSources: "local",
   daxiang: "local",
+  meituanReleaseDefaults: "local",
   meituanIntegrationEnabled: "local",
   meituanSourceControlEnabled: "local",
   meituanRequirementsEnabled: "local",

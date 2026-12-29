@@ -270,6 +270,7 @@ const layerSourceControl = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerSourceControlDrivers));
 
 const layerRepos = Layer.mergeAll(
+  BranchIssueService.layer,
   SourceControlRepositoryService.layer,
   IssueTrackerConnections.layer,
   TextGeneration.layer,
@@ -330,7 +331,6 @@ const layerForkIssues = Layer.mergeAll(DeliveryAutomationService.layer, IssueSer
 );
 
 const layerForkToolkitSupport = Layer.mergeAll(
-  BranchIssueService.layer,
   BrowserBackendRegistry.layer,
   layerForkIssues,
   layerForkSkills,

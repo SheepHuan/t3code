@@ -284,6 +284,25 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
               overflow
               showScriptIcon
               scripts={props.activeProjectScripts}
+              releaseTarget={
+                props.isServerThread && !scratch && !awaitsNewWorktree && allowInitializeGit
+                  ? {
+                      threadId: props.threadId,
+                      cwds: workspace
+                        ? workspace.resources.map((resource) => resource.checkoutRoot)
+                        : [
+                            ...(props.gitCwd && taskFolder?.projectIsWorktree !== false
+                              ? [props.gitCwd]
+                              : []),
+                            ...(taskFolder?.repositories.map((repo) => repo.worktreePath) ??
+                              (props.worktreePath === null
+                                ? project?.trackedFolders?.map((folder) => folder.path)
+                                : []) ??
+                              []),
+                          ],
+                    }
+                  : undefined
+              }
               repositories={project?.workspaceConfig?.roots}
               fileScripts={t3File.scripts}
               onActionsMenuOpen={t3File.refresh}
