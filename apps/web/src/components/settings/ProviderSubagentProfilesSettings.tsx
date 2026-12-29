@@ -22,6 +22,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useLinkedEnvironments, usePeerModelCatalog } from "../../state/peerLinks";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   ComposerEffortColumn,
@@ -45,6 +46,7 @@ interface TierDraft {
   readonly name: string;
   readonly slug: string;
   readonly description: string;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly modelMode: "inherit" | "override";
   readonly modelSelection: ModelSelection | null;
   readonly prompt: string;
@@ -56,6 +58,7 @@ function tierToDraft(tier: DelegationProfileTier): TierDraft {
     name: tier.name,
     slug: tier.slug,
     description: tier.description ?? "",
+    ...(tier.environmentId === undefined ? {} : { environmentId: tier.environmentId }),
     modelMode: tier.modelSelection === undefined ? "inherit" : "override",
     modelSelection: tier.modelSelection ?? null,
     prompt: tier.prompt ?? "",
@@ -78,6 +81,9 @@ function normalizeTierDraft(draft: TierDraft): DelegationProfileTier {
     slug,
     name,
     ...(description ? { description } : {}),
+    ...(draft.modelMode === "override" && draft.environmentId !== undefined
+      ? { environmentId: draft.environmentId }
+      : {}),
     ...(draft.modelMode === "override" && draft.modelSelection
       ? { modelSelection: draft.modelSelection }
       : {}),
@@ -206,6 +212,7 @@ function ProviderSubagentRow({
   const [saving, setSaving] = useState(false);
   const update = useAtomCommand(serverEnvironment.updateSettings, "provider subagents");
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const linkedEnvironments = useLinkedEnvironments(environmentId);
 
   const defaultProfile = createDefaultProviderDelegationProfile({
     instanceId: entry.instanceId,
@@ -239,6 +246,9 @@ function ProviderSubagentRow({
     if ((slugCounts.get(slug.toLowerCase()) ?? 0) > 1) return false;
     if (draft.modelMode === "override") {
       if (!draft.modelSelection) return false;
+      if (draft.environmentId !== undefined && draft.environmentId !== environmentId) {
+        return true;
+      }
       const savedTier = savedTiers.find((tier) => tier.id === draft.id);
       const keepsUnavailableSaved =
         savedTier?.modelSelection?.instanceId === draft.modelSelection.instanceId &&
@@ -268,6 +278,10 @@ function ProviderSubagentRow({
           .map((tier) => {
             if (!tier.modelSelection) {
               return gt`${{ name: tier.name }}: Inherit parent model`;
+            }
+            if (tier.environmentId !== undefined && tier.environmentId !== environmentId) {
+              const peerLabel = linkedEnvironments.get(tier.environmentId) ?? tier.environmentId;
+              return `${tier.name}: ${tier.modelSelection.model} (${peerLabel})`;
             }
             const targetProvider = allEntries.find(
               (candidate) => candidate.instanceId === tier.modelSelection?.instanceId,
@@ -467,6 +481,28 @@ function ProviderSubagentTierCard({
   const messages = useMessages();
   const id = useId();
   const settings = useEnvironmentSettings(environmentId);
+  const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const peerCatalog = usePeerModelCatalog(
+    environmentId,
+    linkedEnvironments.size > 0 && tier.modelMode === "override",
+  );
+  const selectablePeers = peerCatalog.environments.filter(
+    (peer) => peer.access !== "read-only" && peer.providers.length > 0,
+  );
+  const isRemoteTier = tier.environmentId !== undefined && tier.environmentId !== environmentId;
+  const selectedPeer = isRemoteTier
+    ? (peerCatalog.environments.find((peer) => peer.environmentId === tier.environmentId) ?? null)
+    : null;
+  const remoteModelChoices =
+    selectedPeer?.providers.flatMap((provider) => {
+      const providerLabel = provider.displayName?.trim() || provider.providerInstanceId;
+      return provider.models.map((item) => ({
+        key: `${provider.providerInstanceId}\u0000${item.slug}`,
+        instanceId: provider.providerInstanceId,
+        model: item.slug,
+        label: `${providerLabel} · ${item.name}`,
+      }));
+    }) ?? [];
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const modelOptions = new Map(
@@ -477,9 +513,9 @@ function ProviderSubagentTierCard({
       tier.modelSelection?.model,
     ),
   );
-  const selectedProvider = allEntries.find(
-    (candidate) => candidate.instanceId === tier.modelSelection?.instanceId,
-  );
+  const selectedProvider = isRemoteTier
+    ? undefined
+    : allEntries.find((candidate) => candidate.instanceId === tier.modelSelection?.instanceId);
   const selectedModel = selectedProvider?.models.find(
     (candidate) => candidate.slug === tier.modelSelection?.model,
   );
@@ -616,7 +652,7 @@ function ProviderSubagentTierCard({
               onChange({
                 ...tier,
                 modelMode: value,
-                ...(value === "inherit" ? { modelSelection: null } : {}),
+                ...(value === "inherit" ? { modelSelection: null, environmentId: undefined } : {}),
               });
             }}
           >
@@ -633,7 +669,89 @@ function ProviderSubagentTierCard({
         </div>
         {tier.modelMode === "override" ? (
           <div className="grid gap-1.5">
-            {fallbackInstanceId === undefined ? (
+            {selectablePeers.length > 0 || isRemoteTier ? (
+              <Select
+                value={tier.environmentId ?? environmentId}
+                disabled={disabled}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  const nextEnvId = value === environmentId ? undefined : (value as EnvironmentId);
+                  onChange({
+                    ...tier,
+                    environmentId: nextEnvId,
+                    modelSelection: null,
+                  });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Subagent target machine`}>
+                  <SelectValue>
+                    {isRemoteTier
+                      ? (selectedPeer?.label ??
+                        linkedEnvironments.get(tier.environmentId!) ??
+                        tier.environmentId)
+                      : gt`This machine`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={environmentId}>{gt`This machine`}</SelectItem>
+                  {selectablePeers.map((peer) => (
+                    <SelectItem key={peer.environmentId} value={peer.environmentId}>
+                      {peer.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
+            {isRemoteTier ? (
+              remoteModelChoices.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {peerCatalog.isPending
+                    ? gt`Loading models from linked machine…`
+                    : gt`No runnable models found on this linked machine.`}
+                </p>
+              ) : (
+                <Select
+                  value={
+                    tier.modelSelection
+                      ? `${tier.modelSelection.instanceId}\u0000${tier.modelSelection.model}`
+                      : ""
+                  }
+                  disabled={disabled}
+                  onValueChange={(value) => {
+                    if (!value) return;
+                    const matched = remoteModelChoices.find((choice) => choice.key === value);
+                    if (!matched) return;
+                    onChange({
+                      ...tier,
+                      modelSelection: {
+                        instanceId: matched.instanceId,
+                        model: matched.model,
+                      },
+                    });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Subagent remote model`}>
+                    <SelectValue>
+                      {tier.modelSelection
+                        ? (remoteModelChoices.find(
+                            (choice) =>
+                              choice.instanceId === tier.modelSelection?.instanceId &&
+                              choice.model === tier.modelSelection?.model,
+                          )?.label ??
+                          `${tier.modelSelection.instanceId} · ${tier.modelSelection.model}`)
+                        : gt`Choose model`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {remoteModelChoices.map((choice) => (
+                      <SelectItem key={choice.key} value={choice.key}>
+                        {choice.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              )
+            ) : fallbackInstanceId === undefined ? (
               <p className="text-xs text-muted-foreground">
                 {gt`No available models. Set up a provider first.`}
               </p>
@@ -670,7 +788,8 @@ function ProviderSubagentTierCard({
                 }
               />
             )}
-            {tier.modelSelection !== null &&
+            {!isRemoteTier &&
+            tier.modelSelection !== null &&
             !keepsUnavailableSaved &&
             (selectedProvider === undefined ||
               !isProviderInstancePickerReady(selectedProvider) ||

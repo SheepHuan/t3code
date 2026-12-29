@@ -6,6 +6,7 @@ import { Atom } from "effect/reactivity";
 
 import { buildEnrichedModelReferences } from "../lib/enrichedLinkPresentation";
 import type { SelectableMarkdownModel } from "../native/SelectableMarkdownText.types";
+import { usePeerModelCatalog } from "./peerLinks";
 import { serverEnvironment } from "./server";
 
 const EMPTY_MODELS: ReadonlyArray<SelectableMarkdownModel> = [];
@@ -37,12 +38,22 @@ const modelMentionsAtom = Atom.family((key: string) => {
 });
 
 export function useModelMentions(environmentId: EnvironmentId | undefined, markdown: string) {
-  const sources = [
-    ...new Set(collectComposerModelMentions(markdown).map((mention) => mention.source)),
-  ].sort();
-  return useAtomValue(
+  const parsed = collectComposerModelMentions(markdown);
+  const sources = [...new Set(parsed.map((mention) => mention.source))].sort();
+  const hasRemoteMentions = parsed.some((mention) => mention.environmentId !== undefined);
+  const localModels = useAtomValue(
     environmentId && sources.length
       ? modelMentionsAtom([environmentId, ...sources].join("\n"))
       : emptyModelsAtom,
   );
+  const peerCatalog = usePeerModelCatalog(
+    environmentId ?? null,
+    Boolean(environmentId) && hasRemoteMentions,
+  );
+  if (!hasRemoteMentions || peerCatalog.environments.length === 0) {
+    return localModels;
+  }
+  const wanted = new Set(sources);
+  const remoteModels = buildEnrichedModelReferences([], wanted, peerCatalog.environments);
+  return remoteModels.length > 0 ? [...localModels, ...remoteModels] : localModels;
 }

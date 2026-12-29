@@ -12212,6 +12212,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.delegationProfileName === undefined
           ? {}
           : { delegationProfileName: command.delegationProfileName }),
+        ...(command.fallbackAttribution === undefined
+          ? {}
+          : { fallbackAttribution: command.fallbackAttribution }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -12940,6 +12943,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(command.fallbackAttribution === undefined
+          ? {}
+          : { fallbackAttribution: command.fallbackAttribution }),
+        ...(command.attachedLocalDiff === undefined
+          ? {}
+          : { attachedLocalDiff: command.attachedLocalDiff }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status,
         result: null,

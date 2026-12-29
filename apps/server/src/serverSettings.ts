@@ -449,10 +449,18 @@ export function applyProviderInstanceMutation(
       mutation.connectionMode,
     );
   } else if (mutation.operation === "upsert" || mutation.operation === "create") {
-    const profiles = providerInstances[mutation.instanceId]?.connectionProfiles;
+    const existing = providerInstances[mutation.instanceId];
+    const profiles = existing?.connectionProfiles;
+    const preservedFallbackPolicy =
+      mutation.instance.unavailableFallbackPolicy === undefined
+        ? existing?.unavailableFallbackPolicy
+        : mutation.instance.unavailableFallbackPolicy;
     providerInstances[mutation.instanceId] = {
       ...mutation.instance,
       ...(profiles ? { connectionProfiles: profiles } : {}),
+      ...(preservedFallbackPolicy !== undefined
+        ? { unavailableFallbackPolicy: preservedFallbackPolicy }
+        : {}),
     };
     removedIds.delete(mutation.instanceId);
   } else {

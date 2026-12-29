@@ -102,6 +102,8 @@ export type ComposerCommandItem =
   | {
       id: string;
       type: "model";
+      environmentId?: EnvironmentId;
+      environmentLabel?: string;
       instanceId: ProviderInstanceId;
       model: string;
       driverKind: ProviderDriverKind;
@@ -411,6 +413,11 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             props.item.label
           )}
         </span>
+        {props.item.type === "model" && props.item.environmentLabel ? (
+          <Badge variant="outline" size="sm" data-privacy="project" className="shrink-0">
+            {props.item.environmentLabel}
+          </Badge>
+        ) : null}
         <Tooltip open={descriptionTruncated && !props.descriptionDismissed}>
           <TooltipTrigger
             tabIndex={-1}

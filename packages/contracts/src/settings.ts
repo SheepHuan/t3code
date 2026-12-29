@@ -70,6 +70,7 @@ import {
   ProviderInstanceConfig,
   ProviderInstanceId,
   ProviderDriverKind,
+  ProviderUnavailableFallbackPolicy,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
@@ -1643,6 +1644,8 @@ export const DelegationProfileTier = Schema.Struct({
   slug: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  /** Optional linked environment hosting `modelSelection`; omit for this environment. */
+  environmentId: Schema.optionalKey(EnvironmentId),
   /** Omit to inherit the parent agent's provider, model, and options. */
   modelSelection: Schema.optionalKey(PhysicalModelSelection),
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
@@ -1697,6 +1700,8 @@ const DelegationProfile = Schema.Struct({
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  /** Optional linked environment hosting `modelSelection`; omit for this environment. */
+  environmentId: Schema.optionalKey(EnvironmentId),
   /** Omit to inherit the parent agent's model (or when using provider-scoped `tiers`). */
   modelSelection: Schema.optionalKey(PhysicalModelSelection),
   /** Binds this profile's subagent tiers to threads running on this provider instance. */
@@ -2220,6 +2225,13 @@ export const ServerSettings = Schema.Struct({
   providerInstanceOrder: Schema.Array(ProviderInstanceId).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  peerModelRoutingPriority: Schema.Array(EnvironmentId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  peerProviderPolicies: Schema.Record(
+    TrimmedNonEmptyString,
+    ProviderUnavailableFallbackPolicy,
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   removedProviderInstances: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   meituanReleaseDefaults: MeituanReleaseDefaults.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -3141,6 +3153,11 @@ export const ServerSettingsPatch = Schema.Struct({
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   providerInstanceOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  peerModelRoutingPriority: Schema.optionalKey(Schema.Array(EnvironmentId)),
+  // Merge per peer provider key (`peerProviderPolicyKey`); null removes an entry.
+  peerProviderPolicies: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(ProviderUnavailableFallbackPolicy)),
+  ),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
@@ -3252,6 +3269,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "providerInstanceOrder" ||
+      key === "peerModelRoutingPriority" ||
+      key === "peerProviderPolicies" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "virtualModels" ||

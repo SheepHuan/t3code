@@ -659,6 +659,7 @@ export function applyServerSettingsPatch(
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
+    peerProviderPolicies: peerProviderPoliciesPatch,
     textGenerators: textGeneratorsPatch,
     virtualModels,
     importVirtualModels,
@@ -950,6 +951,14 @@ export function applyServerSettingsPatch(
           usageLimitSources: mergeSettingsEntries(
             current.usageLimitSources,
             usageLimitSourcesPatch,
+          ),
+        }
+      : {}),
+    ...(peerProviderPoliciesPatch !== undefined
+      ? {
+          peerProviderPolicies: mergeSettingsEntries(
+            current.peerProviderPolicies,
+            peerProviderPoliciesPatch,
           ),
         }
       : {}),

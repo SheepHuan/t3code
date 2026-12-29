@@ -305,6 +305,7 @@ export const make = Effect.gen(function* () {
       skillSync: true,
       skillMarketplace: true,
       projectConfigurationImport: true,
+      peerModelCatalog: true,
       threadPullRequestWatch: true,
       threadPullRequestAutoMerge: true,
       pullRequestDefaultReviewers: true,
