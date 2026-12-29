@@ -855,4 +855,133 @@ describe("pullRequestRepositoryReviewers", () => {
         assert.equal(tooLong._tag, "Failure");
       }).pipe(Effect.provide(layerStore)),
   );
+
+  it.effect(
+    "reuses fresh empty default-reviewer syncs, skips remote fallback for filtered or failed records, and refreshes once expired",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        let remoteCalls = 0;
+        const backgroundEffects: Array<Effect.Effect<void>> = [];
+        const project = makeProject({
+          listRepositoryDefaultReviewers: () =>
+            Effect.sync(() => {
+              remoteCalls += 1;
+              return { reviewers: ["bob"], sourceKind: "repo_default" as const };
+            }),
+        });
+        const service = yield* RepoReviewers.make({
+          store: Option.some(store),
+          serverSettings: makeServerSettings({ autoSync: true, autoSyncIntervalHours: 24 }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: () => Effect.void,
+          notifyReaders: () => Effect.void,
+          runFork: (effect) => {
+            backgroundEffects.push(effect);
+          },
+        });
+
+        // A fresh synced empty result is cache: neither resolve nor detail auto-assign hits the host.
+        yield* store.upsertSyncSuccess({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          autoReviewers: [],
+          sourceKind: null,
+          syncedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+          updatedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+        });
+        yield* TestClock.adjust("1 hour");
+        const resolved = yield* service.resolveDefaultReviewers(project, {
+          allowRemoteFallback: true,
+        });
+        assert.deepEqual(resolved.reviewers, []);
+        assert.isNotNull(resolved.record);
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({ reference: ref, detail: makeDetail() }),
+        );
+        assert.equal(remoteCalls, 0);
+        assert.equal(backgroundEffects.length, 0);
+
+        // Cached reviewers that only contain the author filter to empty without a remote call.
+        yield* store.upsertSyncSuccess({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          autoReviewers: ["alice"],
+          sourceKind: "repo_default",
+          syncedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+          updatedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+        });
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({ reference: ref, detail: makeDetail() }),
+        );
+        assert.equal(remoteCalls, 0);
+
+        // A failed cold-start record does not fall back to a synchronous remote read in auto-assign.
+        yield* store.remove({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+        });
+        yield* store.upsertSyncFailure({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          lastError: "HTTP 503 upstream timeout",
+          updatedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+        });
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({ reference: ref, detail: makeDetail() }),
+        );
+        assert.equal(remoteCalls, 0);
+
+        // Once the empty sync expires, auto-assign still skips a synchronous read but SWR schedules one.
+        yield* store.remove({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+        });
+        yield* store.upsertSyncSuccess({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          autoReviewers: [],
+          sourceKind: null,
+          syncedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+          updatedAt: IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+        });
+        yield* TestClock.adjust("25 hours");
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({ reference: ref, detail: makeDetail() }),
+        );
+        assert.equal(remoteCalls, 0);
+        assert.equal(backgroundEffects.length, 0);
+
+        const expiredResolved = yield* service.resolveDefaultReviewers(project, {
+          excludeLogins: ["alice"],
+        });
+        assert.deepEqual(expiredResolved.reviewers, []);
+        assert.equal(remoteCalls, 0);
+        assert.equal(backgroundEffects.length, 1);
+        yield* backgroundEffects[0]!;
+        assert.equal(remoteCalls, 1);
+        const refreshed = yield* store.get({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+        });
+        assert.deepEqual(refreshed?.autoReviewers, ["bob"]);
+      }).pipe(Effect.provide(layerStore)),
+  );
 });
