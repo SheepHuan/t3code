@@ -387,7 +387,7 @@ describe("Bot icon mapping", () => {
   it("resolves effective pet style with per-env > local device > env default precedence", () => {
     const envA = "env-a" as EnvironmentId;
     const envB = "env-b" as EnvironmentId;
-    expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle(null, undefined)).toBe("hakimi");
     expect(resolveEffectiveBotPetStyle(null, "pixel_cat")).toBe("pixel_cat");
     expect(resolveEffectiveBotPetStyle("dewey", "pixel_cat")).toBe("dewey");
     expect(resolveEffectiveBotPetStyle("pixel_cat", "dewey")).toBe("pixel_cat");

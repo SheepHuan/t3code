@@ -41,7 +41,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_PROVIDER_INTERACTION_MODE,
-  effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
   workspaceConfigRequiresMultipleRoots,
@@ -52,6 +51,7 @@ import { composerContextImportsAtom } from "../../state/use-composer-drafts";
 import { abortComposerDraftOperations } from "../../state/composerDraftOperations";
 import { composerContextSendBlockReason } from "../../lib/composerContext";
 import { ComposerInlineControl } from "../../components/ComposerToolbar";
+import { localizedBotName } from "../bot/bot.logic";
 
 import {
   composerAttachmentUploadBlockReason,
@@ -1123,7 +1123,7 @@ export function NewTaskDraftScreen(props: {
     botSettings?.botEnabled === true
       ? (() => {
           const supervised = flow.botSupervision ?? botSettings.botGlobalSupervision;
-          const botName = effectiveBotName(botSettings.botName);
+          const botName = localizedBotName(botSettings.botName, m);
           const accessibilityLabel = gt`${{ name: botName }} supervision`;
           return (
             <View className="min-w-0 shrink">

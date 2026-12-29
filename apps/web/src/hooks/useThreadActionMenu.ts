@@ -13,7 +13,6 @@ import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/threa
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
-  effectiveBotName,
   resolveWorkspaceCwd,
   type ScopedThreadRef,
   type ThreadId,
@@ -40,6 +39,7 @@ import {
   buildBotSupervisionPatch,
   isBotSupervisionEligible,
   isThreadSupervisedByBot,
+  localizedBotName,
 } from "../lib/bot";
 
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -179,7 +179,7 @@ export function useThreadActionMenu(input: {
       envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
         ? {
             isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
-            botName: effectiveBotName(envServerSettings.botName),
+            botName: localizedBotName(envServerSettings.botName, m),
             canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
           }
         : null;
@@ -369,7 +369,7 @@ export function useThreadActionMenu(input: {
             );
             return;
           }
-          const botName = effectiveBotName(envServerSettings.botName);
+          const botName = localizedBotName(envServerSettings.botName, m);
           await reportFailure(m(msg`Failed to update ${{ name: botName }} supervision`), () =>
             updateServerSettings({
               environmentId: threadRef.environmentId,

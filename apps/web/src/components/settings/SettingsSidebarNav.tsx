@@ -35,12 +35,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, part, plural } from "gt-react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { localizedBotName } from "../../lib/bot";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
@@ -195,7 +196,7 @@ export function SettingsSidebarNav({
         ) ?? null);
   const botSettings = selectedBotEnv?.serverConfig?.settings ?? null;
   const botEnvironmentId = selectedBotEnv?.environmentId ?? null;
-  const botDisplayName = botSettings ? effectiveBotName(botSettings.botName) : null;
+  const botDisplayName = botSettings ? localizedBotName(botSettings.botName, m) : null;
   const sectionLabel = (to: SettingsPath) =>
     to === "/settings/bot" && botDisplayName !== null
       ? botDisplayName

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import {
   BOT_PET_MAX_FRAME_BYTES,
   BOT_PET_MAX_SPRITESHEET_BYTES,
+  BOT_PET_STYLES,
   BotPetError,
   BotPetName,
   BotPetPackFormat,
@@ -99,14 +100,14 @@ const listSubcommand = Command.make("list", {
       if (json) {
         yield* Console.log(
           yield* encodePrettyUnknownJson({
-            builtIn: ["dewey", "pixel_cat"],
+            builtIn: [...BOT_PET_STYLES],
             custom: active,
             botPetsDir: paths.botPetsDir,
           }),
         );
         return;
       }
-      yield* Console.log("Built-in pets: dewey, pixel_cat");
+      yield* Console.log(`Built-in pets: ${BOT_PET_STYLES.join(", ")}`);
       if (active.length === 0) {
         yield* Console.log("Custom pets: (none)");
         return;
@@ -325,7 +326,7 @@ const generateSubcommand = Command.make("generate", {
 
 const selectSubcommand = Command.make("select", {
   style: Argument.String("style").pipe(
-    Argument.withDescription('Pet style id: "dewey", "pixel_cat", or "custom:<id>".'),
+    Argument.withDescription('Pet style id: "hakimi", "dewey", "pixel_cat", or "custom:<id>".'),
   ),
   baseDir: baseDirFlag,
 }).pipe(
@@ -335,7 +336,7 @@ const selectSubcommand = Command.make("select", {
       if (!isBotPetStyle(style)) {
         return yield* new BotPetError({
           reason: "invalid",
-          message: `Invalid Bot pet style "${style}". Expected "dewey", "pixel_cat", or "custom:<id>".`,
+          message: `Invalid Bot pet style "${style}". Expected "hakimi", "dewey", "pixel_cat", or "custom:<id>".`,
         });
       }
       const paths = yield* resolveSettingsPaths(baseDir);

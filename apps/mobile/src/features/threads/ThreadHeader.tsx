@@ -46,6 +46,7 @@ import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { useThreadListNow } from "./use-thread-list-now";
 import { resolveThreadHeaderBotMenuAction } from "./ThreadHeader.logic";
+import { localizedBotName } from "../bot/bot.logic";
 import { updateMobileBotSupervision } from "../bot/botSupervisionUpdates";
 import {
   useAdaptiveWorkspaceLayout,
@@ -269,7 +270,8 @@ export function ThreadHeader(props: {
     isUpdatingBotSupervision,
   });
   if (botMenuAction !== null && botThread !== null) {
-    const { action, botName, disabled, icon, id } = botMenuAction;
+    const { action, botName: rawBotName, disabled, icon, id } = botMenuAction;
+    const botName = localizedBotName(rawBotName, m);
     const toggleBotSupervision = async () => {
       if (!canUpdateBotSettings || isUpdatingBotSupervision) return;
       setIsUpdatingBotSupervision(true);

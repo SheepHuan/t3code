@@ -70,7 +70,9 @@ export function ThreadChipHoverCard(props: {
             iconClassName="size-3 shrink-0"
           />
           <div className="flex min-w-0 items-center gap-1.5 text-foreground/75">
-            <span className="shrink-0">{gt`Bot`}</span>
+            <span className="shrink-0">
+              {gt({ context: "thread kind badge for personal assistant" })`Bot`}
+            </span>
             {botEnvironmentLabel ? (
               <>
                 <span aria-hidden className="text-muted-foreground/50">

@@ -27,7 +27,7 @@ import {
 } from "react";
 
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
-import { isBotThread } from "../../lib/bot";
+import { DEFAULT_BOT_NAME_MSG, isBotThread } from "../../lib/bot";
 import { queueBotHandoff } from "../../lib/botHandoff";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
@@ -360,7 +360,8 @@ export function BotAmbientPanelContent({
 
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
   const showEnvironmentMeta = botData.targets.length > 1;
-  const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
+  const primaryBotName =
+    dispatchTarget?.botName ?? botData.activeTarget?.botName ?? m(DEFAULT_BOT_NAME_MSG);
 
   const canSubmitCommand =
     (draft.trim().length > 0 || handoffImages.images.length > 0) &&

@@ -10,7 +10,6 @@ import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-ru
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
-  effectiveBotName,
   type BotSupervisionLaneSummary,
   type BotWatchdogHealthStatus,
   type EnvironmentId,
@@ -35,7 +34,11 @@ import {
 import { useRef, useState } from "react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { buildBotSupervisionPatch, selectBotSupervisedThreads } from "../../lib/bot";
+import {
+  buildBotSupervisionPatch,
+  localizedBotName,
+  selectBotSupervisedThreads,
+} from "../../lib/bot";
 import { tickTextContent } from "../../lib/tickTextContent";
 import { cn } from "../../lib/utils";
 import {
@@ -313,7 +316,7 @@ export function BotSupervisedThreadsPanel({
 
   if (settings === undefined) return null;
 
-  const botName = effectiveBotName(settings.botName);
+  const botName = localizedBotName(settings.botName, m);
   const { supervised, paused } = selectBotSupervisedThreads({
     environmentId,
     settings,

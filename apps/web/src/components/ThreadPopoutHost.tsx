@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   botLaneTargetThreadId,
-  effectiveBotName,
   type KeybindingCommand,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -16,7 +15,7 @@ import { APP_DISPLAY_NAME } from "~/branding";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { ComposerHandleContext } from "../composerHandleContext";
 import { usePrivacyModeEnabled } from "../privacy/privacyMode";
-import { isBotThread } from "../lib/bot";
+import { isBotThread, localizedBotName } from "../lib/bot";
 import {
   isBotRouteLocationForThread,
   readLoadedBotThreadState,
@@ -148,7 +147,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     serverConfigs,
   );
   const laneTargetThreadId = botLaneTargetThreadId(threadRef.threadId);
-  const botName = effectiveBotName(serverConfigs.get(threadRef.environmentId)?.settings.botName);
+  const botName = localizedBotName(serverConfigs.get(threadRef.environmentId)?.settings.botName, m);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
   const unlistedDetail = useEnvironmentThread(
     shell === null ? threadRef.environmentId : null,

@@ -1,8 +1,8 @@
 import { isBotThread } from "@t3tools/client-runtime/bot";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { effectiveBotName, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import { Inspector, useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
@@ -12,6 +12,7 @@ import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
 import { BotQueueBanner, useBotQueueSummary } from "./BotQueueBanner";
+import { localizedBotName } from "./bot.logic";
 
 function firstParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
@@ -51,7 +52,8 @@ export function BotDirectThreadFallback(props: {
     threadId !== null &&
     isBotThread(shell ?? { environmentId, id: threadId, archivedAt: null }, serverConfigs);
   const settings = environmentId === null ? undefined : serverConfigs.get(environmentId)?.settings;
-  const botName = effectiveBotName(settings?.botName);
+  const m = useMessages();
+  const botName = localizedBotName(settings?.botName, m);
   const queueSummary = useBotQueueSummary(environmentId, isBotThreadRoute);
   const [activeTab, setActiveTab] = useState<BotMissionTab>("queue");
   const [memoryOpen, setMemoryOpen] = useState(false);

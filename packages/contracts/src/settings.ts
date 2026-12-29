@@ -1719,6 +1719,7 @@ const DelegationProfiles = Schema.Array(DelegationProfile).check(
 export type DelegationProfile = typeof DelegationProfile.Type;
 
 export const DEFAULT_BOT_NAME = "Bot" as const;
+export const DEFAULT_BOT_NAME_ZH = "哈基米" as const;
 const BOT_ICON_IDS = [
   "cat",
   "paw",
@@ -1820,9 +1821,28 @@ export function isBotActivityWithinWindow(
   return nowMs - parsedMs <= durationMs;
 }
 
-export function effectiveBotName(name: string | null | undefined): string {
+export function isDefaultBotName(name: string | null | undefined): boolean {
   const trimmed = name?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_BOT_NAME;
+  return !trimmed || trimmed === DEFAULT_BOT_NAME;
+}
+
+export function effectiveBotName(
+  name: string | null | undefined,
+  defaultName: string = DEFAULT_BOT_NAME,
+): string {
+  const trimmed = name?.trim();
+  return trimmed && trimmed.length > 0 && trimmed !== DEFAULT_BOT_NAME ? trimmed : defaultName;
+}
+
+export function normalizeBotNameForStorage(
+  draft: string,
+  localizedDefaultName: string = DEFAULT_BOT_NAME,
+): string {
+  const trimmed = draft.trim();
+  if (trimmed.length === 0 || trimmed === DEFAULT_BOT_NAME || trimmed === localizedDefaultName) {
+    return DEFAULT_BOT_NAME;
+  }
+  return trimmed;
 }
 
 export const CodexMcpToolApproval = Schema.Struct({

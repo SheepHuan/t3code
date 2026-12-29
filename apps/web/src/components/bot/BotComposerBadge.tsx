@@ -1,8 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import type { MouseEvent, PointerEvent } from "react";
 
+import { DEFAULT_BOT_NAME_MSG } from "../../lib/bot";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import {
@@ -60,6 +61,7 @@ function BotComposerBadgeActive(props: {
   readonly environmentId?: EnvironmentId | null | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: props.environmentId });
   const { hopping, hopNonce, triggerHop } = useBotPetHop();
@@ -69,7 +71,7 @@ function BotComposerBadgeActive(props: {
   }
 
   const pendingCount = data.aggregated.totalPendingCount;
-  const ariaLabel = resolveBotAnchorAriaLabel(data, gt);
+  const ariaLabel = resolveBotAnchorAriaLabel(data, gt, m(DEFAULT_BOT_NAME_MSG));
   const microBubble = ambientState.open ? null : resolveBotAnchorMicroBubble(data, gt);
 
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {

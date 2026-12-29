@@ -12,10 +12,17 @@ import {
   type CustomBotPetId,
 } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
-import { AccessibilityInfo, AppState, Image, View } from "react-native";
+import { AccessibilityInfo, AppState, Image, View, type ImageSourcePropType } from "react-native";
 import Svg, { Circle, Ellipse, G, Path, Rect, SvgXml } from "react-native-svg";
 
 import { useCustomBotPetPack } from "../../state/botPets";
+
+const HAKIMI_IDLE_ICON = require("../../../assets/bot-pets/hakimi-idle.webp");
+const HAKIMI_SPRITE_SHEET = require("../../../assets/bot-pets/hakimi-sheet.webp");
+const BUILTIN_HAKIMI_SPRITE_LAYOUT: BotPetSpriteSheetLayout = {
+  cols: BOT_PET_SPRITESHEET_COLS,
+  rows: BOT_PET_SPRITESHEET_V2_ROWS,
+};
 
 export type BotPetVisualState =
   | "offline"
@@ -252,12 +259,12 @@ function spriteAnimationForMobileState(visualState: BotPetVisualState): BotPetSp
 }
 
 function MobileBotPetSprite({
-  sheetUri,
+  sheetSource,
   layout,
   size,
   visualState,
 }: {
-  readonly sheetUri: string;
+  readonly sheetSource: ImageSourcePropType;
   readonly layout?: BotPetSpriteSheetLayout | undefined;
   readonly size: number;
   readonly visualState: BotPetVisualState;
@@ -324,7 +331,7 @@ function MobileBotPetSprite({
     >
       <View style={{ width: cellWidth, height: cellHeight, overflow: "hidden" }}>
         <Image
-          source={{ uri: sheetUri }}
+          source={sheetSource}
           style={{
             width: cellWidth * cols,
             height: cellHeight * rows,
@@ -344,32 +351,37 @@ function CustomBotPetGraphic({
   color,
   visualState,
   animated,
-  accent,
 }: {
   readonly petId: CustomBotPetId;
   readonly size: number;
   readonly color: string;
   readonly visualState: BotPetVisualState;
   readonly animated: boolean;
-  readonly accent: string;
 }) {
   const pack = useCustomBotPetPack(petId);
   const packState: BotPetPackState = visualState === "offline" ? "idle" : visualState;
   const frame = pack?.byState[packState] ?? pack?.byState.idle;
+  const opacity = visualState === "offline" ? 0.45 : 1;
   if (pack === null || frame === undefined) {
-    return <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />;
+    return (
+      <Image
+        source={HAKIMI_IDLE_ICON}
+        style={{ width: size, height: size, opacity }}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+    );
   }
   if (animated && pack.format === "spritesheet" && pack.sheet !== undefined) {
     return (
       <MobileBotPetSprite
-        sheetUri={pack.sheet}
+        sheetSource={{ uri: pack.sheet }}
         layout={pack.spriteLayout}
         size={size}
         visualState={visualState}
       />
     );
   }
-  const opacity = visualState === "offline" ? 0.45 : 1;
   if (pack.format === "webp" || pack.format === "spritesheet") {
     return (
       <Image
@@ -389,7 +401,12 @@ function CustomBotPetGraphic({
         color={color}
         onError={() => undefined}
         fallback={
-          <DeweyPetSvg size={size} color={color} visualState={visualState} accent={accent} />
+          <Image
+            source={HAKIMI_IDLE_ICON}
+            style={{ width: size, height: size, opacity }}
+            resizeMode="contain"
+            accessibilityIgnoresInvertColors
+          />
         }
       />
     </View>
@@ -408,6 +425,27 @@ export function BotPetIcon({
   const accent = resolveStateAccent(visualState, color, accentColor);
   const customPetId = parseCustomBotPetId(resolvedStyle);
 
+  if (resolvedStyle === "hakimi") {
+    if (animated) {
+      return (
+        <MobileBotPetSprite
+          sheetSource={HAKIMI_SPRITE_SHEET}
+          layout={BUILTIN_HAKIMI_SPRITE_LAYOUT}
+          size={size}
+          visualState={visualState}
+        />
+      );
+    }
+    const opacity = visualState === "offline" ? 0.45 : 1;
+    return (
+      <Image
+        source={HAKIMI_IDLE_ICON}
+        style={{ width: size, height: size, opacity }}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+    );
+  }
   if (customPetId !== null) {
     return (
       <CustomBotPetGraphic
@@ -416,7 +454,6 @@ export function BotPetIcon({
         color={color}
         visualState={visualState}
         animated={animated}
-        accent={accent}
       />
     );
   }

@@ -108,7 +108,7 @@ Create or import a custom Bot pet for T3 Code from any photo, illustration, or C
 ## Other useful commands
 
 - List all built-in and custom pets: \`t3 bot-pet list --json\`
-- Switch active environment pet: \`t3 bot-pet select custom:<slug>\` (or \`dewey\` / \`pixel_cat\`)
+- Switch active environment pet: \`t3 bot-pet select custom:<slug>\` (or \`hakimi\` / \`dewey\` / \`pixel_cat\`)
 - Delete a custom pet (syncs deletion across peers): \`t3 bot-pet delete <slug>\`
 `;
 
@@ -125,7 +125,7 @@ interface BuiltInSkillSpec {
 const BUILT_IN_SKILLS: ReadonlyArray<BuiltInSkillSpec> = [
   {
     skillId: BUILT_IN_BOT_PET_CREATOR_SKILL_ID,
-    versionLabel: "builtin-4",
+    versionLabel: "builtin-5",
     files: [
       {
         path: "SKILL.md",
