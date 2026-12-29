@@ -1149,3 +1149,191 @@ it.live(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+it.live(
+  "falls back to a retained snapshot ref or default branch when a carried fork source worktree is missing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const sql = yield* SqlClient.SqlClient;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "workspace-carry-missing-" });
+      const repo = path.join(temp, "t3code");
+      const stateBase = path.join(temp, "state");
+      yield* fs.makeDirectory(repo, { recursive: true });
+      for (const args of [
+        ["init", "-b", "main"],
+        ["config", "user.name", "Test"],
+        ["config", "user.email", "test@example.com"],
+      ]) {
+        yield* git.execute({ operation: "test", cwd: repo, args });
+      }
+      yield* fs.writeFileString(path.join(repo, "file.txt"), "main-v1");
+      yield* git.execute({ operation: "test", cwd: repo, args: ["add", "."] });
+      yield* git.execute({ operation: "test", cwd: repo, args: ["commit", "-m", "main initial"] });
+      const mainSha = (yield* git.execute({
+        operation: "test",
+        cwd: repo,
+        args: ["rev-parse", "HEAD"],
+      })).stdout.trim();
+
+      const rootId = WorkspaceRootId.make("repo");
+      const config = {
+        version: 1,
+        roots: [
+          {
+            id: rootId,
+            alias: "t3code",
+            description: "",
+            sourcePath: repo,
+            defaultSelected: true,
+            accessIntent: "write" as const,
+          },
+        ],
+      };
+      const layer = WorkspaceProvisioner.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner,
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
+              runForThread: () =>
+                Effect.succeed({
+                  started: false,
+                  terminalId: null,
+                  completion: Effect.succeed({ ok: true, exitCode: 0, timedOut: false }),
+                }),
+            } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            CheckpointStore.CheckpointStore,
+            CheckpointStore.CheckpointStore.of({
+              captureCheckpoint: () => Effect.succeed(null),
+            } as unknown as CheckpointStore.CheckpointStore["Service"]),
+          ),
+        ),
+        Layer.provide(ServerConfig.layerTest(temp, stateBase)),
+      );
+      yield* Effect.gen(function* () {
+        const provisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+        const sourceThreadId = ThreadId.make("source-cleaned");
+        const sourcePrepared = yield* provisioner.prepare({
+          threadId: sourceThreadId,
+          projectId: ProjectId.make("project-carry-missing"),
+          config,
+          strategy: {
+            type: "worktree",
+            branch: "feature/source-work",
+            baseRef: "main",
+            startFromOrigin: false,
+          },
+        });
+        yield* sourcePrepared.completion;
+        const sourceCheckout = sourcePrepared.workspace.resources[0]!.checkoutRoot;
+        const sourceIdentity = sourcePrepared.workspace.resources[0]!.identity;
+        yield* fs.writeFileString(path.join(sourceCheckout, "file.txt"), "source-work");
+        yield* git.execute({ operation: "test", cwd: sourceCheckout, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd: sourceCheckout,
+          args: ["commit", "-m", "source commit"],
+        });
+        const sourceSha = (yield* git.execute({
+          operation: "test",
+          cwd: sourceCheckout,
+          args: ["rev-parse", "HEAD"],
+        })).stdout.trim();
+
+        // Retain the commit in a cleanup ref, then remove both the worktree and its local branch.
+        const snapshotRef = "refs/t3/worktree-cleanup/group-missing/0";
+        yield* git.execute({
+          operation: "test",
+          cwd: repo,
+          args: ["update-ref", snapshotRef, sourceSha],
+        });
+        yield* git.removeWorktree({ cwd: repo, path: sourceCheckout, force: true });
+        yield* git.deleteLocalBranch({ cwd: repo, refName: "feature/source-work", force: true });
+        assert.isFalse(yield* fs.exists(sourceCheckout));
+
+        // Switch the main repo checkout onto an unrelated branch to prove fallback picks main, not HEAD.
+        yield* git.execute({
+          operation: "test",
+          cwd: repo,
+          args: ["checkout", "-b", "unrelated/active"],
+        });
+        yield* fs.writeFileString(path.join(repo, "file.txt"), "unrelated-branch");
+        yield* git.execute({ operation: "test", cwd: repo, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd: repo,
+          args: ["commit", "-m", "unrelated work"],
+        });
+
+        // 1) With a managed_worktree_snapshots entry, fork uses the retained snapshot commit.
+        yield* sql`
+          INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+          VALUES (
+            'group-missing',
+            ${JSON.stringify({
+              id: "group-missing",
+              threads: [{ id: sourceThreadId, workspace: sourcePrepared.workspace }],
+              resources: [
+                {
+                  identity: sourceIdentity,
+                  branch: "feature/source-work",
+                  commit: sourceSha,
+                  ref: snapshotRef,
+                  removed: true,
+                },
+              ],
+            })}
+          )
+        `;
+        const fromSnapshot = yield* provisioner.prepare({
+          threadId: ThreadId.make("fork-from-snapshot"),
+          projectId: ProjectId.make("project-carry-missing"),
+          config,
+          strategy: {
+            type: "worktree",
+            baseRef: "feature/source-work",
+            startFromOrigin: false,
+          },
+          carryChanges: true,
+          carrySourceThreadId: sourceThreadId,
+          carrySourceWorkspace: sourcePrepared.workspace,
+          carrySourceWorktreePath: sourceCheckout,
+        });
+        yield* fromSnapshot.completion;
+        const snapshotForkRoot = fromSnapshot.workspace.resources[0]!.checkoutRoot;
+        assert.equal(fromSnapshot.workspace.bindings[0]!.launchBaseCommit, sourceSha);
+        assert.equal(
+          yield* fs.readFileString(path.join(snapshotForkRoot, "file.txt")),
+          "source-work",
+        );
+
+        // 2) Without a snapshot and with the branch deleted, fork falls back to main (not unrelated/active).
+        yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'group-missing'`;
+        const fromDefault = yield* provisioner.prepare({
+          threadId: ThreadId.make("fork-from-default"),
+          projectId: ProjectId.make("project-carry-missing"),
+          config,
+          strategy: {
+            type: "worktree",
+            baseRef: "feature/source-work",
+            startFromOrigin: false,
+          },
+          carryChanges: true,
+          carrySourceThreadId: sourceThreadId,
+          carrySourceWorkspace: sourcePrepared.workspace,
+          carrySourceWorktreePath: sourceCheckout,
+        });
+        yield* fromDefault.completion;
+        const defaultForkRoot = fromDefault.workspace.resources[0]!.checkoutRoot;
+        assert.equal(fromDefault.workspace.bindings[0]!.launchBaseCommit, mainSha);
+        assert.equal(fromDefault.workspace.bindings[0]!.launchBaseRef, "main");
+        assert.equal(yield* fs.readFileString(path.join(defaultForkRoot, "file.txt")), "main-v1");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

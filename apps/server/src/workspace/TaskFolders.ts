@@ -1556,6 +1556,7 @@ const make = Effect.gen(function* () {
                 source === undefined
                   ? Effect.void
                   : Effect.gen(function* () {
+                      if (!(yield* exists(source))) return;
                       const { commitSha } = yield* gitDriver.resolveCommit({
                         cwd: source,
                         revision: "HEAD",
@@ -1648,10 +1649,14 @@ const make = Effect.gen(function* () {
           // rolls it back; one cancelled before the claim is removed by createWorktree.
           const exits = yield* Effect.forEach(
             levelRepositories,
-            (repository) => {
-              const carryChangesFromCwd = repositoryCarrySource(repository.path);
-              return (
-                skipped.some((outer) => isWithinRoot(path, repository.path, outer))
+            (repository) =>
+              Effect.gen(function* () {
+                const rawCarrySource = repositoryCarrySource(repository.path);
+                const carryChangesFromCwd =
+                  rawCarrySource !== undefined && (yield* exists(rawCarrySource))
+                    ? rawCarrySource
+                    : undefined;
+                return yield* skipped.some((outer) => isWithinRoot(path, repository.path, outer))
                   ? Effect.succeed(null)
                   : createRepositoryWorktree(
                       empty,
@@ -1667,8 +1672,8 @@ const make = Effect.gen(function* () {
                       },
                       recordBranch(repository.path),
                       (worktree) => Effect.sync(() => created.push(worktree)),
-                    )
-              ).pipe(
+                    );
+              }).pipe(
                 // A failed checkout removes its own folder; one that went is no longer the thread's.
                 Effect.onError(() =>
                   occupied(mapped(empty, repository.path)).pipe(
@@ -1699,8 +1704,7 @@ const make = Effect.gen(function* () {
                 ),
                 Effect.mapError(fail("create", `Could not create the ${repository.name} worktree`)),
                 Effect.exit,
-              );
-            },
+              ),
             { concurrency: REPOSITORY_CONCURRENCY },
           );
           // A found repository that failed on its own, and left no checkout behind, is left out;

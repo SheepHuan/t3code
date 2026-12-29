@@ -2163,3 +2163,148 @@ it.live(
       }),
     ),
 );
+
+it.live(
+  "forks into a new worktree even when the source thread's worktree directory and branch were already cleaned up",
+  () =>
+    withGitRepo("launch-fork-missing-source-", ({ repo, git }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mainSha = (yield* git.execute({
+          operation: "launch-test",
+          cwd: repo,
+          args: ["rev-parse", "HEAD"],
+        })).stdout.trim();
+        const fixture = makeLaunchFixture({ workspaceRoot: repo });
+
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const sink = yield* EventSink.EventSinkV2;
+
+          // Launch a source thread in a managed worktree, commit work on its branch, and mark turn 1 completed.
+          const source = yield* launches.launch(
+            launchInput({
+              command: "command:launch:fork-source",
+              thread: "thread:fork-source",
+              message: "Work on feature branch",
+              workspace: { type: "worktree", baseRef: "main", branch: "feature/source-cleaned" },
+            }),
+          );
+          const sourceSettled = yield* preparationSettled(source.threadId);
+          const sourceWorktree = sourceSettled.thread.worktreePath!;
+          assert.isNotNull(sourceWorktree);
+          yield* fs.writeFileString(path.join(sourceWorktree, "work.txt"), "source branch commit");
+          yield* git.execute({ operation: "launch-test", cwd: sourceWorktree, args: ["add", "."] });
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: sourceWorktree,
+            args: ["commit", "-m", "source work"],
+          });
+          const sourceSha = (yield* git.execute({
+            operation: "launch-test",
+            cwd: sourceWorktree,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const turn1 = sourceSettled.runs[0]!;
+          const now = yield* DateTime.now;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("event:fork-source:complete-1"),
+                threadId: source.threadId,
+                runId: turn1.id,
+                ...(turn1.rootNodeId === null ? {} : { nodeId: turn1.rootNodeId }),
+                providerInstanceId: turn1.providerInstanceId,
+                type: "run.updated",
+                occurredAt: now,
+                payload: { ...turn1, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+
+          // Simulate cleanup removing the source worktree while the local branch still exists.
+          yield* git.removeWorktree({ cwd: repo, path: sourceWorktree, force: true });
+          assert.isFalse(yield* fs.exists(sourceWorktree));
+
+          const forkFromBranch = yield* launches.launch({
+            commandId: CommandId.make("command:launch:fork-from-branch"),
+            projectId,
+            threadId: ThreadId.make("thread:fork-from-branch"),
+            title: "Fork from surviving branch",
+            forkFrom: { threadId: source.threadId, runId: turn1.id, carryChanges: true },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "feature/source-cleaned",
+              startFromOrigin: false,
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const forkBranchPath = forkFromBranch.projection.thread.worktreePath;
+          assert.isNotNull(forkBranchPath);
+          assert.equal(
+            (yield* git.execute({
+              operation: "launch-test",
+              cwd: forkBranchPath!,
+              args: ["rev-parse", "HEAD"],
+            })).stdout.trim(),
+            sourceSha,
+          );
+
+          // Now also delete the local source branch and switch the main repo to an unrelated branch.
+          yield* git.deleteLocalBranch({
+            cwd: repo,
+            refName: "feature/source-cleaned",
+            force: true,
+          });
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: repo,
+            args: ["checkout", "-b", "unrelated/checked-out"],
+          });
+          yield* fs.writeFileString(path.join(repo, "unrelated.txt"), "noise");
+          yield* git.execute({ operation: "launch-test", cwd: repo, args: ["add", "."] });
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: repo,
+            args: ["commit", "-m", "unrelated"],
+          });
+
+          const forkFromDefault = yield* launches.launch({
+            commandId: CommandId.make("command:launch:fork-from-default"),
+            projectId,
+            threadId: ThreadId.make("thread:fork-from-default"),
+            title: "Fork from default branch",
+            forkFrom: { threadId: source.threadId, runId: turn1.id, carryChanges: true },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "feature/source-cleaned",
+              startFromOrigin: false,
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const forkDefaultPath = forkFromDefault.projection.thread.worktreePath;
+          assert.isNotNull(forkDefaultPath);
+          assert.equal(
+            (yield* git.execute({
+              operation: "launch-test",
+              cwd: forkDefaultPath!,
+              args: ["rev-parse", "HEAD"],
+            })).stdout.trim(),
+            mainSha,
+          );
+          const reloaded = yield* threads.getThreadShell(forkFromDefault.threadId);
+          assert.equal(reloaded?.worktreePath, forkDefaultPath);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);

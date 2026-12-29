@@ -1306,6 +1306,33 @@ it.live.each([
           ],
         });
 
+        const [stillRestorable] = yield* service.list({});
+        assert.equal(stillRestorable!.status, "removed");
+        assert.isTrue(stillRestorable!.actions!.restore);
+
+        const cleanupRefs = (yield* git.execute({
+          operation: "test",
+          cwd: resources[0]!.identity.commonDir,
+          args: [
+            "--git-dir",
+            resources[0]!.identity.commonDir,
+            "for-each-ref",
+            "--format=%(refname)",
+            `refs/t3/worktree-cleanup/${initial!.id}`,
+          ],
+        })).stdout
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean);
+        assert.isNotEmpty(cleanupRefs);
+        for (const ref of cleanupRefs) {
+          yield* git.execute({
+            operation: "test",
+            cwd: resources[0]!.identity.commonDir,
+            args: ["--git-dir", resources[0]!.identity.commonDir, "update-ref", "-d", ref],
+          });
+        }
+
         const [unrecoverable] = yield* service.list({});
         assert.equal(unrecoverable!.status, "removed");
         assert.isFalse(unrecoverable!.actions!.restore);
@@ -1326,6 +1353,58 @@ it.live.each([
               ),
         }),
       );
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "rebuilds a removed worktree and recreates its deleted local branch from the retained snapshot ref",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { thread, resources, fs, path, git, resolver, projection } = context;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const target = resources[0]!;
+        const branch = `feature/${target.name}`;
+        const expectedCommit = (yield* git.execute({
+          operation: "test",
+          cwd: target.checkoutRoot,
+          args: ["rev-parse", "HEAD"],
+        })).stdout.trim();
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+        yield* git.execute({
+          operation: "test",
+          cwd: target.identity.commonDir,
+          args: ["--git-dir", target.identity.commonDir, "branch", "-D", branch],
+        });
+        const [listed] = yield* service.list({});
+        assert.equal(listed!.status, "removed");
+        assert.isTrue(listed!.actions!.restore);
+
+        yield* service.restore({ threadId: thread.id });
+        const restoredHead = (yield* git.execute({
+          operation: "test",
+          cwd: target.checkoutRoot,
+          args: ["rev-parse", "HEAD"],
+        })).stdout.trim();
+        const restoredBranch = (yield* git.execute({
+          operation: "test",
+          cwd: target.checkoutRoot,
+          args: ["symbolic-ref", "--short", "HEAD"],
+        })).stdout.trim();
+        assert.equal(restoredHead, expectedCommit);
+        assert.equal(restoredBranch, branch);
+        assert.equal(
+          yield* fs.readFileString(path.join(target.checkoutRoot, "file.txt")),
+          target.name,
+        );
+        const restoredWorkspace = (yield* Ref.get(projection)).thread.workspace!;
+        for (const resource of restoredWorkspace.resources) {
+          yield* resolver.verify(resource.identity);
+        }
+      }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 

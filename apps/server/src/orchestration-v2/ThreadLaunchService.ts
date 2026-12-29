@@ -51,6 +51,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import {
   buildTemporaryWorktreeBranchName,
@@ -396,11 +397,30 @@ export function failureDetail(error: unknown): string {
   return `Workspace preparation failed: ${errorDetail(error)}`;
 }
 
+const ManagedWorktreeSnapshotResources = Schema.fromJsonString(
+  Schema.Struct({
+    resources: Schema.Array(
+      Schema.Struct({
+        identity: Schema.Struct({
+          checkoutRoot: Schema.String,
+        }),
+        branch: Schema.NullOr(Schema.String),
+        commit: Schema.String,
+        ref: Schema.String,
+      }),
+    ),
+  }),
+);
+const decodeManagedWorktreeSnapshotResources = Schema.decodeEffect(
+  ManagedWorktreeSnapshotResources,
+);
+
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const workspaceProvisioner = yield* Effect.serviceOption(
     WorkspaceProvisioner.WorkspaceProvisioner,
   );
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
@@ -740,6 +760,128 @@ const make = Effect.gen(function* () {
       : null;
   });
 
+  const resolveMissingCarryFallback = Effect.fn("ThreadLaunchService.resolveMissingCarryFallback")(
+    function* (args: {
+      readonly cwd: string;
+      readonly sourceThreadId: ThreadId | undefined;
+      readonly missingWorktreePath: string;
+      readonly requestedBaseRef: string;
+    }) {
+      const { cwd, sourceThreadId, missingWorktreePath, requestedBaseRef } = args;
+      if (sourceThreadId !== undefined && Option.isSome(sql)) {
+        const snapshotResource = yield* Effect.gen(function* () {
+          const rows = yield* sql.value<{ payload_json: string }>`
+          SELECT s.payload_json
+          FROM managed_worktree_snapshot_threads AS st
+          JOIN managed_worktree_snapshots AS s ON s.group_id = st.group_id
+          WHERE st.thread_id = ${sourceThreadId}
+          LIMIT 1
+        `;
+          const row = rows[0];
+          if (row === undefined) return undefined;
+          const decoded = yield* decodeManagedWorktreeSnapshotResources(row.payload_json);
+          const resolvedMissing = path.resolve(missingWorktreePath);
+          return decoded.resources.find(
+            (entry) => path.resolve(entry.identity.checkoutRoot) === resolvedMissing,
+          );
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        if (snapshotResource !== undefined) {
+          if (snapshotResource.branch !== null) {
+            const branchRef = `refs/heads/${snapshotResource.branch}`;
+            if (
+              yield* git
+                .hasCommit({ cwd, refName: branchRef })
+                .pipe(Effect.orElseSucceed(() => false))
+            ) {
+              return { startRef: branchRef, baseRefName: snapshotResource.branch };
+            }
+          }
+          if (
+            yield* git
+              .hasCommit({ cwd, refName: snapshotResource.ref })
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            const resolved = yield* git
+              .resolveCommit({ cwd, revision: snapshotResource.ref })
+              .pipe(Effect.orElseSucceed(() => null));
+            if (resolved !== null) {
+              return {
+                startRef: resolved.commitSha,
+                baseRefName: snapshotResource.branch ?? resolved.commitSha,
+              };
+            }
+          }
+          if (
+            yield* git
+              .hasCommit({ cwd, refName: snapshotResource.commit })
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return {
+              startRef: snapshotResource.commit,
+              baseRefName: snapshotResource.branch ?? snapshotResource.commit,
+            };
+          }
+        }
+      }
+      if (requestedBaseRef !== "HEAD") {
+        const localRef = `refs/heads/${requestedBaseRef}`;
+        if (
+          yield* git.hasCommit({ cwd, refName: localRef }).pipe(Effect.orElseSucceed(() => false))
+        ) {
+          return { startRef: localRef, baseRefName: requestedBaseRef };
+        }
+        const publishedRef = yield* git
+          .resolvePublishedBranchRef(cwd, requestedBaseRef)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          publishedRef !== null &&
+          (yield* git
+            .hasCommit({ cwd, refName: publishedRef })
+            .pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          return { startRef: publishedRef, baseRefName: publishedRef };
+        }
+      }
+      const remoteName = yield* git
+        .resolvePrimaryRemoteName(cwd)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (remoteName !== null) {
+        const defaultBranch = yield* git
+          .resolveDefaultBranchName(cwd, remoteName)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (defaultBranch !== null) {
+          const localDefaultRef = `refs/heads/${defaultBranch}`;
+          if (
+            yield* git
+              .hasCommit({ cwd, refName: localDefaultRef })
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return { startRef: localDefaultRef, baseRefName: defaultBranch };
+          }
+          const remoteDefaultRef = `refs/remotes/${remoteName}/${defaultBranch}`;
+          if (
+            yield* git
+              .hasCommit({ cwd, refName: remoteDefaultRef })
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return { startRef: remoteDefaultRef, baseRefName: remoteDefaultRef };
+          }
+        }
+      }
+      const localBranches = yield* git
+        .listLocalBranchNames(cwd)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      const fallbackBranch =
+        localBranches.find((name) => name === "main") ??
+        localBranches.find((name) => name === "master") ??
+        null;
+      if (fallbackBranch !== null) {
+        return { startRef: `refs/heads/${fallbackBranch}`, baseRefName: fallbackBranch };
+      }
+      return null;
+    },
+  );
+
   const worktreeIsShared = Effect.fn("ThreadLaunchService.worktreeIsShared")(function* (
     root: string,
     owner: ThreadId,
@@ -905,6 +1047,7 @@ const make = Effect.gen(function* () {
             strategy: input.workspaceStrategy,
             ...(childWorktree ? { childWorktree: true } : {}),
             ...(carryChanges ? { carryChanges: true } : {}),
+            ...(carrySourceThread === null ? {} : { carrySourceThreadId: carrySourceThread.id }),
             ...(carrySourceThread?.workspace === undefined
               ? {}
               : { carrySourceWorkspace: carrySourceThread.workspace }),
@@ -1179,11 +1322,17 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
-        const carrySourceCwd = carryChanges
+        const rawCarrySourceCwd = carryChanges
           ? (carrySourceThread?.worktreePath ??
             carrySourceThread?.projectWorkspaceRoot ??
             project.workspaceRoot)
           : null;
+        const carrySourceCwd =
+          rawCarrySourceCwd !== null &&
+          (yield* fileSystem.exists(rawCarrySourceCwd).pipe(Effect.orElseSucceed(() => false)))
+            ? rawCarrySourceCwd
+            : null;
+        const missingCarrySource = rawCarrySourceCwd !== null && carrySourceCwd === null;
         const requestedBaseRef = input.workspaceStrategy.baseRef;
         let startRef = requestedBaseRef;
         let baseRefName = requestedBaseRef;
@@ -1196,6 +1345,17 @@ const make = Effect.gen(function* () {
             .pipe(Effect.orElseSucceed(() => null));
           startRef = headCommit.commitSha;
           baseRefName = sourceBranch ?? requestedBaseRef;
+        } else if (missingCarrySource && projectIsRepository) {
+          const fallback = yield* resolveMissingCarryFallback({
+            cwd: project.workspaceRoot,
+            sourceThreadId: carrySourceThread?.id,
+            missingWorktreePath: rawCarrySourceCwd,
+            requestedBaseRef,
+          });
+          if (fallback !== null) {
+            startRef = fallback.startRef;
+            baseRefName = fallback.baseRefName;
+          }
         }
         const remote =
           carrySourceCwd === null &&
@@ -1360,6 +1520,7 @@ const make = Effect.gen(function* () {
                   {
                     projectId: input.projectId,
                     ...(carrySourceCwd === null ? {} : { carryChangesFromCwd: carrySourceCwd }),
+                    ...(missingCarrySource ? { allowNonMainBase: true } : {}),
                     ...(childWorktree ? { childWorktree: true } : {}),
                     progress,
                     preparedCheckout,
