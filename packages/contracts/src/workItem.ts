@@ -5,12 +5,14 @@ import {
   CheckpointId,
   CheckpointRef,
   IsoDateTime,
+  NonNegativeInt,
   ProjectId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
   WorkItemId,
 } from "./baseSchemas.ts";
+import { ChatImageAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "./chatAttachment.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
@@ -129,6 +131,9 @@ export const WorkItem = Schema.Struct({
   priority: WorkItemPriority,
   archived: Schema.Boolean,
   sources: Schema.Array(WorkItemSource).check(Schema.isMaxLength(32)),
+  images: Schema.optionalKey(
+    Schema.Array(ChatImageAttachment).check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS)),
+  ),
   executions: Schema.Array(WorkItemExecution),
   submission: Schema.NullOr(WorkItemSubmission),
   acceptedAt: Schema.NullOr(IsoDateTime),
@@ -164,8 +169,10 @@ export const WorkItemSummary = Schema.Struct({
   updatedAt: IsoDateTime,
   executionCount: Schema.Int,
   activeExecutionCount: Schema.Int,
+  imageCount: Schema.optionalKey(NonNegativeInt),
   issue: Schema.optional(BranchIssueRef),
   deliverySummary: Schema.optional(DeliverySummary),
+  canDeferDelivery: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;
 export const WorkItemListResult = Schema.Struct({
@@ -216,6 +223,7 @@ export const WorkItemCommandInput = Schema.Union([
     ...WorkItemSpecification.fields,
     priority: WorkItemPriority,
     sources: Schema.Array(WorkItemSource).check(Schema.isMaxLength(32)),
+    images: WorkItem.fields.images,
   }),
   Schema.Struct({
     type: Schema.Literal("update"),
@@ -336,6 +344,14 @@ export const WorkItemCommandInput = Schema.Union([
     ...Existing,
     expectedVersion: Revision,
     scopeRevision: Revision,
+  }),
+  Schema.Struct({ type: Schema.Literal("complete_todo"), ...Existing, expectedVersion: Revision }),
+  Schema.Struct({
+    type: Schema.Literal("start_delivery"),
+    ...Command,
+    projectId: ProjectId,
+    issue: BranchIssueRef,
+    title: WorkItem.fields.title,
   }),
 ]);
 export type WorkItemCommandInput = typeof WorkItemCommandInput.Type;

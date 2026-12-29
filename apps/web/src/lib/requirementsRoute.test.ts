@@ -72,7 +72,12 @@ describe("requirementsSearchToBotLedgerSearch", () => {
       { mode: "board", view: "list", trackerQuery: "picker" },
       asEnvironmentId("env"),
     );
-    expect(result).toMatchObject({ env: "env", view: "ledger", trackerQuery: "picker" });
+    expect(result).toMatchObject({
+      env: "env",
+      view: "ledger",
+      ledgerLayout: "list",
+      trackerQuery: "picker",
+    });
     expect(result.ledgerTab).toBeUndefined();
   });
 });

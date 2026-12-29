@@ -37,13 +37,14 @@ export function RequirementCreateMenu({
   environments,
   projectId,
   includeLocal = true,
+  todo,
   open,
   onOpenChange,
   ...actions
 }: CreateActions & {
   environments: ReadonlyArray<EnvironmentPresentation>;
   projectId?: ProjectId;
-  /** The ledger's primary create entry only files external issues; local specs live elsewhere. */
+  todo?: { label: string; onClick: () => void } | undefined;
   includeLocal?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -60,6 +61,7 @@ export function RequirementCreateMenu({
         }
       />
       <MenuPopup align="end">
+        {todo ? <MenuItem onClick={todo.onClick}>{todo.label}</MenuItem> : null}
         {environments.map((environment) =>
           environments.length === 1 ? (
             <EnvironmentCreateItems

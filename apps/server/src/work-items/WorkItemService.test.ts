@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ChatAttachmentId,
   CommandId,
   CheckpointId,
   CheckpointRef,
@@ -33,6 +35,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/ai";
 import * as Queue from "effect/Queue";
@@ -41,6 +44,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as WorkItems from "./WorkItemService.ts";
+import * as AttachmentTransfer from "../assets/AttachmentTransfer.ts";
+import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
+import { parseThreadSegmentFromAttachmentId } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as DeliveryAutomation from "./DeliveryAutomationService.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -345,7 +353,9 @@ function setup(
   );
   const layer = WorkItems.layer.pipe(
     Layer.provideMerge(dependencies),
-    Layer.provide(NodeCrypto.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-work-items-" })),
+    Layer.provideMerge(DocumentText.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.provideMerge(Sqlite.layerMemory),
   );
   return {
@@ -365,8 +375,8 @@ function setup(
   };
 }
 
-const create = (service: WorkItems.WorkItemService["Service"], suffix = "create") =>
-  service.mutate({
+const createInput = (suffix: string) =>
+  ({
     type: "create",
     commandId: command(suffix),
     projectId,
@@ -376,7 +386,18 @@ const create = (service: WorkItems.WorkItemService["Service"], suffix = "create"
     acceptanceCriteria: ["Two agents can run independently"],
     priority: "P1",
     sources: [],
-  });
+  }) as const;
+
+const create = (service: WorkItems.WorkItemService["Service"], suffix = "create") =>
+  service.mutate(createInput(suffix));
+
+const completeTodo = (item: WorkItem) =>
+  ({
+    type: "complete_todo",
+    commandId: command(`complete:${item.id}:${item.version}`),
+    id: item.id,
+    expectedVersion: item.version,
+  }) as const;
 
 it.effect("generates an editable draft without persisting or dispatching a task", () => {
   const { layer, launched } = setup();
@@ -484,6 +505,63 @@ it.effect("leaves reference URLs unassociated until the agent identifies a deliv
   }),
 );
 
+it.effect("registers an external delivery once without starting a conversation or release", () => {
+  const test = setup();
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const url = "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/42";
+    const input = {
+      type: "start_delivery",
+      commandId: command("register"),
+      projectId,
+      title: "Track the requirement",
+      issue: {
+        provider: "meituan",
+        repository: "123",
+        id: "42",
+        url: "https://mep.sankuai.com/app/ones/space/123/workItem/requirement?openDrawerIssueId=42",
+      },
+    } as const;
+    const denied = yield* Effect.flip(service.mutate(input, ThreadId.make("agent")));
+    assert.equal(denied.code, "invalid_request");
+    const mismatch = yield* Effect.flip(
+      service.mutate({ ...input, issue: { ...input.issue, id: "43" } }),
+    );
+    assert.equal(mismatch.code, "invalid_request");
+    assert.deepEqual((yield* service.list({ projectId })).items, []);
+
+    const { item } = yield* service.mutate(input);
+    assert.equal(item.status, "in_progress");
+    assert.deepEqual(item.delivery?.issue, { ...input.issue, url });
+    assert.equal(item.delivery?.scope.confirmedRevision, null);
+    assert.deepEqual(item.sources, []);
+    assert.deepEqual(item.executions, []);
+    assert.deepEqual((yield* service.list({ projectId, issueUrl: url })).item, item);
+    assert.equal((yield* Effect.flip(service.mutate(completeTodo(item)))).code, "invalid_state");
+    const archived = yield* service.mutate({
+      type: "archive",
+      commandId: command("archive-delivery"),
+      id: item.id,
+      expectedVersion: item.version,
+      archived: true,
+    });
+    const again = {
+      ...input,
+      commandId: command("already-registered"),
+      title: "Do not replace this title",
+      issue: { ...input.issue, url },
+    };
+    assert.deepEqual(yield* service.mutate(again), archived);
+    assert.deepEqual((yield* service.mutate(input)).item, item);
+    assert.deepEqual(yield* service.get(item.id), archived.item);
+    assert.equal((yield* service.list({ projectId })).items.length, 1);
+    yield* service.drain();
+    assert.deepEqual(test.references, []);
+    assert.deepEqual(test.launched, []);
+    assert.equal(test.dispatched.size, 0);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
 it.effect("deduplicates issue conversations and preserves explicit unlinking across replay", () => {
   const test = setup();
   const threadId = ThreadId.make("issue-source");
@@ -520,6 +598,20 @@ it.effect("deduplicates issue conversations and preserves explicit unlinking acr
     const repeated = yield* service.associateIssue(input);
     assert.equal(first.id, repeated.id);
     assert.equal(repeated.sources.length, 1);
+    const referencesBeforeRegistration = test.references.length;
+    const registered = yield* service.mutate({
+      type: "start_delivery",
+      commandId: command("existing-issue"),
+      projectId,
+      issue: {
+        ...input.issue,
+        repository: "Acme/App",
+        url: "https://github.com/Acme/App/issues/1/?ref=ledger",
+      },
+      title: "New title",
+    });
+    assert.deepEqual(registered.item, first);
+    assert.equal(test.references.length, referencesBeforeRegistration);
     assert.equal((yield* service.list({ threadId })).items[0]?.id, first.id);
     assert.equal((yield* service.list({ issueUrl: input.issue.url })).item?.id, first.id);
     const sql = yield* SqlClient.SqlClient;
@@ -1871,6 +1963,7 @@ it.effect("holds completion for children and requires explicit current-version r
     let task = yield* service.get(item.id);
     assert.equal(task.executions[0]?.status, "waiting");
     assert.equal(task.status, "in_progress");
+    assert.equal((yield* Effect.flip(service.mutate(completeTodo(task)))).code, "invalid_state");
     const premature = yield* Effect.result(
       service.mutate({
         type: "submit",
@@ -1897,6 +1990,7 @@ it.effect("holds completion for children and requires explicit current-version r
     task = yield* service.get(item.id);
     assert.equal(task.executions[0]?.status, "completed");
     assert.equal(task.status, "in_progress");
+    assert.equal((yield* Effect.flip(service.mutate(completeTodo(task)))).code, "invalid_state");
     const submitted = yield* service.mutate({
       type: "submit",
       commandId: command("submit"),
@@ -2846,6 +2940,88 @@ it.effect("keeps the conversation title and the transcript tail within the conte
   }).pipe(Effect.provide(test.layer), Effect.scoped);
 });
 
+const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+const uploadImage = Effect.fn("test.uploadImage")(function* (
+  bytes = png,
+  type: "image" | "file" = "image",
+) {
+  const image = {
+    type: "image",
+    name: "todo.png",
+    mimeType: "image/png",
+    sizeBytes: bytes.length,
+  } as const;
+  const claims = yield* AttachmentUpload.createAttachmentUpload({ ...image, type });
+  assert.isTrue((yield* AttachmentUpload.storeAttachmentUpload(claims, bytes)).ok);
+  return { ...image, id: ChatAttachmentId.make(claims.attachmentId) };
+});
+
+it.effect(
+  "keeps todo images through retries, edits and reopening without sending them in lists",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const pending = yield* uploadImage();
+      const input = { ...createInput("with-image"), images: [pending] };
+      const { item } = yield* service.mutate(input);
+      const image = item.images![0]!;
+      assert.equal(parseThreadSegmentFromAttachmentId(image.id), `work-item-${item.id}`);
+      yield* AttachmentUpload.deletePendingAttachment(pending.id);
+      assert.deepEqual((yield* service.mutate(input)).item, item);
+      assert.equal((yield* Effect.flip(service.mutate({ ...input, images: [] }))).code, "conflict");
+      const { items } = yield* service.list({ projectId });
+      assert.lengthOf(items, 1);
+      assert.equal(items[0]!.imageCount, 1);
+      assert.notProperty(items[0]!, "images");
+      assert.equal(
+        (yield* Effect.flip(service.mutate({ ...createInput("reuse"), images: [image] }))).code,
+        "invalid_request",
+      );
+      const { item: edited } = yield* service.mutate({
+        ...createInput("edit"),
+        type: "update",
+        id: item.id,
+        expectedVersion: item.version,
+        title: "Edited todo",
+      });
+      const { item: done } = yield* service.mutate(completeTodo(edited));
+      yield* service.mutate({
+        type: "reopen",
+        commandId: command("reopen"),
+        id: done.id,
+        expectedVersion: done.version,
+      });
+      assert.deepEqual((yield* service.list({ id: item.id })).item?.images, item.images);
+      const stored = yield* AttachmentTransfer.readChunk({ attachmentId: image.id, offset: 0 });
+      assert.deepEqual(stored.data, png);
+    }).pipe(Effect.provide(setup().layer), Effect.scoped),
+);
+
+it.effect("rejects disguised uploads and removes todo image copies when persistence fails", () =>
+  Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const fs = yield* FileSystem.FileSystem;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const sql = yield* SqlClient.SqlClient;
+    const pending = yield* uploadImage();
+    const disguised = yield* uploadImage(new TextEncoder().encode("not an image"));
+    const file = yield* uploadImage(png, "file");
+    const before = yield* fs.readDirectory(attachmentsDir);
+    const input = { ...createInput("image-retry"), images: [pending] };
+    for (const other of [disguised, file, pending, { ...disguised, sizeBytes: 123 }]) {
+      const error = yield* Effect.flip(service.mutate({ ...input, images: [pending, other] }));
+      assert.equal(error.code, "invalid_request");
+    }
+    yield* sql`CREATE TRIGGER reject_receipt BEFORE INSERT ON work_item_commands
+      BEGIN SELECT RAISE(ABORT, 'receipt failed'); END`;
+    assert.equal((yield* Effect.flip(service.mutate(input))).code, "persistence");
+    assert.deepEqual((yield* service.list({})).items, []);
+    assert.sameMembers(yield* fs.readDirectory(attachmentsDir), before);
+    yield* sql`DROP TRIGGER reject_receipt`;
+    assert.lengthOf((yield* service.mutate(input)).item.images!, 1);
+  }).pipe(Effect.provide(setup().layer), Effect.scoped),
+);
+
 it.effect("binds a zero-form Todo to a launched thread and archives it reversibly", () =>
   Effect.gen(function* () {
     const test = setup();
@@ -2876,10 +3052,51 @@ it.effect("binds a zero-form Todo to a launched thread and archives it reversibl
       const archived = yield* service.archiveTodo({ id: todo.id, archived: true });
       assert.isTrue(archived.archived);
       assert.isFalse((yield* service.listActiveFull(100)).some((item) => item.id === todo.id));
+      assert.equal(
+        (yield* Effect.flip(service.mutate(completeTodo(archived)))).code,
+        "invalid_state",
+      );
 
       const unarchived = yield* service.archiveTodo({ id: todo.id, archived: false });
       assert.isFalse(unarchived.archived);
       assert.isTrue((yield* service.listActiveFull(100)).some((item) => item.id === todo.id));
+      const complete = completeTodo(unarchived);
+      assert.equal(
+        (yield* Effect.flip(service.mutate(complete, threadId))).code,
+        "invalid_request",
+      );
+      assert.equal((yield* Effect.flip(service.mutate(completeTodo(attached)))).code, "conflict");
+      const { item: done } = yield* service.mutate(complete);
+      assert.equal(done.status, "done");
+      assert.equal(done.acceptedAt, done.updatedAt);
+      assert.isNull(done.submission);
+      assert.deepEqual(done.sources, attached.sources);
+      assert.deepEqual(yield* service.listTodos({}), []);
+      assert.deepEqual((yield* service.mutate(complete)).item, done);
+      assert.equal((yield* Effect.flip(service.mutate(completeTodo(done)))).code, "invalid_state");
+      const { item: reopened } = yield* service.mutate({
+        type: "reopen",
+        commandId: command("reopen-todo"),
+        id: done.id,
+        expectedVersion: done.version,
+      });
+      assert.equal(reopened.status, "todo");
+      assert.isNull(reopened.acceptedAt);
+      assert.deepEqual(yield* service.listTodos({}), [reopened]);
+      const { item: inReview } = yield* service.mutate({
+        type: "submit",
+        commandId: command("manual-review"),
+        id: reopened.id,
+        expectedVersion: reopened.version,
+        specRevision: reopened.specRevision,
+        executionIds: [],
+        summary: "Review this manually",
+        artifacts: [],
+      });
+      assert.equal(
+        (yield* Effect.flip(service.mutate(completeTodo(inReview)))).code,
+        "invalid_state",
+      );
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   }),
 );

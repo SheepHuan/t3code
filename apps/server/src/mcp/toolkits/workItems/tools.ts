@@ -103,7 +103,7 @@ export const WorkItemToolkit = Toolkit.make(
     ...shared,
     description:
       "Create task (goal, constraints, criteria) without starting agents. Reuse commandId after lost reply.",
-    parameters: create.mapFields(Struct.omit(["type"])),
+    parameters: create.mapFields(Struct.omit(["type", "images"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),
   Tool.make("work_item_update", {
