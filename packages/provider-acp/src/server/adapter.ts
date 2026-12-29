@@ -2270,6 +2270,8 @@ interface ActiveAcpTurn {
   lastEmittedTurnGenerationOutputTokens: number;
   lastEmittedTurnGenerationDurationMs: number;
   upstreamQuietSince: DateTime.Utc | undefined;
+  /** Quiet-notice suppression/output anchor; never extends `lastProgressAt` or the inactivity deadline. */
+  upstreamQuietAnchorAt: number;
   runningOutputTokensRetryGeneration: number;
   runningOutputTokensRetryFiber: Fiber.Fiber<void> | undefined;
   /** Per-turn steer boundary classifier supplied by `flavor.promptSteerBoundary`. */
@@ -4349,8 +4351,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.lastEmittedTurnOutputTokens = nextOutputTokens;
             context.lastEmittedTurnGenerationOutputTokens = nextGenOutputTokens;
             context.lastEmittedTurnGenerationDurationMs = nextGenDurationMs;
-            // New provider output clears a stale quiet notice without extending inactivity timeout.
+            // New provider output clears a stale quiet notice and resets its quiet anchor
+            // without extending `lastProgressAt` or the 15-minute inactivity deadline.
             context.upstreamQuietSince = undefined;
+            context.upstreamQuietAnchorAt = yield* Clock.currentTimeMillis;
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver,
@@ -12739,16 +12743,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const needsFinalGenerationCatchUp = (
             metrics: AcpRunningOutputMetrics | undefined,
             genOutputTokens: number,
+            genDurationMs: number,
           ) =>
             metrics?.generationMetricsState === "pending" ||
             (metrics?.generationMetricsState === "ready" &&
+              (genDurationMs === 0 ||
+                (expectedOutputTokens !== undefined &&
+                  expectedOutputTokens > 0 &&
+                  genOutputTokens < expectedOutputTokens))) ||
+            (metrics === undefined &&
               expectedOutputTokens !== undefined &&
-              expectedOutputTokens > 0 &&
-              genOutputTokens < expectedOutputTokens);
+              expectedOutputTokens > 0);
           if (
             settledStatus === "completed" &&
             context.readRunningOutputTokens !== undefined &&
-            needsFinalGenerationCatchUp(finalRunningMetrics, finalGenerationOutputTokens)
+            needsFinalGenerationCatchUp(
+              finalRunningMetrics,
+              finalGenerationOutputTokens,
+              finalGenerationDurationMs,
+            )
           ) {
             for (const delay of FINAL_GENERATION_METRICS_RETRY_DELAYS) {
               yield* Effect.sleep(delay);
@@ -12761,7 +12774,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 finalGenerationOutputTokens,
                 finalRunningMetrics?.generationOutputTokens ?? 0,
               );
-              if (!needsFinalGenerationCatchUp(finalRunningMetrics, finalGenerationOutputTokens)) {
+              if (
+                !needsFinalGenerationCatchUp(
+                  finalRunningMetrics,
+                  finalGenerationOutputTokens,
+                  finalGenerationDurationMs,
+                )
+              ) {
                 break;
               }
             }
@@ -13635,8 +13654,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const dispatchedAt = yield* Clock.currentTimeMillis;
           if (context.promptDispatched !== dispatched) return;
           context.lastProgressAt = dispatchedAt;
-          // Quiet-notice suppression tracks its own anchor so it never extends `lastProgressAt`.
-          let quietAnchorAt = dispatchedAt;
+          // Quiet-notice suppression/output uses its own anchor so it never extends `lastProgressAt`.
+          context.upstreamQuietAnchorAt = dispatchedAt;
+          let lastQuietCheckAt = dispatchedAt;
           let lastQuietBackgroundProgressTokens = context.lastBackgroundProgressTokens;
           while (context.promptDispatched === dispatched) {
             if (
@@ -13651,12 +13671,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               timeoutMillis === undefined
                 ? Number.POSITIVE_INFINITY
                 : context.lastProgressAt + timeoutMillis - sliceStartedAt;
-            const effectiveQuietBase = Math.max(context.lastProgressAt, quietAnchorAt);
+            const effectiveQuietBase = Math.max(
+              context.lastProgressAt,
+              context.upstreamQuietAnchorAt,
+            );
             const quietRemaining =
-              upstreamQuietNoticeAfterMillis === undefined ||
-              context.upstreamQuietSince !== undefined
+              upstreamQuietNoticeAfterMillis === undefined
                 ? Number.POSITIVE_INFINITY
-                : effectiveQuietBase + upstreamQuietNoticeAfterMillis - sliceStartedAt;
+                : context.upstreamQuietSince !== undefined
+                  ? flavor.readPromptBackgroundActivity === undefined
+                    ? Number.POSITIVE_INFINITY
+                    : lastQuietCheckAt + upstreamQuietNoticeAfterMillis - sliceStartedAt
+                  : effectiveQuietBase + upstreamQuietNoticeAfterMillis - sliceStartedAt;
             if (quietRemaining <= 0 && remaining > 0) {
               // Read background activity before taking the callback lock, matching retirement.
               const quietBackgroundActivity = yield* readPromptBackgroundActivity(
@@ -13675,13 +13701,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return "done" as const;
                   }
                   const now = yield* Clock.currentTimeMillis;
-                  const quietBase = Math.max(context.lastProgressAt, quietAnchorAt);
-                  if (
-                    context.upstreamQuietSince !== undefined ||
-                    quietBase + upstreamQuietNoticeAfterMillis! > now
-                  ) {
-                    return "continue" as const;
-                  }
                   const previousQuietTokens = lastQuietBackgroundProgressTokens;
                   lastQuietBackgroundProgressTokens = quietBackgroundActivity?.progressTokens;
                   const quietBackgroundActive =
@@ -13690,12 +13709,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       quietBackgroundActivity.progressTokens.some(
                         (token) => previousQuietTokens?.includes(token) !== true,
                       ));
+                  if (context.upstreamQuietSince !== undefined) {
+                    lastQuietCheckAt = now;
+                    if (quietBackgroundActive) {
+                      context.upstreamQuietAnchorAt = now;
+                      yield* clearUpstreamQuietSince(context);
+                    }
+                    return "continue" as const;
+                  }
+                  const quietBase = Math.max(context.lastProgressAt, context.upstreamQuietAnchorAt);
+                  if (quietBase + upstreamQuietNoticeAfterMillis! > now) {
+                    return "continue" as const;
+                  }
+                  lastQuietCheckAt = now;
                   if (
                     context.providerRetry !== undefined ||
                     quietBackgroundActive ||
                     (yield* promptInactivityPaused(context))
                   ) {
-                    quietAnchorAt = now;
+                    context.upstreamQuietAnchorAt = now;
                     return "continue" as const;
                   }
                   context.upstreamQuietSince = DateTime.makeUnsafe(quietBase);
@@ -13727,7 +13759,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS
               ) {
                 context.lastProgressAt = now;
-                quietAnchorAt = now;
+                context.upstreamQuietAnchorAt = now;
+                lastQuietCheckAt = now;
                 yield* runRuntimeCallbackAtGeneration(generation, clearUpstreamQuietSince(context));
               }
               continue;
@@ -14663,6 +14696,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               lastEmittedTurnGenerationOutputTokens: 0,
               lastEmittedTurnGenerationDurationMs: 0,
               upstreamQuietSince: undefined,
+              upstreamQuietAnchorAt: 0,
               runningOutputTokensRetryGeneration: 0,
               runningOutputTokensRetryFiber: undefined,
               steerBoundary: flavor.promptSteerBoundary?.(),

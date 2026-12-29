@@ -851,10 +851,9 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
   const readLock = yield* Semaphore.make(1);
   let fileIdentity = before.identity;
   let lastGenIndex = initial.genIndex;
-  let stepWatermark = initial.stepIndex;
-  const countedStepIndices = new Set<number>();
+  let lastScannedStepIndex = initial.stepIndex;
+  const pendingStepIndices = new Set<number>();
   let sawStepsMetrics = initial.hasStepsMetrics;
-  let hasPendingSteps = false;
   let accumulatedOutputTokens = 0;
   let accumulatedStepGenOutputTokens = 0;
   let accumulatedStepGenDurationMs = 0;
@@ -862,7 +861,7 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
   const currentSnapshot = (): AntigravityRunningOutputMetrics | undefined => {
     const outputTokens = Math.max(accumulatedOutputTokens, accumulatedStepGenOutputTokens);
     const generationMetricsState = sawStepsMetrics
-      ? hasPendingSteps
+      ? pendingStepIndices.size > 0
         ? ("pending" as const)
         : ("ready" as const)
       : undefined;
@@ -929,54 +928,65 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
                 yield* Effect.yieldNow;
               }
             }
-            const newlyCountedSteps: number[] = [];
+            const nextPendingStepIndices = new Set(pendingStepIndices);
             let addedStepGenOutputTokens = 0;
             let addedStepGenDurationMs = 0;
-            let nextStepWatermark = stepWatermark;
-            let pendingSteps = false;
+            let nextScannedStepIndex = lastScannedStepIndex;
             if (schema.hasStepsMetrics) {
-              const statement = yield* Effect.try({
+              const inspectStepRow = (idx: number, status: unknown, metadata: unknown) => {
+                if (status === DONE_STEP_STATUS) {
+                  const metrics =
+                    metadata instanceof Uint8Array ? stepGenerationMetrics(metadata) : undefined;
+                  if (metrics !== undefined) {
+                    addedStepGenOutputTokens += metrics.outputTokens;
+                    addedStepGenDurationMs += metrics.durationMs;
+                    nextPendingStepIndices.delete(idx);
+                    return;
+                  }
+                  nextPendingStepIndices.add(idx);
+                  return;
+                }
+                if (status === ABORTED_STEP_STATUS) {
+                  nextPendingStepIndices.delete(idx);
+                  return;
+                }
+                nextPendingStepIndices.add(idx);
+              };
+              // Revisit only previously unresolved steps instead of rescanning later completed rows.
+              if (pendingStepIndices.size > 0) {
+                const byIndexStatement = yield* Effect.try({
+                  try: () => database.prepare("SELECT status, metadata FROM steps WHERE idx = ?"),
+                  catch: sessionLogError,
+                });
+                for (const idx of pendingStepIndices) {
+                  const row = yield* Effect.try({
+                    try: () => byIndexStatement.get(idx),
+                    catch: sessionLogError,
+                  });
+                  if (row === undefined) {
+                    nextPendingStepIndices.delete(idx);
+                  } else {
+                    inspectStepRow(idx, row["status"], row["metadata"]);
+                  }
+                  yield* Effect.yieldNow;
+                }
+              }
+              const scanStatement = yield* Effect.try({
                 try: () =>
                   database.prepare(
                     "SELECT idx, status, metadata FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx ASC LIMIT 1",
                   ),
                 catch: sessionLogError,
               });
-              let cursor = stepWatermark;
-              let canAdvanceWatermark = true;
               while (true) {
                 const row = yield* Effect.try({
-                  try: () => statement.get(cursor, PLANNER_RESPONSE_STEP_TYPE),
+                  try: () => scanStatement.get(nextScannedStepIndex, PLANNER_RESPONSE_STEP_TYPE),
                   catch: sessionLogError,
                 });
                 if (row === undefined || typeof row["idx"] !== "number") break;
                 const idx = row["idx"];
-                const status = row["status"];
-                cursor = idx;
-                if (status === DONE_STEP_STATUS) {
-                  if (countedStepIndices.has(idx)) {
-                    if (canAdvanceWatermark) nextStepWatermark = idx;
-                  } else {
-                    const metrics =
-                      row["metadata"] instanceof Uint8Array
-                        ? stepGenerationMetrics(row["metadata"])
-                        : undefined;
-                    if (metrics !== undefined) {
-                      newlyCountedSteps.push(idx);
-                      addedStepGenOutputTokens += metrics.outputTokens;
-                      addedStepGenDurationMs += metrics.durationMs;
-                      if (canAdvanceWatermark) nextStepWatermark = idx;
-                    } else {
-                      canAdvanceWatermark = false;
-                      pendingSteps = true;
-                    }
-                  }
-                } else if (status === ABORTED_STEP_STATUS) {
-                  if (canAdvanceWatermark) nextStepWatermark = idx;
-                } else {
-                  canAdvanceWatermark = false;
-                  pendingSteps = true;
-                }
+                nextScannedStepIndex = idx;
+                inspectStepRow(idx, row["status"], row["metadata"]);
                 yield* Effect.yieldNow;
               }
             }
@@ -984,24 +994,20 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
               hasStepsMetrics: schema.hasStepsMetrics,
               nextGenIndex,
               addedOutputTokens,
-              newlyCountedSteps,
               addedStepGenOutputTokens,
               addedStepGenDurationMs,
-              nextStepWatermark,
-              pendingSteps,
+              nextScannedStepIndex,
+              nextPendingStepIndices,
             };
           }),
         ).pipe(Effect.orElseSucceed(() => undefined));
         if (delta !== undefined) {
           if (delta.hasStepsMetrics) sawStepsMetrics = true;
-          hasPendingSteps = delta.pendingSteps;
           lastGenIndex = delta.nextGenIndex;
           accumulatedOutputTokens += delta.addedOutputTokens;
-          for (const idx of delta.newlyCountedSteps) countedStepIndices.add(idx);
-          stepWatermark = delta.nextStepWatermark;
-          for (const idx of countedStepIndices) {
-            if (idx <= stepWatermark) countedStepIndices.delete(idx);
-          }
+          lastScannedStepIndex = delta.nextScannedStepIndex;
+          pendingStepIndices.clear();
+          for (const idx of delta.nextPendingStepIndices) pendingStepIndices.add(idx);
           accumulatedStepGenOutputTokens += delta.addedStepGenOutputTokens;
           accumulatedStepGenDurationMs += delta.addedStepGenDurationMs;
         }
