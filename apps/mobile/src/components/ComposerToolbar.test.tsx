@@ -42,7 +42,15 @@ vi.mock("react-native", () => ({
 
 vi.mock("react-native-reanimated", () => ({
   default: {
-    View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
+    View: (props: {
+      readonly children?: ReactNode;
+      readonly className?: string;
+      readonly style?: Record<string, unknown>;
+    }) => (
+      <div data-class={props.className} data-style={JSON.stringify(props.style)}>
+        {props.children}
+      </div>
+    ),
   },
   FadeIn: { duration: () => ({}) },
   useReducedMotion: () => true,
@@ -163,4 +171,45 @@ it("gives ComposerActionButton explicit 48dp touch target style on Android while
   } else {
     expect(button.dataset.style).toBeUndefined();
   }
+});
+
+it("renders compact inline pill with visible label and bounded maxWidth while still supporting iconOnly", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+
+  act(() =>
+    root.render(
+      <ComposerInlineControl
+        compact
+        emphasized
+        icon="folder"
+        label="Sonnet 4.6"
+        maxWidth={108}
+        onPress={() => {}}
+      />,
+    ),
+  );
+
+  expect(container.textContent).toBe("Sonnet 4.6");
+  const compactWrapper = container.firstElementChild as HTMLElement;
+  expect(JSON.parse(compactWrapper.dataset.style ?? "{}")).toMatchObject({ maxWidth: 108 });
+  expect(container.querySelector('[data-symbol="folder"]')?.getAttribute("data-size")).toBe("16");
+
+  act(() =>
+    root.render(
+      <ComposerInlineControl
+        iconOnly
+        emphasized
+        icon="folder"
+        label="Sonnet 4.6"
+        onPress={() => {}}
+      />,
+    ),
+  );
+
+  expect(container.textContent).toBe("");
+  expect(container.querySelector("button")?.dataset.label).toBe("Sonnet 4.6");
 });

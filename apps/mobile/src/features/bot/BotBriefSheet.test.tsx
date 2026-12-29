@@ -1,23 +1,45 @@
-// oxlint-disable t3code/no-mock-soup-in-tests -- renders BotBriefSheet in jsdom against mocked React Native primitives and atom commands.
+// oxlint-disable t3code/no-mock-soup-in-tests -- renders BotBriefSheet and BotBriefHomeScreen in jsdom against mocked React Native primitives and atom commands.
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { DraftComposerImageAttachment } from "../../lib/composerImages";
+
 const { mocks } = vi.hoisted(() => ({
   mocks: {
     barOverlap: 56,
+    bottomClearance: 92,
+    keyboardOpen: false,
     targets: [] as ReadonlyArray<{
       readonly environmentId: EnvironmentId;
       readonly label: string;
       readonly settings: Record<string, unknown>;
     }>,
+    workspaceEnvironments: [] as ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly isEnabled: boolean;
+      readonly connectionState: string;
+      readonly environmentLabel: string;
+    }>,
+    excludedEnvironmentIds: new Set<EnvironmentId>(),
+    clearEnvironmentFilter: vi.fn(),
     overviewsByEnv: new Map<EnvironmentId, unknown>(),
     threadShells: [] as ReadonlyArray<unknown>,
     projects: [] as ReadonlyArray<unknown>,
     canManageByEnv: new Map<string, boolean>(),
     commands: {} as Record<string, ReturnType<typeof vi.fn>>,
     appendDraft: vi.fn(),
+    appendAttachments: vi.fn(() => 0),
+    pickComposerImages: vi.fn<
+      () => Promise<{
+        readonly images: ReadonlyArray<DraftComposerImageAttachment>;
+        readonly error: string | null;
+      }>
+    >(async () => ({ images: [], error: null })),
+    removePersistedFile: vi.fn(async (_uri: string) => undefined),
+    dispatch: vi.fn(),
+    setPreferredBotEnvironmentId: vi.fn(),
     alert: vi.fn(),
     confirm: vi.fn(),
   },
@@ -38,6 +60,13 @@ vi.mock("react-native", () => ({
       {children}
     </div>
   ),
+  Image: ({
+    source,
+    accessibilityLabel,
+  }: {
+    source?: { readonly uri?: string };
+    accessibilityLabel?: string;
+  }) => <img src={source?.uri} alt={accessibilityLabel ?? ""} />,
   ScrollView: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <div className={className}>{children}</div>
   ),
@@ -54,18 +83,25 @@ vi.mock("react-native", () => ({
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
-    accessibilityState?: { readonly selected?: boolean };
+    accessibilityState?: { readonly selected?: boolean; readonly expanded?: boolean };
   }) => (
     <button
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
+      aria-expanded={accessibilityState?.expanded}
       disabled={disabled}
       onClick={onPress}
     >
       {children}
     </button>
   ),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: mocks.dispatch }),
+  StackActions: {
+    push: (name: string, params?: object) => ({ type: "PUSH", payload: { name, params } }),
+  },
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({
@@ -85,9 +121,11 @@ vi.mock("react-native-keyboard-controller", () => ({
       {children}
     </div>
   ),
+  useKeyboardState: (selector: (state: { readonly height: number }) => unknown) =>
+    selector({ height: mocks.keyboardOpen ? 300 : 0 }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 20, left: 0 }),
+  useSafeAreaInsets: () => ({ top: 44, right: 0, bottom: 20, left: 0 }),
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => {
@@ -123,6 +161,33 @@ vi.mock("@effect/atom-react", () => ({
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: ({ kind }: { readonly kind: string }) => <i data-machine-kind={kind} />,
 }));
+vi.mock("../../components/GlobalEnvironmentPickerSheet", () => ({
+  GlobalEnvironmentPill: ({ compact }: { compact?: boolean }) => (
+    <div data-testid="global-env-pill" data-compact={String(compact === true)} />
+  ),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span data-testid="spinner" />,
+}));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({
+    title,
+    titleContent,
+    trailing,
+  }: {
+    title: string;
+    titleContent?: ReactNode;
+    trailing?: ReactNode;
+  }) => (
+    <div data-testid="app-bar" data-title={title}>
+      {titleContent}
+      {trailing}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: ({
@@ -130,25 +195,23 @@ vi.mock("../../components/ui/AppText", () => ({
     value,
     placeholder,
     editable,
+    multiline,
     onChangeText,
-    onSubmitEditing,
   }: {
     accessibilityLabel?: string;
     value?: string;
     placeholder?: string;
     editable?: boolean;
+    multiline?: boolean;
     onChangeText?: (value: string) => void;
-    onSubmitEditing?: () => void;
   }) => (
-    <input
+    <textarea
       aria-label={accessibilityLabel}
       placeholder={placeholder}
+      data-multiline={String(multiline === true)}
       disabled={editable === false}
       value={value}
       onChange={(event) => onChangeText?.(event.currentTarget.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onSubmitEditing?.();
-      }}
     />
   ),
 }));
@@ -173,6 +236,23 @@ vi.mock("../../components/ui/Dialog", () => ({
   alert: mocks.alert,
   confirm: mocks.confirm,
 }));
+vi.mock("../../components/ui/EmptyState", () => ({
+  EmptyState: ({
+    title,
+    detail,
+    action,
+  }: {
+    title: string;
+    detail: string;
+    action?: ReactNode;
+  }) => (
+    <div data-testid="empty-state">
+      <span>{title}</span>
+      <span>{detail}</span>
+      {action}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     actions,
@@ -195,6 +275,11 @@ vi.mock("../../components/ui/Menu", () => ({
         </button>
       ))}
     </div>
+  ),
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="screen-scroll-view">{children}</div>
   ),
 }));
 vi.mock("../../components/ui/Sheet", () => ({
@@ -228,17 +313,72 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
     </button>
   ),
 }));
-vi.mock("../../lib/uuid", () => ({ uuidv4: () => "receipt-1" }));
 vi.mock("../../components/ui/useBarInset", () => ({
   useBarOverlap: () => mocks.barOverlap,
 }));
+vi.mock("../../components/ui/useControlTheme", () => ({
+  useControlTheme: () => ({
+    colors: { "--color-foreground": "#181818" },
+  }),
+}));
+vi.mock("../../i18n/formattingLocale", () => ({
+  useFormattingLocale: () => "en-US",
+}));
+vi.mock("../../lib/composerImages", () => ({
+  pickComposerImages: () => mocks.pickComposerImages(),
+  removePersistedComposerAttachmentFile: (uri: string) => mocks.removePersistedFile(uri),
+}));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "receipt-1" }));
+vi.mock("../../native/StackHeader", () => ({
+  NativeStackScreenOptions: () => null,
+}));
+vi.mock("../../native/v5-workspace-context", async () => {
+  const { createContext } = await import("react");
+  return {
+    NativeWorkspaceTabActivityContext: createContext<{
+      readonly active: boolean;
+      readonly headerOnly?: boolean;
+    } | null>(null),
+  };
+});
 vi.mock("../../state/bot", () => ({
   useActiveBotTargets: () => mocks.targets,
+  useActiveBotTarget: () => mocks.targets[0] ?? null,
+  useActiveBotName: () => {
+    const first = mocks.targets[0];
+    return typeof first?.settings.botName === "string" ? first.settings.botName : "Bot";
+  },
+  useEffectiveBotPetStyle: () => "dewey",
   useAllConnectedBotOverviews: () => mocks.overviewsByEnv,
+  setPreferredBotEnvironmentId: (envId: EnvironmentId | null) =>
+    mocks.setPreferredBotEnvironmentId(envId),
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => mocks.projects,
   useQuietThreadShells: () => mocks.threadShells,
+}));
+vi.mock("../../state/global-environment-filter", () => ({
+  filterVisibleEnvironments: <T extends { readonly environmentId: EnvironmentId }>(
+    items: ReadonlyArray<T>,
+    excluded: ReadonlySet<EnvironmentId>,
+  ) => (excluded.size === 0 ? items : items.filter((item) => !excluded.has(item.environmentId))),
+  useGlobalEnvironmentFilter: (knownIds: ReadonlyArray<EnvironmentId>) => {
+    const excluded = new Set(
+      [...mocks.excludedEnvironmentIds].filter((id) => knownIds.includes(id)),
+    );
+    const visibleIds = knownIds.filter((id) => !excluded.has(id));
+    return {
+      excludedEnvironmentIds: excluded,
+      visibleEnvironmentIds: visibleIds,
+      selectedSingleEnvironmentId:
+        excluded.size > 0 && visibleIds.length === 1 ? (visibleIds[0] ?? null) : null,
+      isFiltered: knownIds.length > 0 && visibleIds.length < knownIds.length,
+      clearEnvironmentFilter: mocks.clearEnvironmentFilter,
+    };
+  },
+}));
+vi.mock("../../state/preferences", () => ({
+  loadResizeImageAttachments: async () => true,
 }));
 vi.mock("../../state/server", () => {
   const token = (kind: string) => ({ kind, permissionAtom: () => ({ kind }) });
@@ -269,17 +409,41 @@ vi.mock("../../state/threads", () => ({
     respondToUserInput: { kind: "respondUserInput" },
   },
 }));
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- routes commands and records composer drafts inside this sheet test harness.
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (resource: { readonly kind?: string }) =>
     mocks.commands[resource.kind ?? ""] ?? vi.fn(async () => ({ _tag: "Success", value: {} })),
 }));
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- records quick handoff and clarify prompts written to the composer draft store.
 vi.mock("../../state/use-composer-drafts", () => ({
   appendComposerDraftText: mocks.appendDraft,
+  appendComposerDraftAttachments: mocks.appendAttachments,
   getComposerDraftSnapshot: () => ({ text: "" }),
 }));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: mocks.workspaceEnvironments }),
+}));
+vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
+  useWorkspaceTabs: () => ({ bottomClearance: mocks.bottomClearance }),
+}));
+vi.mock("./BotMemorySheet", () => ({
+  BotMemorySheet: ({
+    environmentId,
+    onClose,
+  }: {
+    environmentId: EnvironmentId;
+    onClose: () => void;
+  }) => (
+    <div data-testid="bot-memory-sheet" data-env={environmentId}>
+      <button onClick={onClose}>close memory</button>
+    </div>
+  ),
+}));
+vi.mock("./BotPetIcon", () => ({
+  BotPetIcon: ({ visualState }: { visualState?: string }) => (
+    <span data-testid="bot-pet-icon" data-visual-state={visualState} />
+  ),
+}));
 
+import { BotBriefHomeScreen } from "./BotBriefHomeScreen";
 import { BotBriefSheet } from "./BotBriefSheet";
 
 const ENV_A = EnvironmentId.make("env-a");
@@ -304,6 +468,10 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.barOverlap = 56;
+  mocks.bottomClearance = 92;
+  mocks.keyboardOpen = false;
+  mocks.excludedEnvironmentIds = new Set();
+  mocks.clearEnvironmentFilter.mockClear();
   mocks.targets = [
     {
       environmentId: ENV_A,
@@ -314,6 +482,20 @@ beforeEach(() => {
       environmentId: ENV_B,
       label: "Build Box",
       settings: { ...baseSettings, botName: "Beta", botThreadId: null },
+    },
+  ];
+  mocks.workspaceEnvironments = [
+    {
+      environmentId: ENV_A,
+      isEnabled: true,
+      connectionState: "connected",
+      environmentLabel: "Local Mac",
+    },
+    {
+      environmentId: ENV_B,
+      isEnabled: true,
+      connectionState: "connected",
+      environmentLabel: "Build Box",
     },
   ];
   mocks.overviewsByEnv = new Map([
@@ -389,6 +571,13 @@ beforeEach(() => {
   mocks.canManageByEnv = new Map();
   mocks.commands = {};
   mocks.appendDraft.mockClear();
+  mocks.appendAttachments.mockClear();
+  mocks.appendAttachments.mockReturnValue(0);
+  mocks.pickComposerImages.mockReset();
+  mocks.pickComposerImages.mockResolvedValue({ images: [], error: null });
+  mocks.removePersistedFile.mockClear();
+  mocks.dispatch.mockClear();
+  mocks.setPreferredBotEnvironmentId.mockClear();
   mocks.alert.mockClear();
   mocks.confirm.mockClear();
 });
@@ -404,14 +593,36 @@ const buttonByText = (text: string) =>
 const buttonByAria = (label: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
+const typeHandoff = async (value: string) => {
+  const input = container.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Quick task handoff"]',
+  )!;
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setValue?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+};
+
 describe("BotBriefSheet", () => {
-  it("applies barOverlap header padding, wraps in KeyboardAvoidingView, filters by machine, toggles autonomy, and submits cross-machine handoff", async () => {
+  it("applies barOverlap header padding, wraps in KeyboardAvoidingView, filters by machine, toggles autonomy, and submits multiline + image cross-machine handoff", async () => {
     const onClose = vi.fn();
     const onSelectEnvironment = vi.fn();
     const updateSettings = vi.fn(async () => ({ _tag: "Success", value: {} }));
     const ensureBot = vi.fn(async () => ({ _tag: "Success", value: { threadId: BOT_B } }));
     mocks.commands.updateSettings = updateSettings;
     mocks.commands.ensureBot = ensureBot;
+    const sampleImage: DraftComposerImageAttachment = {
+      id: "img-1",
+      type: "image",
+      name: "screenshot.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+      previewUri: "file:///docs/screenshot.png",
+      fileUri: "file:///docs/screenshot.png",
+    };
+    mocks.pickComposerImages.mockResolvedValue({ images: [sampleImage], error: null });
 
     act(() =>
       root.render(
@@ -441,8 +652,8 @@ describe("BotBriefSheet", () => {
     expect(container.textContent).not.toContain("Local issue triage");
     expect(container.textContent).toContain("Remote deploy approval");
 
-    // Brain & routines tab toggles botAutoRemediate on ENV_B.
-    act(() => buttonByText("Brain & routines")!.click());
+    // Brain tab toggles botAutoRemediate on ENV_B.
+    act(() => buttonByAria("Brain")!.click());
     const autoFixSwitch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Auto-fix issues before reporting"]',
     );
@@ -453,19 +664,21 @@ describe("BotBriefSheet", () => {
       input: { patch: { botAutoRemediate: false } },
     });
 
-    // Quick handoff to ENV_B calls ensureBot (botThreadId === null), writes draft, switches env, and closes sheet.
-    const input = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Quick task handoff"]',
-    )!;
-    await act(async () => {
-      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setValue?.call(input, "Check build box logs");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => buttonByText("Send")!.click());
+    // Attach image and verify thumbnail renders
+    await act(async () => buttonByAria("Attach images")!.click());
+    expect(container.querySelector('img[alt="screenshot.png"]')).not.toBeNull();
+
+    // Quick handoff to ENV_B calls ensureBot (botThreadId === null), stages multiline text + image, switches env, and closes sheet.
+    const input = await typeHandoff("Check build box logs\nLine two");
+    expect(input.dataset.multiline).toBe("true");
+    await act(async () => buttonByAria("Send")!.click());
 
     expect(ensureBot).toHaveBeenCalledWith({ environmentId: ENV_B, input: {} });
-    expect(mocks.appendDraft).toHaveBeenCalledWith(`${ENV_B}:${BOT_B}`, "Check build box logs");
+    expect(mocks.appendDraft).toHaveBeenCalledWith(
+      `${ENV_B}:${BOT_B}`,
+      "Check build box logs\nLine two",
+    );
+    expect(mocks.appendAttachments).toHaveBeenCalledWith(`${ENV_B}:${BOT_B}`, [sampleImage]);
     expect(onSelectEnvironment).toHaveBeenCalledWith(ENV_B);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -507,5 +720,151 @@ describe("BotBriefSheet", () => {
     expect(mocks.appendDraft).toHaveBeenCalledWith(`${ENV_A}:${BOT_A}`, "Ask user about scope.");
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("BotBriefHomeScreen", () => {
+  it("renders masthead, global env pill, explicit Chat button, segmented tabs, and docked multiline/image handoff", async () => {
+    const imageA: DraftComposerImageAttachment = {
+      id: "img-a",
+      type: "image",
+      name: "error.png",
+      mimeType: "image/png",
+      sizeBytes: 2048,
+      previewUri: "file:///docs/error.png",
+      fileUri: "file:///docs/error.png",
+    };
+    const imageB: DraftComposerImageAttachment = {
+      id: "img-b",
+      type: "image",
+      name: "trace.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+      previewUri: "file:///docs/trace.png",
+      fileUri: "file:///docs/trace.png",
+    };
+    mocks.pickComposerImages.mockResolvedValue({ images: [imageA, imageB], error: null });
+
+    act(() => root.render(<BotBriefHomeScreen />));
+
+    expect(container.querySelector('[data-testid="global-env-pill"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="bot-pet-icon"]')?.getAttribute("data-visual-state"),
+    ).toBe("attention");
+    expect(container.textContent).toContain("2 decisions waiting");
+    expect(container.textContent).toContain("Local issue triage");
+    expect(container.textContent).toContain("Remote deploy approval");
+
+    // Explicit Chat button pushes Bot route for active environment
+    act(() => buttonByAria("Chat")!.click());
+    expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith(ENV_A);
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: { name: "Bot", params: { environmentId: ENV_A } },
+    });
+
+    // Attach 2 images, remove 1 (deleting persisted file), submit image-only handoff
+    await act(async () => buttonByAria("Attach images")!.click());
+    expect(container.querySelector('img[alt="error.png"]')).not.toBeNull();
+    expect(container.querySelector('img[alt="trace.png"]')).not.toBeNull();
+
+    act(() => buttonByAria("Remove trace.png")!.click());
+    expect(mocks.removePersistedFile).toHaveBeenCalledWith("file:///docs/trace.png");
+    expect(container.querySelector('img[alt="trace.png"]')).toBeNull();
+
+    mocks.dispatch.mockClear();
+    await act(async () => buttonByAria("Send")!.click());
+    expect(mocks.appendDraft).not.toHaveBeenCalled();
+    expect(mocks.appendAttachments).toHaveBeenCalledWith(`${ENV_A}:${BOT_A}`, [imageA]);
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: { name: "Bot", params: { environmentId: ENV_A } },
+    });
+
+    // Brain tab opens Memory sheet
+    act(() => buttonByAria("Brain")!.click());
+    expect(container.textContent).toContain("Watchdog");
+    expect(container.textContent).toContain("WeChat");
+    act(() => buttonByText("Memory & instructions")!.click());
+    expect(container.querySelector('[data-testid="bot-memory-sheet"]')).not.toBeNull();
+  });
+
+  it("renders active supervised threads with mixed pending/active summary and quick supervision link", () => {
+    mocks.projects = [{ environmentId: ENV_A, id: PROJECT_A, title: "t3code", isScratch: false }];
+    mocks.threadShells = [
+      {
+        environmentId: ENV_A,
+        id: THREAD_A,
+        projectId: PROJECT_A,
+        title: "Refactor auth flow",
+        branch: "feat/auth",
+        archivedAt: null,
+        deletedAt: null,
+        handoff: null,
+        settledOverride: null,
+        settledAt: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: THREAD_A,
+        },
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        updatedAt: "2026-01-01T00:05:00Z",
+        pullRequests: [],
+        source: { status: "running" },
+      },
+    ];
+
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.textContent).toContain("2 decisions waiting · 1 active");
+
+    act(() => buttonByAria("Active")!.click());
+    expect(container.textContent).toContain("Refactor auth flow");
+    expect(container.textContent).toContain("t3code");
+    expect(container.textContent).toContain("feat/auth");
+
+    act(() => buttonByAria("Refactor auth flow")!.click());
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: { name: "Thread", params: { environmentId: ENV_A, threadId: THREAD_A } },
+    });
+
+    mocks.dispatch.mockClear();
+    act(() => buttonByAria("Mission & supervision")!.click());
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: { name: "BotSupervision", params: { environmentId: ENV_A, botName: "Alpha" } },
+    });
+  });
+
+  it("filters decisions by global environment filter and offers recovery when all Bot environments are hidden", () => {
+    mocks.excludedEnvironmentIds = new Set([ENV_B]);
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.textContent).toContain("Local issue triage");
+    expect(container.textContent).not.toContain("Remote deploy approval");
+    expect(container.textContent).toContain("1 decision waiting");
+
+    // Exclude both Bot environments -> shows filtered empty state with Show all environments CTA
+    mocks.excludedEnvironmentIds = new Set([ENV_A, ENV_B]);
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toContain(
+      "No Bot environments shown",
+    );
+    act(() => buttonByText("Show all environments")!.click());
+    expect(mocks.clearEnvironmentFilter).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Assistant unavailable empty state with Bot settings action when Bot is disabled everywhere", () => {
+    mocks.targets = [];
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toContain(
+      "Assistant unavailable",
+    );
+    act(() => buttonByText("Bot settings")!.click());
+    expect(mocks.dispatch).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: { name: "SettingsBot", params: { environmentId: undefined } },
+    });
   });
 });

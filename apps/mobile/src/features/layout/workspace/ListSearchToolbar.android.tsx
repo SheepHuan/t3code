@@ -3,11 +3,13 @@ import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNavigation } from "@react-navigation/native";
 
 import { useEffect } from "react";
-import { BackHandler, Keyboard } from "react-native";
-import { AndroidHeaderMenuButton } from "../../../components/ui/AndroidScreenHeader.android";
-import { AndroidScopeFilters } from "../../../components/ui/AndroidScopeFilters.android";
+import { BackHandler, Keyboard, View } from "react-native";
+import { GlobalEnvironmentPill } from "../../../components/GlobalEnvironmentPickerSheet";
 import { AppBar } from "../../../components/ui/AppBar";
+import { AppText as Text } from "../../../components/ui/AppText";
 import { appBarMenuItemsFromActions } from "../../../components/ui/menuActionItems";
+import { useGlobalEnvironmentFilter } from "../../../state/global-environment-filter";
+import { useWorkspaceState } from "../../../state/workspace";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
@@ -16,7 +18,6 @@ import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTa
 import type { PullRequestFilterMenu } from "../../pull-requests/PullRequestListFilters";
 import { openSettings } from "../../settings/settings-navigation";
 import { useOpenPullRequestReference } from "../../pull-requests/useOpenPullRequestReference";
-import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 /** Pull request and issue search share the thread list's Android header. */
 export function ListSearchToolbar(props: {
@@ -28,7 +29,6 @@ export function ListSearchToolbar(props: {
   const t = useUiTranslation();
 
   const navigation = useNavigation();
-  const selectTab = useSelectWorkspaceTab();
   const { filters, tab: section } = props;
   const workspace = useWorkspaceTabControls()!;
   const { dispatch, getScrollOffset, recordScrollOffset, isTabActive } = workspace;
@@ -36,6 +36,13 @@ export function ListSearchToolbar(props: {
   const tab = useWorkspaceTabsSelector((state) => state.tabs[section])!;
   const searching = tab.searchMode !== "resting";
   const openPullRequestReference = useOpenPullRequestReference();
+  const { environments: workspaceEnvironments } = useWorkspaceState();
+  const enabledEnvIds = workspaceEnvironments
+    .filter((env) => env.isEnabled)
+    .map((env) => env.environmentId);
+  const globalEnvFilter = useGlobalEnvironmentFilter(enabledEnvIds);
+  const showEnvPill = enabledEnvIds.length > 1 || globalEnvFilter.isFiltered;
+
   const openSearch = () => {
     onRequestVisibility?.();
     dispatch({
@@ -67,43 +74,53 @@ export function ListSearchToolbar(props: {
     });
     return () => subscription.remove();
   }, [searching, closeSearch, navigation, isTabActive, section]);
+
   const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
-  const manageEnvironments = {
-    id: "manage-environments",
-    title: t("Manage environments"),
-    icon: "desktopcomputer",
-    onPress: openEnvironments,
-  };
-  const settingsItem = {
-    id: "settings",
-    title: gt`Settings`,
-    icon: "gearshape" as const,
-    onPress: () => selectTab("settings"),
-  };
   const scope = filters?.scope;
-  const scopeFilters = (compact: boolean) =>
-    scope && <AndroidScopeFilters {...scope} compact={compact} pill onSelect={filters.onSelect} />;
-  const more = (
-    <AndroidHeaderMenuButton
-      menu={{
-        title: t("More actions"),
-        icon: "ellipsis",
-        items: [
-          ...(filters?.sortAction
-            ? appBarMenuItemsFromActions([filters.sortAction], filters.onSelect)
-            : []),
-          ...(filters?.sortAction || scope ? [manageEnvironments] : []),
-          settingsItem,
-        ],
-      }}
-    />
-  );
+  const sectionTitle =
+    section === "issues"
+      ? t("Issues")
+      : gt({ context: "compact header title for pull requests tab" })`PR`;
+
+  const unifiedFilterActions = filters
+    ? [
+        ...(scope?.project && scope.project.actions.length > 0
+          ? [
+              {
+                id: "project-scope",
+                title: scope.project.title,
+                subactions: scope.project.actions,
+              },
+            ]
+          : []),
+        ...filters.actions,
+        ...(filters.sortAction ? [filters.sortAction] : []),
+      ]
+    : [];
+
   return (
     <AppBar
-      title={scope ? t("Pull requests") : "T3 Code"}
+      title={sectionTitle}
       titleContent={
         scope ? (
-          <WorkspaceConnectionTitle grow keepBrand brand={scopeFilters(false)} />
+          <WorkspaceConnectionTitle
+            grow
+            keepBrand
+            brand={
+              <View className="min-w-0 shrink flex-row items-center gap-2">
+                <Text
+                  textRole="title"
+                  numberOfLines={1}
+                  className="font-t3-semibold text-foreground"
+                >
+                  {sectionTitle}
+                </Text>
+                {showEnvPill ? (
+                  <GlobalEnvironmentPill compact onManageEnvironments={openEnvironments} />
+                ) : null}
+              </View>
+            }
+          />
         ) : (
           <WorkspaceBrandTitle
             accessibilityLabel={
@@ -124,25 +141,21 @@ export function ListSearchToolbar(props: {
         active: searching,
         onOpen: openSearch,
         onClose: closeSearch,
-        trailing: more ? (
-          <>
-            {scopeFilters(true)}
-            {more}
-          </>
-        ) : (
-          scopeFilters(true)
-        ),
+        trailing: showEnvPill ? (
+          <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <GlobalEnvironmentPill compact onManageEnvironments={openEnvironments} />
+          </View>
+        ) : undefined,
       }}
-      trailing={more}
       menus={
-        filters && !filters.sortAction
+        filters && unifiedFilterActions.length > 0
           ? [
               {
                 title: section === "issues" ? t("Filter issues") : t("Filter pull requests"),
                 icon: filters.customized
                   ? "line.3.horizontal.decrease.circle.fill"
                   : "line.3.horizontal.decrease.circle",
-                items: appBarMenuItemsFromActions(filters.actions, filters.onSelect),
+                items: appBarMenuItemsFromActions(unifiedFilterActions, filters.onSelect),
               },
             ]
           : undefined

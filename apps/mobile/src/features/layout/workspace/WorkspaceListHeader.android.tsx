@@ -2,13 +2,17 @@ import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
-import { BackHandler, Keyboard, type TextInputInstance } from "react-native";
+import { BackHandler, Keyboard, Pressable, View, type TextInputInstance } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
-import { AndroidHeaderMenuButton } from "../../../components/ui/AndroidScreenHeader.android";
+import { AppText as Text } from "../../../components/ui/AppText";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
-import { AndroidHomeListFilters } from "../../home/AndroidHomeListFilters.android";
+import {
+  AndroidHomeListFilters,
+  HomeFilterTriggerButton,
+} from "../../home/AndroidHomeListFilters.android";
+import { hasCustomizedHomeFilters, HomeFilterSheet } from "../../home/HomeFilterSheet";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
@@ -28,10 +32,11 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const isTabActive = workspace?.isTabActive;
   const homeFocused = useNavigationState((state) => state.routes[state.index]?.name === "Home");
   const listFocused = homeFocused && (workspace === null || threadsSelected === true);
-  const { search, sidebar, selection, homeActions } = props;
+  const { search, sidebar, selection } = props;
   const onSearchQueryChange = search.onChangeText;
   const searchInputRef = useRef<TextInputInstance>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const searchHistory = useThreadSearchHistory(
     (query) => {
       setSearchOpen(true);
@@ -74,105 +79,137 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     return () => subscription.remove();
   }, [closeSearch, searching, listFocused, navigation, isTabActive]);
 
-  const title = selection ? t("Threads") : "T3 Code";
+  const title = "T3 Code";
   const menu: AppBarMenu | undefined =
-    props.filter && (props.filter.items.length > 0 || searchHistory.menu)
+    props.filter && props.filter.items.length > 0
       ? {
           title: t("Filter threads"),
           icon: workspaceListFilterIcon(props.filter.customized),
-          items: [
-            ...props.filter.items,
-            ...(searchHistory.menu
-              ? [
-                  {
-                    id: "search-history",
-                    title: searchHistory.menu.title,
-                    items: searchHistory.menu.items,
-                  },
-                ]
-              : []),
-          ],
+          items: props.filter.items,
         }
       : undefined;
 
-  const more = selection ? (
-    <AndroidHeaderMenuButton
-      menu={{
-        title: gt`More actions`,
-        icon: "ellipsis",
-        items: [
-          {
-            id: "manage-environments",
-            title: t("Manage environments"),
-            icon: "desktopcomputer",
-            onPress: props.onOpenEnvironments,
-          },
-          ...(homeActions ?? []),
-          ...(props.onOpenSettings
-            ? [
-                {
-                  id: "settings",
-                  title: gt`Settings`,
-                  icon: "gearshape" as const,
-                  onPress: props.onOpenSettings,
-                },
-              ]
-            : []),
-          // The fork's callers pass no filter menu, so the overflow is where recent searches live.
-          ...(!props.filter && searchHistory.menu
-            ? [
-                {
-                  id: "search-history",
-                  title: searchHistory.menu.title,
-                  icon:
-                    typeof searchHistory.menu.icon === "string"
-                      ? searchHistory.menu.icon
-                      : searchHistory.menu.icon.ios,
-                  items: searchHistory.menu.items,
-                },
-              ]
-            : []),
-        ],
-      }}
+  const hasActiveFilters = selection
+    ? hasCustomizedHomeFilters({
+        selectedProjectCount: selection.selectedProjectKeys.length,
+        viewOptions: selection.viewOptions,
+      })
+    : false;
+
+  // Keep Home header focused on Filter + Search (Add project / Archive / Settings live in Workbench).
+  const headerTrailing = selection ? (
+    <HomeFilterTriggerButton
+      active={hasActiveFilters}
+      open={filterSheetOpen}
+      onPress={() => setFilterSheetOpen(true)}
     />
-  ) : null;
-  const filters = selection ? (
+  ) : undefined;
+
+  const leadingTitle = selection ? (
     <AndroidHomeListFilters
       {...selection}
-      compact={searching}
-      pill={!sidebar}
-      trailing={sidebar || searching ? more : undefined}
+      onOpenEnvironments={props.onOpenEnvironments}
+      onOpenFilterSheet={() => setFilterSheetOpen(true)}
     />
   ) : null;
 
-  return (
-    <AppBar
-      title={title}
-      titleContent={
-        filters ? (
-          <WorkspaceConnectionTitle grow keepBrand brand={filters} />
-        ) : (
-          <WorkspaceBrandTitle
-            accessibilityLabel={props.accessibilityLabel}
+  const showRecentSearches =
+    searching && search.value.trim().length === 0 && searchHistory.queries.length > 0;
+
+  const searchFilterStrip =
+    selection || showRecentSearches ? (
+      <View className="min-w-0 flex-1 gap-1.5">
+        {selection ? (
+          <AndroidHomeListFilters
+            {...selection}
+            compact
             onOpenEnvironments={props.onOpenEnvironments}
+            onOpenFilterSheet={() => setFilterSheetOpen(true)}
+            searchMessages={props.searchMessages}
+            onToggleSearchMessages={props.onToggleSearchMessages}
           />
-        )
-      }
-      trailing={sidebar ? undefined : more}
-      search={{
-        inputRef: searchInputRef,
-        value: search.value,
-        onChangeText: onSearchQueryChange,
-        placeholder: search.placeholder,
-        accessibilityLabel: search.accessibilityLabel,
-        active: searching,
-        onOpen: openSearch,
-        onClose: closeSearch,
-        trailing: filters,
-        onSubmit: () => searchHistory.remember(search.value),
-        onClear: () => searchHistory.remember(search.value),
-      }}
-      menus={menu ? [menu] : undefined}
-    />
+        ) : null}
+        {showRecentSearches ? (
+          <View className="gap-1.5 border-t border-border-subtle pt-2 pb-1">
+            <View className="flex-row items-center justify-between px-0.5">
+              <Text className="text-xs font-t3-medium text-foreground-muted">
+                {gt`Recent searches`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Clear search history`}
+                hitSlop={8}
+                onPress={searchHistory.clear}
+                className="px-1.5 py-0.5 active:opacity-60"
+              >
+                <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Clear`}</Text>
+              </Pressable>
+            </View>
+            <View className="flex-row flex-wrap gap-1.5">
+              {searchHistory.queries.map((query) => (
+                <Pressable
+                  key={query}
+                  accessibilityRole="button"
+                  accessibilityLabel={query}
+                  onPress={() => {
+                    onSearchQueryChange(query);
+                    searchInputRef.current?.focus();
+                  }}
+                  className="min-h-[36px] justify-center rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                >
+                  <Text numberOfLines={1} className="max-w-44 text-xs text-foreground">
+                    {query}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    ) : null;
+
+  return (
+    <>
+      <AppBar
+        title={title}
+        titleContent={
+          leadingTitle ? (
+            <WorkspaceConnectionTitle grow keepBrand brand={leadingTitle} />
+          ) : (
+            <WorkspaceBrandTitle
+              accessibilityLabel={props.accessibilityLabel}
+              onOpenEnvironments={props.onOpenEnvironments}
+            />
+          )
+        }
+        trailing={headerTrailing}
+        search={{
+          inputRef: searchInputRef,
+          value: search.value,
+          onChangeText: onSearchQueryChange,
+          placeholder: search.placeholder,
+          accessibilityLabel: search.accessibilityLabel,
+          active: searching,
+          onOpen: openSearch,
+          onClose: closeSearch,
+          trailing: searchFilterStrip,
+          onSubmit: () => searchHistory.remember(search.value),
+          onClear: () => searchHistory.remember(search.value),
+        }}
+        menus={menu ? [menu] : undefined}
+      />
+      {selection ? (
+        <HomeFilterSheet
+          open={filterSheetOpen}
+          onClose={() => setFilterSheetOpen(false)}
+          projects={selection.projects}
+          selectedProjectKeys={selection.selectedProjectKeys}
+          hiddenProjectKeys={selection.hiddenProjectKeys}
+          onProjectsChange={selection.onProjectsChange}
+          viewOptions={selection.viewOptions}
+          shelfCounts={props.shelfCounts}
+        />
+      ) : null}
+    </>
   );
 }

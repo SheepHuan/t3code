@@ -8,10 +8,11 @@ import {
 
 export function resolveWorkspaceTabOrder(
   saved: readonly unknown[] | undefined,
-  // Bot and Requirements are mutually exclusive, so the bar always registers one fewer section.
-  _botEnabled = false,
+  botEnabled = false,
 ) {
-  const registeredSections = NAVIGATION_TAB_ORDER.length - 1;
+  const registeredSections = botEnabled
+    ? NAVIGATION_TAB_ORDER.length
+    : NAVIGATION_TAB_ORDER.length - 1;
   return navigationCustomizationAvailable(registeredSections)
     ? resolveNavigationTabOrder(saved)
     : NAVIGATION_TAB_ORDER;
@@ -26,7 +27,11 @@ export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
   return (
     settingsOpen ||
-    (tab !== "bot" && tab !== "usage" && tab !== "requirements" && tab !== "workflows")
+    (tab !== "bot" &&
+      tab !== "usage" &&
+      tab !== "requirements" &&
+      tab !== "workflows" &&
+      tab !== "workbench")
   );
 }
 
@@ -79,6 +84,7 @@ export function initialWorkspaceTabsState(
       bot: emptyTab(),
       requirements: emptyTab(),
       pullRequests: emptyTab(),
+      workbench: emptyTab(),
       issues: emptyTab(),
       workflows: emptyTab(),
       usage: emptyTab(),
@@ -108,7 +114,13 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab === "bot" || tab === "usage" || tab === "requirements" || tab === "workflows")
+  if (
+    tab === "bot" ||
+    tab === "usage" ||
+    tab === "requirements" ||
+    tab === "workflows" ||
+    tab === "workbench"
+  )
     return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;

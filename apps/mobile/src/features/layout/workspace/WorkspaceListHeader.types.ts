@@ -1,4 +1,5 @@
 import type { AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import type { HomeFilterSheetShelfCounts } from "../../home/HomeFilterSheet";
 import type { HomeListSelection } from "../../home/home-list-filter-menu";
 
 /** The header of the workspace thread list, on Home and in the sidebar column. */
@@ -17,6 +18,9 @@ export interface WorkspaceListHeaderProps {
    * The thread list's environment and project scopes. The sidebar shows them in the title.
    */
   readonly selection?: HomeListSelection;
+  readonly shelfCounts?: HomeFilterSheetShelfCounts;
+  readonly searchMessages?: boolean;
+  readonly onToggleSearchMessages?: () => void;
   /** Additional actions in the Android Home overflow. */
   readonly homeActions?: ReadonlyArray<AppBarMenuItem>;
   /** Any filters left besides the scope menus. Nothing renders when it is empty. */

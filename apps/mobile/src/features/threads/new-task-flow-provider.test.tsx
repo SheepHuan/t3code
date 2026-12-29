@@ -784,3 +784,59 @@ it("resolves a route-bound scratch draft even when Bot is the sole resident of t
     expect(screen.current.selectedProject).toEqual(unhydratedScratch);
   }
 });
+
+it("never defaults to, resolves a stamped draft onto, or allows selecting an internal Bot project", async () => {
+  using screen = setup();
+  const internalBot: EnvironmentProject = {
+    ...project("one", "bot-internal"),
+    title: "Bot",
+    workspaceRoot: "/Users/dev/.t3/userdata/bot",
+  };
+  const regular = project("one", "repo");
+  // Even if an accidental ordinary thread once landed in `.t3/userdata/bot`, it must stay excluded.
+  mocks.projects.mockReturnValue([internalBot, regular]);
+  mocks.threads.mockReturnValue([
+    {
+      environmentId: internalBot.environmentId,
+      id: ThreadId.make("thread-accidental"),
+      projectId: internalBot.id,
+      archivedAt: null,
+    },
+    {
+      environmentId: internalBot.environmentId,
+      id: ThreadId.make("bot:router-1"),
+      projectId: internalBot.id,
+      archivedAt: null,
+    },
+  ]);
+  mocks.serverConfigs.mockReturnValue(
+    new Map([
+      [
+        internalBot.environmentId,
+        {
+          settings: { ...DEFAULT_SERVER_SETTINGS, botThreadId: ThreadId.make("bot:router-1") },
+          scratchWorkspaceRoot: "/Users/dev/.t3/userdata/scratch",
+        },
+      ],
+    ]),
+  );
+
+  // Attempting to select the internal Bot project on mount is rejected and never leaks into selectedProject.
+  await screen.render(true, internalBot);
+  expect(screen.current.projects.map((candidate) => candidate.id)).toEqual([regular.id]);
+  expect(screen.current.selectedProject).toEqual(regular);
+
+  // A live draft whose stamp is forced to the internal Bot project does not resolve stampedProject to Bot.
+  act(() =>
+    mocks.retargetDraft(screen.current.draftKey, {
+      environmentId: internalBot.environmentId,
+      projectId: internalBot.id,
+    }),
+  );
+  await screen.render(true);
+  expect(screen.current.selectedProject).toEqual(regular);
+
+  // Calling setProject with the internal Bot project is ignored.
+  act(() => screen.current.setProject(internalBot));
+  expect(screen.current.selectedProject).toEqual(regular);
+});

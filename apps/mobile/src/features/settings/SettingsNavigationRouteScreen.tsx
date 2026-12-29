@@ -53,9 +53,7 @@ export function SettingsNavigationRouteScreen() {
   const hidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
   );
-  const availableTabs = botEnabled
-    ? order.filter((tab) => tab !== "requirements")
-    : order.filter((tab) => tab !== "bot");
+  const availableTabs = botEnabled ? order : order.filter((tab) => tab !== "bot");
   const customizable = navigationCustomizationAvailable(availableTabs.length);
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const save = useAtomCommand(saveMobilePreferences);

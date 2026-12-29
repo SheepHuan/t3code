@@ -20,6 +20,7 @@ export function ComposerModelControl(props: {
   readonly surfaceColor: string;
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
+  readonly compact?: boolean;
   readonly iconOnly?: boolean;
   readonly onPress: () => void;
 }) {
@@ -57,6 +58,8 @@ export function ComposerModelControl(props: {
       })
     : null;
   const shortLabel = props.modelOption?.shortName ?? label;
+  const compact = props.compact === true;
+  const compactLabel = summary ? `${shortLabel} · ${summary}` : shortLabel;
   return (
     <ComposerInlineControl
       accessibilityLabel={[
@@ -70,6 +73,7 @@ export function ComposerModelControl(props: {
       size={props.size}
       disabled={props.disabled}
       emphasized
+      compact={compact}
       renderIcon={(size) =>
         badge?.showBadge ? (
           <ProviderInstanceIcon
@@ -89,12 +93,12 @@ export function ComposerModelControl(props: {
           />
         )
       }
-      label={providerNameLabel ?? shortLabel}
-      labelEllipsizeMode={providerNameLabel ? "middle" : undefined}
+      label={compact ? compactLabel : (providerNameLabel ?? shortLabel)}
+      labelEllipsizeMode={compact ? "tail" : providerNameLabel ? "middle" : undefined}
       iconOnly={props.iconOnly}
-      suffixWidth={providerNameLabel ? 96 : undefined}
+      suffixWidth={!compact && providerNameLabel ? 96 : undefined}
       suffix={
-        providerNameLabel ? (
+        compact ? undefined : providerNameLabel ? (
           <Text
             className={
               props.size === "large"
@@ -119,7 +123,7 @@ export function ComposerModelControl(props: {
           </Text>
         ) : undefined
       }
-      maxWidth="100%"
+      maxWidth={compact ? (props.size === "large" ? 160 : 150) : "100%"}
       onPress={props.onPress}
     />
   );
