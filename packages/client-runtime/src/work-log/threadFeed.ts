@@ -316,7 +316,7 @@ export interface ThreadFeedLatestRun {
   readonly upstreamQuietSince?: string;
   readonly latestCompletedOutputSpeed?: {
     readonly runId: RunId;
-    readonly tokensPerSecond: number;
+    readonly tokensPerSecond?: number;
     readonly generationTokensPerSecond?: number;
   };
   readonly turnEnded?: boolean;
@@ -1747,7 +1747,12 @@ function deriveThreadFeedRunFolds(
     const outputTokensPerSecond = speed?.runId === runId ? speed.tokensPerSecond : undefined;
     const generationTokensPerSecond =
       speed?.runId === runId ? speed.generationTokensPerSecond : undefined;
-    if (!hidesNonCompactionWork(group.entries) && outputTokensPerSecond === undefined) continue;
+    if (
+      !hidesNonCompactionWork(group.entries) &&
+      outputTokensPerSecond === undefined &&
+      generationTokensPerSecond === undefined
+    )
+      continue;
     const latestRunMatches = latestRun?.runId === runId;
     const lastEntryEnd = feedEntryEnd(lastEntry);
     const cutOffStart = cutOffRun?.id === runId && cutOffRun.startedAt;
@@ -1809,14 +1814,14 @@ function deriveThreadFeedRunFolds(
         segment.runId === runId ? generationTokensPerSecond : undefined;
       if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) {
         const anchor = segment.entries[0];
-        if (segmentSpeed !== undefined && anchor) {
+        if ((segmentSpeed !== undefined || segmentGenerationSpeed !== undefined) && anchor) {
           foldsByAnchorId.set(anchor.id, {
             runId,
             createdAt: anchor.createdAt,
             historyEndOrdinal: feedEntryHistoryEndOrdinal(anchor),
             hiddenEntryIds: new Set(),
             label: segment.label,
-            outputTokensPerSecond: segmentSpeed,
+            ...(segmentSpeed === undefined ? {} : { outputTokensPerSecond: segmentSpeed }),
             ...(segmentGenerationSpeed === undefined
               ? {}
               : { generationTokensPerSecond: segmentGenerationSpeed }),

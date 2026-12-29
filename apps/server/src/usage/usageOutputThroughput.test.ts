@@ -564,6 +564,47 @@ it.effect(
               models: ["gemini-4-neon"],
             },
           })}
+        ),
+        (
+          'zero-gen-tokens-turn',
+          'thread',
+          'ag-thread',
+          'ag-root',
+          'ag-attempt',
+          3,
+          'completed',
+          '2026-11-01T07:00:55.000Z',
+          ${completedAt},
+          ${JSON.stringify({
+            model: "gemini-4-neon",
+            turnTokenUsage: {
+              usageStatus: "complete",
+              outputTokens: 100,
+              generationOutputTokens: 0,
+              generationDurationMs: 5_000,
+              models: ["gemini-4-neon"],
+            },
+          })}
+        ),
+        (
+          'recovered-native-only-turn',
+          'thread',
+          'ag-thread',
+          'ag-root',
+          'ag-attempt',
+          4,
+          'completed',
+          '2026-11-01T07:00:40.000Z',
+          ${completedAt},
+          ${JSON.stringify({
+            model: "gemini-4-helium",
+            turnTokenUsage: {
+              usageStatus: "unavailable",
+              generationOutputTokens: 150,
+              generationDurationMs: 1_000,
+              models: ["gemini-4-helium"],
+            },
+          })}
         )
       `;
       const day = UsageDay.make("2026-11-01");
@@ -575,9 +616,17 @@ it.effect(
         [
           {
             provider: "antigravity",
+            model: "gemini-4-helium",
+            outputTokens: 0,
+            durationMs: 0,
+            generationOutputTokens: 150,
+            generationDurationMs: 1_000,
+          },
+          {
+            provider: "antigravity",
             model: "gemini-4-neon",
-            outputTokens: 500,
-            durationMs: 70_000,
+            outputTokens: 600,
+            durationMs: 75_000,
             generationOutputTokens: 250,
             generationDurationMs: 2_000,
           },

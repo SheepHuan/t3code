@@ -207,10 +207,18 @@ function completedTurnGenerationThroughput(
 ): number | undefined {
   if (turn?.status !== "completed") return;
   const usage = turn.turnTokenUsage;
-  if (usage?.usageStatus !== "complete" || usage.localCommand) return;
+  if (usage === undefined || usage.localCommand) return;
   const durationMs = usage.generationDurationMs;
-  const outputTokens = usage.generationOutputTokens ?? usage.outputTokens;
-  if (durationMs === undefined || durationMs <= 0 || outputTokens <= 0) return;
+  const outputTokens =
+    usage.generationOutputTokens ??
+    (usage.usageStatus === "complete" ? usage.outputTokens : undefined);
+  if (
+    durationMs === undefined ||
+    durationMs <= 0 ||
+    outputTokens === undefined ||
+    outputTokens <= 0
+  )
+    return;
   return (outputTokens * 1000) / durationMs;
 }
 
@@ -371,13 +379,13 @@ export function deriveThreadActivityRun(
   );
   const tokensPerSecond = completedTurnThroughput(latestTurn);
   const generationTokensPerSecond = completedTurnGenerationThroughput(latestTurn);
-  return tokensPerSecond === undefined
+  return tokensPerSecond === undefined && generationTokensPerSecond === undefined
     ? summary
     : {
         ...summary,
         latestCompletedOutputSpeed: {
           runId: latestExecuted.id,
-          tokensPerSecond,
+          ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
           ...(generationTokensPerSecond === undefined ? {} : { generationTokensPerSecond }),
         },
       };

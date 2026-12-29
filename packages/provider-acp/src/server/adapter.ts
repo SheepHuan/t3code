@@ -511,6 +511,8 @@ export interface AcpRunningOutputMetrics {
   readonly outputTokens: number;
   readonly generationOutputTokens?: number;
   readonly generationDurationMs?: number;
+  /** Whether the native log tracks generation metrics and still has an unfinished step. */
+  readonly generationMetricsState?: "pending" | "ready";
 }
 
 function normalizeRunningOutputMetrics(
@@ -531,12 +533,16 @@ function normalizeRunningOutputMetrics(
     value.generationOutputTokens !== undefined && Number.isFinite(value.generationOutputTokens)
       ? Math.max(0, Math.trunc(value.generationOutputTokens))
       : 0;
-  if (outputTokens <= 0 && generationDurationMs <= 0) return undefined;
+  const generationMetricsState = value.generationMetricsState;
+  if (outputTokens <= 0 && generationDurationMs <= 0 && generationMetricsState === undefined) {
+    return undefined;
+  }
   return {
     outputTokens,
     ...(generationDurationMs > 0 && generationOutputTokens > 0
       ? { generationOutputTokens, generationDurationMs }
       : {}),
+    ...(generationMetricsState === undefined ? {} : { generationMetricsState }),
   };
 }
 
@@ -2280,12 +2286,13 @@ interface ActiveAcpTurn {
 const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
 /** Bounds `readPromptBackgroundActivity`; send and steer hold runtime permits while it runs. */
 const PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT = Duration.seconds(5);
-// Antigravity emits `usage_update` slightly before flushing `gen_metadata` to SQLite.
+// Antigravity emits `usage_update` slightly before flushing `gen_metadata` / `steps` to SQLite.
 const RUNNING_OUTPUT_TOKENS_RETRY_DELAYS = [
   Duration.millis(150),
   Duration.millis(600),
   Duration.millis(1500),
 ] as const;
+const FINAL_GENERATION_METRICS_RETRY_DELAYS = [Duration.millis(150), Duration.millis(300)] as const;
 
 type AcpRuntimeTeardownState =
   | { readonly _tag: "Idle" }
@@ -4320,10 +4327,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.lastEmittedTurnGenerationDurationMs,
             metrics?.generationDurationMs ?? 0,
           );
-          const changed =
-            nextOutputTokens > context.lastEmittedTurnOutputTokens ||
+          const outputAdvanced = nextOutputTokens > context.lastEmittedTurnOutputTokens;
+          const generationAdvanced =
             nextGenOutputTokens > context.lastEmittedTurnGenerationOutputTokens ||
             nextGenDurationMs > context.lastEmittedTurnGenerationDurationMs;
+          const changed = outputAdvanced || generationAdvanced;
+          const waitingForGenerationMetrics =
+            metrics?.generationMetricsState === "pending" ||
+            (outputAdvanced &&
+              !generationAdvanced &&
+              typeof turnOutputTokens === "object" &&
+              turnOutputTokens !== null &&
+              metrics?.generationMetricsState !== "ready");
           const updatedAt = DateTime.formatIso(yield* DateTime.now);
           if (
             !context.finalized &&
@@ -4334,6 +4349,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.lastEmittedTurnOutputTokens = nextOutputTokens;
             context.lastEmittedTurnGenerationOutputTokens = nextGenOutputTokens;
             context.lastEmittedTurnGenerationDurationMs = nextGenDurationMs;
+            // New provider output clears a stale quiet notice without extending inactivity timeout.
+            context.upstreamQuietSince = undefined;
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver,
@@ -4355,7 +4372,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 },
               },
             });
-            return true;
+            return !waitingForGenerationMetrics;
           }
           return false;
         });
@@ -12692,28 +12709,63 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           yield* reportAgentModeChanges(context.input.threadId);
           context.upstreamQuietSince = undefined;
-          const finalRunningMetrics =
-            settledStatus === "completed" && context.readRunningOutputTokens !== undefined
-              ? normalizeRunningOutputMetrics(
-                  yield* context.readRunningOutputTokens.pipe(
-                    Effect.timeout("500 millis"),
-                    Effect.orElseSucceed(() => undefined),
-                  ),
-                )
-              : undefined;
-          const finalGenerationDurationMs = Math.max(
-            context.lastEmittedTurnGenerationDurationMs,
-            finalRunningMetrics?.generationDurationMs ?? 0,
-          );
-          const finalGenerationOutputTokens = Math.max(
-            context.lastEmittedTurnGenerationOutputTokens,
-            finalRunningMetrics?.generationOutputTokens ?? 0,
-          );
           const executedModel =
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
           const settledTurn = providerTurnPayload(context, settledStatus, now);
+          const expectedOutputTokens =
+            settledTurn.turnTokenUsage?.usageStatus === "complete"
+              ? settledTurn.turnTokenUsage.outputTokens
+              : undefined;
+          const readFinalMetrics = () =>
+            context.readRunningOutputTokens === undefined
+              ? Effect.undefined
+              : context.readRunningOutputTokens.pipe(
+                  Effect.timeout("500 millis"),
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.map(normalizeRunningOutputMetrics),
+                );
+          let finalRunningMetrics =
+            settledStatus === "completed" ? yield* readFinalMetrics() : undefined;
+          let finalGenerationDurationMs = Math.max(
+            context.lastEmittedTurnGenerationDurationMs,
+            finalRunningMetrics?.generationDurationMs ?? 0,
+          );
+          let finalGenerationOutputTokens = Math.max(
+            context.lastEmittedTurnGenerationOutputTokens,
+            finalRunningMetrics?.generationOutputTokens ?? 0,
+          );
+          const needsFinalGenerationCatchUp = (
+            metrics: AcpRunningOutputMetrics | undefined,
+            genOutputTokens: number,
+          ) =>
+            metrics?.generationMetricsState === "pending" ||
+            (metrics?.generationMetricsState === "ready" &&
+              expectedOutputTokens !== undefined &&
+              expectedOutputTokens > 0 &&
+              genOutputTokens < expectedOutputTokens);
+          if (
+            settledStatus === "completed" &&
+            context.readRunningOutputTokens !== undefined &&
+            needsFinalGenerationCatchUp(finalRunningMetrics, finalGenerationOutputTokens)
+          ) {
+            for (const delay of FINAL_GENERATION_METRICS_RETRY_DELAYS) {
+              yield* Effect.sleep(delay);
+              finalRunningMetrics = yield* readFinalMetrics();
+              finalGenerationDurationMs = Math.max(
+                finalGenerationDurationMs,
+                finalRunningMetrics?.generationDurationMs ?? 0,
+              );
+              finalGenerationOutputTokens = Math.max(
+                finalGenerationOutputTokens,
+                finalRunningMetrics?.generationOutputTokens ?? 0,
+              );
+              if (!needsFinalGenerationCatchUp(finalRunningMetrics, finalGenerationOutputTokens)) {
+                break;
+              }
+            }
+          }
           const enrichedTurnTokenUsage =
             settledTurn.turnTokenUsage === undefined
               ? undefined
@@ -13583,6 +13635,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const dispatchedAt = yield* Clock.currentTimeMillis;
           if (context.promptDispatched !== dispatched) return;
           context.lastProgressAt = dispatchedAt;
+          // Quiet-notice suppression tracks its own anchor so it never extends `lastProgressAt`.
+          let quietAnchorAt = dispatchedAt;
+          let lastQuietBackgroundProgressTokens = context.lastBackgroundProgressTokens;
           while (context.promptDispatched === dispatched) {
             if (
               context.finalized ||
@@ -13596,12 +13651,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               timeoutMillis === undefined
                 ? Number.POSITIVE_INFINITY
                 : context.lastProgressAt + timeoutMillis - sliceStartedAt;
+            const effectiveQuietBase = Math.max(context.lastProgressAt, quietAnchorAt);
             const quietRemaining =
               upstreamQuietNoticeAfterMillis === undefined ||
               context.upstreamQuietSince !== undefined
                 ? Number.POSITIVE_INFINITY
-                : context.lastProgressAt + upstreamQuietNoticeAfterMillis - sliceStartedAt;
+                : effectiveQuietBase + upstreamQuietNoticeAfterMillis - sliceStartedAt;
             if (quietRemaining <= 0 && remaining > 0) {
+              // Read background activity before taking the callback lock, matching retirement.
+              const quietBackgroundActivity = yield* readPromptBackgroundActivity(
+                context.nativeThreadId,
+              );
               const quietOutcome = yield* runRuntimeCallbackAtGeneration(
                 generation,
                 Effect.gen(function* () {
@@ -13615,20 +13675,30 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return "done" as const;
                   }
                   const now = yield* Clock.currentTimeMillis;
+                  const quietBase = Math.max(context.lastProgressAt, quietAnchorAt);
                   if (
                     context.upstreamQuietSince !== undefined ||
-                    context.lastProgressAt + upstreamQuietNoticeAfterMillis! > now
+                    quietBase + upstreamQuietNoticeAfterMillis! > now
                   ) {
                     return "continue" as const;
                   }
+                  const previousQuietTokens = lastQuietBackgroundProgressTokens;
+                  lastQuietBackgroundProgressTokens = quietBackgroundActivity?.progressTokens;
+                  const quietBackgroundActive =
+                    quietBackgroundActivity !== undefined &&
+                    (quietBackgroundActivity.holdsDeadline ||
+                      quietBackgroundActivity.progressTokens.some(
+                        (token) => previousQuietTokens?.includes(token) !== true,
+                      ));
                   if (
                     context.providerRetry !== undefined ||
+                    quietBackgroundActive ||
                     (yield* promptInactivityPaused(context))
                   ) {
-                    context.lastProgressAt = now;
+                    quietAnchorAt = now;
                     return "continue" as const;
                   }
-                  context.upstreamQuietSince = DateTime.makeUnsafe(context.lastProgressAt);
+                  context.upstreamQuietSince = DateTime.makeUnsafe(quietBase);
                   yield* emitProviderEvent({
                     type: "provider_turn.updated",
                     driver,
@@ -13643,7 +13713,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             const nextWake = Math.min(remaining, quietRemaining);
             if (nextWake > 0) {
-              const slice = Math.min(nextWake, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
+              const slice = Math.min(
+                nextWake,
+                ACP_PROMPT_INACTIVITY_SLICE_MILLIS,
+                upstreamQuietNoticeAfterMillis ?? ACP_PROMPT_INACTIVITY_SLICE_MILLIS,
+              );
               yield* Effect.sleep(Duration.millis(slice));
               // Host sleep is not agent silence. Timers either fire late on wake (macOS)
               // or pause while the wall clock jumps (Linux); both overrun a short slice.
@@ -13653,6 +13727,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS
               ) {
                 context.lastProgressAt = now;
+                quietAnchorAt = now;
                 yield* runRuntimeCallbackAtGeneration(generation, clearUpstreamQuietSince(context));
               }
               continue;
@@ -14196,6 +14271,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       : false;
                   if (context.finalized) return;
                   if (deferredBackgroundWork || pendingReply) {
+                    yield* clearUpstreamQuietSince(context);
                     if (!pendingReply && !pendingSteerReply) {
                       yield* settlePendingPromptSteers(context, status);
                     }
@@ -14212,6 +14288,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return;
                   }
                   if (status === "cancelled") {
+                    yield* clearUpstreamQuietSince(context);
                     // Nobody stopped this turn; if the agent exits now, its exit fails the turn.
                     context.promptSettled = true;
                     context.promptSettledStatus = status;

@@ -644,10 +644,11 @@ function protobufFields(
 }
 
 const GEN_ROOT_FIELDS = new Set([1]);
-const GEN_DATA_FIELDS = new Set([4, 12]);
+const GEN_DATA_FIELDS = new Set([4]);
 const GEN_USAGE_FIELDS = new Set([3, 9, 10]);
 const STEP_META_FIELDS = new Set([6, 7, 9]);
 const PROTO_TIME_FIELDS = new Set([1, 2]);
+const ABORTED_STEP_STATUS = 7;
 
 function usageOutputTokens(bytes: Uint8Array): number {
   const usage = protobufFields(bytes, GEN_USAGE_FIELDS);
@@ -665,34 +666,13 @@ function protobufTimestampMs(bytes: Uint8Array): number | undefined {
   return seconds * 1000 + (typeof nanos === "number" ? nanos / 1_000_000 : 0);
 }
 
-function protobufDurationMs(bytes: Uint8Array): number | undefined {
-  const fields = protobufFields(bytes, PROTO_TIME_FIELDS);
-  const seconds = fields.get(1);
-  const nanos = fields.get(2);
-  const secNum = typeof seconds === "number" ? seconds : 0;
-  const nanoNum = typeof nanos === "number" ? nanos : 0;
-  if (secNum < 0 || secNum > 1_000_000_000 || nanoNum < 0) return undefined;
-  const ms = Math.round(secNum * 1000 + nanoNum / 1_000_000);
-  return ms > 0 ? ms : undefined;
-}
-
-/** Primary output tokens (including thinking) and optional streaming duration from one `gen_metadata.data` row. */
-function genMetadataMetrics(bytes: Uint8Array): {
-  readonly outputTokens: number;
-  readonly generationDurationMs?: number;
-} {
+/** Primary output tokens (including thinking) from one `gen_metadata.data` row. */
+function genMetadataOutputTokens(bytes: Uint8Array): number {
   const root = protobufFields(bytes, GEN_ROOT_FIELDS).get(1);
-  if (!(root instanceof Uint8Array)) return { outputTokens: 0 };
-  const data = protobufFields(root, GEN_DATA_FIELDS);
-  const usageBytes = data.get(4);
-  if (!(usageBytes instanceof Uint8Array)) return { outputTokens: 0 };
-  const outputTokens = usageOutputTokens(usageBytes);
-  const durationBytes = data.get(12);
-  const generationDurationMs =
-    durationBytes instanceof Uint8Array ? protobufDurationMs(durationBytes) : undefined;
-  return generationDurationMs === undefined
-    ? { outputTokens }
-    : { outputTokens, generationDurationMs };
+  if (!(root instanceof Uint8Array)) return 0;
+  const usageBytes = protobufFields(root, GEN_DATA_FIELDS).get(4);
+  if (!(usageBytes instanceof Uint8Array)) return 0;
+  return usageOutputTokens(usageBytes);
 }
 
 /** Output tokens and active streaming duration (first token -> generation end) from a DONE `steps.metadata` row. */
@@ -724,6 +704,7 @@ export interface AntigravityRunningOutputMetrics {
   readonly outputTokens: number;
   readonly generationOutputTokens?: number;
   readonly generationDurationMs?: number;
+  readonly generationMetricsState?: "pending" | "ready";
 }
 
 const openConversationMetricsDatabase = (file: string) =>
@@ -870,29 +851,37 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
   const readLock = yield* Semaphore.make(1);
   let fileIdentity = before.identity;
   let lastGenIndex = initial.genIndex;
-  const initialStepIndex = initial.stepIndex;
+  let stepWatermark = initial.stepIndex;
   const countedStepIndices = new Set<number>();
   let sawStepsMetrics = initial.hasStepsMetrics;
+  let hasPendingSteps = false;
   let accumulatedOutputTokens = 0;
   let accumulatedStepGenOutputTokens = 0;
   let accumulatedStepGenDurationMs = 0;
-  let accumulatedFallbackGenOutputTokens = 0;
-  let accumulatedFallbackGenDurationMs = 0;
 
   const currentSnapshot = (): AntigravityRunningOutputMetrics | undefined => {
-    const generationOutputTokens = sawStepsMetrics
-      ? accumulatedStepGenOutputTokens
-      : accumulatedFallbackGenOutputTokens;
-    const generationDurationMs = sawStepsMetrics
-      ? accumulatedStepGenDurationMs
-      : accumulatedFallbackGenDurationMs;
-    const outputTokens = Math.max(accumulatedOutputTokens, generationOutputTokens);
-    if (outputTokens <= 0 && generationDurationMs <= 0) return undefined;
+    const outputTokens = Math.max(accumulatedOutputTokens, accumulatedStepGenOutputTokens);
+    const generationMetricsState = sawStepsMetrics
+      ? hasPendingSteps
+        ? ("pending" as const)
+        : ("ready" as const)
+      : undefined;
+    if (
+      outputTokens <= 0 &&
+      accumulatedStepGenDurationMs <= 0 &&
+      generationMetricsState === undefined
+    ) {
+      return undefined;
+    }
     return {
       outputTokens,
-      ...(generationDurationMs > 0 && generationOutputTokens > 0
-        ? { generationOutputTokens, generationDurationMs }
+      ...(accumulatedStepGenDurationMs > 0 && accumulatedStepGenOutputTokens > 0
+        ? {
+            generationOutputTokens: accumulatedStepGenOutputTokens,
+            generationDurationMs: accumulatedStepGenDurationMs,
+          }
         : {}),
+      ...(generationMetricsState === undefined ? {} : { generationMetricsState }),
     };
   };
 
@@ -918,9 +907,8 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
             });
             let nextGenIndex = lastGenIndex;
             let addedOutputTokens = 0;
-            let addedFallbackGenOutputTokens = 0;
-            let addedFallbackGenDurationMs = 0;
-            if (schema.hasGenMetadata) {
+            // Only read multi-MB gen_metadata blobs when steps.metadata is absent.
+            if (!schema.hasStepsMetrics && schema.hasGenMetadata) {
               const statement = yield* Effect.try({
                 try: () =>
                   database.prepare(
@@ -936,16 +924,7 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
                 if (row === undefined || typeof row["idx"] !== "number") break;
                 nextGenIndex = row["idx"];
                 if (row["data"] instanceof Uint8Array) {
-                  const metrics = genMetadataMetrics(row["data"]);
-                  addedOutputTokens += metrics.outputTokens;
-                  if (
-                    !schema.hasStepsMetrics &&
-                    metrics.outputTokens > 0 &&
-                    metrics.generationDurationMs !== undefined
-                  ) {
-                    addedFallbackGenOutputTokens += metrics.outputTokens;
-                    addedFallbackGenDurationMs += metrics.generationDurationMs;
-                  }
+                  addedOutputTokens += genMetadataOutputTokens(row["data"]);
                 }
                 yield* Effect.yieldNow;
               }
@@ -953,48 +932,76 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
             const newlyCountedSteps: number[] = [];
             let addedStepGenOutputTokens = 0;
             let addedStepGenDurationMs = 0;
+            let nextStepWatermark = stepWatermark;
+            let pendingSteps = false;
             if (schema.hasStepsMetrics) {
-              const rows = yield* Effect.try({
+              const statement = yield* Effect.try({
                 try: () =>
-                  database
-                    .prepare(
-                      "SELECT idx, metadata FROM steps WHERE idx > ? AND step_type = ? AND status = ? ORDER BY idx ASC",
-                    )
-                    .all(initialStepIndex, PLANNER_RESPONSE_STEP_TYPE, DONE_STEP_STATUS),
+                  database.prepare(
+                    "SELECT idx, status, metadata FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx ASC LIMIT 1",
+                  ),
                 catch: sessionLogError,
               });
-              for (const row of rows) {
+              let cursor = stepWatermark;
+              let canAdvanceWatermark = true;
+              while (true) {
+                const row = yield* Effect.try({
+                  try: () => statement.get(cursor, PLANNER_RESPONSE_STEP_TYPE),
+                  catch: sessionLogError,
+                });
+                if (row === undefined || typeof row["idx"] !== "number") break;
                 const idx = row["idx"];
-                if (typeof idx !== "number" || countedStepIndices.has(idx)) continue;
-                newlyCountedSteps.push(idx);
-                if (row["metadata"] instanceof Uint8Array) {
-                  const metrics = stepGenerationMetrics(row["metadata"]);
-                  if (metrics !== undefined) {
-                    addedStepGenOutputTokens += metrics.outputTokens;
-                    addedStepGenDurationMs += metrics.durationMs;
+                const status = row["status"];
+                cursor = idx;
+                if (status === DONE_STEP_STATUS) {
+                  if (countedStepIndices.has(idx)) {
+                    if (canAdvanceWatermark) nextStepWatermark = idx;
+                  } else {
+                    const metrics =
+                      row["metadata"] instanceof Uint8Array
+                        ? stepGenerationMetrics(row["metadata"])
+                        : undefined;
+                    if (metrics !== undefined) {
+                      newlyCountedSteps.push(idx);
+                      addedStepGenOutputTokens += metrics.outputTokens;
+                      addedStepGenDurationMs += metrics.durationMs;
+                      if (canAdvanceWatermark) nextStepWatermark = idx;
+                    } else {
+                      canAdvanceWatermark = false;
+                      pendingSteps = true;
+                    }
                   }
+                } else if (status === ABORTED_STEP_STATUS) {
+                  if (canAdvanceWatermark) nextStepWatermark = idx;
+                } else {
+                  canAdvanceWatermark = false;
+                  pendingSteps = true;
                 }
+                yield* Effect.yieldNow;
               }
             }
             return {
               hasStepsMetrics: schema.hasStepsMetrics,
               nextGenIndex,
               addedOutputTokens,
-              addedFallbackGenOutputTokens,
-              addedFallbackGenDurationMs,
               newlyCountedSteps,
               addedStepGenOutputTokens,
               addedStepGenDurationMs,
+              nextStepWatermark,
+              pendingSteps,
             };
           }),
         ).pipe(Effect.orElseSucceed(() => undefined));
         if (delta !== undefined) {
           if (delta.hasStepsMetrics) sawStepsMetrics = true;
+          hasPendingSteps = delta.pendingSteps;
           lastGenIndex = delta.nextGenIndex;
           accumulatedOutputTokens += delta.addedOutputTokens;
-          accumulatedFallbackGenOutputTokens += delta.addedFallbackGenOutputTokens;
-          accumulatedFallbackGenDurationMs += delta.addedFallbackGenDurationMs;
           for (const idx of delta.newlyCountedSteps) countedStepIndices.add(idx);
+          stepWatermark = delta.nextStepWatermark;
+          for (const idx of countedStepIndices) {
+            if (idx <= stepWatermark) countedStepIndices.delete(idx);
+          }
           accumulatedStepGenOutputTokens += delta.addedStepGenOutputTokens;
           accumulatedStepGenDurationMs += delta.addedStepGenDurationMs;
         }
@@ -1006,15 +1013,4 @@ export const watchAntigravityRunningOutputMetrics = Effect.fn(
         attributes: routineSpan,
       }),
     );
-});
-
-/**
- * Tracks cumulative output tokens written to Antigravity's local `gen_metadata` table during a
- * running turn. ACP `usage_update` notifications omit output counts until `session/prompt` ends.
- */
-export const watchAntigravityRunningOutputTokens = Effect.fn(
-  "AntigravityTurnOutcome.watchRunningOutputTokens",
-)(function* (profileDirectory: string, sessionId: string) {
-  const readMetrics = yield* watchAntigravityRunningOutputMetrics(profileDirectory, sessionId);
-  return readMetrics.pipe(Effect.map((metrics) => metrics?.outputTokens));
 });

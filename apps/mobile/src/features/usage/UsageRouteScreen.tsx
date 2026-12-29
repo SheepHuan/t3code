@@ -1208,12 +1208,15 @@ function ModelsSection(props: {
                   >
                     {detail}
                   </Text>
-                  {speedLabel ? (
+                  {speedLabel && model.generationOutputTokensPerSecond === undefined ? (
                     <Text className="shrink-0 text-right text-sm tabular-nums text-foreground-muted">
                       {speedLabel}
                     </Text>
                   ) : null}
                 </View>
+                {speedLabel && model.generationOutputTokensPerSecond !== undefined ? (
+                  <Text className="text-xs tabular-nums text-foreground-muted">{speedLabel}</Text>
+                ) : null}
               </View>
             </View>
           );

@@ -90,10 +90,30 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
           CASE WHEN ${input.modelFilter !== undefined ? 1 : 0}
             AND json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1
             THEN json_extract(turn.payload_json, '$.turnTokenUsage.models') END AS mixedModels,
-          json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') AS outputTokens,
-          CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER) AS durationMs,
+          CASE
+            WHEN turn.started_at < turn.completed_at
+              AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+              AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'), 0) > 0
+              THEN json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens')
+            ELSE 0
+          END AS outputTokens,
+          CASE
+            WHEN turn.started_at < turn.completed_at
+              AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+              AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'), 0) > 0
+              THEN CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER)
+            ELSE 0
+          END AS durationMs,
           CASE
             WHEN COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs'), 0) > 0
+              AND COALESCE(
+                json_extract(turn.payload_json, '$.turnTokenUsage.generationOutputTokens'),
+                CASE
+                  WHEN json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+                    THEN json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens')
+                END,
+                0
+              ) > 0
               THEN COALESCE(
                 json_extract(turn.payload_json, '$.turnTokenUsage.generationOutputTokens'),
                 json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'),
@@ -103,6 +123,14 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
           END AS generationOutputTokens,
           CASE
             WHEN COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs'), 0) > 0
+              AND COALESCE(
+                json_extract(turn.payload_json, '$.turnTokenUsage.generationOutputTokens'),
+                CASE
+                  WHEN json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+                    THEN json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens')
+                END,
+                0
+              ) > 0
               THEN json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs')
             ELSE 0
           END AS generationDurationMs
@@ -119,10 +147,25 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
           AND (run.status IS NULL OR run.status = 'completed')
           AND turn.completed_at >= ${DateTime.formatIso(from.value)}
           AND turn.completed_at < ${DateTime.formatIso(until.value)}
-          AND turn.started_at < turn.completed_at
-          AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
           AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.localCommand'), 0) = 0
-          AND json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') > 0
+          AND (
+            (
+              turn.started_at < turn.completed_at
+              AND json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+              AND COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'), 0) > 0
+            )
+            OR (
+              COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs'), 0) > 0
+              AND COALESCE(
+                json_extract(turn.payload_json, '$.turnTokenUsage.generationOutputTokens'),
+                CASE
+                  WHEN json_extract(turn.payload_json, '$.turnTokenUsage.usageStatus') = 'complete'
+                    THEN json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens')
+                END,
+                0
+              ) > 0
+            )
+          )
       )
       SELECT
         provider,
@@ -172,7 +215,9 @@ export function summarizeUsageOutputThroughput(
     }
   >();
   for (const row of rows) {
-    if (row.durationMs <= 0 || !isUsageProvider(row.provider)) continue;
+    const hasE2e = row.durationMs > 0 && row.outputTokens > 0;
+    const hasGen = row.generationDurationMs > 0 && row.generationOutputTokens > 0;
+    if ((!hasE2e && !hasGen) || !isUsageProvider(row.provider)) continue;
     const usageModel = (model: string) =>
       row.provider === "opencode"
         ? (parseOpenCodeModelSlug(model)?.modelID ?? model)
@@ -195,19 +240,21 @@ export function summarizeUsageOutputThroughput(
     const outputModel = model === "" ? undefined : (modelAliases.get(model) ?? model);
     const key = outputModel === undefined ? `${row.provider}\0` : `${row.provider}\0${outputModel}`;
     const existing = merged.get(key);
-    const genOutput = row.generationDurationMs > 0 ? Math.max(0, row.generationOutputTokens) : 0;
-    const genDuration = row.generationDurationMs > 0 ? Math.max(0, row.generationDurationMs) : 0;
+    const e2eOutput = hasE2e ? row.outputTokens : 0;
+    const e2eDuration = hasE2e ? row.durationMs : 0;
+    const genOutput = hasGen ? row.generationOutputTokens : 0;
+    const genDuration = hasGen ? row.generationDurationMs : 0;
     if (existing !== undefined) {
-      existing.outputTokens += row.outputTokens;
-      existing.durationMs += row.durationMs;
+      existing.outputTokens += e2eOutput;
+      existing.durationMs += e2eDuration;
       existing.generationOutputTokens += genOutput;
       existing.generationDurationMs += genDuration;
     } else {
       merged.set(key, {
         provider: row.provider,
         ...(outputModel === undefined ? {} : { model: outputModel }),
-        outputTokens: row.outputTokens,
-        durationMs: row.durationMs,
+        outputTokens: e2eOutput,
+        durationMs: e2eDuration,
         generationOutputTokens: genOutput,
         generationDurationMs: genDuration,
       });

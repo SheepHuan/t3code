@@ -130,6 +130,27 @@ describe("thread execution presentation", () => {
       tokensPerSecond: 50,
       generationTokensPerSecond: 120,
     });
+    // Native generation metrics still surface when ACP final usage is unavailable.
+    expect(
+      deriveThreadActivityRun({
+        ...projection,
+        providerTurns: [
+          {
+            ...turn,
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "unavailable",
+              hasSubagents: false,
+              generationOutputTokens: 120,
+              generationDurationMs: 1_000,
+            },
+          },
+        ],
+      })?.latestCompletedOutputSpeed,
+    ).toEqual({
+      runId: completed.id,
+      generationTokensPerSecond: 120,
+    });
     expect(speed([{ ...turn, completedAt: now }])).toBeUndefined();
     expect(speed([{ ...turn, status: "failed" }])).toBeUndefined();
     expect(speed([{ ...turn, runAttemptId: RunAttemptId.make("other") }])).toBeUndefined();

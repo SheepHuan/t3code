@@ -1515,7 +1515,11 @@ function deriveTurnFolds(input: {
     const outputTokensPerSecond = speed?.runId === runId ? speed.tokensPerSecond : undefined;
     const generationTokensPerSecond =
       speed?.runId === runId ? speed.generationTokensPerSecond : undefined;
-    if (!hasFoldableWork && outputTokensPerSecond === undefined) {
+    if (
+      !hasFoldableWork &&
+      outputTokensPerSecond === undefined &&
+      generationTokensPerSecond === undefined
+    ) {
       continue;
     }
 

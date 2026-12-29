@@ -108,7 +108,7 @@ export interface ThreadRunSummary {
   readonly upstreamQuietSince?: string;
   readonly latestCompletedOutputSpeed?: {
     readonly runId: RunId;
-    readonly tokensPerSecond: number;
+    readonly tokensPerSecond?: number;
     readonly generationTokensPerSecond?: number;
   };
   /**

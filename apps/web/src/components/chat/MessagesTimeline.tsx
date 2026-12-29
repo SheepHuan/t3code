@@ -842,7 +842,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const speed = latestRun?.latestCompletedOutputSpeed;
   const showFallbackSpeed =
     speed !== undefined &&
-    !rows.some((row) => row.kind === "turn-fold" && row.outputTokensPerSecond !== undefined);
+    !rows.some(
+      (row) =>
+        row.kind === "turn-fold" &&
+        (row.outputTokensPerSecond !== undefined || row.generationTokensPerSecond !== undefined),
+    );
   const matchedApprovalRequestIds = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
     const entries =

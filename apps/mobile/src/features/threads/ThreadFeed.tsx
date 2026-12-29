@@ -2162,6 +2162,52 @@ function RunFoldWorking(props: {
   );
 }
 
+function ThreadThinkingWithRunningStatus(props: {
+  readonly environmentId: EnvironmentId;
+  readonly rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
+  readonly iconSubtleColor: ColorValue;
+  readonly label?: string;
+  readonly waitingOnSubagents?: number | undefined;
+  readonly providerStartingLabel?: string | undefined;
+  readonly providerStartingDriver?: string | undefined;
+  readonly showRunningStatus: boolean;
+}) {
+  const speed = use(RunningOutputSpeedContext);
+  const t = useUiTranslation();
+  const messages = useMessages();
+  const showStatus =
+    props.showRunningStatus && props.providerStartingLabel === undefined && speed !== null;
+  const quietSince = showStatus ? speed.upstreamQuietSince : undefined;
+  const nowMs = toServerClock(props.environmentId, useVisibleSecondClock(quietSince !== undefined));
+  const speedLabel = showStatus
+    ? formatOutputSpeedPair(t, {
+        outputTokensPerSecond: speed.tokensPerSecond,
+        generationTokensPerSecond: speed.generationTokensPerSecond,
+      })
+    : null;
+  const quietLabel =
+    quietSince === undefined
+      ? null
+      : t("Waiting for upstream response ({duration})", {
+          duration: formatWholeSecondsDuration(
+            Math.max(0, nowMs - Date.parse(quietSince)),
+            messages,
+          ),
+        });
+  return (
+    <ThreadThinkingRow
+      rowSizing={props.rowSizing}
+      iconSubtleColor={props.iconSubtleColor}
+      label={props.label}
+      waitingOnSubagents={props.waitingOnSubagents}
+      providerStartingLabel={props.providerStartingLabel}
+      providerStartingDriver={props.providerStartingDriver}
+      speedLabel={speedLabel}
+      quietLabel={quietLabel}
+    />
+  );
+}
+
 function RunFoldButton({
   entry,
   environmentId,
@@ -2294,6 +2340,7 @@ function renderFeedEntry(
     | "canForkThread"
     | "forkSettings"
     | "forkDestinationMenu"
+    | "toolCallVisibility"
     | "worktreeSetup"
     | "runRetry"
   > & {
@@ -2454,13 +2501,15 @@ function renderFeedEntry(
 
   if (entry.type === "thinking") {
     return (
-      <ThreadThinkingRow
+      <ThreadThinkingWithRunningStatus
+        environmentId={props.environmentId}
         rowSizing={props.workRowSizing}
         iconSubtleColor={iconSubtleColor}
         label={entry.label}
         waitingOnSubagents={entry.waitingOnSubagents}
         providerStartingLabel={entry.providerStartingLabel}
         providerStartingDriver={entry.providerStartingDriver}
+        showRunningStatus={props.toolCallVisibility === "zen"}
       />
     );
   }
@@ -4632,7 +4681,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const showFallbackSpeed =
     speed !== undefined &&
     !presentedFeed.some(
-      (entry) => entry.type === "run-fold" && entry.outputTokensPerSecond !== undefined,
+      (entry) =>
+        entry.type === "run-fold" &&
+        (entry.outputTokensPerSecond !== undefined ||
+          entry.generationTokensPerSecond !== undefined),
     );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
@@ -5287,14 +5339,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     switch (entry.type) {
       case "run-fold":
-        if (entry.agents || entry.agentsOnly || entry.deferredWorkItemIds?.length) return undefined;
+        if (
+          entry.agents ||
+          entry.agentsOnly ||
+          entry.deferredWorkItemIds?.length ||
+          entry.outputTokensPerSecond !== undefined ||
+          entry.generationTokensPerSecond !== undefined
+        )
+          return undefined;
         return entry.workingSince === undefined
           ? resolveThreadFeedFixedItemSize(entry.type)
           : undefined;
       case "work-toggle":
         return entry.thought ? undefined : WORK_GROUP_TOGGLE_HEIGHT;
       case "thinking":
-        return WORK_GROUP_TOGGLE_HEIGHT;
+        return props.toolCallVisibility === "zen" ? undefined : WORK_GROUP_TOGGLE_HEIGHT;
       case "activity-group":
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
           return undefined;
@@ -5457,6 +5516,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 pendingFoldMessageId,
                 setupFoldRowId,
                 worktreeSetup: props.worktreeSetup,
+                toolCallVisibility: props.toolCallVisibility,
                 setupDetailsOpen,
                 onOpenSetupDetails: openSetupDetails,
                 onEditPendingMessage: props.onEditPendingMessage,

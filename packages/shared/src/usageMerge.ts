@@ -380,7 +380,7 @@ export function mergeUsage(
   >();
   for (const { summary } of current) {
     for (const sample of summary.outputThroughput ?? []) {
-      const hasE2e = sample.durationMs > 0;
+      const hasE2e = sample.durationMs > 0 && sample.outputTokens > 0;
       const genDurationMs = sample.generationDurationMs ?? 0;
       const genOutputTokens = sample.generationOutputTokens ?? sample.outputTokens;
       const hasGen = genDurationMs > 0 && genOutputTokens > 0;
