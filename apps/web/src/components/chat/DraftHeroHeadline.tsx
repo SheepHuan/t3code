@@ -1,6 +1,7 @@
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import {
+  normalizeTagName,
   resolveCanonicalTagIds,
   type EnvironmentId,
   type ProjectId,
@@ -21,7 +22,7 @@ import {
   getTagsForRepositoryKeys,
   resolveActiveCanonicalTagIds,
 } from "@t3tools/client-runtime/state/tags";
-import { CheckIcon, TagIcon } from "lucide-react";
+import { CheckIcon, FolderIcon, TagIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { T, useGT } from "gt-react";
@@ -29,7 +30,6 @@ import { T, useGT } from "gt-react";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand } from "~/keybindings";
-import { projectIconSwatchClassName } from "~/projectIconColors";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useMergedTagRegistry } from "~/state/tags";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -68,6 +68,7 @@ import {
   useSidebarPreferences,
 } from "../sidebar/sidebarPreferences";
 import { ProjectLabel } from "../ProjectLabel";
+import { TagGlyph } from "../TagGlyph";
 import { useSortedProjectGroups } from "../CommandPaletteLookups";
 import {
   RepositoryScopePicker,
@@ -533,30 +534,62 @@ export function DraftHeroHeadline({
     return true;
   };
 
+  const primaryDerivedTag = !isScratchDraft ? (derivedTags[0] ?? null) : null;
+  const projectTriggerPillMode = hasResolvedProject && !isScratchDraft;
+  const distinctDerivedTagNames = displayProjectTitle
+    ? derivedTags
+        .filter((tag) => normalizeTagName(tag.name) !== normalizeTagName(displayProjectTitle))
+        .map((tag) => tag.name)
+    : [];
+  const projectTooltipText =
+    displayProjectTitle && !isScratchDraft
+      ? distinctDerivedTagNames.length > 0
+        ? `${displayProjectTitle} · ${distinctDerivedTagNames.join(", ")}`
+        : displayProjectTitle
+      : null;
+
   const projectSelector = shouldShowProjectMenu ? (
     <>
       <Tooltip>
         <TooltipTrigger
           render={
             <InlineButton
-              tone="picker"
+              tone={projectTriggerPillMode ? "pill" : "picker"}
               aria-label={
                 isScratchDraft ? t("No project") : (displayProjectTitle ?? t("Choose a project"))
               }
               data-draft-project-trigger=""
-              className="pointer-events-auto min-w-0 max-w-full align-baseline"
+              data-draft-project-tag-id={primaryDerivedTag?.id}
+              className={cn(
+                "pointer-events-auto min-w-0 max-w-full",
+                !projectTriggerPillMode && "align-baseline",
+              )}
               onClick={() => openPickerWithTag(null, false)}
             />
           }
         >
+          {projectTriggerPillMode ? (
+            primaryDerivedTag !== null ? (
+              <TagGlyph
+                icon={primaryDerivedTag.icon}
+                className="size-[0.9em] shrink-0 text-muted-foreground"
+              />
+            ) : (
+              <FolderIcon
+                aria-hidden="true"
+                strokeWidth={1.8}
+                className="size-[0.9em] shrink-0 text-muted-foreground"
+              />
+            )
+          ) : null}
           <ProjectLabel
             name={isScratchDraft ? t("No project") : (displayProjectTitle ?? t("Choose a project"))}
             project={isScratchDraft ? undefined : (activeProjectGroup ?? undefined)}
           />
         </TooltipTrigger>
-        {displayProjectTitle && !isScratchDraft ? (
-          <TooltipPopup side="top" dir={textDirection(displayProjectTitle)}>
-            {displayProjectTitle}
+        {projectTooltipText ? (
+          <TooltipPopup side="top" dir={textDirection(projectTooltipText)}>
+            {projectTooltipText}
           </TooltipPopup>
         ) : null}
       </Tooltip>
@@ -597,12 +630,10 @@ export function DraftHeroHeadline({
         <PopoverTrigger
           render={
             <InlineButton
-              tone={scratchTags.length > 0 ? "picker" : "muted"}
+              tone={scratchTags.length > 0 ? "pill" : "muted"}
               data-draft-tag-trigger=""
               aria-label={
-                scratchTags.length > 0
-                  ? scratchTags.map((tag) => `#${tag.name}`).join(", ")
-                  : gt`Add tag`
+                scratchTags.length > 0 ? scratchTags.map((tag) => tag.name).join(", ") : gt`Add tag`
               }
               className="pointer-events-auto min-w-0 max-w-full shrink"
             />
@@ -612,14 +643,8 @@ export function DraftHeroHeadline({
             <span className="inline-flex min-w-0 max-w-full items-center gap-2">
               {scratchTags.slice(0, MAX_VISIBLE_INLINE_TAGS).map((tag) => (
                 <span key={tag.id} className="inline-flex min-w-0 items-center gap-1.5">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-2 shrink-0 rounded-full",
-                      projectIconSwatchClassName(tag.color),
-                    )}
-                  />
-                  <span className="truncate">#{tag.name}</span>
+                  <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{tag.name}</span>
                 </span>
               ))}
               {scratchTags.length > MAX_VISIBLE_INLINE_TAGS ? (
@@ -658,14 +683,8 @@ export function DraftHeroHeadline({
                       selected && "bg-accent",
                     )}
                   >
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        projectIconSwatchClassName(tag.color),
-                      )}
-                    />
-                    <span className="min-w-0 flex-1 truncate font-medium">#{tag.name}</span>
+                    <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-medium">{tag.name}</span>
                     {selected ? (
                       <CheckIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
                     ) : null}
@@ -683,66 +702,6 @@ export function DraftHeroHeadline({
           </div>
         </PopoverPopup>
       </Popover>
-    ) : null;
-
-  const derivedTagTriggers =
-    !isScratchDraft && shouldShowProjectMenu && derivedTags.length > 0 ? (
-      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1.5">
-        {derivedTags.slice(0, MAX_VISIBLE_INLINE_TAGS).map((tag) => (
-          <Tooltip key={tag.id}>
-            <TooltipTrigger
-              render={
-                <InlineButton
-                  tone="muted"
-                  data-draft-derived-tag={tag.id}
-                  className="pointer-events-auto min-w-0 max-w-full shrink"
-                  onClick={() => openPickerWithTag(tag.id)}
-                />
-              }
-            >
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={cn(
-                    "size-2 shrink-0 rounded-full",
-                    projectIconSwatchClassName(tag.color),
-                  )}
-                />
-                <span className="truncate">#{tag.name}</span>
-              </span>
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">
-              {gt`Filter repositories by #${{ name: tag.name }}`}
-            </TooltipPopup>
-          </Tooltip>
-        ))}
-        {derivedTags.length > MAX_VISIBLE_INLINE_TAGS ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <InlineButton
-                  tone="muted"
-                  data-draft-derived-tag-overflow=""
-                  aria-label={derivedTags
-                    .slice(MAX_VISIBLE_INLINE_TAGS)
-                    .map((tag) => `#${tag.name}`)
-                    .join(", ")}
-                  className="pointer-events-auto"
-                  onClick={() => openPickerWithTag(null, true)}
-                />
-              }
-            >
-              <span>+{derivedTags.length - MAX_VISIBLE_INLINE_TAGS}</span>
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">
-              {derivedTags
-                .slice(MAX_VISIBLE_INLINE_TAGS)
-                .map((tag) => `#${tag.name}`)
-                .join(", ")}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-      </span>
     ) : null;
 
   const noProjectShortcut = shortcutLabelForCommand(keybindings, "chat.newWithoutProject");
@@ -783,8 +742,7 @@ export function DraftHeroHeadline({
   }
 
   const showScratchSubRow = isScratchDraft && scratchWorkspaceRoot !== null;
-  const showRepoSubRow =
-    !isScratchDraft && (derivedTagTriggers !== null || orStartWithoutProject !== null);
+  const showRepoSubRow = !isScratchDraft && orStartWithoutProject !== null;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
@@ -821,12 +779,6 @@ export function DraftHeroHeadline({
         </div>
       ) : showRepoSubRow ? (
         <div className="mt-2 flex min-h-6 w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm">
-          {derivedTagTriggers}
-          {derivedTagTriggers !== null && orStartWithoutProject !== null ? (
-            <span aria-hidden className="text-muted-foreground/40">
-              ·
-            </span>
-          ) : null}
           {orStartWithoutProject}
         </div>
       ) : null}

@@ -18,6 +18,7 @@ import {
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
+  type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
 import {
@@ -34,10 +35,8 @@ import {
 import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
-import { cn } from "~/lib/utils";
 import { filterNonBotProjects } from "../../lib/bot";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
-import { projectIconSwatchClassName } from "../../projectIconColors";
 import { useEnvironments } from "../../state/environments";
 import {
   useProjects,
@@ -47,13 +46,9 @@ import {
 } from "../../state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import {
-  nextDefaultTagColor,
-  resolveProjectRepositoryKey,
-  useMergedTagRegistry,
-  useTagActions,
-} from "../../state/tags";
+import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../../state/tags";
 import { TagEditDialog } from "../ScratchThreadTagDialog";
+import { TagGlyph } from "../TagGlyph";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -179,6 +174,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   const handleSaveTag = async (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly icon: TagIconName | null;
     readonly draftScopeDefault: TagDraftScopeDefault | null;
   }) => {
     setSaving(true);
@@ -188,6 +184,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
         id: editing.id,
         name: input.name,
         color: input.color,
+        icon: input.icon,
         draftScopeDefault: input.draftScopeDefault,
       });
       setSaving(false);
@@ -202,6 +199,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     const result = await createTag({
       name: input.name,
       color: input.color,
+      icon: input.icon,
       sortOrder: maxSort + 1,
       draftScopeDefault: input.draftScopeDefault,
     });
@@ -302,14 +300,8 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                 key={tag.id}
                 title={
                   <span className="inline-flex items-center gap-2">
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-2.5 shrink-0 rounded-full",
-                        projectIconSwatchClassName(tag.color),
-                      )}
-                    />
-                    <span>#{tag.name}</span>
+                    <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span>{tag.name}</span>
                   </span>
                 }
                 description={descriptionParts.join(" · ")}
@@ -415,14 +407,11 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                           aria-pressed={active}
                           onClick={() => void handleToggleRepoTag(repo.repositoryKey, tag.id)}
                         >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "size-2 shrink-0 rounded-full",
-                              projectIconSwatchClassName(tag.color),
-                            )}
+                          <TagGlyph
+                            icon={tag.icon}
+                            className="size-3 shrink-0 text-muted-foreground"
                           />
-                          <span>#{tag.name}</span>
+                          <span>{tag.name}</span>
                           {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}
                         </Button>
                       );
@@ -438,7 +427,6 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
       <TagEditDialog
         open={dialogState.open}
         tag={dialogState.tag}
-        defaultColor={nextDefaultTagColor(tagRegistry.tags.length)}
         boundRepositories={
           dialogState.tag
             ? deriveTagBoundRepositories({

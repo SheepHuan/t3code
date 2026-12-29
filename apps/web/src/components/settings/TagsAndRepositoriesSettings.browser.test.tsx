@@ -143,8 +143,8 @@ describe("TagsAndRepositoriesSettings", () => {
       />,
     );
 
-    await expect.element(page.getByText("#Beidou").first()).toBeVisible();
-    await expect.element(page.getByText("#T3code").first()).toBeVisible();
+    await expect.element(page.getByText("Beidou").first()).toBeVisible();
+    await expect.element(page.getByText("T3code").first()).toBeVisible();
     await expect.element(page.getByText("beidou-fe")).toBeVisible();
     await expect.element(page.getByText("DCIM前后端")).not.toBeInTheDocument();
 
@@ -158,7 +158,7 @@ describe("TagsAndRepositoriesSettings", () => {
       orderedTagIds: [TAG_B, TAG_A],
     });
 
-    const t3codeBindingButtons = page.getByRole("button", { name: "#T3code" });
+    const t3codeBindingButtons = page.getByRole("button", { name: "T3code", exact: true });
     await userEvent.click(t3codeBindingButtons.first());
     expect(actions.setRepositoryTags).toHaveBeenCalledWith({
       repositoryKey: "repo:beidou-fe",
@@ -170,13 +170,15 @@ describe("TagsAndRepositoriesSettings", () => {
 
     await userEvent.click(page.getByRole("button", { name: "New tag" }));
     await userEvent.fill(page.getByRole("textbox", { name: "Tag name" }), "Ops");
+    await userEvent.click(page.getByRole("radio", { name: "Terminal" }));
     await userEvent.click(page.getByRole("button", { name: "Create" }));
     expect(actions.createTag).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "Ops", sortOrder: 2 }),
+      expect.objectContaining({ name: "Ops", icon: "terminal", sortOrder: 2 }),
     );
 
-    // Edit #Beidou to configure specific default repository.
+    // Edit Beidou to configure icon and specific default repository.
     await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await userEvent.click(page.getByRole("radio", { name: "Compass" }));
     await userEvent.click(page.getByTestId("tag-edit-default-scope-trigger"));
     await userEvent.click(page.getByRole("option", { name: "Specific repositories" }));
     await userEvent.click(
@@ -186,6 +188,7 @@ describe("TagsAndRepositoriesSettings", () => {
     expect(actions.updateTag).toHaveBeenCalledWith(
       expect.objectContaining({
         id: TAG_A,
+        icon: "compass",
         draftScopeDefault: {
           mode: "repositories",
           repositoryKeys: ["repo:beidou-fe"],

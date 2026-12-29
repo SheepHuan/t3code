@@ -38,8 +38,50 @@ export function resolveRepositoryKey(input: {
 
 const TAG_ID_MAX_LENGTH = 64;
 const TAG_NAME_MAX_LENGTH = 40;
+const TAG_ICON_NAME_MAX_LENGTH = 64;
 export const MAX_AUTO_SCRATCH_TAGS = 2;
 export const MAX_TAG_DRAFT_SCOPE_REPOSITORIES = 16;
+
+export const TagIconName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(TAG_ICON_NAME_MAX_LENGTH),
+  Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+);
+export type TagIconName = typeof TagIconName.Type;
+
+const CURATED_TAG_ICON_NAMES = [
+  "compass",
+  "terminal",
+  "code-2",
+  "layers",
+  "server",
+  "database",
+  "cloud",
+  "globe",
+  "smartphone",
+  "monitor",
+  "bot",
+  "brain",
+  "rocket",
+  "box",
+  "wrench",
+  "flask-conical",
+  "shield-check",
+  "book-open",
+  "briefcase",
+  "target",
+  "zap",
+  "network",
+  "star",
+] as const;
+export type CuratedTagIconName = (typeof CURATED_TAG_ICON_NAMES)[number];
+
+export function normalizeTagIconName(value: TagIconName | null | undefined): TagIconName | null {
+  if (value == null) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed.length === 0 || trimmed.length > TAG_ICON_NAME_MAX_LENGTH) return null;
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trimmed)) return null;
+  return TagIconName.make(trimmed);
+}
 
 export const TagDraftScopeDefault = Schema.Union([
   Schema.Struct({
@@ -126,6 +168,7 @@ export const TagEntity = Schema.Struct({
   name: TagName,
   normalizedName: Schema.String,
   color: ProjectIconColor,
+  icon: Schema.optionalKey(Schema.NullOr(TagIconName)),
   sortOrder: Schema.Number,
   pinnedAt: Schema.NullOr(IsoDateTime),
   draftScopeDefault: Schema.optionalKey(Schema.NullOr(TagDraftScopeDefault)),
@@ -175,6 +218,7 @@ export const TagCreateInput = Schema.Struct({
   id: Schema.optional(TagId),
   name: TagName,
   color: ProjectIconColor,
+  icon: Schema.optional(Schema.NullOr(TagIconName)),
   sortOrder: Schema.optional(Schema.Number),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   draftScopeDefault: Schema.optional(Schema.NullOr(TagDraftScopeDefault)),
@@ -186,6 +230,7 @@ export const TagUpdateInput = Schema.Struct({
   id: TagId,
   name: Schema.optional(TagName),
   color: Schema.optional(ProjectIconColor),
+  icon: Schema.optional(Schema.NullOr(TagIconName)),
   sortOrder: Schema.optional(Schema.Number),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   draftScopeDefault: Schema.optional(Schema.NullOr(TagDraftScopeDefault)),
@@ -288,6 +333,7 @@ const tagsEqual = (left: TagEntity, right: TagEntity): boolean =>
   left.name === right.name &&
   left.normalizedName === right.normalizedName &&
   left.color === right.color &&
+  (left.icon ?? null) === (right.icon ?? null) &&
   left.sortOrder === right.sortOrder &&
   left.pinnedAt === right.pinnedAt &&
   tagDraftScopeDefaultsEqual(left.draftScopeDefault, right.draftScopeDefault) &&

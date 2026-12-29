@@ -242,6 +242,7 @@ import Migration0222 from "./Migrations/222_WorkItemThreadIndex.ts";
 import Migration0223 from "./Migrations/223_RepairCrossProjectSubagentWorkspaceRoot.ts";
 import Migration0224 from "./Migrations/224_EventPromptSequenceIndexJsonValid.ts";
 import Migration0225 from "./Migrations/225_NonIdleCompactionMessageIndexes.ts";
+import Migration0226 from "./Migrations/226_TagIcon.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -472,6 +473,7 @@ const migrationEntries = [
   [223, "RepairCrossProjectSubagentWorkspaceRoot", Migration0223],
   [224, "EventPromptSequenceIndexJsonValid", Migration0224],
   [225, "NonIdleCompactionMessageIndexes", Migration0225],
+  [226, "TagIcon", Migration0226],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

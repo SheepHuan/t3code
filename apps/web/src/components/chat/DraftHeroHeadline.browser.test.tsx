@@ -299,11 +299,10 @@ it("reuses the repository scope picker dialog on the draft hero for multi-repo s
     },
   ]);
   await vi.waitFor(() => {
-    expect(document.querySelector(`[data-draft-derived-tag="${tagBetaId}"]`)?.textContent).toBe(
-      "#Beta",
-    );
+    const projectTrigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+    expect(projectTrigger?.getAttribute("data-draft-project-tag-id")).toBe(tagBetaId);
   });
-  expect(document.querySelector(`[data-draft-derived-tag="${tagDocsId}"]`)).toBeNull();
+  expect(document.querySelector(`[data-draft-derived-tag]`)).toBeNull();
 });
 
 it("selects multiple repositories in the new-thread command palette before starting a draft", async () => {
@@ -520,23 +519,23 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect.element(tagTrigger).toBeVisible();
   await tagTrigger.click();
 
-  await page.getByRole("button", { name: "#Beidou", exact: true }).click();
+  await page.getByRole("button", { name: "Beidou", exact: true }).click();
   await vi.waitFor(() => {
     expect(useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds).toEqual(
       [unknownRemoteTagId, tagBeidouId],
     );
   });
-  await page.getByRole("button", { name: "#T3code", exact: true }).click();
+  await page.getByRole("button", { name: "T3code", exact: true }).click();
   await vi.waitFor(() => {
     expect(useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds).toEqual(
       [unknownRemoteTagId, tagBeidouId, tagT3Id],
     );
   });
-  const twoTagsButton = page.getByRole("button", { name: "#Beidou, #T3code", exact: true });
+  const twoTagsButton = page.getByRole("button", { name: "Beidou, T3code", exact: true });
   await expect.element(twoTagsButton).toBeVisible();
   // Two selected tags stay fully visible inline without "+1".
-  expect(twoTagsButton.element().textContent).toContain("#Beidou");
-  expect(twoTagsButton.element().textContent).toContain("#T3code");
+  expect(twoTagsButton.element().textContent).toContain("Beidou");
+  expect(twoTagsButton.element().textContent).toContain("T3code");
   expect(twoTagsButton.element().textContent).not.toContain("+1");
 
   await page.getByRole("button", { name: "Clear tags", exact: true }).click();
@@ -553,7 +552,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
 
   const tagFilterGroup = page.getByTestId("repository-picker-tag-filters");
   await expect.element(tagFilterGroup).toBeVisible();
-  await tagFilterGroup.getByRole("button", { name: "#Beidou", exact: true }).click();
+  await tagFilterGroup.getByRole("button", { name: "Beidou", exact: true }).click();
 
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
@@ -565,22 +564,22 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     );
   });
 
-  // 3. Picking a repo with typed prompt preserves the prompt, clears manual scratch tags, and renders the derived tag trigger.
+  // 3. Picking a repo with typed prompt preserves the prompt, clears manual scratch tags, and folds the tag icon into the heading pill without duplicating a tag row below.
   useComposerDraftStore.getState().setPrompt(draftId, "Investigate power telemetry");
   await userEvent.click(page.elementLocator(projectTrigger));
   await page
     .getByTestId("repository-picker-tag-filters")
-    .getByRole("button", { name: "#Beidou", exact: true })
+    .getByRole("button", { name: "Beidou", exact: true })
     .click();
   await page.getByRole("option", { name: /beidou-fe/ }).click();
   await page.getByRole("button", { name: "Use beidou-fe", exact: true }).click();
 
   await vi.waitFor(() => {
-    const derivedTrigger = document.querySelector<HTMLElement>(
-      `[data-draft-derived-tag="${tagBeidouId}"]`,
-    );
-    expect(derivedTrigger?.textContent).toBe("#Beidou");
+    const repoTrigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+    expect(repoTrigger?.getAttribute("data-draft-project-tag-id")).toBe(tagBeidouId);
+    expect(repoTrigger?.querySelector("[data-slot='tag-glyph']")).not.toBeNull();
   });
+  expect(document.querySelector(`[data-draft-derived-tag="${tagBeidouId}"]`)).toBeNull();
   expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(
     "Investigate power telemetry",
   );
@@ -588,20 +587,24 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds,
   ).toBeUndefined();
 
-  // Clicking the derived tag opens the picker pre-filtered to #Beidou, and switching back to tagged scratch keeps the prompt.
+  // Clicking the heading pill opens the picker on "All" (not pre-filtered to Beidou), and filtering to Beidou to switch back to tagged scratch keeps the prompt.
   await userEvent.click(
-    page.elementLocator(
-      document.querySelector<HTMLElement>(`[data-draft-derived-tag="${tagBeidouId}"]`)!,
-    ),
+    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
   );
   await expect
     .element(
       page
         .getByTestId("repository-picker-tag-filters")
-        .getByRole("button", { name: "#Beidou", exact: true }),
+        .getByRole("button", { name: "All", exact: true }),
     )
     .toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
+
+  await page
+    .getByTestId("repository-picker-tag-filters")
+    .getByRole("button", { name: "Beidou", exact: true })
+    .click();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
 
   // Clear the pre-selected beidou-fe to switch back to tagged no-repo draft.
@@ -623,7 +626,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await userEvent.click(page.elementLocator(openTrigger));
   await page
     .getByTestId("repository-picker-tag-filters")
-    .getByRole("button", { name: "#Beidou", exact: true })
+    .getByRole("button", { name: "Beidou", exact: true })
     .click();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
 
@@ -759,7 +762,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect.element(overflowToggle).toHaveTextContent("+1");
   await expect
     .element(
-      page.getByTestId("repository-picker-tag-filters").getByRole("button", { name: "#Empty" }),
+      page.getByTestId("repository-picker-tag-filters").getByRole("button", { name: "Empty" }),
     )
     .not.toBeInTheDocument();
 
@@ -767,16 +770,16 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "true");
   await page
     .getByTestId("repository-picker-tag-filters")
-    .getByRole("button", { name: "#Empty", exact: true })
+    .getByRole("button", { name: "Empty", exact: true })
     .click();
   await overflowToggle.click();
-  // Collapsing promotes #Empty into the single row.
+  // Collapsing promotes Empty into the single row.
   await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "false");
   await expect
     .element(
       page
         .getByTestId("repository-picker-tag-filters")
-        .getByRole("button", { name: "#Empty", exact: true }),
+        .getByRole("button", { name: "Empty", exact: true }),
     )
     .toHaveAttribute("aria-pressed", "true");
 
@@ -786,13 +789,13 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   });
   await vi.waitFor(() => {
     const triggerEl = document.querySelector<HTMLElement>("[data-draft-tag-trigger]");
-    expect(triggerEl?.textContent).toContain("#Beidou");
-    expect(triggerEl?.textContent).toContain("#T3code");
+    expect(triggerEl?.textContent).toContain("Beidou");
+    expect(triggerEl?.textContent).toContain("T3code");
     expect(triggerEl?.textContent).toContain("+1");
   });
 
-  // 6. Maximum-length 40-char unbroken tags stay within bounds in the draft heading,
-  // single-row filter bar (including when opening derived "+1" with 0 overflow), and repository rows.
+  // 6. Maximum-length 40-char unbroken tags stay within bounds in the picker filter bar
+  // and repository rows while the heading shows the single project pill without duplicating tags.
   await page
     .getByTestId("repository-picker-tag-filters")
     .getByRole("button", { name: "All" })
@@ -845,31 +848,32 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     },
   ]);
   await vi.waitFor(() => {
-    expect(document.querySelector("[data-draft-derived-tag-overflow]")?.textContent).toBe("+1");
+    expect(
+      document
+        .querySelector<HTMLElement>("[data-draft-project-trigger]")
+        ?.getAttribute("data-draft-project-tag-id"),
+    ).toBe(tagBeidouId);
   });
-  const longDerivedTrigger = document.querySelector<HTMLElement>(
-    `[data-draft-derived-tag="${tagBeidouId}"]`,
-  );
-  if (!longDerivedTrigger) throw new Error("Expected max-length derived tag trigger");
-  const heroContainer = longDerivedTrigger.closest<HTMLElement>("div.mx-auto");
+  expect(document.querySelector("[data-draft-derived-tag-overflow]")).toBeNull();
+  const repoPillTrigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+  if (!repoPillTrigger) throw new Error("Expected draft project pill trigger");
+  const heroContainer = repoPillTrigger.closest<HTMLElement>("div.mx-auto");
   if (!heroContainer) throw new Error("Expected draft hero container");
   const prevHeroWidth = heroContainer.style.width;
   try {
     heroContainer.style.width = "260px";
-    expect(longDerivedTrigger.getBoundingClientRect().right).toBeLessThanOrEqual(
+    expect(repoPillTrigger.getBoundingClientRect().right).toBeLessThanOrEqual(
       heroContainer.getBoundingClientRect().right + 1,
     );
   } finally {
     heroContainer.style.width = prevHeroWidth;
   }
-  await userEvent.click(
-    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-derived-tag-overflow]")!),
-  );
+  await userEvent.click(page.elementLocator(repoPillTrigger));
   await expect
     .element(
       page
         .getByTestId("repository-picker-tag-filters")
-        .getByRole("button", { name: "#BackendServices" }),
+        .getByRole("button", { name: "BackendServices" }),
     )
     .toBeVisible();
   const beidouOptionEl = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
@@ -878,7 +882,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   if (!beidouOptionEl) throw new Error("Expected beidou-fe option row");
   const optionRect = beidouOptionEl.getBoundingClientRect();
   const maxLenBadgeText = Array.from(beidouOptionEl.querySelectorAll<HTMLElement>("span")).find(
-    (span) => span.textContent === `#${maxLenTagName}`,
+    (span) => span.textContent === maxLenTagName,
   );
   if (!maxLenBadgeText) throw new Error("Expected max-length repository tag badge");
   expect(maxLenBadgeText.getBoundingClientRect().right).toBeLessThanOrEqual(optionRect.right + 1);
@@ -907,7 +911,7 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
   ]);
   await page
     .getByTestId("repository-picker-tag-filters")
-    .getByRole("button", { name: `#${maxLenTagName}` })
+    .getByRole("button", { name: maxLenTagName })
     .click();
   await vi.waitFor(() => {
     const emptyEl = page
@@ -1014,7 +1018,7 @@ it("hides scratch tag editing and tagged scratch creation when the scratch envir
 
   const tagFilterGroup = page.getByTestId("repository-picker-tag-filters");
   await expect.element(tagFilterGroup).toBeVisible();
-  await tagFilterGroup.getByRole("button", { name: "#Beidou", exact: true }).click();
+  await tagFilterGroup.getByRole("button", { name: "Beidou", exact: true }).click();
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Start in #Beidou (No repo)", exact: true }))

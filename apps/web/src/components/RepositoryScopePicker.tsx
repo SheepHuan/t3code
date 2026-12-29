@@ -37,7 +37,7 @@ import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 
 import { cn } from "~/lib/utils";
 import { filterNonBotProjects } from "../lib/bot";
-import { projectIconSwatchClassName } from "../projectIconColors";
+import { TagGlyph } from "./TagGlyph";
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { useEnvironmentMachines, useEnvironments } from "../state/environments";
 import {
@@ -817,14 +817,16 @@ export function RepositoryScopePicker({
                         setShowAllRepositories(false);
                       }}
                     >
-                      <span
-                        aria-hidden
+                      <TagGlyph
+                        icon={tag.icon}
                         className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          projectIconSwatchClassName(tag.color),
+                          "size-3 shrink-0",
+                          resolvedActiveTagFilter === tag.id
+                            ? "text-foreground/80"
+                            : "text-muted-foreground",
                         )}
                       />
-                      <span className="max-w-40 truncate">#{tag.name}</span>
+                      <span className="max-w-40 truncate">{tag.name}</span>
                     </Button>
                   ))}
                   {hasOverflowTags ? (
@@ -882,14 +884,16 @@ export function RepositoryScopePicker({
                           }
                         }}
                       >
-                        <span
-                          aria-hidden
+                        <TagGlyph
+                          icon={tag.icon}
                           className={cn(
-                            "size-2 shrink-0 rounded-full",
-                            projectIconSwatchClassName(tag.color),
+                            "size-3 shrink-0",
+                            resolvedActiveTagFilter === tag.id
+                              ? "text-foreground/80"
+                              : "text-muted-foreground",
                           )}
                         />
-                        <span className="max-w-40 truncate">#{tag.name}</span>
+                        <span className="max-w-40 truncate">{tag.name}</span>
                       </Button>
                     ))}
                   </div>
@@ -1036,14 +1040,11 @@ export function RepositoryScopePicker({
                                   key={tag.id}
                                   className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/90 px-1.5 py-0.5 text-2xs text-muted-foreground"
                                 >
-                                  <span
-                                    aria-hidden
-                                    className={cn(
-                                      "size-1.5 shrink-0 rounded-full",
-                                      projectIconSwatchClassName(tag.color),
-                                    )}
+                                  <TagGlyph
+                                    icon={tag.icon}
+                                    className="size-2.5 shrink-0 text-muted-foreground/85"
                                   />
-                                  <span className="truncate">#{tag.name}</span>
+                                  <span className="truncate">{tag.name}</span>
                                 </span>
                               ))}
                             </span>

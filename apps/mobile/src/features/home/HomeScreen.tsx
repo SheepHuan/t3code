@@ -898,7 +898,7 @@ export function HomeScreen(props: HomeScreenProps) {
           item.item.secondaryTagIds.length > 0
             ? item.item.secondaryTagIds.flatMap((id) => {
                 const tag = tagRegistry.activeTagsById.get(id);
-                return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+                return tag ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }] : [];
               })
             : undefined
         }
@@ -1282,11 +1282,12 @@ export function HomeScreen(props: HomeScreenProps) {
           })}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
-          onSubmit={async ({ name, color, draftScopeDefault }) => {
+          onSubmit={async ({ name, color, icon, draftScopeDefault }) => {
             const res = await updateTag({
               id: editingTag.id,
               name,
               color,
+              icon,
               draftScopeDefault,
             });
             return res._tag === "Success";

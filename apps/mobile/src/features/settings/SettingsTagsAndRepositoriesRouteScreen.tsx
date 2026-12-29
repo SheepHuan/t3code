@@ -15,6 +15,7 @@ import {
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
+  type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
@@ -34,7 +35,7 @@ import { useProjects, useRepositoryUsage } from "../../state/entities";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
-import { tagDotClassName } from "../tags/tagColors";
+import { TagGlyph } from "../tags/TagGlyph";
 import { TagEditorSheet } from "../tags/TagEditorSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -96,9 +97,7 @@ function RepositoryTagBindingSheet(props: {
                     checked ? "bg-subtle" : "active:bg-subtle",
                   )}
                 >
-                  <View
-                    className={cn("size-2.5 shrink-0 rounded-full", tagDotClassName(tag.color))}
-                  />
+                  <TagGlyph icon={tag.icon} size={15} tintColorClassName="accent-icon-muted" />
                   <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
                     {tag.name}
                   </Text>
@@ -254,11 +253,13 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
   const handleCreateTag = async (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly icon: TagIconName | null;
     readonly draftScopeDefault: TagDraftScopeDefault | null;
   }): Promise<boolean> => {
     const result = await createTag({
       name: input.name,
       color: input.color,
+      icon: input.icon,
       sortOrder: tagRegistry.tags.length,
       draftScopeDefault: input.draftScopeDefault,
     });
@@ -274,6 +275,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
     input: {
       readonly name?: string;
       readonly color?: ProjectIconColor;
+      readonly icon?: TagIconName | null;
       readonly pinnedAt?: string | null;
       readonly draftScopeDefault?: TagDraftScopeDefault | null;
     },
@@ -282,6 +284,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
       id: tag.id,
       ...(input.name === undefined ? {} : { name: input.name }),
       ...(input.color === undefined ? {} : { color: input.color }),
+      ...(input.icon === undefined ? {} : { icon: input.icon }),
       ...(input.pinnedAt === undefined
         ? {}
         : { pinnedAt: input.pinnedAt === null ? null : IsoDateTime.make(input.pinnedAt) }),
@@ -379,9 +382,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                     index > 0 && "border-t border-border-subtle",
                   )}
                 >
-                  <View
-                    className={cn("size-3 shrink-0 rounded-full", tagDotClassName(tag.color))}
-                  />
+                  <TagGlyph icon={tag.icon} size={16} tintColorClassName="accent-icon-muted" />
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Edit tag ${{ name: tag.name }}`}
@@ -533,7 +534,11 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                           key={tag.id}
                           className="flex-row items-center gap-1 rounded-full border border-border bg-subtle px-2 py-0.5"
                         >
-                          <View className={cn("size-2 rounded-full", tagDotClassName(tag.color))} />
+                          <TagGlyph
+                            icon={tag.icon}
+                            size={11}
+                            tintColorClassName="accent-foreground-muted"
+                          />
                           <Text className="text-xs text-foreground">{tag.name}</Text>
                         </View>
                       ))
