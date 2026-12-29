@@ -83,6 +83,16 @@ const ProviderConnectionProfile = Schema.Struct({
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+/** What happens before launch when a provider is offline, expired, disabled, or out of quota. */
+export const ProviderUnavailableFallbackPolicy = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("error") }),
+  Schema.Struct({
+    mode: Schema.Literal("virtual-model-fallback"),
+    virtualModelId: TrimmedNonEmptyString,
+  }),
+]);
+export type ProviderUnavailableFallbackPolicy = typeof ProviderUnavailableFallbackPolicy.Type;
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -91,6 +101,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  unavailableFallbackPolicy: Schema.optionalKey(ProviderUnavailableFallbackPolicy),
   config: Schema.optionalKey(Schema.Unknown),
   connectionProfiles: Schema.optionalKey(Schema.Record(Schema.String, ProviderConnectionProfile)),
 });

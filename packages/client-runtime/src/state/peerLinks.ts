@@ -57,10 +57,17 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     tag: WS_METHODS.peerLinksNames,
     staleTimeMs: 10_000,
   });
+  // Sanitized model catalogs for linked environments, cached on demand.
+  const modelCatalog = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:peer-links:model-catalog",
+    tag: WS_METHODS.peerLinksModelCatalog,
+    staleTimeMs: 30_000,
+  });
   const refreshLinksNow = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) => {
     registry.refresh(list({ environmentId, input: {} }));
     registry.refresh(list({ environmentId, input: { skipProbe: true } }));
     registry.refresh(names({ environmentId, input: {} }));
+    registry.refresh(modelCatalog({ environmentId, input: {} }));
   };
   const refreshLinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => refreshLinksNow(registry, environmentId));
@@ -118,6 +125,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
   return {
     list,
     names,
+    modelCatalog,
     refreshLinks: refreshLinksNow,
     /**
      * Rereads `environmentId`'s link names when they lack one of `wanted`, however fresh they

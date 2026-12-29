@@ -7,6 +7,7 @@ import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
+import { CrossEnvironmentProviderPoliciesSection } from "./CrossEnvironmentProviderPoliciesSection";
 import { ListRow } from "../../components/ui/ListRow";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import * as Dialog from "../../components/ui/Dialog";
@@ -130,6 +131,7 @@ export function VirtualModelSections({
           <Text className="p-4 text-foreground-muted">{t("No models found")}</Text>
         ) : null}
       </SettingsSection>
+      <CrossEnvironmentProviderPoliciesSection environment={environment} canManage={canManage} />
     </>
   );
 }

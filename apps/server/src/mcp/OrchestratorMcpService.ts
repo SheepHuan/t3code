@@ -7,7 +7,9 @@ import {
 import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
 import {
   CommandId,
+  type DelegatedTaskFallbackAttribution,
   EnvironmentId,
+  linkOriginIsFenced,
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
@@ -213,7 +215,20 @@ import {
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { prepareRemoteWorkspaceContext } from "../peer/RemoteWorkspaceContextGuard.ts";
+import {
+  type LocalModelCandidate,
+  VirtualModelFallbackCooldownStore,
+  matchCatalogModel,
+  resolveProviderQuotaStatus,
+  resolveProviderUnavailableFallback,
+  sanitizeProviderUnavailableReasons,
+  selectCrossEnvironmentModelCandidate,
+  serverProviderModelToCatalogModel,
+} from "../peer/CrossEnvironmentModelSelection.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -633,6 +648,7 @@ interface ResolvedMcpDelegationProfile {
   readonly name: string;
   readonly description?: string;
   readonly prompt?: string;
+  readonly environmentId?: EnvironmentId;
   readonly modelSelection?: ModelSelection;
   readonly inheritsParentModel: boolean;
 }
@@ -664,6 +680,7 @@ function collectMcpDelegationProfiles(
           name: tier.name,
           ...(tier.description === undefined ? {} : { description: tier.description }),
           ...(tier.prompt === undefined ? {} : { prompt: tier.prompt }),
+          ...(tier.environmentId === undefined ? {} : { environmentId: tier.environmentId }),
           ...(tier.modelSelection === undefined
             ? { inheritsParentModel: true }
             : { modelSelection: tier.modelSelection, inheritsParentModel: false }),
@@ -680,6 +697,7 @@ function collectMcpDelegationProfiles(
       name: entry.name,
       ...(entry.description === undefined ? {} : { description: entry.description }),
       ...(entry.prompt === undefined ? {} : { prompt: entry.prompt }),
+      ...(entry.environmentId === undefined ? {} : { environmentId: entry.environmentId }),
       ...(entry.modelSelection === undefined
         ? { inheritsParentModel: true }
         : { modelSelection: entry.modelSelection, inheritsParentModel: false }),
@@ -1983,6 +2001,111 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const peerModelCatalog = yield* Effect.serviceOption(
+    PeerModelCatalogService.PeerModelCatalogService,
+  );
+  const fallbackCooldownStore = new VirtualModelFallbackCooldownStore();
+  type AutoRouteDecision =
+    | {
+        readonly kind: "local";
+        readonly modelSelection: ModelSelection;
+        readonly fallbackAttribution?: DelegatedTaskFallbackAttribution;
+      }
+    | {
+        readonly kind: "remote";
+        readonly environmentId: EnvironmentId;
+        readonly environmentLabel: string;
+        readonly providerInstanceId: ServerProvider["instanceId"];
+        readonly model: string;
+        readonly sourceProjectId?: ProjectId;
+        readonly remoteProjectId?: ProjectId;
+        readonly fallbackAttribution?: DelegatedTaskFallbackAttribution;
+      };
+  const AUTO_ROUTE_DECISION_LIMIT = 2048;
+  const autoRouteDecisions = new Map<string, AutoRouteDecision>();
+  const recordAutoRouteDecision = (decisionKey: string, decision: AutoRouteDecision) => {
+    if (autoRouteDecisions.size >= AUTO_ROUTE_DECISION_LIMIT) {
+      const oldest = autoRouteDecisions.keys().next().value;
+      if (oldest !== undefined) autoRouteDecisions.delete(oldest);
+    }
+    autoRouteDecisions.set(decisionKey, decision);
+  };
+  const isDeterministicPreDispatchUnavailable = (error: OrchestratorMcpFailure): boolean => {
+    if (PeerMcpClient.isPeerTransportFailure(error)) {
+      return (
+        error.loss.kind === "unreachable" ||
+        error.loss.kind === "sessionNotStarted" ||
+        (error.loss.kind === "gateway" && !error.loss.toolRequestSent)
+      );
+    }
+    return error.code === "provider_unavailable" || error.code === "model_unavailable";
+  };
+  const buildLocalModelCandidates = Effect.fn("OrchestratorMcpService.buildLocalModelCandidates")(
+    function* (input: {
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly settings: ServerSettingsValues;
+      readonly orchestrationCapableInstanceIds: ReadonlySet<ServerProvider["instanceId"]>;
+      readonly projectId: ProjectId;
+      readonly usageLimitSources: UsageLimitSourceSnapshots;
+      readonly nowMs: number;
+    }): Effect.fn.Return<ReadonlyArray<LocalModelCandidate>> {
+      return yield* Effect.forEach(input.providers, (provider) =>
+        Effect.gen(function* () {
+          const enabledForProject = yield* threadManagement.isProviderInstanceEnabledForProject({
+            projectId: input.projectId,
+            instanceId: provider.instanceId,
+          });
+          const preferences = input.settings.providerModelPreferences?.[provider.instanceId];
+          const allVisible = visibleModels(provider, preferences);
+          const isFavorite = (model: ServerProviderModel) =>
+            (input.settings.favorites ?? []).some(
+              (favorite) =>
+                favorite.provider === provider.instanceId &&
+                resolveModelFavoriteSlug([provider], favorite) === model.slug,
+            );
+          const models = allVisible.map((model) =>
+            serverProviderModelToCatalogModel({
+              provider,
+              model,
+              isFavorite: isFavorite(model),
+              usageLimitSources: input.usageLimitSources,
+              now: input.nowMs,
+            }),
+          );
+          const quotaStatus =
+            models.length > 0 && models.every((model) => model.quotaStatus === "exhausted")
+              ? ("exhausted" as const)
+              : resolveProviderQuotaStatus({
+                  provider,
+                  model: null,
+                  usageLimitSources: input.usageLimitSources,
+                  now: input.nowMs,
+                });
+          const orchestrationCapable = input.orchestrationCapableInstanceIds.has(
+            provider.instanceId,
+          );
+          const constraints = providerConstraints(
+            enabledForProject ? provider : { ...provider, enabled: false },
+            orchestrationCapable,
+          );
+          const unavailableReasons = sanitizeProviderUnavailableReasons({
+            provider: enabledForProject ? provider : { ...provider, enabled: false },
+            orchestrationCapable,
+            quotaExhausted: quotaStatus === "exhausted",
+          });
+          return {
+            provider,
+            models,
+            enabledForProject,
+            orchestrationCapable,
+            executable: constraints.length === 0,
+            quotaStatus,
+            unavailableReasons,
+          };
+        }),
+      );
+    },
+  );
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -2488,6 +2611,92 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    if (instanceId === undefined && requestedDriver === undefined && requestedModel !== undefined) {
+      // Match a bare model name across all local enabled instances before falling back to the parent's instance.
+      const inheritedProvider = input.providers.find(
+        (candidate) => candidate.instanceId === inheritedSelection.instanceId,
+      );
+      const orderedLocal = [
+        ...(inheritedProvider === undefined ? [] : [inheritedProvider]),
+        ...input.providers.filter((candidate) => candidate !== inheritedProvider),
+      ];
+      let matchedCandidate:
+        | {
+            readonly instanceId: ServerProvider["instanceId"];
+            readonly model: string;
+            readonly antigravityTarget: ReturnType<typeof antigravitySuffixedModel>;
+            readonly rank: number;
+          }
+        | undefined;
+      for (const candidate of orderedLocal) {
+        if (!orchestrationCapableInstanceIds.has(candidate.instanceId)) continue;
+        if (providerConstraints(candidate, true).length > 0) continue;
+        const enabledForProject =
+          input.skipProjectEnablementFilter === true ||
+          (yield* threadManagement.isProviderInstanceEnabledForProject({
+            projectId: input.projectId ?? input.parent.thread.projectId,
+            instanceId: candidate.instanceId,
+          }));
+        if (!enabledForProject) continue;
+        const exactAntigravity = antigravitySuffixedModel(candidate, requestedModel);
+        const exactAdvertised = advertisedModel(candidate, requestedModel);
+        const optionSwitched = modelCatalogSwitchedByOptions(
+          candidate,
+          requestedModel,
+          input.target?.options,
+        );
+        let candidateModel: string | undefined;
+        let rank = 0;
+        if (exactAntigravity !== undefined) {
+          candidateModel = exactAntigravity.model;
+          rank = 0;
+        } else if (exactAdvertised !== undefined) {
+          candidateModel = requestedModel;
+          rank = exactAdvertised.slug === requestedModel ? 0 : 1;
+        } else if (optionSwitched !== undefined) {
+          candidateModel = requestedModel;
+          rank = 0;
+        } else {
+          const catalogMatch = matchCatalogModel(
+            candidate.models.map((entry) => ({
+              slug: entry.slug,
+              name: entry.name,
+              ...(entry.shortName ? { shortName: entry.shortName } : {}),
+            })),
+            requestedModel,
+          );
+          if (catalogMatch !== undefined) {
+            candidateModel = catalogMatch.model.slug;
+            rank = catalogMatch.rank + 1;
+          }
+        }
+        if (candidateModel === undefined) continue;
+        const hasQuota =
+          input.skipQuotaCheck === true ||
+          exhaustedProviderQuota({
+            provider: candidate,
+            model: candidateModel,
+            usageLimitSources: input.usageLimitSources,
+            now: input.now,
+          }) === undefined;
+        if (!hasQuota) continue;
+        if (matchedCandidate === undefined || rank < matchedCandidate.rank) {
+          matchedCandidate = {
+            instanceId: candidate.instanceId,
+            model: candidateModel,
+            antigravityTarget: exactAntigravity,
+            rank,
+          };
+        }
+      }
+      if (matchedCandidate !== undefined) {
+        instanceId = matchedCandidate.instanceId;
+        preResolvedModel = {
+          model: matchedCandidate.model,
+          antigravityTarget: matchedCandidate.antigravityTarget,
+        };
+      }
+    }
     instanceId ??= inheritedSelection.instanceId;
 
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
@@ -2844,6 +3053,12 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      ...(task.fallbackAttribution === undefined
+        ? {}
+        : { fallbackAttribution: task.fallbackAttribution }),
+      ...(task.attachedLocalDiff === undefined
+        ? {}
+        : { attachedLocalDiff: task.attachedLocalDiff }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -3041,6 +3256,12 @@ const make = Effect.gen(function* () {
       hasPendingQuestion: false,
       pendingApproval: null,
       waitTimedOut,
+      ...(task.fallbackAttribution === undefined
+        ? {}
+        : { fallbackAttribution: task.fallbackAttribution }),
+      ...(task.attachedLocalDiff === undefined
+        ? {}
+        : { attachedLocalDiff: task.attachedLocalDiff }),
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 
@@ -3744,6 +3965,306 @@ const make = Effect.gen(function* () {
         ?.models.find((model) => model.slug === inherited?.model)?.capabilities?.optionDescriptors;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      // Peer-originated calls and fenced threads must stay strictly local to prevent A -> B -> A recursion.
+      const callerIsLinked =
+        scope.client?.linked === true ||
+        (parent?.thread.linkOrigin !== undefined && linkOriginIsFenced(parent.thread.linkOrigin));
+      const linksAllowed =
+        !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog);
+      const rawProfiles = collectMcpDelegationProfiles(settings, inherited?.instanceId);
+      const hasRemoteProfiles = rawProfiles.some((entry) => entry.environmentId !== undefined);
+      const includePeers =
+        linksAllowed &&
+        (input.includeLinkedEnvironments === true ||
+          (input.includeLinkedEnvironments !== false && searchTerms.length > 0));
+      const peerCatalogResult =
+        includePeers || (linksAllowed && hasRemoteProfiles)
+          ? yield* peerModelCatalog.value
+              .listPeerCatalogs({
+                ...(input.refresh === true ? { refresh: true } : {}),
+                ...(input.search === undefined ? {} : { search: input.search }),
+              })
+              .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))
+          : { environments: [] as const };
+      const peerCatalogById = new Map(
+        peerCatalogResult.environments.map((entry) => [entry.environmentId, entry]),
+      );
+
+      const localProfiles: Array<
+        NonNullable<OrchestratorMcpCapabilitiesResult["profiles"]>[number]
+      > = [];
+      for (const profile of rawProfiles) {
+        if (profile.environmentId !== undefined) {
+          const peer = peerCatalogById.get(profile.environmentId);
+          if (
+            peer === undefined ||
+            peer.status !== "reachable" ||
+            peer.access === "read-only" ||
+            profile.modelSelection === undefined
+          ) {
+            continue;
+          }
+          const remoteProvider = peer.providers.find(
+            (candidate) => candidate.providerInstanceId === profile.modelSelection?.instanceId,
+          );
+          if (
+            remoteProvider === undefined ||
+            !remoteProvider.canRunChildTask ||
+            remoteProvider.quotaStatus === "exhausted"
+          ) {
+            continue;
+          }
+          const remoteModel = remoteProvider.models.find(
+            (candidate) => candidate.slug === profile.modelSelection?.model,
+          );
+          if (remoteModel === undefined && peer.partial !== true) continue;
+          if (remoteModel?.quotaStatus === "exhausted") continue;
+          const slug = delegationProfileSlug(profile);
+          const searchable = [
+            profile.name,
+            slug,
+            profile.description ?? "",
+            profile.modelSelection.model,
+            peer.label,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!searchTerms.every((term) => searchable.includes(term))) continue;
+          localProfiles.push({
+            id: profile.id,
+            ...(slug ? { slug } : {}),
+            name: profile.name,
+            ...(profile.description === undefined ? {} : { description: profile.description }),
+            providerInstanceId: remoteProvider.providerInstanceId,
+            driverKind: remoteProvider.driverKind,
+            model: profile.modelSelection.model,
+            environmentId: peer.environmentId,
+            environmentLabel: peer.label,
+            ...(profile.modelSelection.options === undefined ||
+            profile.modelSelection.options.length === 0
+              ? {}
+              : { options: profile.modelSelection.options }),
+          });
+          continue;
+        }
+        const resolved = availableDelegationProfileTarget(
+          profile,
+          providers,
+          settings,
+          orchestrationCapableInstanceIds,
+          parent?.thread.projectId,
+          inherited,
+          { usageLimitSources: quotaSources, now },
+        );
+        if (resolved === undefined) continue;
+        const slug = delegationProfileSlug(profile);
+        const searchable = [profile.name, slug, profile.description ?? "", resolved.selection.model]
+          .join(" ")
+          .toLowerCase();
+        if (!searchTerms.every((term) => searchable.includes(term))) continue;
+        // A persisted profile can hold options its model no longer declares; never advertise them.
+        const descriptors = advertisedModel(resolved.provider, resolved.selection.model)
+          ?.capabilities?.optionDescriptors;
+        const options = knownOptions(
+          withLegacyUltracodeEffort(descriptors, resolved.selection.options),
+          descriptors,
+        );
+        localProfiles.push({
+          id: profile.id,
+          ...(slug ? { slug } : {}),
+          name: profile.name,
+          ...(profile.description === undefined ? {} : { description: profile.description }),
+          providerInstanceId: resolved.provider.instanceId,
+          driverKind: resolved.provider.driver,
+          model: resolved.selection.model,
+          ...(options === undefined || options.length === 0 ? {} : { options }),
+          ...(profile.inheritsParentModel ? { inheritsParentModel: true } : {}),
+        });
+      }
+
+      const localProviderCapabilities = providers.map((provider) => {
+        // Snapshots list instances any project enables; delegate_task checks the caller's project.
+        const baseConstraints = providerConstraints(
+          enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+        const preferences = settings.providerModelPreferences?.[provider.instanceId];
+        const allVisible = visibleModels(provider, preferences);
+        let effectiveQuota: ExhaustedProviderQuota | undefined = exhaustedHttpProviderQuota({
+          provider,
+          now,
+          usageLimitSources: quotaSources,
+        });
+        let visibleForListing: ReadonlyArray<ServerProviderModel> = allVisible;
+        if (effectiveQuota === undefined) {
+          if (allVisible.length === 0) {
+            effectiveQuota = exhaustedProviderQuota({
+              provider,
+              model: null,
+              usageLimitSources: quotaSources,
+              now,
+            });
+          } else {
+            const available: ServerProviderModel[] = [];
+            let firstExhausted: ExhaustedProviderQuota | undefined;
+            for (const model of allVisible) {
+              const exhausted = exhaustedProviderQuota({
+                provider,
+                model: model.slug,
+                usageLimitSources: quotaSources,
+                now,
+              });
+              if (exhausted === undefined) {
+                available.push(model);
+              } else {
+                firstExhausted ??= exhausted;
+              }
+            }
+            if (available.length === 0) {
+              effectiveQuota = firstExhausted;
+            } else {
+              visibleForListing = available;
+            }
+          }
+        }
+        const constraints =
+          effectiveQuota === undefined
+            ? baseConstraints
+            : [...baseConstraints, exhaustedQuotaReason(effectiveQuota)];
+        const isFavorite = (model: ServerProviderModel) =>
+          (settings.favorites ?? []).some(
+            (favorite) =>
+              favorite.provider === provider.instanceId &&
+              resolveModelFavoriteSlug([provider], favorite) === model.slug,
+          );
+        const { listed, omitted } = listCapabilityModels({
+          provider,
+          visible: visibleForListing,
+          searchTerms,
+          isPinned: (model) =>
+            model.isCustom ||
+            (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+            isFavorite(model),
+        });
+        const quotaStatus = resolveProviderQuotaStatus({
+          provider,
+          model: null,
+          usageLimitSources: quotaSources,
+          now,
+        });
+        return {
+          providerInstanceId: provider.instanceId,
+          driverKind: provider.driver,
+          displayName: provider.displayName ?? null,
+          quotaStatus,
+          models: listed.map((model) => {
+            const options = model.capabilities?.optionDescriptors ?? [];
+            return {
+              id: model.slug,
+              ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                ? {}
+                : { label: model.name }),
+              ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+              ...(isFavorite(model) ? { favorite: true as const } : {}),
+            };
+          }),
+          ...(omitted === 0 ? {} : { omittedModels: omitted }),
+          ...(provider.supportedRuntimeModes === undefined ||
+          provider.supportedRuntimeModes.length === 0
+            ? {}
+            : { runtimeModes: [...provider.supportedRuntimeModes] }),
+          canRunChildTask: constraints.length === 0,
+          canRunCrossProviderChildTask: constraints.length === 0,
+          constraints: [...constraints],
+        };
+      });
+
+      const remoteProviderCapabilities = includePeers
+        ? peerCatalogResult.environments.flatMap((peer) => {
+            const linkRunnable = peer.status === "reachable" && peer.access !== "read-only";
+            return peer.providers.flatMap((provider) => {
+              const matchingModels = provider.models.filter((model) => {
+                if (model.quotaStatus === "exhausted") return false;
+                if (searchTerms.length === 0) return true;
+                const haystack = [
+                  model.slug,
+                  model.name,
+                  model.shortName ?? "",
+                  provider.providerInstanceId,
+                  provider.driverKind,
+                  provider.displayName ?? "",
+                  peer.label,
+                ]
+                  .join(" ")
+                  .normalize("NFD")
+                  .toLowerCase();
+                return searchTerms.every((term) => haystack.includes(term));
+              });
+              if (searchTerms.length > 0 && matchingModels.length === 0) return [];
+              const listed = matchingModels.slice(0, LISTED_MODEL_LIMIT);
+              const omitted = Math.max(
+                0,
+                matchingModels.length - listed.length + (provider.omittedModels ?? 0),
+              );
+              const constraints: Array<string> = [];
+              if (peer.status === "expired")
+                constraints.push(`Linked environment ${peer.label} expired.`);
+              else if (peer.status === "unreachable") {
+                constraints.push(`Linked environment ${peer.label} is unreachable.`);
+              }
+              if (peer.access === "read-only") {
+                constraints.push(`Linked environment ${peer.label} is read-only.`);
+              }
+              for (const reason of provider.unavailableReasons) {
+                constraints.push(`Remote provider unavailable (${reason}).`);
+              }
+              const canRun =
+                linkRunnable &&
+                provider.canRunChildTask &&
+                provider.quotaStatus !== "exhausted" &&
+                constraints.length === 0;
+              return [
+                {
+                  providerInstanceId: provider.providerInstanceId,
+                  driverKind: provider.driverKind,
+                  displayName: provider.displayName,
+                  environmentId: peer.environmentId,
+                  environmentLabel: peer.label,
+                  peerStatus: peer.status,
+                  quotaStatus: provider.quotaStatus,
+                  models: listed.map((model) => ({
+                    id: model.slug,
+                    ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                      ? {}
+                      : { label: model.name }),
+                    ...(model.options === undefined || model.options.length === 0
+                      ? {}
+                      : { options: model.options }),
+                    ...(model.favorite ? { favorite: true as const } : {}),
+                  })),
+                  ...(omitted === 0 ? {} : { omittedModels: omitted }),
+                  ...(provider.runtimeModes === undefined || provider.runtimeModes.length === 0
+                    ? {}
+                    : { runtimeModes: [...provider.runtimeModes] }),
+                  canRunChildTask: canRun,
+                  canRunCrossProviderChildTask: canRun,
+                  constraints,
+                },
+              ];
+            });
+          })
+        : [];
+
+      const linkedEnvironments =
+        includePeers && peerCatalogResult.environments.length > 0
+          ? peerCatalogResult.environments.map((peer) => ({
+              environmentId: peer.environmentId,
+              label: peer.label,
+              status: peer.status,
+              ...(peer.partial === true ? { partial: true } : {}),
+            }))
+          : undefined;
+
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3755,139 +4276,9 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        profiles: collectMcpDelegationProfiles(settings, inherited?.instanceId).flatMap(
-          (profile) => {
-            const resolved = availableDelegationProfileTarget(
-              profile,
-              providers,
-              settings,
-              orchestrationCapableInstanceIds,
-              parent?.thread.projectId,
-              inherited,
-              { usageLimitSources: quotaSources, now },
-            );
-            if (resolved === undefined) return [];
-            const slug = delegationProfileSlug(profile);
-            const searchable = [
-              profile.name,
-              slug,
-              profile.description ?? "",
-              resolved.selection.model,
-            ]
-              .join(" ")
-              .toLowerCase();
-            if (!searchTerms.every((term) => searchable.includes(term))) return [];
-            // A persisted profile can hold options its model no longer declares; never advertise them.
-            const descriptors = advertisedModel(resolved.provider, resolved.selection.model)
-              ?.capabilities?.optionDescriptors;
-            const options = knownOptions(
-              withLegacyUltracodeEffort(descriptors, resolved.selection.options),
-              descriptors,
-            );
-            return [
-              {
-                id: profile.id,
-                ...(slug ? { slug } : {}),
-                name: profile.name,
-                ...(profile.description === undefined ? {} : { description: profile.description }),
-                providerInstanceId: resolved.provider.instanceId,
-                driverKind: resolved.provider.driver,
-                model: resolved.selection.model,
-                ...(options === undefined || options.length === 0 ? {} : { options }),
-                ...(profile.inheritsParentModel ? { inheritsParentModel: true } : {}),
-              },
-            ];
-          },
-        ),
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const baseConstraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const preferences = settings.providerModelPreferences?.[provider.instanceId];
-          const allVisible = visibleModels(provider, preferences);
-          let effectiveQuota: ExhaustedProviderQuota | undefined = exhaustedHttpProviderQuota({
-            provider,
-            now,
-            usageLimitSources: quotaSources,
-          });
-          let visibleForListing: ReadonlyArray<ServerProviderModel> = allVisible;
-          if (effectiveQuota === undefined) {
-            if (allVisible.length === 0) {
-              effectiveQuota = exhaustedProviderQuota({
-                provider,
-                model: null,
-                usageLimitSources: quotaSources,
-                now,
-              });
-            } else {
-              const available: ServerProviderModel[] = [];
-              let firstExhausted: ExhaustedProviderQuota | undefined;
-              for (const model of allVisible) {
-                const exhausted = exhaustedProviderQuota({
-                  provider,
-                  model: model.slug,
-                  usageLimitSources: quotaSources,
-                  now,
-                });
-                if (exhausted === undefined) {
-                  available.push(model);
-                } else {
-                  firstExhausted ??= exhausted;
-                }
-              }
-              if (available.length === 0) {
-                effectiveQuota = firstExhausted;
-              } else {
-                visibleForListing = available;
-              }
-            }
-          }
-          const constraints =
-            effectiveQuota === undefined
-              ? baseConstraints
-              : [...baseConstraints, exhaustedQuotaReason(effectiveQuota)];
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
-            );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            visible: visibleForListing,
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
-        }),
+        profiles: localProfiles,
+        providers: [...localProviderCapabilities, ...remoteProviderCapabilities],
+        ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3901,47 +4292,49 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
-      let profile: ResolvedMcpDelegationProfile | undefined;
-      if (input.profile !== undefined) {
-        yield* requireCapability(callerScope);
-        if (PeerForwarding.remoteTarget(callerScope, input.target?.environmentId) !== undefined) {
-          return yield* failure(
-            "invalid_request",
-            "Agent profiles use local provider instances. Omit profile for remote delegation and select a target from that environment's capabilities.",
-          );
-        }
-      }
-      let title = firstLineTitle(input.title);
-      const environmentId =
-        input.target === undefined
-          ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-      if (input.target !== undefined && environmentId !== undefined) {
-        yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(scope, {
-          ...input,
-          ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
-        });
-        if (input.mode === "wait") {
-          yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
-          return yield* awaitTask(scope, taskId, taskId, input.timeoutMs);
-        }
-        return yield* readTask(
-          scope,
-          taskId,
-          false,
-          true,
-          "task-status-acknowledge",
-          initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
-        );
-      }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
-      const isCrossProject = targetProjectId !== parent.thread.projectId;
-      const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
+      let title = firstLineTitle(input.title);
+      const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({
+        scope,
+        requestKey: key,
+        operation: "delegate-task",
+      });
+      const remoteCommandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const isRetryOfLocalDelegation =
+        input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
+      const isRetryOfRemoteDelegation =
+        input.clientRequestId !== undefined &&
+        !isRetryOfLocalDelegation &&
+        (yield* threadManagement.hasReceipt(remoteCommandId));
+      const decisionKey = `${scope.requestNamespace}\0${key}`;
+      const pinnedDecision =
+        input.clientRequestId !== undefined ? autoRouteDecisions.get(decisionKey) : undefined;
+
+      if (isRetryOfRemoteDelegation) {
+        const remoteTaskId = yield* threadManagement
+          .getThreadRecords(scope.thread.threadId, ["subagents"])
+          .pipe(
+            Effect.map(
+              ({ subagents }) =>
+                subagents.find(
+                  (task) =>
+                    task.remoteChild !== undefined && task.id.includes(encodeURIComponent(key)),
+                )?.id,
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+        if (remoteTaskId !== undefined) {
+          if (input.mode === "wait") {
+            yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+            return yield* awaitTask(scope, remoteTaskId, remoteTaskId, input.timeoutMs);
+          }
+          return yield* readTask(scope, remoteTaskId, false, true, "task-status-acknowledge");
+        }
+      }
+
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
         (yield* backgroundSubagentRun(scope, parent.thread.id));
@@ -3955,21 +4348,106 @@ const make = Effect.gen(function* () {
           "Delegated tasks require an active run owned by this MCP provider session.",
         );
       }
+
+      const dispatchRemoteDelegation = Effect.fn("OrchestratorMcpService.dispatchRemoteDelegation")(
+        function* (params: {
+          readonly environmentId: EnvironmentId;
+          readonly environmentLabel: string;
+          readonly effectiveInput: OrchestratorMcpDelegateTaskInput;
+          readonly effectiveTarget: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
+            readonly environmentId: EnvironmentId;
+          };
+          readonly sourceProjectId: ProjectId;
+          readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
+          readonly isReplay: boolean;
+        }) {
+          const workspacePrep = params.isReplay
+            ? { remotePrompt: taskPrompt(params.effectiveInput), attachedLocalDiff: undefined }
+            : yield* prepareRemoteWorkspaceContext({
+                parentThreadId: scope.thread.threadId,
+                parentThread: parent.thread,
+                sourceProjectId: params.sourceProjectId,
+                targetEnvironmentLabel: params.environmentLabel,
+                basePrompt: taskPrompt(params.effectiveInput),
+                workspaceContextMode: params.effectiveInput.workspaceContextMode,
+              }).pipe(
+                Effect.provideService(ProjectService.ProjectService, projects),
+                Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+              );
+          const effectiveTitle = firstLineTitle(params.effectiveInput.title);
+          const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(
+            scope,
+            {
+              ...params.effectiveInput,
+              ...(effectiveTitle === undefined ? {} : { title: effectiveTitle }),
+              target: params.effectiveTarget,
+            },
+            {
+              sourceProjectId: params.sourceProjectId,
+              remotePrompt: workspacePrep.remotePrompt,
+              ...(params.fallbackAttribution === undefined
+                ? {}
+                : { fallbackAttribution: params.fallbackAttribution }),
+              ...(workspacePrep.attachedLocalDiff === undefined
+                ? {}
+                : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
+            },
+          );
+          if (params.effectiveInput.mode === "wait") {
+            yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+            return yield* awaitTask(scope, taskId, taskId, params.effectiveInput.timeoutMs);
+          }
+          return yield* readTask(
+            scope,
+            taskId,
+            false,
+            true,
+            "task-status-acknowledge",
+            initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
+          );
+        },
+      );
+
+      // Replay a pinned remote auto-route decision directly so retries after a dropped reply never launch on another peer.
+      if (pinnedDecision?.kind === "remote") {
+        return yield* dispatchRemoteDelegation({
+          environmentId: pinnedDecision.environmentId,
+          environmentLabel: pinnedDecision.environmentLabel,
+          effectiveInput: input,
+          effectiveTarget: {
+            ...input.target,
+            environmentId: pinnedDecision.environmentId,
+            providerInstanceId: pinnedDecision.providerInstanceId,
+            model: pinnedDecision.model,
+            ...(pinnedDecision.remoteProjectId === undefined
+              ? { projectId: undefined }
+              : { projectId: pinnedDecision.remoteProjectId }),
+          },
+          sourceProjectId: pinnedDecision.sourceProjectId ?? parent.thread.projectId,
+          fallbackAttribution: pinnedDecision.fallbackAttribution,
+          isReplay: true,
+        });
+      }
+
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
       const providers = yield* loadProviders;
       const quotaSources = yield* loadUsageLimitSources;
       const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
-      });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+      const callerIsLinked =
+        scope.client?.linked === true ||
+        (parent.thread.linkOrigin !== undefined && linkOriginIsFenced(parent.thread.linkOrigin));
+
+      let profile: ResolvedMcpDelegationProfile | undefined;
+      let profileRemoteEnvironmentId: EnvironmentId | undefined;
+      const explicitTargetEnvId =
+        input.target === undefined
+          ? undefined
+          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+
       if (input.profile !== undefined) {
-        const settings = yield* serverSettings.getSettings.pipe(
-          Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-        );
-        const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
         const mcpProfiles = collectMcpDelegationProfiles(
           settings,
           parent.thread.modelSelection.instanceId,
@@ -3981,16 +4459,16 @@ const make = Effect.gen(function* () {
           mcpProfiles.find((entry) => delegationProfileSlug(entry).toLowerCase() === requested) ??
           mcpProfiles.find((entry) => entry.name.toLowerCase() === requested);
         if (matched === undefined) {
-          // A retry replays an accepted command; refusing a since-deleted profile would lose it.
-          if (!isRetryOfAcceptedDelegation) {
+          if (!isRetryOfLocalDelegation) {
             const available = mcpProfiles.filter(
               (entry) =>
+                entry.environmentId !== undefined ||
                 availableDelegationProfileTarget(
                   entry,
                   providers,
                   settings,
                   orchestrationCapableInstanceIds,
-                  targetProjectId,
+                  input.target?.projectId ?? parent.thread.projectId,
                   parent.thread.modelSelection,
                   { usageLimitSources: quotaSources, now },
                 ) !== undefined,
@@ -4002,6 +4480,21 @@ const make = Effect.gen(function* () {
           }
         } else {
           profile = matched;
+          profileRemoteEnvironmentId = PeerForwarding.remoteTarget(
+            callerScope,
+            matched.environmentId,
+          );
+          if (
+            explicitTargetEnvId !== undefined &&
+            profileRemoteEnvironmentId === undefined &&
+            matched.modelSelection !== undefined &&
+            input.target?.model === undefined
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Agent profiles use local provider instances. Omit profile for remote delegation and select a target from that environment's capabilities.",
+            );
+          }
           if (matched.modelSelection === undefined) {
             input = {
               ...input,
@@ -4011,6 +4504,8 @@ const make = Effect.gen(function* () {
             title = firstLineTitle(input.title);
           } else {
             const profileSelection = matched.modelSelection;
+            const targetGoesRemote =
+              (explicitTargetEnvId ?? profileRemoteEnvironmentId) !== undefined;
             const switchesProvider =
               input.target?.providerInstanceId !== undefined
                 ? input.target.providerInstanceId !== profileSelection.instanceId
@@ -4018,12 +4513,9 @@ const make = Effect.gen(function* () {
             const explicitOptions = input.target?.options;
             const resolvedModel =
               input.target?.model ?? (switchesProvider ? undefined : profileSelection.model);
-            // Inherited profile options are advisory: an override can name a model that no longer
-            // declares them, and a persisted profile can hold a retired value. Explicit options are
-            // left untouched so caller mistakes still fail loudly in resolveTargetRechecking.
             const rawBaseOptions = switchesProvider ? undefined : profileSelection.options;
             const resolvedProvider =
-              resolvedModel === undefined
+              targetGoesRemote || resolvedModel === undefined
                 ? undefined
                 : providers.find(
                     (entry) =>
@@ -4035,8 +4527,9 @@ const make = Effect.gen(function* () {
                 rawBaseOptions === undefined ||
                 resolvedModel === undefined ||
                 resolvedProvider === undefined
-              )
+              ) {
                 return rawBaseOptions;
+              }
               const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
                 ?.optionDescriptors;
               if (descriptors === undefined) return rawBaseOptions;
@@ -4050,8 +4543,6 @@ const make = Effect.gen(function* () {
                 ? []
                 : explicitOptions !== undefined
                   ? [
-                      // Keep the explicit list verbatim so a duplicate still reaches validation and
-                      // fails loudly; drop the inherited selections it overrides.
                       ...explicitOptions,
                       ...(baseOptions ?? []).filter(
                         (option) => !explicitOptions.some((explicit) => explicit.id === option.id),
@@ -4060,15 +4551,23 @@ const make = Effect.gen(function* () {
                   : baseOptions === undefined || baseOptions.length === 0
                     ? undefined
                     : baseOptions;
+            const keepProfileInstance =
+              !targetGoesRemote ||
+              (profileRemoteEnvironmentId !== undefined &&
+                (explicitTargetEnvId === undefined ||
+                  explicitTargetEnvId === profileRemoteEnvironmentId));
             input = {
               ...input,
               task: composeDelegatedTaskPrompt(profile.prompt, input.task),
               title: input.title ?? firstLineTitle(input.task),
               target: {
                 ...input.target,
+                ...(profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+                  ? { environmentId: profileRemoteEnvironmentId }
+                  : {}),
                 ...(input.target?.providerInstanceId !== undefined
                   ? { providerInstanceId: input.target.providerInstanceId }
-                  : input.target?.driverKind === undefined
+                  : input.target?.driverKind === undefined && keepProfileInstance
                     ? { providerInstanceId: profileSelection.instanceId }
                     : {}),
                 ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
@@ -4079,22 +4578,333 @@ const make = Effect.gen(function* () {
           }
         }
       }
+
+      const effectiveExplicitEnvId =
+        input.target === undefined
+          ? undefined
+          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+
+      let fallbackAttribution: DelegatedTaskFallbackAttribution | undefined =
+        pinnedDecision?.kind === "local" ? pinnedDecision.fallbackAttribution : undefined;
+      if (pinnedDecision?.kind === "local") {
+        input = {
+          ...input,
+          target: {
+            ...input.target,
+            environmentId: undefined,
+            providerInstanceId: pinnedDecision.modelSelection.instanceId,
+            model: pinnedDecision.modelSelection.model,
+            ...(pinnedDecision.modelSelection.options === undefined
+              ? {}
+              : { options: pinnedDecision.modelSelection.options }),
+          },
+        };
+      }
+
+      // Resolve explicit remote target OR cross-environment auto-routing before local target resolution.
+      const sourceProjectIdForLocal = input.target?.projectId ?? parent.thread.projectId;
+      const tryLocalFallbackForFailure = (failed: {
+        readonly environmentId?: EnvironmentId | undefined;
+        readonly environmentLabel?: string | undefined;
+        readonly providerInstanceId: ServerProvider["instanceId"];
+        readonly model: string | null;
+        readonly reason: string;
+        readonly localCandidates: ReadonlyArray<LocalModelCandidate>;
+        readonly fallbackProjectId: ProjectId;
+      }) => {
+        const resolvedFallback = resolveProviderUnavailableFallback({
+          settings,
+          projectId: failed.fallbackProjectId,
+          failed: {
+            environmentId: failed.environmentId,
+            environmentLabel: failed.environmentLabel,
+            providerInstanceId: failed.providerInstanceId,
+            model: failed.model,
+            reason: failed.reason,
+          },
+          localCandidates: failed.localCandidates,
+          cooldownStore: fallbackCooldownStore,
+          nowMs: now,
+        });
+        if (resolvedFallback.kind === "fallback") {
+          fallbackAttribution = resolvedFallback.attribution;
+          input = {
+            ...input,
+            target: {
+              ...input.target,
+              environmentId: undefined,
+              driverKind: undefined,
+              providerInstanceId: resolvedFallback.selection.instanceId,
+              model: resolvedFallback.selection.model,
+              ...(resolvedFallback.selection.options === undefined
+                ? {}
+                : { options: resolvedFallback.selection.options }),
+            },
+          };
+          if (input.clientRequestId !== undefined) {
+            recordAutoRouteDecision(decisionKey, {
+              kind: "local",
+              modelSelection: resolvedFallback.selection,
+              fallbackAttribution: resolvedFallback.attribution,
+            });
+          }
+          return true;
+        }
+        return false;
+      };
+
+      if (effectiveExplicitEnvId !== undefined && pinnedDecision?.kind !== "local") {
+        // Explicit remote environmentId (user/agent specified or remote-bound profile).
+        const peerCatalogs =
+          !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog)
+            ? (yield* peerModelCatalog.value
+                .listPeerCatalogs({
+                  environmentIds: [effectiveExplicitEnvId],
+                  ...(input.target?.model === undefined ? {} : { search: input.target.model }),
+                })
+                .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
+            : [];
+        const peerEntry = peerCatalogs.find(
+          (entry) => entry.environmentId === effectiveExplicitEnvId,
+        );
+        const peerLabel = peerEntry?.label ?? effectiveExplicitEnvId;
+        const remoteSourceProjectId =
+          profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+            ? (input.target?.projectId ?? parent.thread.projectId)
+            : parent.thread.projectId;
+        const explicitRemoteProjectId =
+          profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+            ? undefined
+            : input.target?.projectId;
+        if (
+          input.clientRequestId !== undefined &&
+          input.target?.providerInstanceId &&
+          input.target?.model
+        ) {
+          recordAutoRouteDecision(decisionKey, {
+            kind: "remote",
+            environmentId: effectiveExplicitEnvId,
+            environmentLabel: peerLabel,
+            providerInstanceId: input.target.providerInstanceId,
+            model: input.target.model,
+            sourceProjectId: remoteSourceProjectId,
+            ...(explicitRemoteProjectId === undefined
+              ? {}
+              : { remoteProjectId: explicitRemoteProjectId }),
+          });
+        }
+        const remoteExit = yield* Effect.exit(
+          dispatchRemoteDelegation({
+            environmentId: effectiveExplicitEnvId,
+            environmentLabel: peerLabel,
+            effectiveInput: input,
+            effectiveTarget: {
+              ...input.target!,
+              environmentId: effectiveExplicitEnvId,
+              ...(explicitRemoteProjectId === undefined
+                ? { projectId: undefined }
+                : { projectId: explicitRemoteProjectId }),
+            },
+            sourceProjectId: remoteSourceProjectId,
+            isReplay: false,
+          }),
+        );
+        if (Exit.isSuccess(remoteExit)) {
+          return remoteExit.value;
+        }
+        const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
+          ?.error as OrchestratorMcpFailure | undefined;
+        if (
+          causeError !== undefined &&
+          isDeterministicPreDispatchUnavailable(causeError) &&
+          !isRetryOfLocalDelegation
+        ) {
+          const failedInstanceId =
+            input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId;
+          const localCandidates = yield* buildLocalModelCandidates({
+            providers,
+            settings,
+            orchestrationCapableInstanceIds,
+            projectId: remoteSourceProjectId,
+            usageLimitSources: quotaSources,
+            nowMs: now,
+          });
+          const fellBack = tryLocalFallbackForFailure({
+            environmentId: effectiveExplicitEnvId,
+            environmentLabel: peerLabel,
+            providerInstanceId: failedInstanceId,
+            model: input.target?.model ?? null,
+            reason: causeError.message,
+            localCandidates,
+            fallbackProjectId: remoteSourceProjectId,
+          });
+          if (!fellBack) {
+            return yield* Effect.failCause(remoteExit.cause);
+          }
+        } else {
+          return yield* Effect.failCause(remoteExit.cause);
+        }
+      } else if (
+        !isRetryOfLocalDelegation &&
+        pinnedDecision === undefined &&
+        input.target?.model !== undefined
+      ) {
+        const localCandidates = yield* buildLocalModelCandidates({
+          providers,
+          settings,
+          orchestrationCapableInstanceIds,
+          projectId: sourceProjectIdForLocal,
+          usageLimitSources: quotaSources,
+          nowMs: now,
+        });
+        const localCheck = selectCrossEnvironmentModelCandidate({
+          requestedModel: input.target.model,
+          explicitProviderInstanceId: input.target.providerInstanceId,
+          explicitDriverKind: input.target.driverKind,
+          inheritedInstanceId: parent.thread.modelSelection.instanceId,
+          localCandidates,
+          peerCatalogs: [],
+          peerModelRoutingPriority: settings.peerModelRoutingPriority,
+        });
+        if (localCheck.kind !== "local") {
+          const peerCatalogs =
+            !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog)
+              ? (yield* peerModelCatalog.value
+                  .listPeerCatalogs({ search: input.target.model })
+                  .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
+              : [];
+          const selection = selectCrossEnvironmentModelCandidate({
+            requestedModel: input.target.model,
+            explicitProviderInstanceId: input.target.providerInstanceId,
+            explicitDriverKind: input.target.driverKind,
+            inheritedInstanceId: parent.thread.modelSelection.instanceId,
+            localCandidates,
+            peerCatalogs,
+            peerModelRoutingPriority: settings.peerModelRoutingPriority,
+          });
+          if (selection.kind === "remote") {
+            if (input.clientRequestId !== undefined) {
+              recordAutoRouteDecision(decisionKey, {
+                kind: "remote",
+                environmentId: selection.environmentId,
+                environmentLabel: selection.environmentLabel,
+                providerInstanceId: selection.providerInstanceId,
+                model: selection.model,
+                sourceProjectId: sourceProjectIdForLocal,
+              });
+            }
+            const remoteExit = yield* Effect.exit(
+              dispatchRemoteDelegation({
+                environmentId: selection.environmentId,
+                environmentLabel: selection.environmentLabel,
+                effectiveInput: input,
+                effectiveTarget: {
+                  ...input.target,
+                  environmentId: selection.environmentId,
+                  providerInstanceId: selection.providerInstanceId,
+                  driverKind: undefined,
+                  model: selection.model,
+                  // Source projectId belongs to this environment; RemoteDelegation maps it by repository canonicalKey.
+                  projectId: undefined,
+                },
+                sourceProjectId: sourceProjectIdForLocal,
+                isReplay: false,
+              }),
+            );
+            if (Exit.isSuccess(remoteExit)) {
+              return remoteExit.value;
+            }
+            const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
+              ?.error as OrchestratorMcpFailure | undefined;
+            if (causeError !== undefined && isDeterministicPreDispatchUnavailable(causeError)) {
+              const fellBack = tryLocalFallbackForFailure({
+                environmentId: selection.environmentId,
+                environmentLabel: selection.environmentLabel,
+                providerInstanceId: selection.providerInstanceId,
+                model: selection.model,
+                reason: causeError.message,
+                localCandidates,
+                fallbackProjectId: sourceProjectIdForLocal,
+              });
+              if (!fellBack) {
+                return yield* Effect.failCause(remoteExit.cause);
+              }
+            } else {
+              return yield* Effect.failCause(remoteExit.cause);
+            }
+          } else if (selection.kind === "unavailable" && selection.canonical.scope === "remote") {
+            const fellBack = tryLocalFallbackForFailure({
+              environmentId: selection.canonical.environmentId,
+              environmentLabel: selection.canonical.environmentLabel,
+              providerInstanceId: selection.canonical.providerInstanceId,
+              model: selection.canonical.model,
+              reason: selection.canonical.reason,
+              localCandidates,
+              fallbackProjectId: sourceProjectIdForLocal,
+            });
+            if (!fellBack) {
+              return yield* failure(
+                "provider_unavailable",
+                `Model "${input.target.model}" cannot run right now (${selection.canonical.reason}). Retry, reconnect the environment, or configure a VirtualModel fallback policy in Settings → Providers.`,
+              );
+            }
+          }
+        }
+      }
+
+      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
+      const isCrossProject = targetProjectId !== parent.thread.projectId;
+      const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
+      const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
       const targetCwd =
         targetProject !== undefined
           ? targetProject.workspaceRoot
           : yield* parentWorkspaceCwd(parent);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        projectId: targetProjectId,
-        target: input.target,
-        providers,
-        usageLimitSources: quotaSources,
-        now,
-        cwd: targetCwd,
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-        skipQuotaCheck: isRetryOfAcceptedDelegation,
-      });
+      const resolveLocalTarget = () =>
+        resolveTargetRechecking({
+          parent,
+          projectId: targetProjectId,
+          target: input.target,
+          providers,
+          usageLimitSources: quotaSources,
+          now,
+          cwd: targetCwd,
+          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+          skipQuotaCheck: isRetryOfAcceptedDelegation,
+        });
+      const target = yield* resolveLocalTarget().pipe(
+        Effect.catchIf(
+          (error) =>
+            !isRetryOfAcceptedDelegation &&
+            fallbackAttribution === undefined &&
+            isDeterministicPreDispatchUnavailable(error),
+          (error) =>
+            Effect.gen(function* () {
+              const localCandidates = yield* buildLocalModelCandidates({
+                providers,
+                settings,
+                orchestrationCapableInstanceIds,
+                projectId: targetProjectId,
+                usageLimitSources: quotaSources,
+                nowMs: now,
+              });
+              const failedInstanceId =
+                input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId;
+              const fellBack = tryLocalFallbackForFailure({
+                providerInstanceId: failedInstanceId,
+                model: input.target?.model ?? null,
+                reason: error.message,
+                localCandidates,
+                fallbackProjectId: targetProjectId,
+              });
+              if (!fellBack) {
+                return yield* error;
+              }
+              return yield* resolveLocalTarget();
+            }),
+        ),
+      );
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -4327,6 +5137,7 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.

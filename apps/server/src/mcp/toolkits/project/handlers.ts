@@ -70,6 +70,7 @@ import {
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import {
   providerOptionDescriptors,
@@ -81,6 +82,14 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerModelCatalogService from "../../../peer/PeerModelCatalogService.ts";
+import {
+  resolveProviderQuotaStatus,
+  sanitizeProviderUnavailableReasons,
+  selectCrossEnvironmentModelCandidate,
+  serverProviderModelToCatalogModel,
+} from "../../../peer/CrossEnvironmentModelSelection.ts";
+import { prepareRemoteWorkspaceContext } from "../../../peer/RemoteWorkspaceContextGuard.ts";
 import {
   launchCommandId,
   loadCaller,
@@ -739,6 +748,201 @@ const launchesThread = McpToolAccess.startsThreads(
           code: "invalid_request",
           message: "A launch retry must use the original project.",
         });
+
+      // Auto-route top-level launches (e.g. Bot Ship tasks) when a requested model is not available
+      // locally but lives on a reachable linked environment with a matching repository.
+      const peerModelCatalogOption = yield* Effect.serviceOption(
+        PeerModelCatalogService.PeerModelCatalogService,
+      );
+      const peerForwardingOption = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+      const callerIsLinked =
+        scope.client?.linked === true ||
+        (caller?.linkOrigin !== undefined && linkOriginIsFenced(caller.linkOrigin));
+      if (
+        !replaying &&
+        input.modelSelection !== undefined &&
+        !callerIsLinked &&
+        scope.linkedEnvironments !== false &&
+        Option.isSome(peerModelCatalogOption) &&
+        Option.isSome(peerForwardingOption)
+      ) {
+        const [localProviders, settings, quotaSources, nowDate] = yield* Effect.all([
+          ProviderRegistry.ProviderRegistry.pipe(
+            Effect.flatMap((registry) => registry.getProviders),
+          ),
+          ServerSettings.ServerSettingsService.pipe(
+            Effect.flatMap((svc) => svc.getSettings),
+            Effect.orElseSucceed(() => undefined),
+          ),
+          Effect.serviceOption(UsageLimitSources.UsageLimitSources).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.succeed([] as UsageLimitSourceSnapshots),
+                onSome: (svc) =>
+                  svc.current.pipe(Effect.orElseSucceed(() => [] as UsageLimitSourceSnapshots)),
+              }),
+            ),
+          ),
+          DateTime.now,
+        ]);
+        const nowMs = DateTime.toEpochMillis(nowDate);
+        const requested = input.modelSelection;
+        const localCandidates = localProviders.map((provider) => {
+          const models = provider.models.map((model) =>
+            serverProviderModelToCatalogModel({
+              provider,
+              model,
+              isFavorite: false,
+              usageLimitSources: quotaSources,
+              now: nowMs,
+            }),
+          );
+          const quotaStatus = resolveProviderQuotaStatus({
+            provider,
+            model: null,
+            usageLimitSources: quotaSources,
+            now: nowMs,
+          });
+          const unavailableReasons = sanitizeProviderUnavailableReasons({
+            provider,
+            orchestrationCapable: true,
+            quotaExhausted: quotaStatus === "exhausted",
+          });
+          return {
+            provider,
+            models,
+            enabledForProject: provider.enabled,
+            orchestrationCapable: true,
+            executable: unavailableReasons.length === 0,
+            quotaStatus,
+            unavailableReasons,
+          };
+        });
+        const localDirect = localProviders.find(
+          (candidate) =>
+            candidate.instanceId === requested.instanceId &&
+            candidate.enabled &&
+            candidate.installed &&
+            candidate.status !== "error" &&
+            candidate.auth.status !== "unauthenticated" &&
+            candidate.models.some((model) => model.slug === requested.model),
+        );
+        if (localDirect === undefined) {
+          const peerCatalogs = (yield* peerModelCatalogOption.value
+            .listPeerCatalogs({ search: requested.model })
+            .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments;
+          const routed = selectCrossEnvironmentModelCandidate({
+            requestedModel: requested.model,
+            explicitProviderInstanceId: localProviders.some(
+              (candidate) => candidate.instanceId === requested.instanceId,
+            )
+              ? requested.instanceId
+              : undefined,
+            localCandidates,
+            peerCatalogs,
+            peerModelRoutingPriority: settings?.peerModelRoutingPriority ?? [],
+          });
+          if (routed.kind === "remote") {
+            let remoteProjectId: ProjectId | undefined;
+            if (!isScratchLaunch) {
+              if (input.projectIds !== undefined || input.repositoryKeys !== undefined) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Model "${requested.model}" runs on linked environment "${routed.environmentLabel}", which cannot auto-map peerless multi-repo launches. Pass environmentId: "${routed.environmentId}" explicitly.`,
+                });
+              }
+              const localProject = yield* Project.ProjectService.pipe(
+                Effect.flatMap((projects) => projects.getById(projectId)),
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+              );
+              if (
+                localProject !== undefined &&
+                (localProject.workspaceConfig?.roots.length ?? 0) >= 2
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Model "${requested.model}" runs on linked environment "${routed.environmentLabel}", and multi-root project "${localProject.title}" cannot be mapped automatically. Pass environmentId and projectId for "${routed.environmentLabel}".`,
+                });
+              }
+              const canonicalKey =
+                localProject === undefined
+                  ? undefined
+                  : (yield* RepositoryIdentityResolver.RepositoryIdentityResolver.pipe(
+                      Effect.flatMap((resolver) => resolver.resolve(localProject.workspaceRoot)),
+                    ))?.canonicalKey;
+              if (canonicalKey === undefined) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "target_required",
+                  message: `Model "${requested.model}" runs on linked environment "${routed.environmentLabel}", but the source project has no Git repository identity to match there. Pass environmentId: "${routed.environmentId}" and target projectId explicitly.`,
+                });
+              }
+              const remoteRows: Array<ProjectListRow> = [];
+              let cursor: number | null = 0;
+              while (cursor !== null) {
+                const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
+                  yield* peerForwardingOption.value.call(
+                    scope,
+                    ProjectToolkit.tools.t3_project_list,
+                    routed.environmentId,
+                    { cursor, limit: 100 },
+                  );
+                remoteRows.push(...listed.projects);
+                cursor = listed.nextCursor;
+              }
+              const matches = projectsWithRepository(remoteRows, canonicalKey);
+              if (matches.length !== 1) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    matches.length === 0
+                      ? `Model "${requested.model}" runs on linked environment "${routed.environmentLabel}", but no project there has repository ${canonicalKey}.`
+                      : `Model "${requested.model}" runs on linked environment "${routed.environmentLabel}", where multiple projects match ${canonicalKey}: ${matches.map((entry) => `${entry.title} (${entry.id})`).join(", ")}. Pass environmentId and projectId explicitly.`,
+                });
+              }
+              remoteProjectId = matches[0]!.id;
+              // Guard dirty local checkouts when launching without an isolated worktree strategy.
+              if (input.workspaceStrategy?.type !== "worktree" && input.message?.trim()) {
+                yield* prepareRemoteWorkspaceContext({
+                  parentThreadId: caller?.id,
+                  parentThread: caller,
+                  sourceProjectId: projectId,
+                  targetEnvironmentLabel: routed.environmentLabel,
+                  basePrompt: input.message,
+                  workspaceContextMode: "auto",
+                });
+              }
+            }
+            return yield* peerForwardingOption.value.call(
+              scope,
+              ProjectToolkit.tools.t3_thread_launch,
+              routed.environmentId,
+              {
+                ...input,
+                environmentId: routed.environmentId,
+                ...(isScratchLaunch
+                  ? { scratch: true }
+                  : {
+                      projectId: remoteProjectId,
+                      projectIds: undefined,
+                      repositoryKeys: undefined,
+                    }),
+                modelSelection: {
+                  instanceId: routed.providerInstanceId,
+                  model: routed.model,
+                  ...(requested.options === undefined ? {} : { options: requested.options }),
+                },
+              },
+            );
+          }
+          if (routed.kind === "unavailable") {
+            return yield* new OrchestratorMcpFailure({
+              code: "provider_unavailable",
+              message: `Model "${requested.model}" cannot run right now (${routed.canonical.reason}).`,
+            });
+          }
+        }
+      }
       const project =
         replaying && input.workspaceStrategy?.type !== "existing_worktree"
           ? undefined

@@ -182,6 +182,8 @@ const applicationServerSettingsTransferPolicy = {
   offeredSourceControlProviders: "portable",
   providerInstances: "local",
   providerInstanceOrder: "local",
+  peerModelRoutingPriority: "local",
+  peerProviderPolicies: "local",
   usageLimitSources: "local",
   textGenerators: "local",
   virtualModels: "portable",

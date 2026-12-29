@@ -28,6 +28,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
+  peerProviderPolicyKey,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
   ScheduledTaskId,
@@ -103,6 +104,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -426,6 +428,10 @@ interface McpServiceOverrides {
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
   readonly withoutSql?: boolean;
+  readonly peerModelCatalog?: PeerModelCatalogService.PeerModelCatalogService["Service"];
+  readonly wrapRemoteDelegation?: (
+    real: RemoteDelegation.RemoteDelegation["Service"],
+  ) => RemoteDelegation.RemoteDelegation["Service"];
 }
 
 const layerOrchestratorMcp = (
@@ -523,6 +529,24 @@ const layerOrchestratorMcp = (
             refreshSource: () => Effect.void,
             consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
           }),
+        ),
+      ),
+    );
+  }
+  if (overrides.peerModelCatalog !== undefined) {
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, overrides.peerModelCatalog),
+      ),
+    );
+  }
+  if (overrides.wrapRemoteDelegation !== undefined) {
+    const wrap = overrides.wrapRemoteDelegation;
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          RemoteDelegation.RemoteDelegation,
+          Effect.map(RemoteDelegation.RemoteDelegation, wrap),
         ),
       ),
     );
@@ -6312,6 +6336,412 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       const prompt = taskPrompt({ task: "/echo-probe alpha", role: "research" });
       assert.isTrue(prompt.startsWith("/echo-probe alpha"), JSON.stringify(prompt));
     });
+  });
+
+  describe("cross-environment model invocation", () => {
+    const gm3EnvId = EnvironmentId.make("env:gm3pro");
+    const gm3InstanceId = ProviderInstanceId.make("codex_codex_byok");
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+
+    const makePeerCatalogStub = (
+      calls: Array<unknown>,
+    ): PeerModelCatalogService.PeerModelCatalogService["Service"] => ({
+      localCatalog: Effect.succeed({
+        environmentId: defaultEnvDescriptor.environmentId,
+        environmentLabel: defaultEnvDescriptor.label,
+        fetchedAt: "2026-12-29T00:00:00.000Z",
+        providers: [],
+      }),
+      listPeerCatalogs: (input) =>
+        Effect.sync(() => {
+          calls.push(input ?? {});
+          return {
+            environments: [
+              {
+                environmentId: gm3EnvId,
+                label: "GM3Pro",
+                status: "reachable" as const,
+                access: "full-access" as const,
+                fetchedAt: "2026-12-29T00:00:00.000Z",
+                partial: false,
+                providers: [
+                  {
+                    providerInstanceId: gm3InstanceId,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex BYOK",
+                    canRunChildTask: true,
+                    quotaStatus: "available" as const,
+                    unavailableReasons: [],
+                    models: [
+                      {
+                        slug: "gpt-6.3-astra",
+                        name: "GPT-6.3 Astra",
+                        quotaStatus: "available" as const,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+        }),
+      evict: () => Effect.void,
+      start: Effect.void,
+    });
+
+    it.effect(
+      "matches bare models across local instances first, auto-routes remote-only models, and fences linked callers",
+      () =>
+        Effect.gen(function* () {
+          const catalogCalls: Array<unknown> = [];
+          const remoteCalls: Array<{
+            readonly target: unknown;
+            readonly extra: unknown;
+          }> = [];
+          const localCommands: Array<OrchestrationV2ServerCommand> = [];
+          const localTask = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+            status: "running",
+          });
+          const remoteTaskId = NodeId.make("node:delegated-task:remote-astra");
+          const remoteTask: OrchestrationV2Subagent = {
+            ...localTask,
+            id: remoteTaskId,
+            providerInstanceId: gm3InstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-6.3-astra",
+            remoteChild: {
+              environmentId: gm3EnvId,
+              label: "GM3Pro",
+              threadId: ThreadId.make("thread:remote-astra"),
+              runId: RunId.make("run:remote-astra"),
+            },
+          };
+          const codexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          });
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            const localCaps = yield* service.capabilities(scope, { search: "astra" });
+            assert.isTrue(
+              localCaps.providers.some(
+                (provider) =>
+                  provider.environmentId === gm3EnvId &&
+                  provider.models.some((model) => model.id === "gpt-6.3-astra"),
+              ),
+            );
+            const linkedScope: McpInvocationScope = {
+              ...scope,
+              client: {
+                sessionId: "peer-session",
+                linked: true,
+                label: "Peer Box",
+                access: "full-access",
+              },
+            };
+            const linkedCaps = yield* service.capabilities(linkedScope, { search: "astra" });
+            assert.isFalse(
+              linkedCaps.providers.some((provider) => provider.environmentId !== undefined),
+            );
+
+            const localRes = yield* service.delegateTask(scope, {
+              task: "Audit auth flow",
+              target: { model: "claude-opus-4-6" },
+              mode: "async",
+              clientRequestId: "local-cross-instance",
+            });
+            assert.equal(localRes.providerInstanceId, claudeInstanceId);
+            assert.equal(localRes.model, "claude-opus-4-6");
+            assert.equal(remoteCalls.length, 0);
+
+            const remoteRes = yield* service.delegateTask(scope, {
+              task: "Review plan",
+              target: { model: "gpt-6.3-astra" },
+              mode: "async",
+              clientRequestId: "remote-auto-route",
+            });
+            assert.equal(remoteRes.taskId, remoteTaskId);
+            assert.equal(remoteCalls.length, 1);
+            assert.deepEqual(remoteCalls[0]?.target, {
+              environmentId: gm3EnvId,
+              providerInstanceId: gm3InstanceId,
+              driverKind: undefined,
+              model: "gpt-6.3-astra",
+              projectId: undefined,
+            });
+
+            const fencedErr = yield* service
+              .delegateTask(linkedScope, {
+                task: "Try transitive hop",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "fenced-hop",
+              })
+              .pipe(Effect.flip);
+            assert.equal(fencedErr.code, "model_unavailable");
+            assert.equal(remoteCalls.length, 1);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                peerModelCatalog: makePeerCatalogStub(catalogCalls),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, input, extra) =>
+                      Effect.sync(() => {
+                        remoteCalls.push({ target: input.target, extra });
+                        return { taskId: remoteTaskId, initialRunStatus: "running" };
+                      }),
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection([
+                              ...(localCommands.length > 0 ? [localTask as never] : []),
+                              ...(remoteCalls.length > 0 ? [remoteTask as never] : []),
+                            ])
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: claudeInstanceId,
+                                modelSelection: {
+                                  instanceId: claudeInstanceId,
+                                  model: "claude-opus-4-6",
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        localCommands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, localTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect(
+      "falls back to local VirtualModel on pre-dispatch unavailability but never on ambiguous replyLost, and routes remote-bound profiles",
+      () =>
+        Effect.gen(function* () {
+          const catalogCalls: Array<unknown> = [];
+          const localCommands: Array<OrchestrationV2ServerCommand> = [];
+          const remoteCalls: Array<{ readonly target: unknown }> = [];
+          let remoteFailureMode: "unreachable" | "replyLost" | "succeed" = "unreachable";
+
+          const fallbackTask: OrchestrationV2Subagent = {
+            ...makeSubagent({
+              id: taskId,
+              threadId: parentThreadId,
+              childThreadId,
+              providerInstanceId: claudeInstanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              model: "claude-opus-4-6",
+              status: "running",
+            }),
+            fallbackAttribution: {
+              requestedEnvironmentId: gm3EnvId,
+              requestedEnvironmentLabel: "GM3Pro",
+              requestedInstanceId: gm3InstanceId,
+              requestedModel: "gpt-6.3-astra",
+              reason: "GM3Pro unreachable",
+              virtualModelId: "backup-vm",
+              resolvedInstanceId: claudeInstanceId,
+              resolvedModel: "claude-opus-4-6",
+            },
+          };
+          const remoteTaskId = NodeId.make("node:delegated-task:profile-remote");
+          const remoteTask: OrchestrationV2Subagent = {
+            ...fallbackTask,
+            id: remoteTaskId,
+            fallbackAttribution: undefined,
+            remoteChild: {
+              environmentId: gm3EnvId,
+              label: "GM3Pro",
+              threadId: ThreadId.make("thread:profile-remote"),
+              runId: RunId.make("run:profile-remote"),
+            },
+          };
+
+          const codexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          });
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            remoteFailureMode = "unreachable";
+            const fallbackRes = yield* service.delegateTask(scope, {
+              task: "Review changes",
+              target: { model: "gpt-6.3-astra" },
+              mode: "async",
+              clientRequestId: "pre-dispatch-fallback",
+            });
+            assert.equal(fallbackRes.providerInstanceId, claudeInstanceId);
+            assert.equal(fallbackRes.fallbackAttribution?.virtualModelId, "backup-vm");
+            assert.equal(localCommands.length, 1);
+            assert.equal(
+              (localCommands[0] as { fallbackAttribution?: { virtualModelId: string } })
+                .fallbackAttribution?.virtualModelId,
+              "backup-vm",
+            );
+
+            remoteFailureMode = "replyLost";
+            const replyLostErr = yield* service
+              .delegateTask(scope, {
+                task: "Review changes again",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "post-send-reply-lost",
+              })
+              .pipe(Effect.flip);
+            assert.equal(replyLostErr.code, "orchestration_error");
+            assert.equal(localCommands.length, 1);
+
+            remoteFailureMode = "succeed";
+            const profileRes = yield* service.delegateTask(scope, {
+              task: "Check design",
+              profile: "astra-review",
+              mode: "async",
+              clientRequestId: "remote-profile",
+            });
+            assert.equal(profileRes.taskId, remoteTaskId);
+            assert.equal(
+              (remoteCalls.at(-1)?.target as { environmentId?: EnvironmentId })?.environmentId,
+              gm3EnvId,
+            );
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                settings: {
+                  virtualModels: {
+                    "backup-vm": {
+                      name: "Backup VM",
+                      binding: { instanceId: claudeInstanceId, model: "claude-opus-4-6" },
+                    },
+                  },
+                  peerProviderPolicies: {
+                    [peerProviderPolicyKey(gm3EnvId, gm3InstanceId)]: {
+                      mode: "virtual-model-fallback",
+                      virtualModelId: "backup-vm",
+                    },
+                  },
+                  delegationProfiles: [
+                    {
+                      id: "profile-astra",
+                      slug: "astra-review",
+                      name: "Astra Reviewer",
+                      environmentId: gm3EnvId,
+                      modelSelection: { instanceId: gm3InstanceId, model: "gpt-6.3-astra" },
+                    },
+                  ],
+                },
+                peerModelCatalog: makePeerCatalogStub(catalogCalls),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, input) => {
+                      remoteCalls.push({ target: input.target });
+                      if (remoteFailureMode === "unreachable") {
+                        return Effect.fail(
+                          new PeerMcpClient.PeerTransportFailure({
+                            code: "orchestration_error",
+                            message: "GM3Pro unreachable",
+                            loss: {
+                              kind: "unreachable",
+                              label: "GM3Pro",
+                              urls: ["https://gm3pro.example"],
+                            },
+                          }),
+                        );
+                      }
+                      if (remoteFailureMode === "replyLost") {
+                        return Effect.fail(
+                          new PeerMcpClient.PeerTransportFailure({
+                            code: "orchestration_error",
+                            message: "Connection dropped after tool request was sent",
+                            loss: { kind: "replyLost" },
+                          }),
+                        );
+                      }
+                      return Effect.succeed({ taskId: remoteTaskId, initialRunStatus: "running" });
+                    },
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection([
+                              ...(localCommands.length > 0 ? [fallbackTask as never] : []),
+                              ...(remoteFailureMode === "succeed" ? [remoteTask as never] : []),
+                            ])
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: claudeInstanceId,
+                                modelSelection: {
+                                  instanceId: claudeInstanceId,
+                                  model: "claude-opus-4-6",
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        localCommands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, fallbackTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
   });
 });
 

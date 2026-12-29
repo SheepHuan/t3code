@@ -213,6 +213,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   skillSync: Schema.optionalKey(Schema.Boolean),
   skillMarketplace: Schema.optionalKey(Schema.Boolean),
   projectConfigurationImport: Schema.optionalKey(Schema.Boolean),
+  /** Serves sanitized `GET /peer/models/catalog` for linked environments. */
+  peerModelCatalog: Schema.optionalKey(Schema.Boolean),
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   /** Server supports arming a pull request watch that merges when checks pass and settles the thread. */
   threadPullRequestAutoMerge: Schema.optionalKey(Schema.Boolean),

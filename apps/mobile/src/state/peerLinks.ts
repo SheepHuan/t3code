@@ -6,7 +6,7 @@ import {
   type SharedSshLinkCandidate,
 } from "@t3tools/client-runtime/link-request";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, PeerModelCatalogEntry } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useMemo } from "react";
 
@@ -99,6 +99,38 @@ export function useLinkedEnvironments(
         : EMPTY_LINKED_ENVIRONMENTS,
     [identities, linkRows, offered],
   );
+}
+
+const EMPTY_PEER_MODEL_CATALOGS: ReadonlyArray<PeerModelCatalogEntry> = [];
+
+/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and links are offered. */
+export function usePeerModelCatalog(
+  environmentId: EnvironmentId | null,
+  enabled: boolean,
+): {
+  readonly environments: ReadonlyArray<PeerModelCatalogEntry>;
+  readonly isPending: boolean;
+  readonly refresh: () => void;
+} {
+  const offered = useAtomValue(
+    environmentId === null ? OFFERS_NO_LINKS_ATOM : offersLinkedEnvironmentsAtom(environmentId),
+  );
+  const queried = enabled && offered && environmentId !== null ? environmentId : null;
+  const query = useEnvironmentQuery(
+    queried === null
+      ? null
+      : peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }),
+  );
+  const registry = useContext(RegistryContext);
+  const refresh = () => {
+    if (queried === null) return;
+    registry.refresh(peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }));
+  };
+  return {
+    environments: query.data?.environments ?? EMPTY_PEER_MODEL_CATALOGS,
+    isPending: query.isPending,
+    refresh,
+  };
 }
 
 /**
