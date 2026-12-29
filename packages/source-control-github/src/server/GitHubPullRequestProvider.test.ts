@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
@@ -42,6 +43,25 @@ const coreFields = {
     autoMergeAllowed: true,
   },
 };
+
+it.effect("names the Enterprise Server variables when its host has no credential", () =>
+  Effect.gen(function* () {
+    const host = "github.example.com";
+    const provider = yield* make.pipe(
+      Effect.provide(
+        mockApi({
+          getViewerLogin: () => Effect.fail(new GitHubCredentials.GitHubCliMissingError({ host })),
+        }),
+      ),
+    );
+    const error = yield* provider.getViewer({ cwd: "/w", host }).pipe(Effect.flip);
+    expect(error.reason).toBe("missing-tool");
+    // PullRequestService shows the requirement in place of the error's own detail.
+    const shown = provider.unavailableRequirement?.missing ?? error.detail;
+    expect(shown).toContain("GH_ENTERPRISE_TOKEN and GH_HOST");
+    expect(shown).toContain("gh auth login --hostname github.example.com");
+  }),
+);
 
 it.effect("maps credential verification failures without relabeling operation failures", () =>
   Effect.gen(function* () {
@@ -647,6 +667,7 @@ it.effect(
               }),
             getPullRequestWatchFingerprint: () =>
               Effect.succeed({
+                checksTruncated: false,
                 status:
                   detailState === "open"
                     ? `OPEN ${detailHeadSha}   0`
@@ -798,6 +819,7 @@ it.effect(
             revalidateChecks: (_input, read) => read,
             getPullRequestWatchFingerprint: () =>
               Effect.succeed({
+                checksTruncated: false,
                 status: "OPEN abc123   0",
                 remarks: "0  0  0",
                 mergeability: "mergeable" as const,

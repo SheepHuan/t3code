@@ -26,6 +26,7 @@ import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { ThreadWorktreeRestore } from "../workspace/ThreadWorktreeRestore.ts";
+import { WorktreeRecreateError } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
@@ -89,11 +90,12 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
+ * The message clients see when a rollback fails. Failures the user can act on
+ * keep their own explanation; other reasons carry internal ids or raw Git
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
+  if (error.reason === "shared-workspace") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -189,8 +191,12 @@ export const layer: Layer.Layer<
       // A leftover folder set aside for a new checkout, kept until the session opens: the
       // provider can still change (reconcile) until then, and any failure puts the folder back.
       let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
+      const restoredHeads: Array<Parameters<typeof gitWorkflow.forgetWorktreeHead>[0]> = [];
       yield* Effect.addFinalizer(() => {
-        if (setAside === undefined) return Effect.void;
+        if (setAside === undefined)
+          return Effect.forEach(restoredHeads, gitWorkflow.forgetWorktreeHead, {
+            discard: true,
+          }).pipe(Effect.ignore({ log: true }));
         const { worktreePath, aside } = setAside;
         return fileSystem.remove(worktreePath, { recursive: true, force: true }).pipe(
           Effect.andThen(fileSystem.rename(path.join(aside, "folder"), worktreePath)),
@@ -339,6 +345,36 @@ export const layer: Layer.Layer<
         expectedDriver,
       });
 
+      const recreateCheckout = Effect.fnUntraced(function* (checkout: {
+        readonly cwd: string;
+        readonly worktreePath: string;
+        readonly branch: string;
+      }) {
+        const { cwd, worktreePath: checkoutPath, branch: refName } = checkout;
+        // The restore that follows needs index.lock.
+        const options = { refreshIndexBeforeReturning: true };
+        yield* gitWorkflow.pruneWorktrees({ cwd, path: checkoutPath, branch: refName });
+        const saved = yield* gitWorkflow.findSavedWorktreeHead({ cwd, path: checkoutPath });
+        if (saved !== null) {
+          // Git detaches HEAD for a ref outside refs/heads.
+          yield* gitWorkflow
+            .createWorktree({ cwd, refName: saved.refName, path: checkoutPath }, options)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorktreeRecreateError({
+                    worktreePath: checkoutPath,
+                    branch: saved.refName === saved.savedRef ? refName : saved.refName,
+                    cause,
+                  }),
+              ),
+            );
+          restoredHeads.push({ cwd, saved });
+        } else {
+          yield* gitWorkflow.createWorktree({ cwd, refName, path: checkoutPath }, options);
+        }
+      });
+
       if (context.thread.workspace === undefined && taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
@@ -349,22 +385,8 @@ export const layer: Layer.Layer<
           ...(worktreePath === null
             ? {}
             : { beforeRecreate: () => recordRecreatedWorktree(worktreePath) }),
-          recreate: (checkout) =>
-            gitWorkflow
-              .pruneWorktrees({
-                cwd: checkout.repositoryPath,
-                path: checkout.worktreePath,
-                branch,
-              })
-              .pipe(
-                Effect.andThen(
-                  gitWorkflow.createWorktree(
-                    { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
-                    // The restore that follows needs index.lock.
-                    { refreshIndexBeforeReturning: true },
-                  ),
-                ),
-              ),
+          recreate: ({ repositoryPath, worktreePath: checkoutPath }) =>
+            recreateCheckout({ cwd: repositoryPath, worktreePath: checkoutPath, branch }),
         });
       } else if (context.thread.workspace === undefined && worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
@@ -381,16 +403,11 @@ export const layer: Layer.Layer<
           const projectRow = yield* projects.get(context.thread.projectId);
           if (Option.isSome(projectRow)) {
             const project = ProjectStore.projectFromRow(projectRow.value);
-            const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.workspaceRoot, path: worktreePath, branch })
-              .pipe(
-                Effect.andThen(
-                  gitWorkflow.createWorktree(
-                    { cwd: project.workspaceRoot, refName: branch, path: worktreePath },
-                    { refreshIndexBeforeReturning: true },
-                  ),
-                ),
-              );
+            const recreate = recreateCheckout({
+              cwd: project.workspaceRoot,
+              worktreePath,
+              branch,
+            });
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
               yield* recordRecreatedWorktree(worktreePath, project);
@@ -470,6 +487,10 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
+      // A shortened provider conversation cannot be put back, so a restore known to fail stops here.
+      if (restoreFiles) {
+        yield* checkpoints.validateRestore({ targets: restoreTargets });
+      }
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({

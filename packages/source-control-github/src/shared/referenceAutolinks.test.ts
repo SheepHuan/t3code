@@ -27,7 +27,7 @@ describe("gitHubReferenceAutolinks", () => {
   it("leaves URLs, escapes, emails, words, plain numbers and hex-prefixed tokens alone", () => {
     expect(
       linked(
-        String.raw`https://example.com/#123 user@example.com deadbeef@example.com \#123 1234567 issue#x a#1b 550e8400-e29b-41d4-a716-446655440000 deadbeef.png deadbeef.1 abcdef01/index.ts abcdef01\index.ts deadbeef-rc1 other@deadbeef.png other@deadbeef-rc1 other/project@deadbeef.png deadbeef@deadbeef-rc1 deadbeef..cafebabe deadbeef...cafebabe deadbeef..HEAD`,
+        String.raw`https://example.com/#123 user@example.com renovate[bot]@users.noreply.github.com @pytest.mark.skip @angular/* @testing-library/jest-dom/vitest @sveltejs/kit@3.7.0 deadbeef@example.com \#123 1234567 issue#x a#1b 550e8400-e29b-41d4-a716-446655440000 deadbeef.png deadbeef.1 abcdef01/index.ts abcdef01\index.ts deadbeef-rc1 other@deadbeef.png other@deadbeef-rc1 other/project@deadbeef.png deadbeef@deadbeef-rc1 deadbeef..cafebabe deadbeef...cafebabe deadbeef..HEAD`,
       ),
     ).toEqual([]);
   });

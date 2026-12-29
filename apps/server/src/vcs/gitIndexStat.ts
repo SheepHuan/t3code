@@ -3,6 +3,8 @@ import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
 
 export const IN_PROCESS_INDEX_MAX_BYTES = 16 * 1024 * 1024;
+// Two-index path comparison runs on the event loop; larger pairs fall back to Git.
+export const IN_PROCESS_INDEX_DIFF_MAX_BYTES = 1024 * 1024;
 
 /** What Git compares in an index entry's stat data. Numbers are already truncated to 32 bits. */
 export interface IndexEntryStat {
@@ -160,15 +162,25 @@ function compareByteRange(
   return leftLen - rightLen;
 }
 
+// Git's core.ignorecase folds ASCII letters only.
+function foldAsciiByte(byte: number): number {
+  return byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+}
+
 function startsWithByteRange(
   bytes: Uint8Array,
   start: number,
   end: number,
   prefix: Uint8Array,
+  ignoreCase: boolean,
 ): boolean {
   if (end - start < prefix.length) return false;
   for (let index = 0; index < prefix.length; index++) {
-    if (bytes[start + index] !== prefix[index]) return false;
+    const byte = bytes[start + index]!;
+    const expected = prefix[index]!;
+    if (ignoreCase ? foldAsciiByte(byte) !== foldAsciiByte(expected) : byte !== expected) {
+      return false;
+    }
   }
   return true;
 }
@@ -216,8 +228,8 @@ export function indexHasAdditionalEntries(
   if (base !== null && baseCursor === null) return null;
 
   const prefix = options?.prefix ?? "";
-  const prefixBytes =
-    prefix !== "" && options?.ignoreCase !== true ? encoder.encode(prefix) : undefined;
+  const prefixBytes = prefix !== "" ? encoder.encode(prefix) : undefined;
+  const ignoreCase = options?.ignoreCase === true;
   const ignorePaths = options?.ignorePaths;
 
   let baseLoaded = false;
@@ -276,6 +288,7 @@ export function indexHasAdditionalEntries(
         candidateCursor.nameStart,
         candidateCursor.nameEnd,
         prefixBytes,
+        ignoreCase,
       )
     ) {
       continue;
@@ -474,7 +487,6 @@ export function invalidateChangedIndexStats(
       stat.kind !== "directory" &&
       matchesEntryKind(stat.kind, kindForMode(view.getUint32(entry.offset + 24)), ignoreFileMode) &&
       stat.mtimeSeconds < timestamp &&
-      stat.ctimeSeconds < timestamp &&
       fields?.every(([offset, value]) => view.getUint32(entry.offset + offset) === value)
     )
       continue;

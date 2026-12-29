@@ -1143,6 +1143,51 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("saves a merged link once when the host reports another address", () =>
+    Effect.gen(function* () {
+      const linkUrl = (number: number) =>
+        `http://127.0.0.1:3000/owner/repository/-/merge_requests/${number}`;
+      const subpathUrl = "http://127.0.0.1:3000/gitlab/owner/repository/-/merge_requests/6";
+      const linkedThread = (id: string, number: number) =>
+        makeThread(id, {
+          pullRequests: [makeLink(number, null, { host: "127.0.0.1:3000", url: linkUrl(number) })],
+        });
+      const fixture = yield* makeHarness({
+        threads: [linkedThread("other-host", 5), linkedThread("subpath", 6)],
+        summary: (input) =>
+          Effect.succeed(
+            makeSummary(input, {
+              provider: SourceControlProviderKind.make("gitlab"),
+              url:
+                input.number === 5
+                  ? "http://gitlab:3000/owner/repository/-/merge_requests/5"
+                  : subpathUrl,
+              state: "merged",
+              mergedAt: "2026-08-27T00:00:00.000Z",
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* sweepAgain(fixture, reactor);
+
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const savedLink = (id: string) =>
+          projections
+            .getThread(ThreadId.make(id))
+            .pipe(
+              Effect.map(({ pullRequests }) =>
+                pullRequests?.map((link) => [link.url, link.snapshot?.state]),
+              ),
+            );
+        assert.deepStrictEqual(yield* savedLink("other-host"), [[linkUrl(5), "merged"]]);
+        assert.deepStrictEqual(yield* savedLink("subpath"), [[subpathUrl, "merged"]]);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("keeps existing snapshots and continues when the host fails", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -1390,6 +1435,12 @@ describe("PullRequestSyncReactor", () => {
       output:
         "!3 Fix the thing (feature)\n https://gitlab.com/owner/repository/-/merge_requests/3\n",
       linked: [3],
+    },
+    {
+      name: "a create that unsets a token for the command",
+      input: "env -u GITHUB_TOKEN gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
     },
     {
       name: "a new pull request whose number appears in the create command",

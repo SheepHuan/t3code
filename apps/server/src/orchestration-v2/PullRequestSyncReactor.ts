@@ -61,10 +61,10 @@ const FAILED_READ_BACKOFF_MS = 60 * 1_000;
 // Closed pull requests on active threads back off while sweeps keep seeing the same answer.
 const CLOSED_BACKOFF_MAX_MS = 60 * 60 * 1_000;
 
-// Where a shell starts a command, past `NAME=value` assignments and wrappers like `timeout 60`.
+// Where a shell starts a command, past `NAME=value` and wrappers like `timeout 60` or `env -u NAME`.
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
 const COMMAND_START =
-  "(?:^|[;&|({`\\n]|\\b(?:do|then|else)\\s)\\s*(?:(?:\\w+=\\S*|env|time|nohup|timeout\\s+\\S+)\\s+)*";
+  "(?:^|[;&|({`\\n]|\\b(?:do|then|else)\\s)\\s*(?:(?:\\w+=\\S*|env(?:[ \\t]+(?:-u[ \\t]*|--unset(?:=|[ \\t]+))[^\\s\\\\=;&|(){}`'\"<>]+)*|time|nohup|timeout\\s+\\S+)\\s+)*";
 const CREATE_COMMANDS = sourceControlDefinitions.definitions.flatMap(
   ({ kind, changeRequestCreateCommand: command }) =>
     command === undefined
@@ -364,12 +364,20 @@ function siblingChangeRequestUrl(url: string, number: number): string | null {
 
 /** The host's address for the pull request, when it differs from the one the link was given. */
 function hostUrlFor(link: ThreadPullRequestLink, summary: PullRequestSummary): string | null {
-  if (summary.url === link.url) return null;
-  const parsed = sourceControlDefinitions.parseChangeRequestUrl(summary.url)?.link;
-  return parsed !== undefined &&
-    threadPullRequestKeysEqual({ ...link, target: undefined }, { ...parsed, target: undefined })
-    ? summary.url
-    : null;
+  const url = summary.url;
+  if (url === link.url) return null;
+  const parsed = sourceControlDefinitions.parseChangeRequestUrl(url)?.link;
+  if (parsed?.number !== link.number) return null;
+  // A link's key is read through its URL, so a URL that changes the key would make the saved
+  // link unfindable. One under a subpath names another repository but leaves the key alone.
+  const key = normalizeThreadPullRequestKey({ ...link, target: undefined });
+  if (
+    parsed.repository === key.repository &&
+    !threadPullRequestKeysEqual({ ...parsed, url, target: undefined }, key)
+  ) {
+    return null;
+  }
+  return threadPullRequestKeysEqual({ ...key, url, target: undefined }, key) ? url : null;
 }
 
 function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
