@@ -39,6 +39,10 @@ import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useWorkspaceState } from "../../state/workspace";
 import { useProjects } from "../../state/entities";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../state/global-environment-filter";
 import { environmentPresentations } from "../../state/presentation";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { appReturningAtom } from "../../state/threads";
@@ -235,7 +239,16 @@ export function PullRequestsScreen(
   const primaryColumn = use(NativePrimaryColumnContext);
   const workspace = useWorkspaceTabControls()!;
   const tab = useWorkspaceTabsSelector((state) => state.tabs.pullRequests)!;
-  const { environments } = useWorkspaceState();
+  const { environments: allEnvironments } = useWorkspaceState();
+  const knownEnvironmentIds = useMemo(
+    () => allEnvironments.filter((env) => env.isEnabled).map((env) => env.environmentId),
+    [allEnvironments],
+  );
+  const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
+  const environments = useMemo(
+    () => filterVisibleEnvironments(allEnvironments, globalEnvFilter.excludedEnvironmentIds),
+    [allEnvironments, globalEnvFilter.excludedEnvironmentIds],
+  );
   // Without providers, so a provider status check does not re-render the list.
   const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
   const insets = useSafeAreaInsets();
@@ -261,9 +274,11 @@ export function PullRequestsScreen(
   const typedQuery = tab.searchMode === "resting" ? "" : tab.query;
   const listControls = usePullRequestListControls();
   const selectedEnvironmentId = listControls.environmentId;
-  const environmentId = environments.some((item) => item.environmentId === selectedEnvironmentId)
-    ? selectedEnvironmentId
-    : null;
+  const environmentId = globalEnvFilter.isFiltered
+    ? globalEnvFilter.selectedSingleEnvironmentId
+    : environments.some((item) => item.environmentId === selectedEnvironmentId)
+      ? selectedEnvironmentId
+      : null;
   const selectDetail = useSelectWorkspaceDetail();
   const selectPullRequest = (item: EnvironmentPullRequestListEntry) => {
     Keyboard.dismiss();
@@ -277,7 +292,11 @@ export function PullRequestsScreen(
     };
     selectDetail({ name: "PullRequest", params });
   };
-  const allProjects = useProjects();
+  const rawProjects = useProjects();
+  const allProjects = useMemo(
+    () => filterVisibleEnvironments(rawProjects, globalEnvFilter.excludedEnvironmentIds),
+    [rawProjects, globalEnvFilter.excludedEnvironmentIds],
+  );
   const savedControls = listControls.controlsFor(environmentId);
   const controls = useMemo(
     () => withoutScratchProjectScope(savedControls, allProjects),
@@ -474,7 +493,7 @@ export function PullRequestsScreen(
                 {noticesPlan.signIns.map((signIn, index) => (
                   <View
                     key={signIn.environmentId}
-                    className={index > 0 ? "border-t border-border-subtle/60 pt-2" : undefined}
+                    className={index > 0 ? "border-t border-border-subtle pt-2" : undefined}
                   >
                     <MeituanCodeSignInNotice
                       embedded

@@ -20,16 +20,13 @@ function floatingContainerColor(colors: MobileThemeVariables) {
 }
 
 export function workspaceBottomNavigationColors(colors: MobileThemeVariables, floating = false) {
-  const screen = colors["--color-screen"];
-  const header = flattenThemeColor(colors["--color-header"], screen);
-  const foreground = flattenThemeColor(colors["--color-foreground"], header);
-  const containerColor = floating
-    ? floatingContainerColor(colors)
-    : flattenThemeColor(themeColorWithAlpha(foreground, 0.05), header);
+  const screen = flattenThemeColor(colors["--color-screen"], colors["--color-screen"]);
+  const containerColor = floating ? floatingContainerColor(colors) : screen;
+  const foreground = flattenThemeColor(colors["--color-foreground"], containerColor);
   const indicatorColor = themeColorWithContrast(
-    flattenThemeColor(themeColorWithAlpha(foreground, 0.22), containerColor),
+    flattenThemeColor(themeColorWithAlpha(foreground, floating ? 0.16 : 0.08), containerColor),
     containerColor,
-    1.5,
+    floating ? 1.5 : 1.18,
   );
   return {
     containerColor,
@@ -48,19 +45,20 @@ export function androidWorkspaceNavigationColors(
   floating = false,
 ) {
   if (!rail) return workspaceBottomNavigationColors(colors, floating);
-  const containerColor = flattenThemeColor(colors["--color-header"], colors["--color-screen"]);
+  const containerColor = flattenThemeColor(colors["--color-screen"], colors["--color-screen"]);
+  const foreground = flattenThemeColor(colors["--color-foreground"], containerColor);
   const indicatorColor = themeColorWithContrast(
-    flattenThemeColor(colors["--color-secondary"], containerColor),
+    flattenThemeColor(themeColorWithAlpha(foreground, 0.08), containerColor),
     containerColor,
-    1.5,
+    1.18,
   );
   return {
     containerColor,
     indicatorColor,
-    selectedColor: themeColorWithContrast(
-      flattenThemeColor(colors["--color-secondary-foreground"], indicatorColor),
-      [indicatorColor, containerColor],
+    selectedColor: themeColorWithContrast(foreground, [indicatorColor, containerColor]),
+    unselectedColor: themeColorWithContrast(
+      flattenThemeColor(colors["--color-foreground-muted"], containerColor),
+      containerColor,
     ),
-    unselectedColor: flattenThemeColor(colors["--color-header-foreground"], containerColor),
   };
 }

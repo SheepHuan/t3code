@@ -17,7 +17,35 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    onPress,
+    style,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    onPress?: () => void;
+    style?: unknown;
+  }) => {
+    const flattened = Array.isArray(style)
+      ? Object.assign({}, ...style.filter(Boolean))
+      : ((style as Record<string, unknown> | undefined) ?? {});
+    if (typeof flattened.height === "number") {
+      mocks.capturedFabSize = flattened.height;
+    }
+    return createElement(
+      "button",
+      {
+        "data-fab": String(flattened.height ?? ""),
+        "aria-label": accessibilityLabel,
+        onClick: onPress,
+      },
+      children,
+    );
+  },
   View: ({
     children,
     onLayout,
@@ -31,6 +59,12 @@ vi.mock("react-native", () => ({
     return createElement("div", null, children);
   },
 }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: () => null,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
+}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardController: { isVisible: () => false },
   KeyboardEvents: { addListener: () => ({ remove() {} }) },
@@ -43,17 +77,8 @@ vi.mock("react-native-safe-area-context", async () => {
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: mocks.insetsBottom, left: 0 }),
   };
 });
-vi.mock("../../components/ScrollComposeButton.android", () => ({
-  ScrollComposeButton: ({ size }: { size: number }) => {
-    mocks.capturedFabSize = size;
-    return createElement("button", { "data-fab": String(size) });
-  },
-}));
-vi.mock("../../state/workspace", () => ({
-  useWorkspaceState: () => ({ state: { hasConnections: mocks.hasConnections } }),
-}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56 }),
+  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56, iconSize: 20 }),
 }));
 vi.mock("../layout/workspace/WorkspaceTabsContext", async () => {
   const React = await import("react");
@@ -63,11 +88,15 @@ vi.mock("../layout/workspace/WorkspaceTabsContext", async () => {
     useWorkspaceTabControls: () => ({ bottomClearance: 0 }),
   };
 });
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ state: { hasConnections: mocks.hasConnections } }),
+}));
 vi.mock("../layout/workspace/navigation-tabs", () => ({
   useEnabledNavigationTabs: () => mocks.enabledTabs,
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- replacing ScrollComposeButton with direct AppSymbol/AppText puts this legacy mocked harness one call over its maxOccurrences cap.
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 }, themeAppearance: "light" }),
   useAndroidFloatingTabs: () => mocks.floatingTabs,
 }));
 

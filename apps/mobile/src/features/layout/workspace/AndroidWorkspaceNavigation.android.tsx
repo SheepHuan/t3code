@@ -2,7 +2,14 @@ import { NAVIGATION_TAB_LABELS, selectedNavigationTab } from "./navigation-tab-o
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
 import { useEffect, useEffectEvent, useState } from "react";
-import { BackHandler, Keyboard, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  BackHandler,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -59,11 +66,24 @@ const ANDROID_TAB_SYMBOLS: Readonly<Record<AndroidWorkspaceNavigationTab, AppSym
   settings: "gearshape",
 };
 
+const ANDROID_TAB_SELECTED_SYMBOLS: Readonly<
+  Partial<Record<AndroidWorkspaceNavigationTab, AppSymbolName>>
+> = {
+  threads: "text.bubble.fill",
+  requirements: "list.clipboard.fill",
+  pullRequests: "arrow.triangle.pull.fill",
+  workbench: "square.grid.2x2.fill",
+};
+
 const TAB_TITLES = {
   ...NAVIGATION_TAB_LABELS,
   requirements: msg({
-    context: "compact Android navigation tab for the requirements board",
+    context: "compact bottom navigation tab for the board",
   })`Board`,
+  pullRequests: msg({
+    context: "compact bottom navigation tab for pull requests",
+  })`PR`,
+  workbench: NAVIGATION_TAB_LABELS.workbench,
   settings: msg`Settings`,
 };
 
@@ -203,19 +223,16 @@ export function AndroidWorkspaceNavigation(props: {
 
   const handleSelectTab = (tab: AndroidWorkspaceNavigationTab) => {
     Keyboard.dismiss();
-    // Bot is a full-screen route over the list, so Home keeps its list tab for Back.
-    if (tab !== "settings" && tab !== "bot") workspace.dispatch({ type: "select", tab });
+    // Every primary tab (including Bot and Workbench) switches cleanly inside Home.
+    if (tab !== "settings") workspace.dispatch({ type: "select", tab });
     // Reset the root stack even when a nested settings navigator has focus.
     // The provider renders inside the root stack's layout, so the container's root state is
     // that stack's current state.
     const rootState = rootNavigationRef.isReady() ? rootNavigationRef.getRootState() : undefined;
-    // Between list tabs over Home alone the reset changes nothing, but its new state object
+    // Between tabs over Home alone the reset changes nothing, but its new state object
     // still re-renders every screen that reads focus.
     const alreadyHome =
-      tab !== "settings" &&
-      tab !== "bot" &&
-      rootState?.routes.length === 1 &&
-      rootState.routes[0]?.name === "Home";
+      tab !== "settings" && rootState?.routes.length === 1 && rootState.routes[0]?.name === "Home";
     if (root && rootState && !alreadyHome) {
       navigation.dispatch({
         ...CommonActions.reset(
@@ -258,6 +275,8 @@ export function AndroidWorkspaceNavigation(props: {
             left: 0,
             width: railWidth,
             backgroundColor: containerColor,
+            borderRightWidth: expanded ? 0 : StyleSheet.hairlineWidth,
+            borderRightColor: colors["--color-border-subtle"],
             borderTopRightRadius: expanded ? 16 : 0,
             borderBottomRightRadius: expanded ? 16 : 0,
             elevation: expanded ? 6 : 0,
@@ -310,10 +329,10 @@ export function AndroidWorkspaceNavigation(props: {
                 marginTop: 12,
                 height: RAIL_FAB_SIZE,
                 width: fabWidth,
-                borderRadius: 16,
-                backgroundColor: colors["--color-primary"],
+                borderRadius: 14,
+                backgroundColor: colors["--color-foreground"],
                 opacity: connectionState.hasConnections ? 1 : 0.4,
-                elevation: 3,
+                elevation: 1,
                 flexDirection: "row",
                 alignItems: "center",
                 paddingLeft: (RAIL_FAB_SIZE - RAIL_ICON_SIZE) / 2,
@@ -323,7 +342,7 @@ export function AndroidWorkspaceNavigation(props: {
               <SymbolView
                 name="square.and.pencil"
                 size={RAIL_ICON_SIZE}
-                tintColor={colors["--color-primary-foreground"]}
+                tintColor={colors["--color-screen"]}
               />
               {expanded ? (
                 <Text
@@ -331,7 +350,7 @@ export function AndroidWorkspaceNavigation(props: {
                   style={{
                     flex: 1,
                     marginLeft: 12,
-                    color: colors["--color-primary-foreground"],
+                    color: colors["--color-screen"],
                     fontSize: 14 * scale,
                     fontWeight: "600",
                   }}
@@ -392,7 +411,10 @@ export function AndroidWorkspaceNavigation(props: {
                       <BotPetIcon petStyle={botPetStyle} size={RAIL_ICON_SIZE} color={tint} />
                     ) : (
                       <SymbolView
-                        name={ANDROID_TAB_SYMBOLS[tab]}
+                        name={
+                          (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                          ANDROID_TAB_SYMBOLS[tab]
+                        }
                         size={RAIL_ICON_SIZE}
                         tintColor={tint}
                       />
@@ -494,7 +516,14 @@ export function AndroidWorkspaceNavigation(props: {
                   {tab === "bot" ? (
                     <BotPetIcon petStyle={botPetStyle} size={iconSize} color={tint} />
                   ) : (
-                    <SymbolView name={ANDROID_TAB_SYMBOLS[tab]} size={iconSize} tintColor={tint} />
+                    <SymbolView
+                      name={
+                        (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                        ANDROID_TAB_SYMBOLS[tab]
+                      }
+                      size={iconSize}
+                      tintColor={tint}
+                    />
                   )}
                   {tab === "bot" && botBadgeText !== null ? (
                     <BotTabCornerBadge
@@ -511,15 +540,23 @@ export function AndroidWorkspaceNavigation(props: {
     );
   }
 
-  const barHeight = 80 * Math.max(1, scale);
+  const barHeight = 64 * Math.max(1, scale);
   return (
-    <View style={{ backgroundColor: containerColor, paddingBottom: insets.bottom }}>
+    <View
+      style={{
+        backgroundColor: containerColor,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: colors["--color-border-subtle"],
+        paddingBottom: insets.bottom,
+      }}
+    >
       <View
         accessibilityRole="tablist"
         style={{
           height: barHeight,
           flexDirection: "row",
           alignItems: "center",
+          paddingHorizontal: 6,
         }}
       >
         {tabs.map((tab) => {
@@ -544,16 +581,16 @@ export function AndroidWorkspaceNavigation(props: {
                 height: "100%",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 4,
+                gap: 3,
               }}
             >
               {/* Keep Fabric from flattening the unselected pill and dropping borderRadius on re-select. */}
               <View
                 collapsable={false}
                 style={{
-                  width: 64,
-                  height: 32,
-                  borderRadius: 16,
+                  width: 44,
+                  height: 28,
+                  borderRadius: 9,
                   backgroundColor: selected ? indicatorColor : "transparent",
                   alignItems: "center",
                   justifyContent: "center",
@@ -562,16 +599,23 @@ export function AndroidWorkspaceNavigation(props: {
                 <View
                   style={{
                     position: "relative",
-                    width: 24,
-                    height: 24,
+                    width: 21,
+                    height: 21,
                     alignItems: "center",
                     justifyContent: "center",
                   }}
                 >
                   {tab === "bot" ? (
-                    <BotPetIcon petStyle={botPetStyle} size={24} color={tint} />
+                    <BotPetIcon petStyle={botPetStyle} size={21} color={tint} />
                   ) : (
-                    <SymbolView name={ANDROID_TAB_SYMBOLS[tab]} size={24} tintColor={tint} />
+                    <SymbolView
+                      name={
+                        (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                        ANDROID_TAB_SYMBOLS[tab]
+                      }
+                      size={21}
+                      tintColor={tint}
+                    />
                   )}
                   {tab === "bot" && botBadgeText !== null ? (
                     <BotTabCornerBadge
@@ -585,7 +629,7 @@ export function AndroidWorkspaceNavigation(props: {
                 numberOfLines={1}
                 style={{
                   color: tint,
-                  fontSize: 12 * scale,
+                  fontSize: 11 * scale,
                   fontWeight: selected ? "600" : "500",
                 }}
               >

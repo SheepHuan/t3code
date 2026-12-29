@@ -6,6 +6,7 @@ import { useMemo } from "react";
 
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useProjects } from "../../state/entities";
+import { filterVisibleEnvironments } from "../../state/global-environment-filter";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads } from "../../state/use-pending-new-tasks";
@@ -42,29 +43,37 @@ export function useHomeListScopeOptions(): HomeListSelection {
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
   );
-  const { options, setSelectedEnvironmentId, setSelectedProjectKeys } =
+  const { options, excludedEnvironmentIds, setSelectedEnvironmentId, setSelectedProjectKeys } =
     useHomeListOptions(availableEnvironmentIds);
+  const visibleProjects = useMemo(
+    () => filterVisibleEnvironments(projects, excludedEnvironmentIds),
+    [excludedEnvironmentIds, projects],
+  );
+  const visibleThreads = useMemo(
+    () => filterVisibleEnvironments(threads, excludedEnvironmentIds),
+    [excludedEnvironmentIds, threads],
+  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
         {
-          projects,
+          projects: visibleProjects,
           environmentId: options.selectedEnvironmentId,
           projectGroupingMode: options.projectGroupingMode,
         },
         m,
       ),
-    [m, options.projectGroupingMode, options.selectedEnvironmentId, projects],
+    [m, options.projectGroupingMode, options.selectedEnvironmentId, visibleProjects],
   );
   const projectFilterOptions = useMemo(
     () =>
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
-          threads,
+          threads: visibleThreads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
-          allProjects: projects,
+          allProjects: visibleProjects,
         }),
       ).map((scope) => ({
         key: scope.key,
@@ -72,7 +81,7 @@ export function useHomeListScopeOptions(): HomeListSelection {
           ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
-    [capitalizeProjectNames, gt, projectScopes, projects, threads],
+    [capitalizeProjectNames, gt, projectScopes, visibleProjects, visibleThreads],
   );
   return {
     environments,
@@ -80,7 +89,7 @@ export function useHomeListScopeOptions(): HomeListSelection {
     selectedEnvironmentId: options.selectedEnvironmentId,
     selectedProjectKeys: resolveHomeProjectFilterSelection(
       projectScopes,
-      projects,
+      visibleProjects,
       options,
     ).selectedProjectScopes.map((scope) => scope.key),
     onEnvironmentChange: setSelectedEnvironmentId,

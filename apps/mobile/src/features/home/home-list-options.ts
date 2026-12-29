@@ -2,10 +2,18 @@ import type { EnvironmentId, SidebarProjectGroupingMode } from "@t3tools/contrac
 import { DEFAULT_SIDEBAR_PROJECT_SORT_ORDER } from "@t3tools/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
-import { createContext, createElement, useContext, useState, type PropsWithChildren } from "react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  useMemo,
+  useState,
+  type PropsWithChildren,
+} from "react";
 
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { syncWorkspaceBotEnvironmentId } from "../../state/bot";
+import { useGlobalEnvironmentFilter } from "../../state/global-environment-filter";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { HomeProjectSortOrder } from "./homeThreadList";
@@ -34,7 +42,10 @@ function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
 
 interface HomeListOptionsContextValue {
   readonly options: HomeListOptions;
-  readonly updateOptions: (patch: Partial<HomeListOptions>) => void;
+  readonly updateOptions: (
+    patch: Partial<HomeListOptions>,
+    options?: { readonly persist?: boolean },
+  ) => void;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
 }
 
@@ -54,10 +65,14 @@ export function HomeListOptionsProvider({
   const savePreferences = useAtomCommand(saveMobilePreferences);
   // Only the scope persists; the sort order is per session. Updates read the
   // registry, so several in one event each build on the last and save it.
-  const updateOptions = (patch: Partial<HomeListOptions>) => {
+  const updateOptions = (
+    patch: Partial<HomeListOptions>,
+    updateConfig?: { readonly persist?: boolean },
+  ) => {
     const current = registry.get(optionsAtom);
     const next = { ...current, ...patch };
     registry.set(optionsAtom, next);
+    if (updateConfig?.persist === false) return;
     // Keep the bottom Bot tab on the environment the filter now shows, without waiting for the
     // asynchronous preference write.
     if (patch.selectedEnvironmentId !== undefined) {
@@ -88,11 +103,21 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   const updateOptions =
     shared?.updateOptions ??
     ((patch: Partial<HomeListOptions>) => setLocalOptions((current) => ({ ...current, ...patch })));
+
+  const knownEnvironmentIds = useMemo(
+    () => [...availableEnvironmentIds],
+    [availableEnvironmentIds],
+  );
+  const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
+
   const selectedEnvironmentId =
-    options.selectedEnvironmentId !== null &&
-    availableEnvironmentIds.has(options.selectedEnvironmentId)
-      ? options.selectedEnvironmentId
-      : null;
+    knownEnvironmentIds.length > 1 || globalEnvFilter.isFiltered
+      ? globalEnvFilter.selectedSingleEnvironmentId
+      : options.selectedEnvironmentId !== null &&
+          availableEnvironmentIds.has(options.selectedEnvironmentId)
+        ? options.selectedEnvironmentId
+        : null;
+
   const availableOptions =
     selectedEnvironmentId === options.selectedEnvironmentId
       ? options
@@ -103,6 +128,11 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   };
 
   const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
+    if (knownEnvironmentIds.length > 1 || globalEnvFilter.isFiltered) {
+      updateOptions({ selectedEnvironmentId: value }, { persist: false });
+      globalEnvFilter.selectSingleEnvironmentId(value);
+      return;
+    }
     updateOptions({ selectedEnvironmentId: value });
   };
   const setSelectedProjectKeys = (value: ReadonlyArray<string>) => {
@@ -113,8 +143,12 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   };
   return {
     options: resolvedOptions,
+    excludedEnvironmentIds: globalEnvFilter.excludedEnvironmentIds,
+    visibleEnvironmentIds: globalEnvFilter.visibleEnvironmentIds,
+    isEnvironmentFiltered: globalEnvFilter.isFiltered,
     setSelectedEnvironmentId,
     setSelectedProjectKeys,
     setProjectSortOrder,
+    clearEnvironmentFilter: globalEnvFilter.clearEnvironmentFilter,
   } as const;
 }

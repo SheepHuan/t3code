@@ -22,7 +22,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { PixelRatio, View, type NativeSyntheticEvent } from "react-native";
+import { Keyboard, PixelRatio, View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -221,7 +221,7 @@ export function WorkspaceNativeTabs(props: {
   const systemTabBar = useSystemWorkspaceTabBar();
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
-  const { layout } = useAdaptiveWorkspaceLayout();
+  const { layout, openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   // The tabs belong to the sidebar; over a page with the sidebar hidden they'd cover the composer.
   const hiddenWithSidebar =
@@ -302,9 +302,13 @@ export function WorkspaceNativeTabs(props: {
             if (nativeEvent.actionOrigin === "programmaticJs") return;
             const tab = workspaceTabForNativeSlot(primaryTabs, nativeEvent.selectedScreenKey);
             if (!tab) return;
+            if (tab === "bot") {
+              Keyboard.dismiss();
+              openWorkspaceTab("workbench");
+              workspace.dispatch({ type: "select", tab: "bot" });
+              return;
+            }
             selectTab(tab);
-            // Bot opens full-screen, so point UIKit back at Home's list tab underneath it.
-            if (tab === "bot") setProvenance((current) => current + 1);
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {

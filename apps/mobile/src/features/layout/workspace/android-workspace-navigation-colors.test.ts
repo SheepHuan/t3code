@@ -28,8 +28,13 @@ function contrast(first: string, second: string) {
   );
 }
 
-function expectVisibleSelection(colors: ReturnType<typeof androidWorkspaceNavigationColors>) {
-  expect(contrast(colors.indicatorColor, colors.containerColor)).toBeGreaterThanOrEqual(1.5);
+function expectVisibleSelection(
+  colors: ReturnType<typeof androidWorkspaceNavigationColors>,
+  minIndicatorContrast = 1.18,
+) {
+  expect(contrast(colors.indicatorColor, colors.containerColor)).toBeGreaterThanOrEqual(
+    minIndicatorContrast,
+  );
   for (const surface of [colors.containerColor, colors.indicatorColor]) {
     expect(contrast(colors.selectedColor, surface)).toBeGreaterThanOrEqual(4.5);
   }
@@ -49,7 +54,10 @@ describe("Android workspace navigation colors", () => {
         [true, false],
         [false, true],
       ] as const) {
-        expectVisibleSelection(androidWorkspaceNavigationColors(variables, rail, floating));
+        expectVisibleSelection(
+          androidWorkspaceNavigationColors(variables, rail, floating),
+          floating ? 1.5 : 1.18,
+        );
       }
       if (appearance === "dark") {
         const pill = androidWorkspaceNavigationColors(variables, false, true).containerColor;
@@ -108,7 +116,10 @@ describe("Android workspace navigation colors", () => {
           [true, false],
           [false, true],
         ] as const) {
-          expectVisibleSelection(androidWorkspaceNavigationColors(variables, rail, floating));
+          expectVisibleSelection(
+            androidWorkspaceNavigationColors(variables, rail, floating),
+            floating ? 1.5 : 1.18,
+          );
         }
       }
     },

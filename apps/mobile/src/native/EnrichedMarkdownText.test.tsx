@@ -110,11 +110,42 @@ vi.mock("react-native", () => ({
   Platform: {
     OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
   },
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    onPress,
+  }: {
+    readonly children?: ReactNode;
+    readonly accessibilityLabel?: string;
+    readonly onPress?: () => void;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
+  ScrollView: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
   Share: { share: vi.fn() },
   StyleSheet: { hairlineWidth: 1 },
+  Text: ({
+    children,
+    onPress,
+  }: {
+    readonly children?: ReactNode;
+    readonly onPress?: () => void;
+  }) => <span onClick={onPress}>{children}</span>,
   useWindowDimensions: () => ({ fontScale: 1, width: 390, height: 844 }),
-  View: ({ children, style }: { readonly children?: ReactNode; readonly style?: unknown }) => (
-    <div data-style={style === undefined ? "" : JSON.stringify(style)}>{children}</div>
+  View: ({
+    children,
+    style,
+    testID,
+  }: {
+    readonly children?: ReactNode;
+    readonly style?: unknown;
+    readonly testID?: string;
+  }) => (
+    <div data-testid={testID} data-style={style === undefined ? "" : JSON.stringify(style)}>
+      {children}
+    </div>
   ),
 }));
 
@@ -147,12 +178,16 @@ vi.mock("./selectionCopyComposerContext", () => ({
   writeCopiedSelectionComposerContext: vi.fn(),
 }));
 
+import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import {
   canTrimAndroidTrailingSpace,
   INITIAL_ANDROID_HEIGHT_FLOOR,
   MobileEnrichedMarkdownText,
+  parseMarkdownTable,
   reduceAndroidHeightFloor,
   resolveAndroidTailHighlightRange,
+  serializeMarkdownTableToCsv,
+  splitMarkdownTables,
 } from "./EnrichedMarkdownText";
 
 const textStyle: NativeMarkdownTextStyle = {
@@ -977,6 +1012,112 @@ it("does not trim Android trailing space when markdown ends with an unprobed blo
     });
     expect(harness.segments.at(-1)?.containerStyle?.marginBottom).toBeUndefined();
     expect(harness.segments.at(-1)?.containerStyle?.minHeight).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("parses standalone GFM tables outside fenced code blocks and serializes them to RFC 4180 CSV", () => {
+  const sample = [
+    "- [ ] First task",
+    "",
+    "| Tool | Notes | Score |",
+    "| :--- | :---: | ---: |",
+    '| `alpha` | **fast**, "clean" | 98 |',
+    "| a \\| b | [docs](<https://example.com>)<br>line2 | 95 |",
+    "",
+    "```markdown",
+    "| Ignored | Table |",
+    "| --- | --- |",
+    "| inside | fence |",
+    "```",
+    "",
+    "Title",
+    "---",
+    "",
+    "- [ ] Second task",
+  ].join("\n");
+
+  const segments = splitMarkdownTables(sample);
+  expect(segments.map((segment) => segment.kind)).toEqual(["markdown", "table", "markdown"]);
+  const tableSegment = segments[1]!;
+  expect(tableSegment.kind).toBe("table");
+  if (tableSegment.kind !== "table") return;
+  expect(tableSegment.table.headers).toEqual(["Tool", "Notes", "Score"]);
+  expect(tableSegment.table.alignments).toEqual(["left", "center", "right"]);
+  expect(tableSegment.table.rows).toEqual([
+    ["`alpha`", '**fast**, "clean"', "98"],
+    ["a | b", "[docs](<https://example.com>)<br>line2", "95"],
+  ]);
+
+  const trailing = segments[2]!;
+  expect(trailing.kind).toBe("markdown");
+  if (trailing.kind === "markdown") {
+    expect(trailing.taskIndexOffset).toBe(1);
+    expect(trailing.markdown).toContain("| Ignored | Table |");
+    expect(trailing.markdown).toContain("Title\n---");
+  }
+
+  expect(serializeMarkdownTableToCsv(tableSegment.table)).toBe(
+    ["Tool,Notes,Score", 'alpha,"fast, ""clean""",98', "a | b,docs line2,95"].join("\n"),
+  );
+  expect(parseMarkdownTable("Title\n---")).toBeNull();
+});
+
+it("renders Markdown tables as full-width cards with Copy and delegates custom table rendering", async () => {
+  vi.mocked(copyTextWithHaptic).mockClear();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const tableMarkdown = [
+    "Intro paragraph.",
+    "",
+    "| Metric | Value |",
+    "| --- | ---: |",
+    "| Latency | `12ms` |",
+    "| Status | OK, ready |",
+    "",
+    "Closing note.",
+  ].join("\n");
+  try {
+    await act(async () =>
+      root.render(<MobileEnrichedMarkdownText markdown={tableMarkdown} textStyle={textStyle} />),
+    );
+
+    expect(harness.segments).toHaveLength(2);
+    const card = container.querySelector('[data-testid="markdown-table-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("Table · 2×2");
+    expect(card?.textContent).toContain("Latency");
+    expect(card?.textContent).toContain("12ms");
+
+    const copyButton = card?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]');
+    expect(copyButton).not.toBeNull();
+    await act(async () => copyButton!.click());
+    expect(copyTextWithHaptic).toHaveBeenCalledWith(
+      [
+        "| Metric | Value |",
+        "| --- | ---: |",
+        "| Latency | `12ms` |",
+        "| Status | OK, ready |",
+      ].join("\n"),
+      { target: "markdown table" },
+    );
+
+    const renderedTables: string[] = [];
+    await act(async () =>
+      root.render(
+        <MobileEnrichedMarkdownText
+          markdown={tableMarkdown}
+          textStyle={textStyle}
+          renderTable={(table) => {
+            renderedTables.push(serializeMarkdownTableToCsv(table));
+            return <div data-testid="custom-table" />;
+          }}
+        />,
+      ),
+    );
+    expect(container.querySelector('[data-testid="custom-table"]')).not.toBeNull();
+    expect(renderedTables).toEqual(['Metric,Value\nLatency,12ms\nStatus,"OK, ready"']);
   } finally {
     await act(async () => root.unmount());
   }

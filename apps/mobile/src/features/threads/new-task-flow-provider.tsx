@@ -20,6 +20,7 @@ import type {
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
+  ServerSettings,
   TagId,
 } from "@t3tools/contracts";
 import {
@@ -88,13 +89,19 @@ import {
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
-import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import {
+  isScratchProject,
+  normalizeProjectPathForComparison,
+} from "@t3tools/client-runtime/state/projects";
 import { isScratchLikeProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  EnvironmentProject,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { readRefExists, type VcsRef } from "@t3tools/client-runtime/state/vcs";
 import {
   buildHomeProjectScopes,
@@ -159,6 +166,8 @@ export function branchBadgeLabel(
 
 type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly routeDraftProjects: ReadonlyArray<EnvironmentProject>;
   readonly projectScopes: ReadonlyArray<HomeProjectScope>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
@@ -293,6 +302,78 @@ async function loadSwitchEnvironmentTarget<
   }
 }
 
+const INTERNAL_T3_BOT_ROOT_PATTERN = /(?:^|[/\\])\.t3(?:[/\\][^/\\]+)*[/\\]bot[/\\]?$/i;
+const BOT_FOLDER_SUFFIX_PATTERN = /(?:^|[/\\])bot[/\\]?$/i;
+
+function isInternalBotWorkspaceProject(
+  project: Pick<
+    EnvironmentProject,
+    "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+  >,
+  threads: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId" | "archivedAt">
+  >,
+  serverConfigs: ReadonlyMap<
+    EnvironmentId,
+    { readonly settings: ServerSettings; readonly scratchWorkspaceRoot?: string | null }
+  >,
+): boolean {
+  const config = serverConfigs.get(project.environmentId);
+  if (isScratchProject(project, config?.scratchWorkspaceRoot) || isScratchLikeProject(project)) {
+    return false;
+  }
+  const workspaceRoot = project.workspaceRoot.trim();
+  if (INTERNAL_T3_BOT_ROOT_PATTERN.test(workspaceRoot)) {
+    return true;
+  }
+  if (config?.scratchWorkspaceRoot) {
+    const scratchBotRoot = `${config.scratchWorkspaceRoot.replace(/[\\/]+$/, "")}/bot`;
+    if (
+      normalizeProjectPathForComparison(workspaceRoot) ===
+      normalizeProjectPathForComparison(scratchBotRoot)
+    ) {
+      return true;
+    }
+  }
+  if (project.repositoryIdentity != null) {
+    return false;
+  }
+  const botThreadId = config?.settings.botThreadId ?? null;
+  if (
+    threads.some(
+      (thread) =>
+        thread.environmentId === project.environmentId &&
+        thread.projectId === project.id &&
+        (thread.id === botThreadId || thread.id.startsWith("bot:")),
+    )
+  ) {
+    return true;
+  }
+  return project.title === "Bot" && BOT_FOLDER_SUFFIX_PATTERN.test(workspaceRoot);
+}
+
+/** Excludes internal Bot workspaces from ordinary new-task project lists, even if an accidental thread exists in one. */
+export function filterNewTaskNonBotProjects<
+  P extends Pick<
+    EnvironmentProject,
+    "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
+  >,
+>(
+  rawProjects: readonly P[],
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<
+    EnvironmentId,
+    { readonly settings: ServerSettings; readonly scratchWorkspaceRoot?: string | null }
+  >,
+): P[] {
+  return filterMobileNonBotProjects(rawProjects, threads, serverConfigs).filter(
+    (project) => !isInternalBotWorkspaceProject(project, threads, serverConfigs),
+  );
+}
+
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
@@ -308,11 +389,11 @@ export function NewTaskFlowProvider(
   const threads = useThreadShells();
   const serverConfigs = useServerConfigs();
   const projects = React.useMemo(
-    () => filterMobileNonBotProjects(rawProjects, threads, serverConfigs),
+    () => filterNewTaskNonBotProjects(rawProjects, threads, serverConfigs),
     [rawProjects, serverConfigs, threads],
   );
   // Bot shares the scratch container when no ordinary scratch thread exists yet, so
-  // `filterMobileNonBotProjects` hides it from project pickers; route-bound scratch drafts
+  // `filterNewTaskNonBotProjects` hides it from project pickers; route-bound scratch drafts
   // (e.g. tag quick-start or pre-tagged No-project drafts) must still resolve it here,
   // including cached offline scratch entries whose server config has not hydrated yet.
   const routeDraftProjects = React.useMemo(() => {
@@ -393,18 +474,29 @@ export function NewTaskFlowProvider(
     updateNewTaskFlowState(flowKey, { ...readFlow(), ...patch });
   // A draft's project stamp is the selection: picking a project writes it, and uploads and
   // the send read it, so the screen cannot show one project while the draft holds another.
+  // Resolve against `routeDraftProjects` so an internal Bot project can never be selected.
   const draftStamp = useComposerDraft(activeDraftKey).project;
   const stampedProject =
     draftStamp === undefined
       ? undefined
-      : rawProjects.find(
+      : routeDraftProjects.find(
           (project) =>
             project.environmentId === draftStamp.environmentId &&
             project.id === draftStamp.projectId,
         );
+  const flowProjectFilteredOut =
+    flowState.projectKey !== null &&
+    rawProjects.some(
+      (project) => scopedProjectKey(project.environmentId, project.id) === flowState.projectKey,
+    ) &&
+    !routeDraftProjects.some(
+      (project) => scopedProjectKey(project.environmentId, project.id) === flowState.projectKey,
+    );
   const selectedProjectKey = stampedProject
     ? scopedProjectKey(stampedProject.environmentId, stampedProject.id)
-    : flowState.projectKey;
+    : flowProjectFilteredOut
+      ? null
+      : flowState.projectKey;
   const selectedEnvironmentId =
     stampedProject?.environmentId ??
     (selectedEnvironmentIdOverride !== null &&
@@ -745,6 +837,25 @@ export function NewTaskFlowProvider(
     };
   }, [flowKey]);
 
+  const isDisallowedBotTarget = (project: EnvironmentProject) => {
+    const config = serverConfigs.get(project.environmentId);
+    if (isScratchProject(project, config?.scratchWorkspaceRoot) || isScratchLikeProject(project)) {
+      return false;
+    }
+    if (isInternalBotWorkspaceProject(project, threads, serverConfigs)) {
+      return true;
+    }
+    const inRaw = rawProjects.some(
+      (candidate) =>
+        candidate.environmentId === project.environmentId && candidate.id === project.id,
+    );
+    if (!inRaw) return false;
+    return !routeDraftProjects.some(
+      (candidate) =>
+        candidate.environmentId === project.environmentId && candidate.id === project.id,
+    );
+  };
+
   const setProject = (
     project: EnvironmentProject,
     options?: {
@@ -752,6 +863,10 @@ export function NewTaskFlowProvider(
       readonly keepScratchTags?: boolean;
     },
   ) => {
+    if (isDisallowedBotTarget(project)) {
+      clearPendingSwitch();
+      return;
+    }
     const currentDraftKey = readFlow().draftKey;
     if (
       currentDraftKey !== null &&
@@ -1184,6 +1299,8 @@ export function NewTaskFlowProvider(
 
   const value = {
     activeNewTask,
+    projects,
+    routeDraftProjects,
     projectScopes,
     selectedEnvironmentId,
     selectedProjectKey,

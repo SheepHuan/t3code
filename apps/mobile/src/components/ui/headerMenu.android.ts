@@ -51,31 +51,45 @@ export function splitAndroidHeaderControls(
   const { availableWidth, titleFontSize, buttonWidth } = layout;
   const compact = layout.windowWidth < MEDIUM_LAYOUT_MIN_WIDTH;
   const primaryMenus = compact ? menus.filter((menu) => menu.primaryInCompactAndroid) : [];
+  const primaryActions = compact
+    ? actions.filter((action) => !action.overflowOnly && action.primaryInCompactAndroid)
+    : [];
   if (primaryMenus.length > 0) {
     let visiblePrimaryMenus: ReadonlyArray<AppBarMenu> = primaryMenus;
-    if (compact && primaryMenus.length > 1) {
-      // Several primary menus still share the title's row. Keep as many leading ones as fit
+    let visiblePrimaryActions: ReadonlyArray<AppBarAction> = primaryActions;
+    const totalPrimary = primaryMenus.length + primaryActions.length;
+    if (compact && totalPrimary > 1) {
+      // Several primary controls still share the title's row. Keep as many as fit
       // beside a readable title, reserving one slot for the overflow button when needed.
       const overflowMenuCount = menus.filter((menu) => !primaryMenus.includes(menu)).length;
+      const overflowActionCount = actions.filter(
+        (action) => !primaryActions.includes(action),
+      ).length;
       const minimumTitleWidth = 8 * titleFontSize;
       const availableSlots = Math.max(
         0,
         Math.floor((availableWidth - minimumTitleWidth) / buttonWidth),
       );
-      let keepCount = primaryMenus.length;
-      while (keepCount > 1) {
+      let keepMenus = primaryMenus.length;
+      let keepActions = primaryActions.length;
+      while (keepMenus + keepActions > 1) {
         const hasOverflow =
-          actions.length > 0 || overflowMenuCount > 0 || keepCount < primaryMenus.length;
-        if (keepCount + (hasOverflow ? 1 : 0) <= availableSlots) break;
-        keepCount -= 1;
+          overflowActionCount > 0 ||
+          overflowMenuCount > 0 ||
+          keepMenus < primaryMenus.length ||
+          keepActions < primaryActions.length;
+        if (keepMenus + keepActions + (hasOverflow ? 1 : 0) <= availableSlots) break;
+        if (keepActions > 0) keepActions -= 1;
+        else keepMenus -= 1;
       }
-      visiblePrimaryMenus = primaryMenus.slice(0, keepCount);
+      visiblePrimaryMenus = primaryMenus.slice(0, keepMenus);
+      visiblePrimaryActions = primaryActions.slice(0, keepActions);
     }
     return unwrapSingleOverflow(
       {
-        visibleActions: [],
+        visibleActions: visiblePrimaryActions,
         visibleMenus: visiblePrimaryMenus,
-        overflowActions: actions,
+        overflowActions: actions.filter((action) => !visiblePrimaryActions.includes(action)),
         overflowMenus: menus.filter((menu) => !visiblePrimaryMenus.includes(menu)),
       },
       menus,

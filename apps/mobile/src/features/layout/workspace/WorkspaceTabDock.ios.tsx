@@ -3,7 +3,13 @@ import { useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
-import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
+import {
+  Keyboard,
+  View,
+  useWindowDimensions,
+  type NativeSyntheticEvent,
+  type ViewProps,
+} from "react-native";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { nativeSidebarColumnWidth } from "../../../lib/layout";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
@@ -56,7 +62,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const t = useUiTranslation();
   const resolve = useMessages();
   const workspace = useWorkspaceTabs()!;
-  const { layout } = useAdaptiveWorkspaceLayout();
+  const { layout, openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
   const order = useNavigationTabOrder();
@@ -113,6 +119,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           bot: botName,
           requirements: resolve(WORKSPACE_TAB_LABELS.requirements),
           pullRequests: resolve(WORKSPACE_TAB_LABELS.pullRequests),
+          workbench: resolve(WORKSPACE_TAB_LABELS.workbench),
           issues: t("Issues"),
           usage: resolve(WORKSPACE_TAB_LABELS.usage),
           settings: t("Settings"),
@@ -137,7 +144,14 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         onCompose={() => onCompose?.()}
         onSelectionChange={({ nativeEvent }) => {
           const tab = tabs.find((candidate) => candidate === nativeEvent.tab);
-          if (tab) selectTab(tab);
+          if (!tab) return;
+          if (tab === "bot") {
+            Keyboard.dismiss();
+            openWorkspaceTab("workbench");
+            workspace.dispatch({ type: "select", tab: "bot" });
+            return;
+          }
+          selectTab(tab);
         }}
         // Keep the host stable while UIKit updates the bars' intrinsic size and safe area together.
         style={{

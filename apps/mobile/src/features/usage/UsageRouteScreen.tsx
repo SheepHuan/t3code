@@ -1,14 +1,14 @@
 import { useEnvironmentSymbol } from "../../state/environmentSymbol";
 import { formatOutputSpeedPair } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../lib/useUiTranslation";
+import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader.android";
-import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { Atom } from "effect/reactivity";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
-import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
+import { type RouteProp, useIsFocused, useNavigation, useRoute } from "@react-navigation/native";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
@@ -44,7 +44,7 @@ import {
   part,
   type Msg,
 } from "gt-react-native";
-import { use, useRef, useState, type ReactNode } from "react";
+import { use, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
@@ -54,10 +54,6 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
-import {
-  findAppBarMenuItem,
-  menuActionsFromAppBarItems,
-} from "../../components/ui/menuActionItems";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { cn } from "../../lib/cn";
@@ -68,13 +64,14 @@ import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { environmentPresentations } from "../../state/presentation";
+import { useGlobalEnvironmentFilter } from "../../state/global-environment-filter";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { useWorkspaceState } from "../../state/workspace";
 import { ListSection } from "../../components/ui/ListSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-access";
 import { UsageAccessCard } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
-import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import type { UsageChartMetric } from "./usageChartData";
@@ -167,7 +164,7 @@ function UsageScreen(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const t = useUiTranslation();
+  const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const viewOptions = VIEW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const windowOptions = WINDOW_OPTIONS.map((option) => ({
@@ -199,8 +196,15 @@ function UsageScreen(props: {
   }));
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
-  const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
-    useState<ReadonlySet<EnvironmentId> | null>(null);
+  const { environments: workspaceEnvironments } = useWorkspaceState();
+  const knownEnvironmentIds = useMemo(
+    () => workspaceEnvironments.filter((env) => env.isEnabled).map((env) => env.environmentId),
+    [workspaceEnvironments],
+  );
+  const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
+  const selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = globalEnvFilter.isFiltered
+    ? new Set(globalEnvFilter.visibleEnvironmentIds)
+    : null;
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(),
   );
@@ -324,51 +328,47 @@ function UsageScreen(props: {
       {
         id: "all",
         title: allEnvironmentsLabel,
-        selected: selectedEnvironmentIds === null,
-        onPress: () => setSelectedEnvironmentIds(null),
+        selected: !globalEnvFilter.isFiltered,
+        onPress: () => globalEnvFilter.clearEnvironmentFilter(),
       },
       ...environments.map((environment) => ({
         id: `environment:${environment.environmentId}`,
         title: environment.label,
         icon: symbolOf(environment.environmentId),
         subtitle: usageEnvironmentStatus(environment, refreshingUsage, m),
-        selected:
-          selectedEnvironmentIds === null || selectedEnvironmentIds.has(environment.environmentId),
-        onPress: () =>
-          setSelectedEnvironmentIds((selected) =>
-            toggleUsageEnvironment(selected, environments, environment.environmentId),
-          ),
+        selected: !globalEnvFilter.excludedEnvironmentIds.has(environment.environmentId),
+        onPress: () => globalEnvFilter.toggleEnvironmentId(environment.environmentId),
       })),
       ...(showingLimits ? [] : [providerGroup]),
     ],
   };
-  const environmentLabel =
-    selectedEnvironmentIds === null
-      ? allEnvironmentsLabel
-      : selectedEnvironments.length > 1
-        ? t("{count} selected", { count: selectedEnvironments.length })
-        : (selectedEnvironments[0]?.label ?? t("No environment selected"));
-  const androidEnvironmentChipLabel =
-    selectedEnvironmentIds === null ? gt`Environment` : environmentLabel;
+  const androidProvidersMenu = !showingLimits
+    ? {
+        title: gt`Providers`,
+        icon:
+          hiddenProviders.size === 0
+            ? ("line.3.horizontal.decrease" as const)
+            : ("line.3.horizontal.decrease.circle.fill" as const),
+        items: providerGroup.items,
+      }
+    : undefined;
   const inlineEnvironmentFilter = Platform.OS === "android";
+  const showAndroidEnvPill = knownEnvironmentIds.length > 1 || globalEnvFilter.isFiltered;
 
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
       titleContent={
-        inlineEnvironmentFilter ? (
-          <AndroidScopeFilters
-            pill
-            environment={{
-              title: filterMenu.title,
-              label: androidEnvironmentChipLabel,
-              accessibilityValue: environmentLabel,
-              active:
-                selectedEnvironmentIds !== null || (!showingLimits && hiddenProviders.size > 0),
-              actions: menuActionsFromAppBarItems(filterMenu.items),
-            }}
-            onSelect={(id) => findAppBarMenuItem(filterMenu.items, id)?.onPress()}
-          />
+        inlineEnvironmentFilter && showAndroidEnvPill ? (
+          <View className="flex-row items-center gap-2">
+            <Text textRole="title" numberOfLines={1} className="font-t3-semibold text-foreground">
+              {gt({ context: "screen title" })`Usage`}
+            </Text>
+            <GlobalEnvironmentPill
+              compact
+              onManageEnvironments={() => navigation.navigate("SettingsEnvironments")}
+            />
+          </View>
         ) : undefined
       }
       actions={
@@ -397,7 +397,15 @@ function UsageScreen(props: {
           </>
         ) : undefined
       }
-      menus={!inlineEnvironmentFilter && showEnvironmentFilter ? [filterMenu] : undefined}
+      menus={
+        inlineEnvironmentFilter
+          ? androidProvidersMenu
+            ? [androidProvidersMenu]
+            : undefined
+          : showEnvironmentFilter
+            ? [filterMenu]
+            : undefined
+      }
       workspaceRoot={props.workspace}
     >
       {headerOnly ? null : (

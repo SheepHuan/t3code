@@ -26,6 +26,7 @@ import {
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useAuth, useUser } from "@clerk/expo";
+import * as Haptics from "expo-haptics";
 import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
@@ -36,6 +37,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import {
+  isWorkbenchPinnableSetting,
+  useWorkbenchPinnedSettings,
+} from "../../state/workbench-shortcuts";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -187,6 +192,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
   const workspace = useWorkspaceTabControls();
   const query = useWorkspaceTabsSelector((state) => state.tabs.settings.query) ?? "";
+  const pinnedShortcuts = useWorkbenchPinnedSettings();
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections();
   const sections = filterSettingsSections(
@@ -198,7 +204,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
           ...props.connections,
           {
             id: "SettingsAccess",
-            icon: "person.2",
+            icon: "checkmark.shield",
             label: gt`Remote & access`,
             target: "SettingsAccess",
           },
@@ -237,9 +243,31 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
               title={section.title}
               plain={Platform.OS === "android"}
             >
-              {section.rows.map(({ id, ...row }) => (
-                <SettingsRow key={id} {...row} plain={Platform.OS === "android"} />
-              ))}
+              {section.rows.map(({ id, ...row }) => {
+                const pinnableTarget = isWorkbenchPinnableSetting(row.target) ? row.target : null;
+                const pinned = pinnableTarget !== null && pinnedShortcuts.isPinned(pinnableTarget);
+                return (
+                  <SettingsRow
+                    key={id}
+                    {...row}
+                    plain={Platform.OS === "android"}
+                    workbenchPin={
+                      pinnableTarget !== null
+                        ? {
+                            pinned,
+                            accessibilityLabel: pinned
+                              ? gt`Remove ${{ label: t(row.label) }} from Workbench quick actions`
+                              : gt`Add ${{ label: t(row.label) }} to Workbench quick actions`,
+                            onToggle: () => {
+                              void Haptics.selectionAsync();
+                              pinnedShortcuts.togglePin(pinnableTarget);
+                            },
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </SettingsSection>
           ))
         ) : (
@@ -332,14 +360,6 @@ function useSettingsIndexSections(): SettingsListSection[] {
             ]
           : []),
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
-        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-      ],
-    },
-    {
-      title: gt`Tools`,
-      rows: [
-        serverPage("SettingsSkills", "doc.text", gt`Skills`),
-        serverPage("SettingsTools", "wrench.and.screwdriver", gt`MCP servers`),
       ],
     },
     {
@@ -355,8 +375,9 @@ function useSettingsIndexSections(): SettingsListSection[] {
       ],
     },
     {
-      title: gt`Integrations`,
+      title: gt`Integrations & tools`,
       rows: [
+        serverPage("SettingsTools", "wrench.and.screwdriver", gt`MCP servers`),
         serverPage(
           "SettingsEnvironmentSourceControl",
           "arrow.triangle.branch",

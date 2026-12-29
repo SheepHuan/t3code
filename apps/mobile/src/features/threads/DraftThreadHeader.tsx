@@ -1,104 +1,78 @@
+import { useGT } from "gt-react-native";
+import { Pressable, View } from "react-native";
+import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { uuidv4 } from "../../lib/uuid";
-import * as Dialog from "../../components/ui/Dialog";
-import { useNavigation } from "@react-navigation/native";
-import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import { vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
-import { useGT, useMessages } from "gt-react-native";
-import { AsyncResult } from "effect/reactivity";
-import { AuthFilesystemReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import { useEnvironmentQuery } from "../../state/query";
-import { useEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { vcsActionManager, vcsEnvironment } from "../../state/vcs";
-import { useVcsActionState } from "../../state/use-vcs-action-state";
-import { ThreadHeader } from "./ThreadHeader";
+import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 
+/**
+ * Minimal New Task header: Back + title on the left and tappable environment status pill on the
+ * right (avoiding duplicate folder/git icons already surfaced in the hero and context chips).
+ */
 export function DraftThreadHeader(props: {
-  readonly thread: EnvironmentThreadShell;
-  readonly project: EnvironmentProject;
-  readonly cwd: string | null;
+  readonly environmentLabel?: string | null;
+  readonly connectionState?: WorkspaceEnvironment["connectionState"];
+  readonly environmentLocked?: boolean;
+  readonly onChooseEnvironment?: () => void;
 }) {
   const t = useUiTranslation();
-
   const gt = useGT();
-  const messages = useMessages();
-  const navigation = useNavigation();
-  const environmentId = props.thread.environmentId;
-  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
-  const canWriteGit = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
-  const status = useEnvironmentQuery(
-    props.cwd ? vcsEnvironment.status({ environmentId, input: { cwd: props.cwd } }) : null,
-  );
-  const target = { environmentId, cwd: props.cwd };
-  const progress = useVcsActionState(target);
-  const runAction = useAtomCommand(vcsActionManager.runStackedAction(target), {
-    reportFailure: false,
-  });
-  const pull = useAtomCommand(vcsEnvironment.pull, { reportFailure: false });
-  const openFiles = () => {
-    if (!props.cwd || !canReadFiles) return;
-    navigation.navigate("NewTaskFiles", {
-      environmentId,
-      cwd: props.cwd,
-      projectName: props.project.title,
-    });
-  };
-  const requiresThread = () =>
-    Dialog.alert(gt`Available after the first message`, gt`This action needs a saved thread.`);
+  const goBack = useWorkspaceBackNavigation();
+  const connected = props.connectionState === "connected";
+  const envLabel = props.environmentLabel?.trim() ?? "";
+
   return (
-    <ThreadHeader
-      draft
+    <AppBar
       title={t("New thread")}
-      subtitle=""
-      hasThreadCwd={props.cwd !== null}
-      cwd={props.cwd}
-      inspectorMode={null}
-      onOpenFilesInspector={openFiles}
-      gitControls={{
-        environmentId,
-        threadId: props.thread.id,
-        hasThread: false,
-        tracksRepositories: (props.project.trackedFolders?.length ?? 0) > 0,
-        currentBranch: props.thread.branch,
-        gitStatus: status.data,
-        gitOperationLabel: vcsActionLabelText(progress, messages),
-        canOpenTerminal: false,
-        canOperateTerminal: false,
-        canOpenFiles: canReadFiles && props.cwd !== null,
-        projectScripts: [],
-        terminalSessions: [],
-        onOpenFilesInspector: openFiles,
-        onOpenGitInspector: requiresThread,
-        onOpenTerminal: requiresThread,
-        onOpenNewTerminal: requiresThread,
-        onRunProjectScript: async () => {
-          requiresThread();
-        },
-        onPull: async () => {
-          if (!canWriteGit || !props.cwd) return;
-          const result = await pull({ environmentId, input: { cwd: props.cwd } });
-          if (AsyncResult.isFailure(result))
-            Dialog.alert(gt`Could not pull`, atomCommandFailureMessage(result, messages));
-        },
-        onRunAction: async (input) => {
-          if (!canWriteGit || !props.cwd) return null;
-          const result = await runAction({
-            ...input,
-            projectId: props.project.id,
-            actionId: uuidv4(),
-          });
-          if (AsyncResult.isFailure(result)) {
-            Dialog.alert(gt`Git action failed`, atomCommandFailureMessage(result, messages));
-            return null;
-          }
-          return result.value;
-        },
-      }}
+      onBackToList={goBack}
+      hideBottomBorder
+      trailing={
+        envLabel.length > 0 && props.onChooseEnvironment ? (
+          <View className="pr-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                connected
+                  ? gt`Choose environment, ${{ label: envLabel }}, Connected`
+                  : gt`Choose environment, ${{ label: envLabel }}, Offline`
+              }
+              accessibilityState={{ disabled: props.environmentLocked }}
+              disabled={props.environmentLocked}
+              onPress={props.onChooseEnvironment}
+              className={cn(
+                "min-h-[44px] min-w-[44px] justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]",
+                props.environmentLocked && "opacity-55",
+              )}
+            >
+              <View className="h-8 flex-row items-center gap-1.5 rounded-lg border border-border bg-subtle px-2.5">
+                <View
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    connected ? "bg-adaptive-emerald-600-400" : "bg-danger-foreground",
+                  )}
+                />
+                <Text
+                  numberOfLines={1}
+                  className="max-w-32 text-xs font-t3-semibold text-foreground"
+                >
+                  {envLabel}
+                </Text>
+                {!props.environmentLocked ? (
+                  <SymbolView
+                    name="chevron.down"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                ) : null}
+              </View>
+            </Pressable>
+          </View>
+        ) : undefined
+      }
     />
   );
 }

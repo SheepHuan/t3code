@@ -22,6 +22,7 @@ export type { AppSymbolName, AppSymbolViewProps } from "./AppSymbol.android";
 const CUSTOM_ICONS = {
   "file.diff": IconFileDiff,
   "arrow.triangle.pull": IconGitPullRequest,
+  "arrow.triangle.pull.fill": IconGitPullRequest,
   "arrow.triangle.merge": IconGitMerge,
   "arrow.triangle.branch": IconGitBranch,
   "arrow.branch": IconGitBranch,

@@ -241,6 +241,8 @@ export interface Preferences {
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
+  readonly globalExcludedEnvironmentIds?: readonly EnvironmentId[];
+  readonly workbenchPinnedSettings?: readonly string[];
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
@@ -369,6 +371,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
     threadListFilters?: ThreadListFilters;
+    globalExcludedEnvironmentIds?: readonly EnvironmentId[];
+    workbenchPinnedSettings?: readonly string[];
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
@@ -690,6 +694,18 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
+  }
+  if (Array.isArray(parsed.globalExcludedEnvironmentIds)) {
+    preferences.globalExcludedEnvironmentIds = [
+      ...new Set(
+        parsed.globalExcludedEnvironmentIds.filter(
+          (id): id is EnvironmentId => typeof id === "string" && id.length > 0,
+        ),
+      ),
+    ];
+  }
+  if (Array.isArray(parsed.workbenchPinnedSettings)) {
+    preferences.workbenchPinnedSettings = uniqueKeys(parsed.workbenchPinnedSettings);
   }
   if (Array.isArray(parsed.threadSearchHistory)) {
     preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);

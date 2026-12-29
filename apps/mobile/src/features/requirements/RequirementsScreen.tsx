@@ -1,127 +1,158 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { StaticScreenProps } from "@react-navigation/native";
 import { RegistryContext, useAtom, useAtomValue } from "@effect/atom-react";
+import { filterNonBotProjects } from "@t3tools/client-runtime/bot";
+import { botLedgerItemDisplayStatus } from "@t3tools/client-runtime/bot-ledger";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   requirementViewsMatch,
+  savedViewNameError,
   type RequirementFilters,
+  type SavedViewIdentity as SavedViewIdentitySchema,
 } from "@t3tools/client-runtime/saved-views";
-import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
-import { requirementLabelsAtom } from "../issues/issueListFilters";
-import { Chip } from "../../components/ui/Chip";
-import { dedupeIssueSources, isMeituanServiceEnabled, issueSourceKey } from "@t3tools/contracts";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
+  createRequirementBoardAtoms,
+  RequirementBoardKey,
+  RequirementOverviewKey,
+  type EnvironmentRequirementEntry,
+  type RequirementPagination,
+} from "@t3tools/client-runtime/state/requirement-board";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { resolveMeituanCodeMis } from "@t3tools/client-runtime/source-control-clients";
+import {
+  compareRequirementEntries,
   defaultMeituanDevEndDate,
   formatWorkItemDraftBody,
   MEITUAN_DEV_END_DATE_FIELD,
+  mergeRequirementEntries,
+  mergeWorkItemPages,
+  prepareWorkItemCommandRetry,
+  requirementGroups,
+  requirementTrackerLabel,
+  shortCommitSha,
   trackerCreateTargetKey,
   trackerCreateTargetLabel,
   trackerCreateTargets,
-  requirementTrackerLabel,
+  type RequirementSource,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
-import { resolveMeituanCodeMis } from "@t3tools/client-runtime/source-control-clients";
-import { IssueRoute } from "../issues/IssueRouteScreen";
-import { issueEnvironment } from "../../state/issues";
 import {
+  BranchIssueError,
+  CommandId,
+  dedupeIssueSources,
+  effectiveBotName,
   EnvironmentId,
+  isMeituanServiceEnabled,
+  issueSourceKey,
+  parseBranchIssueUrl,
   ProjectId,
   RequirementIssueError,
-  BranchIssueError,
-  type IssueProvider,
-  type IssueOption,
+  type DeliverySummary,
   type IssueMetadataInput,
-  CommandId,
+  type IssueOption,
+  type IssueProvider,
+  type ThreadId,
   type WorkItemCommandInput,
   type WorkItemId,
   type WorkItemSource,
-  type ThreadId,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
-import { use, useContext, useEffect, useRef, useState } from "react";
-import { useGT } from "gt-react-native";
+import { translateUi } from "@t3tools/shared/uiLocale";
 import * as Schema from "effect/Schema";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, useGT, useMessages } from "gt-react-native";
+import { use, useContext, useEffect, useRef, useState } from "react";
 import {
   Keyboard,
   Linking,
   Platform,
-  View,
   Pressable,
-  ScrollView,
+  View,
   type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+
+import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import {
-  AndroidHeaderIconButton,
-  AndroidHeaderMenuButton,
-} from "../../components/ui/AndroidScreenHeader.android";
-import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
+import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader.android";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { RefreshControl } from "../../components/ui/RefreshControl";
-import { Sheet } from "../../components/ui/Sheet";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
-import {
-  appBarMenuItemsFromActions,
-  findAppBarMenuItem,
-  menuActionsFromAppBarItems,
-} from "../../components/ui/menuActionItems";
-import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
-import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
-import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { useDebouncedValue } from "../../state/queries";
-import { translateUi } from "@t3tools/shared/uiLocale";
-import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
+import { Sheet } from "../../components/ui/Sheet";
+import { appBarMenuItemsFromActions } from "../../components/ui/menuActionItems";
 import { useHardwareBack } from "../../lib/backHandler";
+import { useNowMinuteMs } from "../../lib/clock";
+import { cn } from "../../lib/cn";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { relativeTime } from "../../lib/time";
 import { useStableCallback } from "../../lib/useStableCallback";
-import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
-import { useProjects, useThreadShell, useEnvironmentServerConfig } from "../../state/entities";
-import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
+import { uuidv4 } from "../../lib/uuid";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { setPreferredBotEnvironmentId } from "../../state/bot";
+import {
+  useEnvironmentServerConfig,
+  useProjects,
+  useQuietThreadShells,
+  useServerConfigs,
+  useThreadShell,
+} from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../state/global-environment-filter";
+import { issueEnvironment } from "../../state/issues";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useDebouncedValue } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { SettingsScreen } from "../settings/components/SettingsScreen";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
-import { IssuePicker } from "./IssuePicker";
-import { ListToggleRow } from "../../components/ui/ListToggleRow";
-import { serverEnvironment } from "../../state/server";
-import { RequirementDeliveryPanel } from "./RequirementDeliveryPanel";
 import {
-  ProjectTag,
-  Disclosure,
-  EnvironmentTag,
-  useRequirementGroups,
-} from "./RequirementPrimitives";
+  appendComposerDraftText,
+  getComposerDraftSnapshot,
+  waitForComposerDraftsLoaded,
+} from "../../state/use-composer-drafts";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { IssueRoute } from "../issues/IssueRouteScreen";
+import { requirementLabelsAtom } from "../issues/issueListFilters";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { TaskDetail, TaskEditor, type WorkItemsRouteParams } from "../work-items/WorkItemsScreen";
 import { DraftFillButton } from "./DraftFillButton";
+import { IssuePicker } from "./IssuePicker";
+import { RequirementDeliveryPanel } from "./RequirementDeliveryPanel";
+import { Disclosure, ProjectTag, useRequirementGroups } from "./RequirementPrimitives";
+import { RequirementTodoQuickComposer } from "./RequirementTodoQuickComposer";
 import {
   DEFAULT_REQUIREMENT_FILTER_STATE,
+  REQUIREMENT_BOARD_STAGES,
   applyRequirementFilterSelection,
+  buildRequirementStageColumns,
+  deliveryProgressFraction,
   findSelectedRequirementProject,
   isRequirementFilterCustomized,
   requirementProjectKey,
+  type RequirementBoardStage,
+  type RequirementFilterState,
   type RequirementProjectRef,
+  type RequirementStageEntry,
 } from "./requirementFilters";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import {
-  DELIVERY_PROGRESS_LABELS,
-  requirementGroups,
-  prepareWorkItemCommandRetry,
-  type RequirementSource,
-} from "@t3tools/client-runtime/work-item";
-
-import {
-  createRequirementOverviewAtoms,
-  RequirementOverviewKey,
-  type RequirementPagination,
-  type EnvironmentRequirementEntry,
-} from "@t3tools/client-runtime/state/requirement-board";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import * as Dialog from "../../components/ui/Dialog";
-import { TaskEditor, TaskDetail, type WorkItemsRouteParams } from "../work-items/WorkItemsScreen";
 
 type Target = {
   environmentId: EnvironmentId;
@@ -130,16 +161,168 @@ type Target = {
   scope?: string;
   host?: string;
 };
+type SavedRequirementView = RequirementFilters & typeof SavedViewIdentitySchema.Type;
+const EMPTY_SAVED_VIEWS: ReadonlyArray<SavedRequirementView> = [];
+const decodeEnvironmentIds = Schema.decodeUnknownSync(Schema.Array(EnvironmentId));
+
 const isBranchIssueError = Schema.is(BranchIssueError);
 const isIssueError = Schema.is(RequirementIssueError);
 
-const boardAtoms = createRequirementOverviewAtoms({
+const DELIVERY_STAGE_MESSAGES: Readonly<Record<DeliverySummary["progress"], string>> = {
+  needs_confirmation: msg("Needs confirmation"),
+  awaiting_merge: msg("Awaiting merge"),
+  awaiting_plan: msg("Awaiting release plan"),
+  awaiting_release: msg("Awaiting release"),
+  partially_released: msg("Partially released"),
+  delivery_complete: msg("Delivery complete"),
+  delivery_exception: msg("Delivery exception"),
+};
+
+const rawBoardAtoms = createRequirementBoardAtoms({
   trackers: issueEnvironment.list,
   issues: sourceControlEnvironment.issues,
   workItemsLive: serverEnvironment.workItemsLive,
-  config: serverEnvironment.configValueAtom,
-  settings: serverEnvironment.settingsValueAtom,
-  tracked: serverEnvironment.issueWorkItems,
+});
+
+const stageOverviewAtoms = Atom.family((key: RequirementOverviewKey) =>
+  Atom.make((get) => {
+    const environments = key.environmentIds.map((environmentId) => {
+      const pagination = key.pagination[environmentId] ?? { page: 1, cursors: [undefined] };
+      const config = get(serverEnvironment.configValueAtom(environmentId));
+      const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+      const data = get(
+        rawBoardAtoms(
+          new RequirementBoardKey({
+            projectId: key.projectId,
+            source: key.source,
+            assignee: key.assignee,
+            query: key.query,
+            archived: key.archived,
+            ...(key.labels?.length ? { labels: key.labels } : {}),
+            ...(key.involvement ? { involvement: key.involvement } : {}),
+            ...(key.issueState ? { issueState: key.issueState } : {}),
+            ...(key.sort ? { sort: key.sort } : {}),
+            ...pagination,
+            environmentId,
+            localSupported: config?.workItems === true,
+            trackerSupported: config?.requirementIssueTrackers === true,
+            meituanEnabled: isMeituanServiceEnabled(settings, "requirements"),
+          }),
+        ),
+      );
+      const issueEntries = mergeRequirementEntries(data.issuePages, [], new Map(), {
+        source: key.source,
+      });
+      const trackedUrls = issueEntries.flatMap((entry) =>
+        entry.kind === "issue"
+          ? [parseBranchIssueUrl(entry.issue.url)?.url ?? entry.issue.url]
+          : [],
+      );
+      const tracked = get(serverEnvironment.issueWorkItems(environmentId, trackedUrls));
+      const combinedItems = mergeWorkItemPages([
+        { items: data.items },
+        { items: [...tracked.values()] },
+      ]);
+      const mergedEntries: EnvironmentRequirementEntry[] = mergeRequirementEntries(
+        data.issuePages,
+        data.items,
+        tracked,
+        key,
+      ).map((entry) => ({
+        ...entry,
+        environmentId,
+        key: JSON.stringify([environmentId, entry.key]),
+      }));
+      return {
+        environmentId,
+        ...data,
+        items: combinedItems,
+        issues: issueEntries,
+        entries: mergedEntries,
+        pagination,
+      };
+    });
+    return {
+      environments: environments.map(({ environmentId, items, issues }) => ({
+        environmentId,
+        items,
+        issues,
+      })),
+      entries: environments
+        .flatMap((environment) => environment.entries)
+        .sort((left, right) => compareRequirementEntries(left, right, key.sort)),
+      issuePages: environments.flatMap((environment) => environment.issuePages),
+      scopes: environments.flatMap((environment) => environment.scopes),
+      errors: environments.flatMap(({ environmentId, errors }) =>
+        [...new Set(errors)].map((message) => ({ environmentId, message })),
+      ),
+      failures: environments.flatMap(({ environmentId, failures }) =>
+        failures.map((failure) => ({ ...failure, environmentId })),
+      ),
+      atoms: environments.flatMap((environment) => environment.atoms),
+      isPending: environments.some((environment) => environment.isPending),
+      hasMore: environments.some(
+        (environment) => environment.moreIssues || environment.nextCursor !== null,
+      ),
+      nextPagination: Object.fromEntries(
+        environments.map(({ environmentId, pagination, moreIssues, nextCursor }) => [
+          environmentId,
+          {
+            page: pagination.page + (moreIssues ? 1 : 0),
+            cursors: nextCursor ? [...pagination.cursors, nextCursor] : pagination.cursors,
+          },
+        ]),
+      ),
+    };
+  }),
+);
+
+interface EnvironmentBoardCapabilities {
+  readonly workItemsSupported: boolean;
+  readonly ledgerActions: boolean;
+  readonly canMutate: boolean;
+  readonly canCompleteTodo: boolean;
+  readonly canStartDelivery: boolean;
+  readonly canConfirmScope: boolean;
+  readonly botEnabled: boolean;
+  readonly botName: string;
+  readonly botThreadId: ThreadId | null;
+  readonly canEnsureBot: boolean;
+}
+
+const environmentBoardCapabilitiesAtom = Atom.family((key: string) => {
+  const ids = decodeEnvironmentIds(JSON.parse(key));
+  return Atom.make((get) => {
+    const capabilities = new Map<EnvironmentId, EnvironmentBoardCapabilities>();
+    for (const environmentId of ids) {
+      const config = get(serverEnvironment.configValueAtom(environmentId));
+      capabilities.set(environmentId, {
+        workItemsSupported: config?.workItems === true,
+        ledgerActions: config?.workItemLedgerActions === true,
+        canMutate: get(serverEnvironment.mutateWorkItem.permissionAtom(environmentId)),
+        canCompleteTodo: get(
+          serverEnvironment.mutateWorkItem.permissionAtom(environmentId, {
+            type: "complete_todo",
+          }),
+        ),
+        canStartDelivery: get(
+          serverEnvironment.mutateWorkItem.permissionAtom(environmentId, {
+            type: "start_delivery",
+          }),
+        ),
+        canConfirmScope: get(
+          serverEnvironment.mutateWorkItem.permissionAtom(environmentId, {
+            type: "confirm_scope",
+          }),
+        ),
+        botEnabled: config?.settings.botEnabled === true,
+        botName: effectiveBotName(config?.settings.botName),
+        botThreadId: config?.settings.botThreadId ?? null,
+        canEnsureBot: get(serverEnvironment.ensureBot.permissionAtom(environmentId)),
+      });
+    }
+    return capabilities;
+  });
 });
 
 export function RequirementsScreen({
@@ -150,7 +333,6 @@ export function RequirementsScreen({
   workspace?: boolean;
 }) {
   const { environments } = useEnvironments();
-  const [chosenEnvironment, setEnvironment] = useState(route?.params?.environmentId ?? null);
   const environmentId = route?.params?.environmentId ?? environments[0]?.environmentId;
   const selectTab = useSelectWorkspaceTab();
   useHardwareBack(workspace && !environmentId, () => {
@@ -158,16 +340,13 @@ export function RequirementsScreen({
     return true;
   });
   const gt = useGT();
-  const t = useUiTranslation();
   return environmentId ? (
     <UnifiedRequirementBoard
       key={`${environmentId}:${route?.params?.sourceMessageId ?? route?.params?.itemId ?? ""}`}
       workspace={workspace}
       environmentId={environmentId}
-      onEnvironment={setEnvironment}
-      filterEnvironmentId={chosenEnvironment}
       initial={
-        route?.params?.environmentId && route?.params.environmentId !== environmentId
+        route?.params?.environmentId && route.params.environmentId !== environmentId
           ? undefined
           : route?.params
       }
@@ -175,7 +354,7 @@ export function RequirementsScreen({
   ) : (
     <SettingsScreen
       workspaceRoot={workspace}
-      title={t("Requirements board")}
+      title={gt`Board`}
       trailing={
         Platform.OS === "android" && workspace ? (
           <AndroidHeaderIconButton
@@ -190,8 +369,8 @@ export function RequirementsScreen({
         <EmptyState
           variant="plain"
           icon="server.rack"
-          title={t("Requirements board")}
-          detail={t("Connect an environment and add a project to use the task board.")}
+          title={gt`Requirements & deliveries`}
+          detail={gt`Connect an environment and add a project to use the board.`}
         />
       </View>
     </SettingsScreen>
@@ -201,17 +380,14 @@ export function RequirementsScreen({
 function UnifiedRequirementBoard({
   workspace,
   environmentId: fallbackEnvironmentId,
-  filterEnvironmentId,
-  onEnvironment,
   initial,
 }: {
   workspace: boolean;
   environmentId: EnvironmentId;
-  filterEnvironmentId: EnvironmentId | null;
-  onEnvironment: (id: EnvironmentId | null) => void;
   initial: WorkItemsRouteParams | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const t = useUiTranslation();
   const insets = useSafeAreaInsets();
   const workspaceTabs = useWorkspaceTabs();
@@ -219,30 +395,36 @@ function UnifiedRequirementBoard({
   const navigation = useNavigation();
   const registry = useContext(RegistryContext);
   const selectTab = useSelectWorkspaceTab();
+  const selectDetail = useSelectWorkspaceDetail();
+  const nowMs = useNowMinuteMs(!headerOnly);
   const { environments } = useEnvironments();
+  const serverConfigs = useServerConfigs();
+  const threadShells = useQuietThreadShells(!headerOnly);
+  const knownEnvironmentIds = environments.map((environment) => environment.environmentId);
+  const globalEnvFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
+
   const [actionEnvironmentId, setActionEnvironmentId] = useState(fallbackEnvironmentId);
   const environmentId = actionEnvironmentId;
   const onlineEnvironments = environments.filter(
     (environment) => environment.connection.phase === "connected",
   );
-  const visibleEnvironments = onlineEnvironments.filter(
-    (environment) => !filterEnvironmentId || environment.environmentId === filterEnvironmentId,
+  const visibleEnvironments = filterVisibleEnvironments(
+    onlineEnvironments,
+    globalEnvFilter.excludedEnvironmentIds,
   );
+  const multiEnvironment = visibleEnvironments.length > 1;
   const allProjects = useProjects().filter(
     (project) => !project.isScratch && project.archivedAt === null,
   );
   const projects = allProjects.filter((project) =>
     visibleEnvironments.some((environment) => environment.environmentId === project.environmentId),
   );
-  const selectableProjects = projects.filter(
-    (project) =>
-      !isMultiRootProject(project) ||
-      (projectFilter?.projectId === project.id &&
-        projectFilter.environmentId === project.environmentId),
+  const projectNames = new Map(
+    allProjects.map((project) => [requirementProjectKey(project), project.title]),
   );
-  const createProjects = projects.filter((project) => !isMultiRootProject(project));
   const environmentLabel = (id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id)?.label ?? id;
+
   const sourceThread = useThreadShell(
     initial?.sourceThreadId ? scopeThreadRef(environmentId, initial.sourceThreadId) : null,
   );
@@ -256,22 +438,43 @@ function UnifiedRequirementBoard({
         }
       : null,
   );
-  const projectId = projectFilter?.projectId ?? null;
-  const queryEnvironmentId = filterEnvironmentId ?? projectFilter?.environmentId ?? null;
-  const queryEnvironments = onlineEnvironments.filter(
-    (environment) => !queryEnvironmentId || environment.environmentId === queryEnvironmentId,
+  const effectiveProjectFilter =
+    projectFilter !== null &&
+    visibleEnvironments.some((env) => env.environmentId === projectFilter.environmentId)
+      ? projectFilter
+      : null;
+  const projectId = effectiveProjectFilter?.projectId ?? null;
+  const selectableProjects = projects.filter(
+    (project) =>
+      !isMultiRootProject(project) ||
+      (effectiveProjectFilter?.projectId === project.id &&
+        effectiveProjectFilter.environmentId === project.environmentId),
+  );
+  const createProjects = projects.filter((project) => !isMultiRootProject(project));
+  const queryEnvironmentId =
+    effectiveProjectFilter?.environmentId ?? globalEnvFilter.selectedSingleEnvironmentId;
+  const queryEnvironments = visibleEnvironments.filter(
+    (environment) =>
+      effectiveProjectFilter === null ||
+      environment.environmentId === effectiveProjectFilter.environmentId,
   );
   const [assignee, setAssignee] = useState("me");
   const [queryText, setQueryText] = useState("");
   const query = useDebouncedValue(queryText.trim(), 180);
   const [archived, setArchived] = useState(false);
-  const [view, setView] = useState<"list" | "board">("list");
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const [view, setView] = useState<"board" | "list">("board");
+  const [activeStage, setActiveStage] = useState<RequirementBoardStage>("todo");
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const [pagination, setPagination] = useState<{ key: string; pages: RequirementPagination }>({
     key: "",
     pages: {},
   });
+
   const queryEnvironmentIds = queryEnvironments.map((environment) => environment.environmentId);
+  const capabilitiesByEnv = useAtomValue(
+    environmentBoardCapabilitiesAtom(JSON.stringify(queryEnvironmentIds)),
+  );
   const meituanEnabled = queryEnvironments.some((environment) =>
     isMeituanServiceEnabled(environment.serverConfig?.settings, "requirements"),
   );
@@ -287,12 +490,13 @@ function UnifiedRequirementBoard({
     projectId,
     assignee,
     query,
-    archived,
+    view === "list" ? archived : false,
   ]);
   if (pagination.key !== filterKey) setPagination({ key: filterKey, pages: {} });
+
   const config = useEnvironmentServerConfig(environmentId);
   const data = useAtomValue(
-    boardAtoms(
+    stageOverviewAtoms(
       new RequirementOverviewKey({
         environmentIds: queryEnvironmentIds,
         labels,
@@ -300,31 +504,52 @@ function UnifiedRequirementBoard({
         projectId,
         assignee,
         query,
-        archived,
+        archived: view === "list" ? archived : false,
         pagination: pagination.key === filterKey ? pagination.pages : {},
       }),
     ),
   );
   const entries = data.entries;
+  const stageData = buildRequirementStageColumns({
+    environments: data.environments,
+    projectNames,
+    source,
+    project: effectiveProjectFilter,
+    query,
+    includeHistory: includeHistory || archived,
+    nowMs,
+  });
+
   const errors = [
     ...data.errors.map((error) => `${environmentLabel(error.environmentId)}: ${error.message}`),
     ...data.failures.map(
       (failure) =>
-        `${environmentLabel(failure.environmentId)} · ${allProjects.find((project) => project.environmentId === failure.environmentId && project.id === failure.projectId)?.title ?? failure.projectId}: ${t(failure.reason)}`,
+        `${environmentLabel(failure.environmentId)} · ${projectNames.get(`${failure.environmentId}/${failure.projectId}`) ?? failure.projectId}: ${t(failure.reason)}`,
     ),
   ];
-  const projectKey = requirementProjectKey;
+
   const { collapsed, toggle } = useRequirementGroups();
   const canOperate = useAtomValue(serverEnvironment.mutateWorkItem.permissionAtom(environmentId));
   const mutate = useAtomCommand(serverEnvironment.mutateWorkItem, { reportFailure: false });
+  const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const savedViewsReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
+  const savedViews: ReadonlyArray<SavedRequirementView> = AsyncResult.isSuccess(preferencesResult)
+    ? (preferencesResult.value.requirementSavedViews ?? EMPTY_SAVED_VIEWS)
+    : EMPTY_SAVED_VIEWS;
+  const [selectedSavedViewId, setSelectedSavedViewId] = useState<string | null>(null);
+  const [savingView, setSavingView] = useState(false);
+
   const [busy, setBusy] = useState(false);
+  const [rowBusyKey, setRowBusyKey] = useState<string | null>(null);
   const pending = useRef(false);
   const retries = useRef(new Map<string, CommandId>());
   const [selectedId, setSelectedId] = useState<WorkItemId | null>(initial?.itemId ?? null);
   const sourceRef = initial?.sourceThreadId
     ? {
         threadId: initial.sourceThreadId,
-        title: initial.sourceTitle ?? sourceThread?.title ?? t("Chat"),
+        title: initial.sourceTitle ?? sourceThread?.title ?? gt`Chat`,
         ...(initial.sourceMessageId ? { messageId: initial.sourceMessageId } : {}),
       }
     : undefined;
@@ -367,9 +592,11 @@ function UnifiedRequirementBoard({
     }
     return true;
   });
+
   const refresh = () => {
     for (const atom of data.atoms) registry.refresh(atom);
   };
+
   const runOnEnvironment = async (
     targetEnvironmentId: EnvironmentId,
     input: WorkItemCommandInput,
@@ -390,20 +617,128 @@ function UnifiedRequirementBoard({
       setBusy(false);
     });
     if (response._tag === "Failure") {
-      Dialog.alert(t("Could not update task"), String(squashAtomCommandFailure(response)));
+      if (!isAtomCommandInterrupted(response)) {
+        Dialog.alert(
+          gt`Could not update task`,
+          errorDisplayMessage(squashAtomCommandFailure(response), m) ?? gt`Try again.`,
+        );
+      }
       return null;
     }
     retries.current.delete(request.key);
+    refresh();
     return response.value.item;
   };
   const run = (input: WorkItemCommandInput) => runOnEnvironment(environmentId, input);
-  const open = (entry: EnvironmentRequirementEntry) => {
-    if (entry.kind === "local") {
-      setActionEnvironmentId(entry.environmentId);
-      showItem(entry.item.id);
-    } else if (entry.provider === "gitlab" || entry.provider === "linear") {
+
+  const runRowAction = async (
+    key: string,
+    targetEnvironmentId: EnvironmentId,
+    input: WorkItemCommandInput,
+    errorTitle: string,
+  ) => {
+    if (rowBusyKey !== null || busy) return;
+    setRowBusyKey(key);
+    const response = await mutate({ environmentId: targetEnvironmentId, input });
+    setRowBusyKey(null);
+    if (response._tag === "Success") {
+      refresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(response)) {
+      Dialog.alert(
+        errorTitle,
+        errorDisplayMessage(squashAtomCommandFailure(response), m) ?? gt`Try again.`,
+      );
+    }
+  };
+
+  const handOffToBot = async (
+    targetEnvironmentId: EnvironmentId,
+    busyKey: string,
+    prompt: string,
+  ) => {
+    if (rowBusyKey !== null) return;
+    const caps = capabilitiesByEnv.get(targetEnvironmentId);
+    if (!caps?.botEnabled) return;
+    let botThreadId = caps.botThreadId;
+    const existingShell =
+      botThreadId !== null
+        ? (threadShells.find(
+            (shell) => shell.environmentId === targetEnvironmentId && shell.id === botThreadId,
+          ) ?? null)
+        : null;
+    const shellUsable =
+      botThreadId !== null &&
+      existingShell !== null &&
+      existingShell.archivedAt === null &&
+      existingShell.settledOverride !== "settled";
+    if (!shellUsable) {
+      if (!caps.canEnsureBot) {
+        Dialog.alert(
+          gt`Could not open ${{ name: caps.botName }}`,
+          gt`This connection does not have permission to start Bot on this environment.`,
+        );
+        return;
+      }
+      setRowBusyKey(busyKey);
+      const ensured = await ensureBot({ environmentId: targetEnvironmentId, input: {} });
+      setRowBusyKey(null);
+      if (ensured._tag !== "Success") {
+        if (!isAtomCommandInterrupted(ensured)) {
+          Dialog.alert(
+            gt`Could not hand off to ${{ name: caps.botName }}`,
+            errorDisplayMessage(squashAtomCommandFailure(ensured), m) ?? gt`Try again.`,
+          );
+        }
+        return;
+      }
+      botThreadId = ensured.value.threadId;
+    }
+    if (botThreadId === null) return;
+    await waitForComposerDraftsLoaded();
+    const draftKey = scopedThreadKey(targetEnvironmentId, botThreadId);
+    const existing = getComposerDraftSnapshot(draftKey).text;
+    appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
+    setPreferredBotEnvironmentId(targetEnvironmentId);
+    selectDetail({
+      name: "Thread",
+      params: { environmentId: targetEnvironmentId, threadId: botThreadId },
+    });
+  };
+
+  const handOffWorkItemToBot = (targetEnvironmentId: EnvironmentId, item: WorkItemSummary) => {
+    const projectTitle = projectNames.get(`${targetEnvironmentId}/${item.projectId}`);
+    const prompt = [
+      gt`Pick up this work item and drive it to delivery.`,
+      gt`Work item: ${{ title: item.title }}`,
+      gt`Work item id: ${{ workItemId: item.id }}`,
+      ...(projectTitle ? [gt`Project: ${{ projectTitle }}`] : []),
+    ].join("\n");
+    void handOffToBot(targetEnvironmentId, `${targetEnvironmentId}:${item.id}:bot`, prompt);
+  };
+
+  const handOffIssueToBot = (
+    targetEnvironmentId: EnvironmentId,
+    entry: Extract<RequirementStageEntry, { readonly kind: "issue" }>["issue"],
+  ) => {
+    const prompt = [
+      gt`Pick up this issue and drive it through delivery.`,
+      gt`Issue: ${{ issue: entry.title }}`,
+      gt`Tracker: ${{ provider: entry.provider }}`,
+      gt`Issue id: ${{ issueId: entry.issue.displayKey ?? entry.issue.id }}`,
+      gt`URL: ${{ url: entry.issue.url }}`,
+    ].join("\n");
+    void handOffToBot(targetEnvironmentId, `${targetEnvironmentId}:${entry.key}:bot`, prompt);
+  };
+
+  const openIssueTarget = (
+    targetEnvironmentId: EnvironmentId,
+    entry: Extract<RequirementStageEntry, { readonly kind: "issue" }>["issue"],
+  ) => {
+    if (entry.provider === "gitlab" || entry.provider === "linear") {
       navigation.navigate("Issue", {
-        environmentId: entry.environmentId,
+        environmentId: targetEnvironmentId,
         projectId: entry.projectId,
         tracker: entry.provider,
         scope: entry.scope,
@@ -411,16 +746,31 @@ function UnifiedRequirementBoard({
         issueKey: entry.issue.id,
         ...(entry.issue.url ? { url: entry.issue.url } : {}),
       });
-    } else
-      navigation.navigate("IssueDetail", {
-        environmentId: entry.environmentId,
-        projectId: entry.projectId,
-        provider: entry.provider,
-        id: entry.issue.id,
-        scope: entry.scope,
-        host: entry.host,
-      });
+      return;
+    }
+    navigation.navigate("IssueDetail", {
+      environmentId: targetEnvironmentId,
+      projectId: entry.projectId,
+      provider: entry.provider,
+      id: entry.issue.id,
+      scope: entry.scope,
+      host: entry.host,
+    });
   };
+
+  const openWorkItem = (targetEnvironmentId: EnvironmentId, id: WorkItemId) => {
+    setActionEnvironmentId(targetEnvironmentId);
+    showItem(id);
+  };
+
+  const openListEntry = (entry: EnvironmentRequirementEntry) => {
+    if (entry.kind === "local") {
+      openWorkItem(entry.environmentId, entry.item.id);
+      return;
+    }
+    openIssueTarget(entry.environmentId, entry);
+  };
+
   const people = [
     ...new Map(
       data.issuePages
@@ -430,126 +780,33 @@ function UnifiedRequirementBoard({
         .map((person) => [person.value, person]),
     ).values(),
   ];
-  if (!people.some((person) => person.value === assignee))
+  if (!people.some((person) => person.value === assignee)) {
     people.push({ value: assignee, label: assignee });
-  const renderRow = (entry: EnvironmentRequirementEntry) => (
-    <Pressable
-      key={entry.key}
-      accessibilityRole="button"
-      onPress={() => open(entry)}
-      className={
-        view === "board"
-          ? "gap-2 rounded-xl border border-border-subtle bg-card p-3"
-          : "gap-2 border-b border-border-subtle py-3"
-      }
-    >
-      <View className="flex-row items-start gap-3">
-        <Text className="min-w-0 flex-1 text-base font-t3-medium">{entry.title}</Text>
-        {entry.priority ? (
-          <Text
-            className={
-              entry.priority === "P0" || entry.priority === "P1"
-                ? "shrink-0 text-xs font-t3-semibold text-warning-foreground"
-                : "shrink-0 text-xs text-foreground-muted"
-            }
-          >
-            {entry.priority}
-          </Text>
-        ) : null}
-      </View>
-      <View className="flex-row items-end gap-2">
-        <View className="min-w-0 flex-1 gap-2">
-          <View className="flex-row flex-wrap items-center gap-2">
-            <ProjectTag
-              title={
-                projects.find(
-                  (project) =>
-                    project.id === entry.projectId && project.environmentId === entry.environmentId,
-                )?.title ?? entry.projectId
-              }
-            />
-            <Text className="text-xs text-foreground-muted">
-              {entry.kind === "local"
-                ? t("Local work item")
-                : `${requirementTrackerLabel[entry.provider]} ${entry.provider === "linear" ? "" : "#"}${entry.issue.id}`}
-            </Text>
-            {entry.kind === "local" ? (
-              <Text
-                accessibilityLabel={`${entry.item.activeExecutionCount} ${t("Active agents")}`}
-                className="text-xs text-foreground-muted"
-              >
-                {t("Agent({count})", { count: entry.item.activeExecutionCount })}
-              </Text>
-            ) : (
-              <Text className="text-xs text-foreground-muted">
-                {entry.issue.assignees.map((person) => person.label).join(", ") || t("Unassigned")}
-              </Text>
-            )}
-          </View>
-          {entry.summary || entry.kind !== "local" || entry.item.status === "in_review" ? (
-            <View className="flex-row flex-wrap items-center gap-3">
-              {entry.summary && entry.summary.requiredPullRequests > 0 ? (
-                <Text className="text-xs text-foreground-muted">
-                  PR {entry.summary.mergedPullRequests}/{entry.summary.requiredPullRequests}
-                </Text>
-              ) : null}
-              <Text
-                className={
-                  entry.group === "attention"
-                    ? "text-xs text-danger"
-                    : "text-xs text-foreground-muted"
-                }
-              >
-                {entry.summary
-                  ? t(
-                      entry.summary.synced && entry.summary.progress === "delivery_complete"
-                        ? "Completed"
-                        : DELIVERY_PROGRESS_LABELS[entry.summary.progress],
-                    )
-                  : entry.kind === "local"
-                    ? t(entry.state)
-                    : entry.state}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        <EnvironmentTag label={environmentLabel(entry.environmentId)} />
-      </View>
-    </Pressable>
-  );
-  const renderGroup = (group: ReturnType<typeof requirementGroups>[number]) => {
-    const rows = entries.filter((entry) => entry.group === group.key);
-    if (!rows.length) return null;
+  }
+
+  const todoComposerProjects = filterNonBotProjects(
+    allProjects,
+    threadShells,
+    serverConfigs,
+  ).filter((project) => {
+    const caps = capabilitiesByEnv.get(project.environmentId);
     return (
-      <View
-        key={group.key}
-        className={view === "board" ? "rounded-2xl bg-grouped-card px-3 pb-1" : undefined}
-        style={view === "board" ? { width: 288 } : undefined}
-      >
-        <Disclosure
-          title={group.label}
-          count={rows.length}
-          open={!collapsed.includes(group.key)}
-          onToggle={() => toggle(group.key)}
-          borderless={view === "board"}
-        >
-          {rows.map(renderRow)}
-        </Disclosure>
-      </View>
+      !isMultiRootProject(project) && caps?.workItemsSupported === true && caps.canMutate === true
     );
-  };
+  });
+
   const showingList = !creating && !selectedId;
-  const filterState = {
-    environmentId: filterEnvironmentId,
+  const filterState: RequirementFilterState = {
+    environmentId: null,
     source,
-    project: projectFilter,
+    project: effectiveProjectFilter,
     assignee,
     archived,
     queryText,
   };
-  const isFiltered = isRequirementFilterCustomized(filterState) || labels.length > 0;
-  const applyFilterState = (next: typeof filterState) => {
-    onEnvironment(next.environmentId);
+  const isFiltered =
+    isRequirementFilterCustomized(filterState) || labels.length > 0 || includeHistory;
+  const applyFilterState = (next: RequirementFilterState) => {
     setSource(next.source);
     setProjectFilter(next.project);
     setAssignee(next.assignee);
@@ -558,39 +815,113 @@ function UnifiedRequirementBoard({
   };
   const resetFilters = () => {
     setPicked({ labels: [], assignee: null });
+    setIncludeHistory(false);
+    setSelectedSavedViewId(null);
     applyFilterState(DEFAULT_REQUIREMENT_FILTER_STATE);
   };
+
+  const savedViewScope: RequirementFilters = {
+    environmentId: queryEnvironmentId,
+    projectId,
+    source,
+    assignee,
+    labels,
+    archived: includeHistory || archived,
+    query: queryText,
+  };
+  const activeSavedView =
+    savedViews.find((candidate) => candidate.id === selectedSavedViewId) ??
+    savedViews.find((candidate) => requirementViewsMatch(candidate, savedViewScope));
+  if (selectedSavedViewId === null && activeSavedView) {
+    setSelectedSavedViewId(activeSavedView.id);
+  }
+  const savedViewModified =
+    activeSavedView !== undefined && !requirementViewsMatch(activeSavedView, savedViewScope);
+
+  const persistSavedViews = async (
+    transform: (
+      current: ReadonlyArray<SavedRequirementView>,
+    ) => ReadonlyArray<SavedRequirementView>,
+  ) => {
+    setSavingView(true);
+    const response = await savePreferences({
+      transform: (current) => ({
+        requirementSavedViews: transform(current.requirementSavedViews ?? EMPTY_SAVED_VIEWS),
+      }),
+    });
+    setSavingView(false);
+    if (response._tag !== "Success") {
+      Dialog.alert(gt`Could not save views`, gt`The device could not save your views. Try again.`);
+      return false;
+    }
+    return true;
+  };
+
+  const promptSavedViewName = (existing?: SavedRequirementView) => {
+    Dialog.prompt({
+      title: existing ? gt`Rename view` : gt`Save current view`,
+      initialValue: existing?.name ?? "",
+      confirmText: gt`Save`,
+      onConfirm: (value) => {
+        const error = savedViewNameError(value, savedViews, existing?.id, m);
+        if (error) {
+          Dialog.alert(gt`Could not save view`, error);
+          return;
+        }
+        const id = existing?.id ?? uuidv4();
+        const name = value.trim();
+        void persistSavedViews((current) =>
+          existing
+            ? current.map((item) => (item.id === existing.id ? { ...item, name } : item))
+            : [...current, { ...savedViewScope, id, name }],
+        ).then((saved) => {
+          if (saved) setSelectedSavedViewId(id);
+        });
+      },
+    });
+  };
+
+  const applySavedView = (saved: SavedRequirementView) => {
+    if (saved.environmentId !== null) {
+      globalEnvFilter.selectSingleEnvironmentId(saved.environmentId);
+    } else if (globalEnvFilter.isFiltered) {
+      globalEnvFilter.clearEnvironmentFilter();
+    }
+    setPicked({ labels: saved.labels, assignee: null });
+    setIncludeHistory(saved.archived);
+    setSelectedSavedViewId(saved.id);
+    applyFilterState({
+      environmentId: null,
+      project:
+        saved.environmentId && saved.projectId
+          ? { environmentId: saved.environmentId, projectId: saved.projectId }
+          : null,
+      source: saved.source,
+      archived: saved.archived,
+      assignee: saved.assignee,
+      queryText: saved.query,
+    });
+  };
+
   const assigneeChoices = [
-    { value: "me", label: t("Assigned to me") },
-    { value: "all", label: t("All assignees") },
-    { value: "unassigned", label: t("Unassigned") },
+    { value: "me", label: gt`Assigned to me` },
+    { value: "all", label: gt`All assignees` },
+    { value: "unassigned", label: gt`Unassigned` },
     ...people.filter((person) => !["me", "all", "unassigned"].includes(person.value)),
   ];
   const sourceChoices = [
-    { value: "all" as const, label: t("All sources") },
-    ...(meituanEnabled ? [{ value: "meituan" as const, label: t("MEP ONES") }] : []),
-    { value: "github" as const, label: t("GitHub Issues") },
+    { value: "all" as const, label: gt`All sources` },
+    { value: "local" as const, label: gt`Personal todos` },
+    ...(meituanEnabled ? [{ value: "meituan" as const, label: gt`MEP ONES` }] : []),
+    { value: "github" as const, label: gt`GitHub Issues` },
     ...(unified
       ? ([
           { value: "gitlab", label: "GitLab" },
-          { value: "linear", label: t("Linear") },
+          { value: "linear", label: gt`Linear` },
         ] as const)
       : []),
-    { value: "local" as const, label: t("Local work items") },
   ];
-  const selectedProject = findSelectedRequirementProject(allProjects, projectFilter);
-  const environmentActions = [
-    {
-      id: "env:",
-      title: t("All environments"),
-      state: filterEnvironmentId === null ? ("on" as const) : ("off" as const),
-    },
-    ...onlineEnvironments.map((environment) => ({
-      id: `env:${environment.environmentId}`,
-      title: environment.label,
-      state: filterEnvironmentId === environment.environmentId ? ("on" as const) : ("off" as const),
-    })),
-  ];
+  const selectedProject = findSelectedRequirementProject(allProjects, effectiveProjectFilter);
   const sourceActions = sourceChoices.map((option) => ({
     id: `source:${option.value}`,
     title: option.label,
@@ -599,15 +930,17 @@ function UnifiedRequirementBoard({
   const projectActions = [
     {
       id: "project:",
-      title: t("All projects"),
-      state: projectFilter === null ? ("on" as const) : ("off" as const),
+      title: gt`All projects`,
+      state: effectiveProjectFilter === null ? ("on" as const) : ("off" as const),
     },
     ...selectableProjects.map((project) => ({
-      id: `project:${projectKey(project)}`,
-      title: `${environmentLabel(project.environmentId)} · ${project.title}`,
+      id: `project:${requirementProjectKey(project)}`,
+      title: multiEnvironment
+        ? `${environmentLabel(project.environmentId)} · ${project.title}`
+        : project.title,
       state:
-        projectFilter?.projectId === project.id &&
-        projectFilter.environmentId === project.environmentId
+        effectiveProjectFilter?.projectId === project.id &&
+        effectiveProjectFilter.environmentId === project.environmentId
           ? ("on" as const)
           : ("off" as const),
     })),
@@ -618,16 +951,9 @@ function UnifiedRequirementBoard({
     state: assignee === person.value ? ("on" as const) : ("off" as const),
   }));
   const applyFilterSelection = (id: string) => {
-    applyFilterState(applyRequirementFilterSelection(filterState, id, allProjects));
+    const next = applyRequirementFilterSelection(filterState, id, allProjects);
+    applyFilterState({ ...next, environmentId: null });
   };
-  const environmentLabelText = filterEnvironmentId
-    ? environmentLabel(filterEnvironmentId)
-    : t("All environments");
-  const projectLabel = selectedProject?.title ?? t("All projects");
-  const sourceLabel =
-    sourceChoices.find((option) => option.value === source)?.label ?? t("All sources");
-  const assigneeLabel =
-    assigneeChoices.find((option) => option.value === assignee)?.label ?? assignee;
   const hasLabelPicker = labels.length > 0 || data.scopes.some((scope) => scope.labels);
   const openLabelPicker = () =>
     navigation.navigate("IssueFilterSearch", {
@@ -635,122 +961,816 @@ function UnifiedRequirementBoard({
       requirements: true,
       scopes: data.scopes.filter((scope) => scope.labels),
     });
-  const inlineScope = Platform.OS === "android" && showingList;
-  const scopeFilters = (compact: boolean) => (
-    <AndroidScopeFilters
-      compact={compact}
-      pill
-      environment={{
-        title: t("Environment"),
-        label: filterEnvironmentId ? environmentLabel(filterEnvironmentId) : gt`Environment`,
-        accessibilityValue: environmentLabelText,
-        active: filterEnvironmentId !== null,
-        actions: environmentActions,
-        selectionMode: "single",
-      }}
-      project={{
-        title: t("Project"),
-        label: selectedProject?.title ?? gt`Projects`,
-        accessibilityValue: projectLabel,
-        active: projectFilter !== null,
-        actions: projectActions,
-      }}
-      onSelect={applyFilterSelection}
-    />
-  );
-  const viewAction = {
-    accessibilityLabel: view === "list" ? t("Switch to board view") : t("Switch to list view"),
-    icon: view === "list" ? "list.number" : "square.grid.2x2",
-    onPress: () => setView((current) => (current === "list" ? "board" : "list")),
-  } satisfies AppBarAction;
+
   const createAction: AppBarAction = {
-    accessibilityLabel: t("New requirement"),
+    accessibilityLabel: gt`New requirement`,
     icon: "plus",
-    disabled: projects.length === 0 || busy,
+    disabled: createProjects.length === 0 || busy,
     onPress: () => setCreateSheetOpen(true),
   };
-  const filterItems = appBarMenuItemsFromActions(
+
+  const filterSubmenus = appBarMenuItemsFromActions(
     [
-      { id: "source", title: t("Issue source"), subactions: sourceActions },
-      ...(!inlineScope ? [{ id: "project", title: t("Project"), subactions: projectActions }] : []),
+      { id: "source", title: gt`Source`, subactions: sourceActions },
+      { id: "project", title: gt`Project`, subactions: projectActions },
       ...(source !== "local"
-        ? [{ id: "assignee", title: t("Assignee"), subactions: assigneeActions }]
+        ? [{ id: "assignee", title: gt`Assignee`, subactions: assigneeActions }]
         : []),
     ],
     applyFilterSelection,
   );
-  const archiveItem: AppBarMenuItem = {
-    id: "archived",
-    title: t("Show archived"),
-    selected: archived,
-    onPress: () => setArchived((value) => !value),
+
+  const savedViewsMenuItem: AppBarMenuItem = {
+    id: "saved-views",
+    title: activeSavedView ? gt`Saved views · ${{ name: activeSavedView.name }}` : gt`Saved views`,
+    icon: "star",
+    items: [
+      ...savedViews.map((saved): AppBarMenuItem => ({
+        id: `saved:${saved.id}`,
+        title: saved.name,
+        selected: activeSavedView?.id === saved.id && !savedViewModified,
+        disabled: !savedViewsReady || savingView,
+        onPress: () => applySavedView(saved),
+      })),
+      {
+        id: "saved-save",
+        title: gt`Save current view…`,
+        disabled: !savedViewsReady || savingView,
+        onPress: () => promptSavedViewName(),
+      },
+      ...(activeSavedView
+        ? [
+            ...(savedViewModified
+              ? [
+                  {
+                    id: "saved-update",
+                    title: gt`Update saved view`,
+                    disabled: !savedViewsReady || savingView,
+                    onPress: () => {
+                      void persistSavedViews((current) =>
+                        current.map((item) =>
+                          item.id === activeSavedView.id ? { ...item, ...savedViewScope } : item,
+                        ),
+                      );
+                    },
+                  } satisfies AppBarMenuItem,
+                ]
+              : []),
+            {
+              id: "saved-rename",
+              title: gt`Rename view…`,
+              disabled: !savedViewsReady || savingView,
+              onPress: () => promptSavedViewName(activeSavedView),
+            } satisfies AppBarMenuItem,
+            {
+              id: "saved-delete",
+              title: gt`Delete view`,
+              destructive: true,
+              disabled: !savedViewsReady || savingView,
+              onPress: () => {
+                void persistSavedViews((current) =>
+                  current.filter((item) => item.id !== activeSavedView.id),
+                ).then((saved) => {
+                  if (saved) setSelectedSavedViewId(null);
+                });
+              },
+            } satisfies AppBarMenuItem,
+          ]
+        : []),
+    ],
   };
-  const resetItem: AppBarMenuItem = {
-    id: "reset",
-    title: t("Reset filters"),
-    disabled: !isFiltered,
-    onPress: resetFilters,
-  };
-  const managementItems: ReadonlyArray<AppBarMenuItem> = [
-    {
-      id: "refresh",
-      title: t("Refresh issues"),
-      icon: "arrow.clockwise",
-      disabled: data.isPending,
-      onPress: refresh,
-    },
-    {
-      id: "settings",
-      title: t("Requirement settings"),
-      icon: "gearshape",
-      onPress: () =>
-        navigation.navigate(
-          "SettingsRequirements",
-          queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
-        ),
-    },
-  ];
-  const headerMenu: AppBarMenu = {
-    title: t("Filter requirements"),
+
+  const historyTitle =
+    !includeHistory && stageData.hiddenHistoryCount > 0
+      ? gt`Include older (${{ count: stageData.hiddenHistoryCount }})`
+      : gt`Include older & archived`;
+
+  const headerFilterMenu: AppBarMenu = {
+    title: gt`Filter & view`,
     icon: isFiltered
       ? "line.3.horizontal.decrease.circle.fill"
       : "line.3.horizontal.decrease.circle",
-    items: [...filterItems, archiveItem, ...managementItems, resetItem],
-  };
-  const listFilterItems: ReadonlyArray<AppBarMenuItem> = [
-    ...filterItems,
-    ...(hasLabelPicker
-      ? [
-          {
-            id: "labels",
-            title: t("Labels"),
-            subtitle: labels.length > 0 ? labels.join(", ") : undefined,
-            selected: labels.length > 0,
-            onPress: openLabelPicker,
-          },
-        ]
-      : []),
-    archiveItem,
-    resetItem,
-  ];
-  const filterCount = [
-    source !== "all",
-    source !== "local" && assignee !== "me",
-    labels.length > 0,
-    archived,
-  ].filter(Boolean).length;
-  const moreMenu: AppBarMenu = {
-    title: t("More actions"),
-    icon: "ellipsis",
     items: [
+      ...filterSubmenus,
+      ...(hasLabelPicker
+        ? [
+            {
+              id: "labels",
+              title: gt`Labels`,
+              subtitle: labels.length > 0 ? labels.join(", ") : undefined,
+              selected: labels.length > 0,
+              onPress: openLabelPicker,
+            } satisfies AppBarMenuItem,
+          ]
+        : []),
+      savedViewsMenuItem,
+      {
+        id: "include-history",
+        title: historyTitle,
+        selected: includeHistory || archived,
+        onPress: () => {
+          const next = !(includeHistory || archived);
+          setIncludeHistory(next);
+          if (!next) setArchived(false);
+        },
+      },
       {
         id: "switch-view",
-        title: viewAction.accessibilityLabel,
-        icon: viewAction.icon,
-        onPress: viewAction.onPress,
+        title: view === "board" ? gt`Switch to list view` : gt`Switch to board view`,
+        icon: view === "board" ? "list.number" : "square.grid.2x2",
+        onPress: () => setView((current) => (current === "board" ? "list" : "board")),
       },
-      ...managementItems,
+      {
+        id: "refresh",
+        title: gt`Refresh`,
+        icon: "arrow.clockwise",
+        disabled: data.isPending,
+        onPress: refresh,
+      },
+      {
+        id: "settings",
+        title: gt`Requirement settings`,
+        icon: "gearshape",
+        onPress: () =>
+          navigation.navigate(
+            "SettingsRequirements",
+            queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
+          ),
+      },
+      {
+        id: "reset",
+        title: gt`Reset filters`,
+        disabled: !isFiltered,
+        onPress: resetFilters,
+      },
     ],
+  };
+
+  const stageLabels: Readonly<Record<RequirementBoardStage, string>> = {
+    todo: gt({ context: "board stage" })`Todo`,
+    pending: gt({ context: "pending requirements column" })`Pending`,
+    delivery: gt({ context: "board stage" })`Delivery`,
+    closed: gt({ context: "board stage" })`Closed`,
+  };
+
+  const stageEmptyTitles: Readonly<Record<RequirementBoardStage, string>> = {
+    todo: gt`No personal todos`,
+    pending: gt`No pending requirements`,
+    delivery: gt`No active deliveries`,
+    closed: gt`No closed items`,
+  };
+
+  const stageEmptyDetails: Readonly<Record<RequirementBoardStage, string>> = {
+    todo: gt`Capture quick tasks above or create one from the header.`,
+    pending: gt`Unstarted issues and deferred deliveries appear here.`,
+    delivery: gt`Tracked deliveries in progress appear here.`,
+    closed: gt`Completed deliveries, finished todos, and closed issues appear here.`,
+  };
+
+  const activeStageEntries = stageData.columns[activeStage];
+
+  const renderFooterMetadata = (
+    targetEnvironmentId: EnvironmentId,
+    itemProjectId: ProjectId,
+    updatedAt: string,
+  ) => {
+    const projectTitle =
+      projectNames.get(`${targetEnvironmentId}/${itemProjectId}`) ?? itemProjectId;
+    const age = relativeTime(updatedAt, nowMs, m);
+    return multiEnvironment
+      ? `${projectTitle} · ${age} · ${environmentLabel(targetEnvironmentId)}`
+      : `${projectTitle} · ${age}`;
+  };
+
+  const renderInlineAction = (action: {
+    readonly key: string;
+    readonly label: string;
+    readonly icon?: "robot" | "checkmark.circle" | "arrow.right" | "arrow.uturn.backward";
+    readonly emphasized?: boolean;
+    readonly busy?: boolean;
+    readonly disabled?: boolean;
+    readonly onPress: () => void;
+  }) => (
+    <Pressable
+      key={action.key}
+      accessibilityRole="button"
+      accessibilityLabel={action.label}
+      disabled={action.disabled || action.busy}
+      onPress={action.onPress}
+      className={cn(
+        "min-h-[44px] min-w-[44px] justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]",
+        (action.disabled || action.busy) && "opacity-50",
+      )}
+    >
+      <View
+        className={cn(
+          "min-h-8 flex-row items-center gap-1 rounded-lg border px-2.5 py-1",
+          action.emphasized
+            ? "border-foreground bg-foreground"
+            : "border-border-subtle bg-subtle/60",
+        )}
+      >
+        {action.busy ? (
+          <AppActivityIndicator
+            size="small"
+            colorClassName={action.emphasized ? "accent-screen" : "accent-foreground-muted"}
+          />
+        ) : action.icon ? (
+          <SymbolView
+            name={action.icon}
+            size={12}
+            tintColorClassName={action.emphasized ? "accent-screen" : "accent-foreground-muted"}
+            type="monochrome"
+          />
+        ) : null}
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "text-xs font-t3-medium",
+            action.emphasized ? "text-screen" : "text-foreground",
+          )}
+        >
+          {action.label}
+        </Text>
+      </View>
+    </Pressable>
+  );
+
+  const renderStageRow = (entry: RequirementStageEntry) => {
+    const caps = capabilitiesByEnv.get(entry.environmentId);
+
+    if (entry.kind === "task") {
+      const { item } = entry;
+      const displayStatus = botLedgerItemDisplayStatus(item);
+      const closed = activeStage === "closed" || item.archived || displayStatus === "done";
+      const canComplete =
+        !closed &&
+        caps?.canCompleteTodo === true &&
+        caps.ledgerActions &&
+        item.executionCount === 0 &&
+        item.status !== "in_review" &&
+        !item.issue &&
+        !item.deliverySummary;
+      const canRestore =
+        closed &&
+        caps?.canMutate === true &&
+        (item.archived || (!item.issue && !item.deliverySummary));
+      const statusLabel =
+        displayStatus === "done"
+          ? gt({ context: "completed column" })`Done`
+          : displayStatus === "archived"
+            ? gt`Archived`
+            : displayStatus === "in_progress"
+              ? gt`In progress`
+              : displayStatus === "in_review"
+                ? gt`In review`
+                : gt`Personal todo`;
+      const completeKey = `${entry.key}:complete`;
+      const reopenKey = `${entry.key}:reopen`;
+      const botKey = `${entry.environmentId}:${item.id}:bot`;
+
+      return (
+        <View key={entry.key} className="gap-2 border-b border-border-subtle py-3.5">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => openWorkItem(entry.environmentId, item.id)}
+            className="min-h-[44px] justify-center gap-1.5 active:opacity-75 android:min-h-[48px]"
+          >
+            <View className="flex-row items-start gap-2">
+              <Text
+                numberOfLines={3}
+                className={cn(
+                  "min-w-0 flex-1 text-[15px] leading-5 font-t3-medium",
+                  closed ? "text-foreground-muted" : "text-foreground",
+                )}
+              >
+                {item.title}
+              </Text>
+              {item.priority === "P0" || item.priority === "P1" ? (
+                <Text className="shrink-0 text-xs font-t3-semibold text-warning-foreground">
+                  {item.priority}
+                </Text>
+              ) : null}
+            </View>
+
+            {!item.issue && item.description.trim().length > 0 ? (
+              <Text numberOfLines={2} className="text-xs leading-4 text-foreground-muted">
+                {item.description.trim()}
+              </Text>
+            ) : null}
+
+            <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+              <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                <Text className="text-[11px] font-t3-medium text-foreground-muted">
+                  {item.issue
+                    ? `${requirementTrackerLabel[item.issue.provider]} #${item.issue.id}`
+                    : statusLabel}
+                </Text>
+              </View>
+              {item.deliverySummary ? (
+                <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                  <Text className="text-[11px] font-t3-medium text-foreground-muted">
+                    {statusLabel}
+                  </Text>
+                </View>
+              ) : null}
+              {(item.imageCount ?? 0) > 0 ? (
+                <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
+                  <SymbolView
+                    name="photo"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                  <Text className="text-[11px] font-t3-medium text-foreground-muted tabular-nums">
+                    {item.imageCount}
+                  </Text>
+                </View>
+              ) : null}
+              {item.activeExecutionCount > 0 ? (
+                <Text className="text-xs text-foreground-muted tabular-nums">
+                  {gt`${{ count: item.activeExecutionCount }} active`}
+                </Text>
+              ) : null}
+            </View>
+          </Pressable>
+
+          <View className="flex-row items-center justify-between gap-2 pt-0.5">
+            <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+              {renderFooterMetadata(entry.environmentId, item.projectId, item.updatedAt)}
+            </Text>
+            <View className="shrink-0 flex-row items-center gap-1.5">
+              {canComplete
+                ? renderInlineAction({
+                    key: completeKey,
+                    label: gt`Done`,
+                    icon: "checkmark.circle",
+                    busy: rowBusyKey === completeKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () =>
+                      void runRowAction(
+                        completeKey,
+                        entry.environmentId,
+                        {
+                          type: "complete_todo",
+                          commandId: CommandId.make(uuidv4()),
+                          id: item.id,
+                          expectedVersion: item.version,
+                        },
+                        gt`Could not complete todo`,
+                      ),
+                  })
+                : null}
+              {!closed && caps?.botEnabled
+                ? renderInlineAction({
+                    key: botKey,
+                    label: gt`Hand to ${{ name: caps.botName }}`,
+                    icon: "robot",
+                    busy: rowBusyKey === botKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () => handOffWorkItemToBot(entry.environmentId, item),
+                  })
+                : null}
+              {canRestore
+                ? renderInlineAction({
+                    key: reopenKey,
+                    label: gt`Reopen`,
+                    icon: "arrow.uturn.backward",
+                    busy: rowBusyKey === reopenKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () =>
+                      void runRowAction(
+                        reopenKey,
+                        entry.environmentId,
+                        item.archived
+                          ? {
+                              type: "archive",
+                              commandId: CommandId.make(uuidv4()),
+                              id: item.id,
+                              expectedVersion: item.version,
+                              archived: false,
+                            }
+                          : {
+                              type: "reopen",
+                              commandId: CommandId.make(uuidv4()),
+                              id: item.id,
+                              expectedVersion: item.version,
+                            },
+                        gt`Could not reopen todo`,
+                      ),
+                  })
+                : null}
+            </View>
+          </View>
+        </View>
+      );
+    }
+
+    if (entry.kind === "delivery") {
+      const { item, track } = entry.delivery;
+      const summary = item.deliverySummary;
+      const issue = item.issue;
+      if (!summary || !issue) return null;
+      const isPending = activeStage === "pending";
+      const progress = deliveryProgressFraction(issue.provider, summary);
+      const isException = summary.progress === "delivery_exception" || summary.error !== null;
+      const needsAttention =
+        summary.progress === "needs_confirmation" || summary.progress === "awaiting_plan";
+      const stageBadgeLabel =
+        summary.synced && summary.progress === "delivery_complete"
+          ? gt`Completed`
+          : m(DELIVERY_STAGE_MESSAGES[summary.progress]);
+      const sha = shortCommitSha(summary.verifiedCommitSha);
+      const releaseNote =
+        summary.releaseSkipped === true
+          ? gt`Release skipped`
+          : summary.releaseVerificationSource === "superseded_mcm" &&
+              summary.supersededByPlanIds?.[0] !== undefined
+            ? gt`Via MCM #${{ id: summary.supersededByPlanIds[0] }}`
+            : summary.releaseVerificationSource === "superseded_mcm" ||
+                summary.releaseVerificationSource === "plus_live_commit"
+              ? sha !== null
+                ? gt`Verified live (${{ sha }})`
+                : gt`Verified live`
+              : null;
+      const moveKey = `${entry.key}:move`;
+      const confirmKey = `${entry.key}:confirm`;
+      const botKey = `${entry.environmentId}:${item.id}:bot`;
+
+      return (
+        <View key={entry.key} className="gap-2 border-b border-border-subtle py-3.5">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => openWorkItem(entry.environmentId, item.id)}
+            className="gap-2 active:opacity-75"
+          >
+            <View className="flex-row items-start justify-between gap-2">
+              <Text
+                numberOfLines={3}
+                className="min-w-0 flex-1 text-[15px] leading-5 font-t3-medium text-foreground"
+              >
+                {item.title}
+              </Text>
+              <View
+                className={cn(
+                  "shrink-0 rounded-md px-1.5 py-0.5",
+                  isException ? "bg-danger/15" : needsAttention ? "bg-warning/15" : "bg-subtle",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-[11px] font-t3-medium",
+                    isException
+                      ? "text-danger-foreground"
+                      : needsAttention
+                        ? "text-warning-foreground"
+                        : "text-foreground-muted",
+                  )}
+                >
+                  {stageBadgeLabel}
+                </Text>
+              </View>
+            </View>
+
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Text className="font-mono text-xs text-foreground-muted">
+                {requirementTrackerLabel[issue.provider]} #{issue.id}
+              </Text>
+              {summary.requiredPullRequests > 0 ? (
+                <Text className="text-xs text-foreground-muted tabular-nums">
+                  {gt`PR ${{ merged: summary.mergedPullRequests }}/${{ total: summary.requiredPullRequests }}`}
+                </Text>
+              ) : null}
+              {track === "meituan" && summary.requiredPullRequests > 0 ? (
+                <Text className="text-xs text-foreground-muted tabular-nums">
+                  {summary.changedServices === 0
+                    ? gt`PR-only`
+                    : gt`Services ${{ released: summary.releasedServices }}/${{ total: summary.changedServices }}`}
+                </Text>
+              ) : null}
+              {(item.imageCount ?? 0) > 0 ? (
+                <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
+                  <SymbolView
+                    name="photo"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                  <Text className="text-[11px] font-t3-medium text-foreground-muted tabular-nums">
+                    {item.imageCount}
+                  </Text>
+                </View>
+              ) : null}
+              {releaseNote ? (
+                <Text className="text-xs text-foreground-muted">{releaseNote}</Text>
+              ) : null}
+              {summary.error ? (
+                <Text className="text-xs text-danger-foreground">{gt`Needs refresh`}</Text>
+              ) : null}
+            </View>
+
+            {!isPending ? (
+              <View className="h-[3px] w-full overflow-hidden rounded-full bg-foreground/10">
+                <View
+                  className={cn(
+                    "h-full rounded-full",
+                    isException ? "bg-danger-foreground" : "bg-foreground/75",
+                  )}
+                  style={{ width: `${Math.round(progress * 100)}%` }}
+                />
+              </View>
+            ) : null}
+          </Pressable>
+
+          <View className="flex-row items-center justify-between gap-2 pt-0.5">
+            <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+              {renderFooterMetadata(entry.environmentId, item.projectId, item.updatedAt)}
+            </Text>
+            <View className="shrink-0 flex-row items-center gap-1.5">
+              {isPending && caps?.canMutate
+                ? renderInlineAction({
+                    key: moveKey,
+                    label: gt`Start delivery`,
+                    icon: "arrow.right",
+                    busy: rowBusyKey === moveKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () =>
+                      void runRowAction(
+                        moveKey,
+                        entry.environmentId,
+                        {
+                          type: "move",
+                          commandId: CommandId.make(uuidv4()),
+                          id: item.id,
+                          expectedVersion: item.version,
+                          status: "in_progress",
+                        },
+                        gt`Could not start delivery`,
+                      ),
+                  })
+                : null}
+              {!isPending &&
+              summary.progress === "needs_confirmation" &&
+              summary.requiredPullRequests > 0 &&
+              caps?.canConfirmScope
+                ? renderInlineAction({
+                    key: confirmKey,
+                    label: gt`Confirm scope`,
+                    icon: "checkmark.circle",
+                    emphasized: true,
+                    busy: rowBusyKey === confirmKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () =>
+                      void runRowAction(
+                        confirmKey,
+                        entry.environmentId,
+                        {
+                          type: "confirm_scope",
+                          commandId: CommandId.make(uuidv4()),
+                          id: item.id,
+                          expectedVersion: item.version,
+                          scopeRevision: summary.revision,
+                        },
+                        gt`Could not confirm scope`,
+                      ),
+                  })
+                : null}
+              {caps?.botEnabled
+                ? renderInlineAction({
+                    key: botKey,
+                    label: gt`Hand to ${{ name: caps.botName }}`,
+                    icon: "robot",
+                    busy: rowBusyKey === botKey,
+                    disabled: rowBusyKey !== null,
+                    onPress: () => handOffWorkItemToBot(entry.environmentId, item),
+                  })
+                : null}
+            </View>
+          </View>
+        </View>
+      );
+    }
+
+    const { issue } = entry;
+    const isClosed = activeStage === "closed";
+    const parsedRef = parseBranchIssueUrl(issue.issue.url);
+    const canStart =
+      !isClosed &&
+      caps?.canStartDelivery === true &&
+      caps.ledgerActions &&
+      parsedRef !== null &&
+      parsedRef.provider === issue.provider;
+    const displayId = issue.issue.displayKey ?? issue.issue.id;
+    const formattedId = /^\d+$/.test(displayId) ? `#${displayId}` : displayId;
+    const startKey = `${entry.key}:start`;
+    const botKey = `${entry.environmentId}:${issue.key}:bot`;
+
+    return (
+      <View key={entry.key} className="gap-2 border-b border-border-subtle py-3.5">
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => openIssueTarget(entry.environmentId, issue)}
+          className="gap-1.5 active:opacity-75"
+        >
+          <View className="flex-row items-start gap-2">
+            <Text
+              numberOfLines={3}
+              className={cn(
+                "min-w-0 flex-1 text-[15px] leading-5 font-t3-medium",
+                isClosed ? "text-foreground-muted" : "text-foreground",
+              )}
+            >
+              {issue.title}
+            </Text>
+            {issue.priority ? (
+              <Text
+                className={cn(
+                  "shrink-0 text-xs",
+                  issue.priority === "P0" || issue.priority === "P1"
+                    ? "font-t3-semibold text-warning-foreground"
+                    : "text-foreground-muted",
+                )}
+              >
+                {issue.priority}
+              </Text>
+            ) : null}
+          </View>
+          <View className="flex-row flex-wrap items-center gap-2">
+            <View className="rounded-md bg-subtle px-1.5 py-0.5">
+              <Text className="font-mono text-[11px] font-t3-medium text-foreground-muted">
+                {requirementTrackerLabel[issue.provider]} {formattedId}
+              </Text>
+            </View>
+            {issue.state ? (
+              <Text className="text-xs text-foreground-muted">{issue.state}</Text>
+            ) : null}
+            {issue.issue.assignees.length > 0 ? (
+              <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                {issue.issue.assignees.map((person) => person.label).join(", ")}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+
+        <View className="flex-row items-center justify-between gap-2 pt-0.5">
+          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+            {renderFooterMetadata(entry.environmentId, issue.projectId, issue.updatedAt)}
+          </Text>
+          <View className="shrink-0 flex-row items-center gap-1.5">
+            {canStart && parsedRef
+              ? renderInlineAction({
+                  key: startKey,
+                  label: gt`Start delivery`,
+                  icon: "arrow.right",
+                  busy: rowBusyKey === startKey,
+                  disabled: rowBusyKey !== null,
+                  onPress: () =>
+                    void runRowAction(
+                      startKey,
+                      entry.environmentId,
+                      {
+                        type: "start_delivery",
+                        commandId: CommandId.make(uuidv4()),
+                        projectId: issue.projectId,
+                        issue: parsedRef,
+                        title: issue.title.slice(0, 300),
+                      },
+                      gt`Could not start delivery`,
+                    ),
+                })
+              : null}
+            {!isClosed && caps?.botEnabled
+              ? renderInlineAction({
+                  key: botKey,
+                  label: gt`Hand to ${{ name: caps.botName }}`,
+                  icon: "robot",
+                  busy: rowBusyKey === botKey,
+                  disabled: rowBusyKey !== null,
+                  onPress: () => handOffIssueToBot(entry.environmentId, issue),
+                })
+              : null}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const renderGroupedListRow = (entry: EnvironmentRequirementEntry) => {
+    const projectTitle =
+      projectNames.get(`${entry.environmentId}/${entry.projectId}`) ?? entry.projectId;
+    const age = relativeTime(entry.updatedAt, nowMs, m);
+    const summary = entry.summary;
+    const progress =
+      summary && entry.kind === "local" && entry.item.issue
+        ? deliveryProgressFraction(entry.item.issue.provider, summary)
+        : summary &&
+            entry.kind === "issue" &&
+            (entry.provider === "github" || entry.provider === "meituan")
+          ? deliveryProgressFraction(entry.provider, summary)
+          : null;
+
+    return (
+      <Pressable
+        key={entry.key}
+        accessibilityRole="button"
+        onPress={() => openListEntry(entry)}
+        className="gap-1.5 border-b border-border-subtle py-3 active:opacity-75"
+      >
+        <View className="flex-row items-start gap-2">
+          <Text numberOfLines={2} className="min-w-0 flex-1 text-[15px] leading-5 font-t3-medium">
+            {entry.title}
+          </Text>
+          {entry.priority ? (
+            <Text
+              className={
+                entry.priority === "P0" || entry.priority === "P1"
+                  ? "shrink-0 text-xs font-t3-semibold text-warning-foreground"
+                  : "shrink-0 text-xs text-foreground-muted"
+              }
+            >
+              {entry.priority}
+            </Text>
+          ) : null}
+        </View>
+        <View className="flex-row flex-wrap items-center gap-2">
+          <View className="rounded-md bg-subtle px-1.5 py-0.5">
+            <Text className="text-[11px] font-t3-medium text-foreground-muted">
+              {entry.kind === "local"
+                ? gt`Personal todo`
+                : `${requirementTrackerLabel[entry.provider]} ${entry.provider === "linear" ? "" : "#"}${entry.issue.id}`}
+            </Text>
+          </View>
+          {entry.kind === "local" && (entry.item.imageCount ?? 0) > 0 ? (
+            <View className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5">
+              <SymbolView
+                name="photo"
+                size={11}
+                tintColorClassName="accent-foreground-muted"
+                type="monochrome"
+              />
+              <Text className="text-[11px] font-t3-medium text-foreground-muted tabular-nums">
+                {entry.item.imageCount}
+              </Text>
+            </View>
+          ) : null}
+          {summary && summary.requiredPullRequests > 0 ? (
+            <Text className="text-xs text-foreground-muted tabular-nums">
+              {gt`PR ${{ merged: summary.mergedPullRequests }}/${{ total: summary.requiredPullRequests }}`}
+            </Text>
+          ) : null}
+          <Text
+            className={
+              entry.group === "attention"
+                ? "text-xs text-danger-foreground"
+                : "text-xs text-foreground-muted"
+            }
+          >
+            {summary
+              ? summary.synced && summary.progress === "delivery_complete"
+                ? gt`Completed`
+                : m(DELIVERY_STAGE_MESSAGES[summary.progress])
+              : entry.kind === "local"
+                ? t(entry.state)
+                : entry.state}
+          </Text>
+        </View>
+        {progress !== null ? (
+          <View className="h-[3px] w-full overflow-hidden rounded-full bg-foreground/10">
+            <View
+              className={cn(
+                "h-full rounded-full",
+                summary?.progress === "delivery_exception" || summary?.error !== null
+                  ? "bg-danger-foreground"
+                  : "bg-foreground/75",
+              )}
+              style={{ width: `${Math.round(progress * 100)}%` }}
+            />
+          </View>
+        ) : null}
+        <Text numberOfLines={1} className="text-xs text-foreground-muted">
+          {multiEnvironment
+            ? `${projectTitle} · ${age} · ${environmentLabel(entry.environmentId)}`
+            : `${projectTitle} · ${age}`}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  const renderGroup = (group: ReturnType<typeof requirementGroups>[number]) => {
+    const rows = entries.filter((entry) => entry.group === group.key);
+    if (!rows.length) return null;
+    return (
+      <View key={group.key}>
+        <Disclosure
+          title={group.label}
+          count={rows.length}
+          open={!collapsed.includes(group.key)}
+          onToggle={() => toggle(group.key)}
+        >
+          {rows.map(renderGroupedListRow)}
+        </Disclosure>
+      </View>
+    );
   };
 
   const bottomPadding =
@@ -761,32 +1781,62 @@ function UnifiedRequirementBoard({
           workspace ? (workspaceTabs?.bottomClearance ?? 0) + 16 : 0,
         );
 
+  const showIosEnvPill =
+    Platform.OS === "ios" && (knownEnvironmentIds.length > 1 || globalEnvFilter.isFiltered);
+  const showTodoComposer =
+    view === "board" &&
+    activeStage === "todo" &&
+    query.length === 0 &&
+    (source === "all" || source === "local") &&
+    todoComposerProjects.length > 0;
+
+  const activeFilterParts = [
+    ...(activeSavedView ? [activeSavedView.name] : []),
+    ...(selectedProject ? [selectedProject.title] : []),
+    ...(source !== "all"
+      ? [sourceChoices.find((option) => option.value === source)?.label ?? source]
+      : []),
+    ...(source !== "local" && assignee !== "me"
+      ? [assigneeChoices.find((option) => option.value === assignee)?.label ?? assignee]
+      : []),
+    ...(labels.length > 0 ? [labels.join(", ")] : []),
+    ...(includeHistory || archived ? [gt`History`] : []),
+  ];
+
+  const defaultTodoProjectKey =
+    effectiveProjectFilter !== null
+      ? `${effectiveProjectFilter.environmentId}/${effectiveProjectFilter.projectId}`
+      : undefined;
+
   return (
     <SettingsScreen
       workspaceRoot={workspace}
-      title={t("Requirements board")}
-      titleContent={inlineScope ? scopeFilters(false) : undefined}
-      actions={
-        showingList ? (inlineScope ? [createAction] : [viewAction, createAction]) : undefined
+      title={creating ? gt`New task` : selectedId ? gt`Task details` : gt`Board`}
+      titleContent={
+        showingList ? (
+          <View className="flex-row items-center gap-2">
+            <Text
+              textRole="title"
+              numberOfLines={1}
+              className="shrink font-t3-semibold text-foreground"
+            >
+              {gt`Board`}
+            </Text>
+            <GlobalEnvironmentPill
+              compact
+              onManageEnvironments={() => navigation.navigate("SettingsEnvironments")}
+            />
+          </View>
+        ) : undefined
       }
-      trailing={inlineScope ? <AndroidHeaderMenuButton menu={moreMenu} /> : undefined}
-      menus={showingList && !inlineScope ? [headerMenu] : undefined}
+      actions={showingList ? [createAction] : undefined}
+      menus={showingList ? [headerFilterMenu] : undefined}
       search={
         showingList
           ? {
               value: queryText,
               onChangeText: setQueryText,
-              placeholder: t("Search title or number"),
-              trailing: inlineScope ? scopeFilters(true) : undefined,
-            }
-          : undefined
-      }
-      refresh={
-        showingList
-          ? {
-              accessibilityLabel: t("Refresh issues"),
-              disabled: data.isPending,
-              onPress: refresh,
+              placeholder: gt`Search requirements & todos`,
             }
           : undefined
       }
@@ -798,7 +1848,7 @@ function UnifiedRequirementBoard({
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
-          contentContainerClassName={showingList ? "gap-4 px-5" : "gap-4 px-5 pt-4"}
+          contentContainerClassName={showingList ? "gap-3 px-4 pt-3" : "gap-4 px-5 pt-4"}
           contentContainerStyle={{ paddingBottom: bottomPadding }}
           scrollEventThrottle={100}
           onContentSizeChange={() => {
@@ -814,7 +1864,10 @@ function UnifiedRequirementBoard({
           refreshControl={
             showingList ? (
               <RefreshControl
-                refreshing={data.isPending && entries.length > 0}
+                refreshing={
+                  data.isPending &&
+                  (view === "board" ? activeStageEntries.length > 0 : entries.length > 0)
+                }
                 onRefresh={refresh}
               />
             ) : undefined
@@ -849,134 +1902,100 @@ function UnifiedRequirementBoard({
               />
             ) : (
               <View className="gap-3">
-                <Button label={t("Back")} onPress={back} />
+                <Button label={gt`Back`} onPress={back} />
                 <Text className={detail.error ? "text-danger" : "text-foreground-muted"}>
-                  {detail.error ?? t(detail.isPending ? "Loading..." : "Task not found.")}
+                  {detail.error ?? (detail.isPending ? gt`Loading…` : gt`Task not found.`)}
                 </Text>
               </View>
             )
           ) : (
             <>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginHorizontal: -20, overflow: "visible" }}
-                contentContainerStyle={{
-                  paddingHorizontal: 16,
-                  paddingTop: 12,
-                  paddingBottom: 4,
-                  gap: 8,
-                }}
-              >
-                {inlineScope ? (
-                  <ListFilterMenu
-                    label={filterCount ? `${t("Filters")} · ${filterCount}` : t("Filters")}
-                    accessibilityLabel={t("Filter requirements")}
-                    active={filterCount > 0}
-                    icon
-                    actions={menuActionsFromAppBarItems(listFilterItems)}
-                    onSelect={(id) => {
-                      const item = findAppBarMenuItem(listFilterItems, id);
-                      if (item && !item.disabled) item.onPress();
-                    }}
+              {showIosEnvPill ? (
+                <View className="flex-row items-center">
+                  <GlobalEnvironmentPill
+                    compact
+                    onManageEnvironments={() => navigation.navigate("SettingsEnvironments")}
                   />
-                ) : (
-                  <ListFilterMenu
-                    label={environmentLabelText}
-                    accessibilityLabel={t("Environment")}
-                    active={filterEnvironmentId !== null}
-                    actions={environmentActions}
-                    onSelect={applyFilterSelection}
-                  />
-                )}
-                <SavedViewsMenu<RequirementFilters>
-                  read={(prefs) => prefs.requirementSavedViews}
-                  write={(requirementSavedViews) => ({ requirementSavedViews })}
-                  list="requirement"
-                  suggestedName=""
-                  scope={{
-                    environmentId: queryEnvironmentId,
-                    projectId,
-                    source,
-                    assignee,
-                    labels,
-                    archived,
-                    query: queryText,
-                  }}
-                  matches={requirementViewsMatch}
-                  onApply={(saved) => {
-                    setPicked({ labels: saved.labels, assignee: null });
-                    applyFilterState({
-                      environmentId: saved.environmentId,
-                      project:
-                        saved.environmentId && saved.projectId
-                          ? { environmentId: saved.environmentId, projectId: saved.projectId }
-                          : null,
-                      source: saved.source,
-                      archived: saved.archived,
-                      assignee: saved.assignee,
-                      queryText: saved.query,
-                    });
-                  }}
-                />
-                {!inlineScope && hasLabelPicker ? (
-                  <Chip
-                    label={labels.length ? labels.join(", ") : t("Labels")}
-                    accessibilityLabel={t("Labels")}
-                    selected={labels.length > 0}
-                    onPress={openLabelPicker}
-                  />
-                ) : null}
-                {!inlineScope ? (
-                  <>
-                    <ListFilterMenu
-                      label={sourceLabel}
-                      accessibilityLabel={t("Issue source")}
-                      active={source !== "all"}
-                      actions={sourceActions}
-                      onSelect={applyFilterSelection}
-                    />
-                    <ListFilterMenu
-                      label={projectLabel}
-                      accessibilityLabel={t("Project")}
-                      active={projectFilter !== null}
-                      actions={projectActions}
-                      onSelect={applyFilterSelection}
-                    />
-                    {source !== "local" ? (
-                      <ListFilterMenu
-                        label={assigneeLabel}
-                        accessibilityLabel={t("Assignee")}
-                        active={assignee !== "me"}
-                        actions={assigneeActions}
-                        onSelect={applyFilterSelection}
-                      />
-                    ) : null}
-                  </>
-                ) : null}
-                {!inlineScope && isFiltered ? (
+                </View>
+              ) : null}
+
+              {view === "board" ? (
+                <View className="flex-row gap-1.5">
+                  {REQUIREMENT_BOARD_STAGES.map((stage) => {
+                    const selected = activeStage === stage;
+                    const count = stageData.columns[stage].length;
+                    const label = stageLabels[stage];
+                    return (
+                      <Pressable
+                        key={stage}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={gt`${{ stage: label }} (${{ count }})`}
+                        onPress={() => setActiveStage(stage)}
+                        className="min-h-[44px] min-w-0 flex-1 justify-center active:opacity-75 android:min-h-[48px]"
+                      >
+                        <View
+                          className={cn(
+                            "h-9 flex-row items-center justify-center gap-1 rounded-lg px-1.5",
+                            selected ? "bg-foreground" : "bg-subtle",
+                          )}
+                        >
+                          <Text
+                            numberOfLines={1}
+                            className={cn(
+                              "shrink text-xs",
+                              selected
+                                ? "font-t3-semibold text-screen"
+                                : "font-t3-medium text-foreground-muted",
+                            )}
+                          >
+                            {label}
+                          </Text>
+                          {count > 0 || selected ? (
+                            <Text
+                              numberOfLines={1}
+                              className={cn(
+                                "text-[11px] tabular-nums",
+                                selected
+                                  ? "font-t3-semibold text-screen/80"
+                                  : "text-foreground-muted/80",
+                              )}
+                            >
+                              {count}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {activeFilterParts.length > 0 ? (
+                <View className="flex-row items-center justify-between gap-2 px-1">
+                  <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
+                    {activeFilterParts.join(" · ")}
+                  </Text>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t("Reset filters")}
-                    className="h-8 w-8 items-center justify-center"
+                    accessibilityLabel={gt`Reset filters`}
+                    hitSlop={6}
                     onPress={resetFilters}
+                    className="rounded-lg px-2 py-1 active:bg-subtle"
                   >
-                    <SymbolView
-                      name="xmark.circle.fill"
-                      size={18}
-                      tintColorClassName="accent-icon-muted"
-                    />
+                    <Text className="text-xs font-t3-medium text-foreground">{gt`Reset`}</Text>
                   </Pressable>
-                ) : null}
-              </ScrollView>
+                </View>
+              ) : null}
+
               {errors.length ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={t("View loading errors")}
+                  accessibilityLabel={gt`View loading errors`}
                   onPress={() =>
-                    Dialog.alert(t("Some requirements could not be loaded"), errors.join("\n\n"))
+                    Dialog.alert(gt`Some requirements could not be loaded`, errors.join("\n\n"))
                   }
-                  className="flex-row items-center gap-2.5 rounded-2xl bg-subtle/80 px-3.5 py-2.5 active:opacity-70"
+                  className="flex-row items-center gap-2.5 rounded-xl bg-subtle/80 px-3 py-2.5 active:opacity-70"
                 >
                   <SymbolView
                     name="exclamationmark.triangle"
@@ -986,7 +2005,7 @@ function UnifiedRequirementBoard({
                   <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
                     {errors.length === 1
                       ? errors[0]
-                      : `${t("Some requirements could not be loaded")} (${errors.length})`}
+                      : gt`Some requirements could not be loaded (${{ count: errors.length }})`}
                   </Text>
                   <SymbolView
                     name="chevron.right"
@@ -995,53 +2014,115 @@ function UnifiedRequirementBoard({
                   />
                 </Pressable>
               ) : null}
-              {data.isPending && !entries.length ? (
-                <View className="items-center py-12">
-                  <AppActivityIndicator colorClassName="accent-icon" />
-                </View>
-              ) : !entries.length && errors.length ? (
+
+              {visibleEnvironments.length === 0 ? (
                 <EmptyState
                   variant="plain"
-                  icon="exclamationmark.triangle"
-                  title={t("Some requirements could not be loaded")}
-                  detail={errors[0] ?? ""}
-                  actionLabel={t("Retry")}
-                  onAction={refresh}
+                  icon="server.rack"
+                  title={
+                    onlineEnvironments.length === 0
+                      ? gt`No connected environments`
+                      : gt`All environments hidden`
+                  }
+                  detail={
+                    onlineEnvironments.length === 0
+                      ? gt`Reconnect an environment to load your board.`
+                      : gt`Select an environment from the header filter to view items.`
+                  }
+                  actionLabel={
+                    onlineEnvironments.length > 0 && globalEnvFilter.isFiltered
+                      ? gt`Show all environments`
+                      : undefined
+                  }
+                  onAction={
+                    onlineEnvironments.length > 0 && globalEnvFilter.isFiltered
+                      ? globalEnvFilter.clearEnvironmentFilter
+                      : undefined
+                  }
                 />
-              ) : !entries.length ? (
-                <EmptyState
-                  variant="plain"
-                  icon="list.clipboard"
-                  title={t("No matching work items.")}
-                  detail={t("Create an item or adjust your filters.")}
-                />
-              ) : null}
-              {data.isPending && entries.length ? (
-                <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
-                  {t("Updating")}
-                </Text>
-              ) : null}
-              {view === "list" ? (
-                requirementGroups(t).map(renderGroup)
+              ) : view === "board" ? (
+                <>
+                  {showTodoComposer ? (
+                    <RequirementTodoQuickComposer
+                      projects={todoComposerProjects}
+                      defaultProjectKey={defaultTodoProjectKey}
+                      environmentLabel={environmentLabel}
+                      multiEnvironment={multiEnvironment}
+                      onCreated={refresh}
+                    />
+                  ) : null}
+
+                  {data.isPending && activeStageEntries.length === 0 ? (
+                    <View className="items-center py-12">
+                      <AppActivityIndicator colorClassName="accent-icon" />
+                    </View>
+                  ) : activeStageEntries.length === 0 && errors.length > 0 ? (
+                    <EmptyState
+                      variant="plain"
+                      icon="exclamationmark.triangle"
+                      title={gt`Some requirements could not be loaded`}
+                      detail={errors[0] ?? ""}
+                      actionLabel={gt`Retry`}
+                      onAction={refresh}
+                    />
+                  ) : activeStageEntries.length === 0 ? (
+                    <EmptyState
+                      variant="plain"
+                      icon="list.clipboard"
+                      title={stageEmptyTitles[activeStage]}
+                      detail={stageEmptyDetails[activeStage]}
+                    />
+                  ) : (
+                    <View>{activeStageEntries.map(renderStageRow)}</View>
+                  )}
+
+                  {data.isPending && activeStageEntries.length > 0 ? (
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      className="text-xs text-foreground-muted"
+                    >
+                      {gt`Updating`}
+                    </Text>
+                  ) : null}
+                </>
               ) : (
-                <ScrollView
-                  horizontal
-                  nestedScrollEnabled
-                  directionalLockEnabled
-                  showsHorizontalScrollIndicator={false}
-                  style={{ marginHorizontal: -20 }}
-                  contentContainerStyle={{
-                    paddingHorizontal: 16,
-                    gap: 14,
-                    alignItems: "flex-start",
-                  }}
-                >
+                <>
+                  {data.isPending && !entries.length ? (
+                    <View className="items-center py-12">
+                      <AppActivityIndicator colorClassName="accent-icon" />
+                    </View>
+                  ) : !entries.length && errors.length ? (
+                    <EmptyState
+                      variant="plain"
+                      icon="exclamationmark.triangle"
+                      title={gt`Some requirements could not be loaded`}
+                      detail={errors[0] ?? ""}
+                      actionLabel={gt`Retry`}
+                      onAction={refresh}
+                    />
+                  ) : !entries.length ? (
+                    <EmptyState
+                      variant="plain"
+                      icon="list.clipboard"
+                      title={gt`No matching work items`}
+                      detail={gt`Create an item or adjust your filters.`}
+                    />
+                  ) : null}
+                  {data.isPending && entries.length ? (
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      className="text-xs text-foreground-muted"
+                    >
+                      {gt`Updating`}
+                    </Text>
+                  ) : null}
                   {requirementGroups(t).map(renderGroup)}
-                </ScrollView>
+                </>
               )}
+
               {data.hasMore ? (
                 <Button
-                  label={t("Load more")}
+                  label={gt`Load more`}
                   disabled={data.isPending}
                   onPress={() => setPagination({ key: filterKey, pages: data.nextPagination })}
                 />
@@ -1070,10 +2151,10 @@ function UnifiedRequirementBoard({
             setActionEnvironmentId(createdEnvId);
             showItem(item.id);
           }}
-          onTrackerCreated={(scope, createdIssue, environmentId) => {
+          onTrackerCreated={(scope, createdIssue, targetEnvId) => {
             setCreateSheetOpen(false);
             navigation.navigate("Issue", {
-              environmentId,
+              environmentId: targetEnvId,
               projectId: scope.projectId,
               scope: scope.scope,
               tracker: scope.provider,

@@ -1,10 +1,13 @@
 import { useUiTranslation } from "../lib/useUiTranslation";
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
+  markdownReferenceDefinitions,
   resolveNativeMarkdownSegments,
   splitNativeMarkdownImages,
+  withReferenceDefinitions,
   type ResolvedNativeMarkdownSegment,
 } from "../lib/markdownDocument";
+import { cn } from "../lib/cn";
 import { nativeMarkdown } from "../lib/nativeMarkdownStream";
 import { useGT } from "gt-react-native";
 import {
@@ -18,8 +21,11 @@ import {
 } from "react";
 import {
   Platform,
+  Pressable,
+  ScrollView,
   Share,
   StyleSheet,
+  Text as RNText,
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
@@ -959,16 +965,686 @@ function EnrichedMarkdownSegment(props: {
   );
 }
 
-/** Stable keys by occurrence, so streaming appends never remount earlier images or chunks. */
-function keyedSegments<T>(
+export type MarkdownTableAlignment = "left" | "center" | "right";
+
+export interface ParsedMarkdownTable {
+  readonly headers: ReadonlyArray<string>;
+  readonly alignments: ReadonlyArray<MarkdownTableAlignment>;
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+  readonly rawMarkdown: string;
+}
+
+export type MarkdownTableSplitSegment =
+  | { readonly kind: "markdown"; readonly markdown: string; readonly taskIndexOffset: number }
+  | { readonly kind: "table"; readonly table: ParsedMarkdownTable };
+
+export type TableCellSpan =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "code"; readonly text: string }
+  | { readonly kind: "bold"; readonly text: string }
+  | { readonly kind: "italic"; readonly text: string }
+  | { readonly kind: "strike"; readonly text: string }
+  | { readonly kind: "link"; readonly text: string; readonly href: string };
+
+const INDENTED_CODE_LINE = /^(?: {4}|\t)/;
+const TABLE_BLOCK_INTERRUPT_LINE =
+  /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-+*]|\d+[.)])[ \t]+)/;
+const TASK_LIST_LINE = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d+[.)])[ \t]+\[[ xX]\](?:[ \t]|$)/;
+const INLINE_CELL_TOKEN =
+  /(`+)([^`]+?)\1|\[((?:\\.|[^\]])+)\]\((?:<([^>\n]+)>|([^)\s]+))\)|\*\*((?:\\.|[^*])+)\*\*|__((?:\\.|[^_])+)__|~~((?:\\.|[^~])+)~~|\*((?:\\.|[^*\s])(?:\\.|[^*])*?)\*/g;
+
+function hasUnescapedPipe(line: string): boolean {
+  let backslashes = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (ch === "\\") {
+      backslashes += 1;
+      continue;
+    }
+    if (ch === "|" && backslashes % 2 === 0) {
+      return true;
+    }
+    backslashes = 0;
+  }
+  return false;
+}
+
+function parseTableRowCells(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.endsWith("|")) {
+    let trailingSlashes = 0;
+    for (let index = trimmed.length - 2; index >= 0 && trimmed[index] === "\\"; index -= 1) {
+      trailingSlashes += 1;
+    }
+    if (trailingSlashes % 2 === 0) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
+  const cells: string[] = [];
+  let current = "";
+  let index = 0;
+  while (index < trimmed.length) {
+    const ch = trimmed[index]!;
+    if (ch === "\\") {
+      let slashCount = 0;
+      while (index + slashCount < trimmed.length && trimmed[index + slashCount] === "\\") {
+        slashCount += 1;
+      }
+      if (trimmed[index + slashCount] === "|") {
+        // Consume one backslash escaping the pipe; preserve any preceding paired backslashes.
+        current += "\\".repeat(Math.floor(slashCount / 2));
+        if (slashCount % 2 === 1) {
+          current += "|";
+          index += slashCount + 1;
+          continue;
+        }
+        index += slashCount;
+        continue;
+      }
+      current += "\\".repeat(slashCount);
+      index += slashCount;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      index += 1;
+      continue;
+    }
+    current += ch;
+    index += 1;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableDelimiterRow(line: string): ReadonlyArray<MarkdownTableAlignment> | null {
+  if (INDENTED_CODE_LINE.test(line) || !hasUnescapedPipe(line)) {
+    return null;
+  }
+  const cells = parseTableRowCells(line);
+  if (cells.length === 0) return null;
+  const alignments: MarkdownTableAlignment[] = [];
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) return null;
+    if (cell.startsWith(":") && cell.endsWith(":")) {
+      alignments.push("center");
+    } else if (cell.endsWith(":")) {
+      alignments.push("right");
+    } else {
+      alignments.push("left");
+    }
+  }
+  return alignments;
+}
+
+function tryParseTableAt(
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+): { readonly table: ParsedMarkdownTable; readonly nextIndex: number } | null {
+  if (startIndex + 1 >= lines.length) return null;
+  const headerLine = lines[startIndex]!;
+  const delimiterLine = lines[startIndex + 1]!;
+  if (
+    headerLine.trim().length === 0 ||
+    INDENTED_CODE_LINE.test(headerLine) ||
+    /^ {0,3}>/.test(headerLine) ||
+    !hasUnescapedPipe(headerLine)
+  ) {
+    return null;
+  }
+  const alignments = parseTableDelimiterRow(delimiterLine);
+  if (alignments === null) return null;
+  const headers = parseTableRowCells(headerLine);
+  if (headers.length === 0 || headers.length !== alignments.length) {
+    return null;
+  }
+  const rows: Array<ReadonlyArray<string>> = [];
+  let cursor = startIndex + 2;
+  while (cursor < lines.length) {
+    const line = lines[cursor]!;
+    if (
+      line.trim().length === 0 ||
+      INDENTED_CODE_LINE.test(line) ||
+      FENCE_OPEN_LINE.test(line) ||
+      TABLE_BLOCK_INTERRUPT_LINE.test(line) ||
+      !hasUnescapedPipe(line)
+    ) {
+      break;
+    }
+    const parsed = parseTableRowCells(line);
+    rows.push(Array.from({ length: headers.length }, (_, column) => parsed[column] ?? ""));
+    cursor += 1;
+  }
+  return {
+    table: {
+      headers,
+      alignments,
+      rows,
+      rawMarkdown: lines.slice(startIndex, cursor).join("\n"),
+    },
+    nextIndex: cursor,
+  };
+}
+
+/** Parses a standalone GFM Markdown table string into structured headers, alignments, and rows. */
+export function parseMarkdownTable(markdown: string): ParsedMarkdownTable | null {
+  const lines = markdown.trim().split(/\r\n|\r|\n/);
+  if (lines.length < 2) return null;
+  const parsed = tryParseTableAt(lines, 0);
+  if (parsed === null || parsed.nextIndex !== lines.length) return null;
+  return parsed.table;
+}
+
+/**
+ * Splits a Markdown document into alternating markdown and standalone GFM table segments,
+ * skipping tables inside fenced code blocks and preserving document-wide task checkbox offsets.
+ */
+export function splitMarkdownTables(
+  markdown: string,
+  initialTaskIndexOffset = 0,
+): ReadonlyArray<MarkdownTableSplitSegment> {
+  if (!markdown.includes("|") || !markdown.includes("-")) {
+    return [{ kind: "markdown", markdown, taskIndexOffset: initialTaskIndexOffset }];
+  }
+  const lines = markdown.split(/\r\n|\r|\n/);
+  const segments: MarkdownTableSplitSegment[] = [];
+  let buffer: string[] = [];
+  let taskIndexOffset = initialTaskIndexOffset;
+  let bufferTasks = 0;
+  let foundTable = false;
+  let openFence: { readonly char: string; readonly length: number } | null = null;
+
+  const flushBuffer = () => {
+    if (buffer.length === 0) return;
+    const chunk = buffer.join("\n").replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, "");
+    if (chunk.trim().length > 0) {
+      segments.push({ kind: "markdown", markdown: chunk, taskIndexOffset });
+      taskIndexOffset += bufferTasks;
+    }
+    buffer = [];
+    bufferTasks = 0;
+  };
+
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index]!;
+    if (openFence === null) {
+      const fenceMatch = FENCE_OPEN_LINE.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1]!;
+        const info = fenceMatch[2]!;
+        if (marker[0] !== "`" || !info.includes("`")) {
+          openFence = { char: marker[0]!, length: marker.length };
+          buffer.push(line);
+          index += 1;
+          continue;
+        }
+      }
+      const parsed = tryParseTableAt(lines, index);
+      if (parsed !== null) {
+        foundTable = true;
+        flushBuffer();
+        segments.push({ kind: "table", table: parsed.table });
+        index = parsed.nextIndex;
+        continue;
+      }
+      if (TASK_LIST_LINE.test(line)) {
+        bufferTasks += 1;
+      }
+      buffer.push(line);
+      index += 1;
+      continue;
+    }
+
+    const closeMatch = FENCE_CLOSE_LINE.exec(line);
+    if (
+      closeMatch &&
+      closeMatch[1]![0] === openFence.char &&
+      closeMatch[1]!.length >= openFence.length
+    ) {
+      openFence = null;
+    }
+    buffer.push(line);
+    index += 1;
+  }
+
+  if (!foundTable) {
+    return [{ kind: "markdown", markdown, taskIndexOffset: initialTaskIndexOffset }];
+  }
+  flushBuffer();
+  return segments;
+}
+
+function unescapeCellText(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+\-.!|&~])/g, "$1");
+}
+
+function normalizeCellLineBreaks(cell: string): string {
+  return cell.replace(/<br\s*\/?>|&#10;|&#x0*a;/gi, "\n");
+}
+
+/** Tokenizes common inline Markdown spans inside a table cell for clean native rendering. */
+export function parseTableCellSpans(cell: string): ReadonlyArray<TableCellSpan> {
+  const normalized = normalizeCellLineBreaks(cell);
+  const spans: TableCellSpan[] = [];
+  let cursor = 0;
+
+  for (const match of normalized.matchAll(INLINE_CELL_TOKEN)) {
+    const start = match.index;
+    if (start > cursor) {
+      spans.push({ kind: "text", text: unescapeCellText(normalized.slice(cursor, start)) });
+    }
+    if (match[1] !== undefined && match[2] !== undefined) {
+      spans.push({ kind: "code", text: match[2].trim() });
+    } else if (match[3] !== undefined && (match[4] !== undefined || match[5] !== undefined)) {
+      const rawLabel = match[3];
+      const label =
+        rawLabel.startsWith("`") && rawLabel.endsWith("`") && rawLabel.length >= 2
+          ? rawLabel.slice(1, -1)
+          : unescapeCellText(rawLabel);
+      spans.push({
+        kind: "link",
+        text: label,
+        href: unescapeCellText(match[4] ?? match[5] ?? ""),
+      });
+    } else if (match[6] !== undefined || match[7] !== undefined) {
+      spans.push({ kind: "bold", text: unescapeCellText(match[6] ?? match[7] ?? "") });
+    } else if (match[8] !== undefined) {
+      spans.push({ kind: "strike", text: unescapeCellText(match[8]) });
+    } else if (match[9] !== undefined) {
+      spans.push({ kind: "italic", text: unescapeCellText(match[9]) });
+    }
+    cursor = start + match[0].length;
+  }
+
+  if (cursor < normalized.length) {
+    spans.push({ kind: "text", text: unescapeCellText(normalized.slice(cursor)) });
+  }
+  return spans.length > 0 ? spans : [{ kind: "text", text: "" }];
+}
+
+/** Extracts plain cell text (stripping inline Markdown syntax) for CSV export and width estimation. */
+export function tableCellPlainText(cell: string): string {
+  return parseTableCellSpans(cell)
+    .map((span) => span.text)
+    .join("")
+    .replace(/\r?\n/g, " ");
+}
+
+function formatCsvCell(value: string): string {
+  return /[",\r\n\u2028\u2029]/.test(value) || value !== value.trim()
+    ? `"${value.replaceAll('"', '""')}"`
+    : value;
+}
+
+/** Serializes a parsed Markdown table into RFC 4180 CSV text. */
+export function serializeMarkdownTableToCsv(table: ParsedMarkdownTable): string {
+  const allRows: ReadonlyArray<ReadonlyArray<string>> = [table.headers, ...table.rows];
+  return allRows
+    .map((row) => row.map((cell) => formatCsvCell(tableCellPlainText(cell))).join(","))
+    .join("\n");
+}
+
+function visualTextLength(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    units += code > 0x2e7f ? 1.85 : 1;
+  }
+  return units;
+}
+
+function computeTableColumnWidths(
+  table: ParsedMarkdownTable,
+  options: {
+    readonly containerWidth: number;
+    readonly fontSize: number;
+    readonly minColumnWidth: number;
+    readonly maxColumnWidth: number;
+    readonly cellHorizontalPadding: number;
+  },
+): ReadonlyArray<number> {
+  const columnCount = table.headers.length;
+  if (columnCount === 0) return [];
+  const charPx = Math.max(7, options.fontSize * 0.56);
+  const natural = Array.from({ length: columnCount }, (_, column) => {
+    let maxUnits = visualTextLength(tableCellPlainText(table.headers[column] ?? "")) * 1.06;
+    for (const row of table.rows) {
+      const units = visualTextLength(tableCellPlainText(row[column] ?? ""));
+      if (units > maxUnits) maxUnits = units;
+    }
+    const estimated = Math.ceil(maxUnits * charPx + options.cellHorizontalPadding * 2 + 6);
+    return Math.max(options.minColumnWidth, Math.min(options.maxColumnWidth, estimated));
+  });
+  const naturalTotal = natural.reduce((sum, width) => sum + width, 0);
+  if (options.containerWidth > 0 && naturalTotal < options.containerWidth) {
+    const scale = options.containerWidth / naturalTotal;
+    let allocated = 0;
+    return natural.map((width, index) => {
+      if (index === natural.length - 1) {
+        return Math.max(options.minColumnWidth, Math.floor(options.containerWidth - allocated));
+      }
+      const scaled = Math.floor(width * scale);
+      allocated += scaled;
+      return scaled;
+    });
+  }
+  return natural;
+}
+
+function withOccurrenceKeys<T>(
+  items: ReadonlyArray<T>,
+  labelOf: (item: T) => string,
+): ReadonlyArray<{ readonly key: string; readonly item: T }> {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const label = labelOf(item);
+    const count = seen.get(label) ?? 0;
+    seen.set(label, count + 1);
+    return { key: `${label}#${count}`, item };
+  });
+}
+
+function TableCellContent(props: {
+  readonly cell: string;
+  readonly header?: boolean;
+  readonly alignment: MarkdownTableAlignment;
+  readonly textStyle: SelectableMarkdownTextProps["textStyle"];
+  readonly onLinkPress?: ((href: string) => void) | undefined;
+}) {
+  const spans = withOccurrenceKeys(
+    parseTableCellSpans(props.cell),
+    (span) => `${span.kind}:${span.text}`,
+  );
+  const baseFontSize = Math.max(12, props.textStyle.fontSize - 1);
+  const baseLineHeight = Math.round(baseFontSize * 1.42);
+  return (
+    <RNText
+      selectable
+      style={{
+        color: props.header ? props.textStyle.strongColor : props.textStyle.color,
+        fontFamily: props.header ? props.textStyle.boldFontFamily : props.textStyle.fontFamily,
+        fontWeight: props.header ? "600" : "400",
+        fontSize: baseFontSize,
+        lineHeight: baseLineHeight,
+        textAlign: props.alignment,
+      }}
+    >
+      {spans.map(({ key, item: span }) => {
+        if (span.kind === "code") {
+          return (
+            <RNText
+              key={key}
+              style={{
+                fontFamily: props.textStyle.monoFontFamily,
+                fontSize: Math.max(11, Math.round(baseFontSize * 0.9)),
+                color: props.textStyle.inlineCodeColor,
+                backgroundColor: props.textStyle.codeBackgroundColor,
+              }}
+            >
+              {` ${span.text} `}
+            </RNText>
+          );
+        }
+        if (span.kind === "link") {
+          return (
+            <RNText
+              key={key}
+              onPress={props.onLinkPress ? () => props.onLinkPress?.(span.href) : undefined}
+              style={{
+                color: props.textStyle.linkColor,
+                textDecorationLine: "underline",
+              }}
+            >
+              {span.text}
+            </RNText>
+          );
+        }
+        if (span.kind === "bold") {
+          return (
+            <RNText
+              key={key}
+              style={{
+                fontFamily: props.textStyle.boldFontFamily,
+                fontWeight: "600",
+                color: props.textStyle.strongColor,
+              }}
+            >
+              {span.text}
+            </RNText>
+          );
+        }
+        if (span.kind === "italic") {
+          return (
+            <RNText key={key} style={{ fontStyle: "italic" }}>
+              {span.text}
+            </RNText>
+          );
+        }
+        if (span.kind === "strike") {
+          return (
+            <RNText key={key} style={{ textDecorationLine: "line-through" }}>
+              {span.text}
+            </RNText>
+          );
+        }
+        return span.text;
+      })}
+    </RNText>
+  );
+}
+
+export function MarkdownTableGrid(props: {
+  readonly table: ParsedMarkdownTable;
+  readonly textStyle: SelectableMarkdownTextProps["textStyle"];
+  readonly containerWidth: number;
+  readonly spacious?: boolean;
+  readonly onLinkPress?: ((href: string) => void) | undefined;
+}) {
+  const cellHorizontalPadding = props.spacious ? 14 : 12;
+  const cellVerticalPadding = props.spacious ? 10 : 8;
+  const columnWidths = computeTableColumnWidths(props.table, {
+    containerWidth: props.containerWidth,
+    fontSize: props.textStyle.fontSize,
+    minColumnWidth: props.spacious ? 96 : 80,
+    maxColumnWidth: props.spacious ? 300 : 220,
+    cellHorizontalPadding,
+  });
+  const totalWidth = columnWidths.reduce((sum, width) => sum + width, 0);
+  const keyedColumns = withOccurrenceKeys(props.table.headers, (header) => header).map(
+    (entry, index) => ({
+      ...entry,
+      width: columnWidths[index],
+      alignment: props.table.alignments[index] ?? "left",
+      isLast: index === props.table.headers.length - 1,
+      columnIndex: index,
+    }),
+  );
+  const keyedRows = withOccurrenceKeys(props.table.rows, (row) => row.join("\u001f"));
+
+  return (
+    <View style={{ minWidth: "100%", width: Math.max(totalWidth, props.containerWidth) }}>
+      <View
+        className="flex-row bg-subtle"
+        style={{
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: props.textStyle.dividerColor,
+        }}
+      >
+        {keyedColumns.map((column) => (
+          <View
+            key={`h:${column.key}`}
+            style={{
+              width: column.width,
+              paddingHorizontal: cellHorizontalPadding,
+              paddingVertical: cellVerticalPadding,
+              borderRightWidth: column.isLast ? 0 : StyleSheet.hairlineWidth,
+              borderRightColor: props.textStyle.dividerColor,
+            }}
+          >
+            <TableCellContent
+              cell={column.item}
+              header
+              alignment={column.alignment}
+              textStyle={props.textStyle}
+              onLinkPress={props.onLinkPress}
+            />
+          </View>
+        ))}
+      </View>
+      {keyedRows.map((rowEntry, rowIndex) => (
+        <View
+          key={`r:${rowEntry.key}`}
+          className={cn("flex-row", rowIndex % 2 === 1 && "bg-subtle/40")}
+          style={{
+            borderBottomWidth: rowIndex < keyedRows.length - 1 ? StyleSheet.hairlineWidth : 0,
+            borderBottomColor: props.textStyle.dividerColor,
+          }}
+        >
+          {keyedColumns.map((column) => (
+            <View
+              key={`c:${rowEntry.key}:${column.key}`}
+              style={{
+                width: column.width,
+                paddingHorizontal: cellHorizontalPadding,
+                paddingVertical: cellVerticalPadding,
+                borderRightWidth: column.isLast ? 0 : StyleSheet.hairlineWidth,
+                borderRightColor: props.textStyle.dividerColor,
+              }}
+            >
+              <TableCellContent
+                cell={rowEntry.item[column.columnIndex] ?? ""}
+                alignment={column.alignment}
+                textStyle={props.textStyle}
+                onLinkPress={props.onLinkPress}
+              />
+            </View>
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function FallbackInlineMarkdownTable(props: {
+  readonly table: ParsedMarkdownTable;
+  readonly textStyle: SelectableMarkdownTextProps["textStyle"];
+  readonly onLinkPress?: ((href: string) => void) | undefined;
+}) {
+  const gt = useGT();
+  const [containerWidth, setContainerWidth] = useState(0);
+  const copyLabel = gt({ context: "verb, copies table markdown" })`Copy`;
+  return (
+    <View
+      onLayout={(event) => {
+        const nextWidth = Math.floor(event.nativeEvent.layout.width);
+        if (nextWidth > 0 && nextWidth !== containerWidth) setContainerWidth(nextWidth);
+      }}
+      testID="markdown-table-card"
+      className="my-2 w-full overflow-hidden rounded-xl border border-border bg-screen"
+    >
+      <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-subtle/70 px-3 py-1.5">
+        <RNText
+          style={{
+            color: props.textStyle.mutedColor,
+            fontFamily: props.textStyle.fontFamily,
+            fontSize: 12,
+          }}
+          numberOfLines={1}
+        >
+          {gt`Table · ${{ rows: props.table.rows.length }}×${{ cols: props.table.headers.length }}`}
+        </RNText>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={copyLabel}
+          hitSlop={6}
+          onPress={() => copyTextWithHaptic(props.table.rawMarkdown, { target: "markdown table" })}
+          className="min-h-[28px] flex-row items-center gap-1 rounded-md px-2 py-1 active:bg-subtle-strong"
+        >
+          <RNText
+            style={{
+              color: props.textStyle.mutedColor,
+              fontFamily: props.textStyle.fontFamily,
+              fontSize: 12,
+            }}
+          >
+            {copyLabel}
+          </RNText>
+        </Pressable>
+      </View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        contentContainerStyle={{ minWidth: "100%" }}
+      >
+        <MarkdownTableGrid
+          table={props.table}
+          textStyle={props.textStyle}
+          containerWidth={containerWidth}
+          onLinkPress={props.onLinkPress}
+        />
+      </ScrollView>
+    </View>
+  );
+}
+
+type EnrichedRenderSegment<T> =
+  | ResolvedNativeMarkdownSegment<T>
+  | { readonly kind: "table"; readonly table: ParsedMarkdownTable };
+
+function expandSegmentsWithTables<T>(
   segments: ReadonlyArray<ResolvedNativeMarkdownSegment<T>>,
-): ReadonlyArray<{ readonly key: string; readonly segment: ResolvedNativeMarkdownSegment<T> }> {
+  sourceMarkdown: string,
+): ReadonlyArray<EnrichedRenderSegment<T>> | null {
+  if (!sourceMarkdown.includes("|") || !sourceMarkdown.includes("-")) {
+    return null;
+  }
+  let foundTable = false;
+  const expanded: EnrichedRenderSegment<T>[] = [];
+  for (const segment of segments) {
+    if (segment.kind !== "markdown") {
+      expanded.push(segment);
+      continue;
+    }
+    const parts = splitMarkdownTables(segment.markdown, segment.taskIndexOffset);
+    if (parts.some((part) => part.kind === "table")) {
+      foundTable = true;
+    }
+    for (const part of parts) {
+      expanded.push(part);
+    }
+  }
+  if (!foundTable) return null;
+  const definitions = markdownReferenceDefinitions(sourceMarkdown);
+  if (definitions.length === 0) return expanded;
+  return expanded.map((segment) =>
+    segment.kind === "markdown"
+      ? { ...segment, markdown: withReferenceDefinitions(segment.markdown, definitions) }
+      : segment,
+  );
+}
+
+/** Stable keys by occurrence, so streaming appends never remount earlier images, tables, or chunks. */
+function keyedSegments<T>(
+  segments: ReadonlyArray<EnrichedRenderSegment<T>>,
+): ReadonlyArray<{ readonly key: string; readonly segment: EnrichedRenderSegment<T> }> {
   const imageOccurrences = new Map<string, number>();
   let markdownIndex = 0;
+  let tableIndex = 0;
   return segments.map((segment) => {
     if (segment.kind === "markdown") {
       const key = `markdown:${markdownIndex}`;
       markdownIndex += 1;
+      return { key, segment };
+    }
+    if (segment.kind === "table") {
+      const key = `table:${tableIndex}`;
+      tableIndex += 1;
       return { key, segment };
     }
     const occurrence = imageOccurrences.get(segment.href) ?? 0;
@@ -978,14 +1654,19 @@ function keyedSegments<T>(
 }
 
 /**
- * Standalone images render as React views in the same column instead of native slots. On Android the
- * library positions those slots with StaticLayout while its text uses AppCompatTextView, and the two
- * disagree in height on some devices, sliding every image out of place.
+ * Standalone images and GFM tables render as React views in the same column instead of native
+ * slots. On Android the library positions those slots with StaticLayout while its text uses
+ * AppCompatTextView, and the two disagree in height on some devices, sliding every image out of
+ * place. Tables get a full-width card with copy and fullscreen-sheet actions.
  */
 function EnrichedMarkdownSegments(props: {
-  readonly segments: ReadonlyArray<ResolvedNativeMarkdownSegment<ReactElement>>;
+  readonly segments: ReadonlyArray<EnrichedRenderSegment<ReactElement>>;
   readonly fallbackMarkdown: string;
   readonly shared: EnrichedMarkdownSegmentShared;
+  readonly renderTable?: (
+    table: ParsedMarkdownTable,
+    onLinkPress: ((href: string) => void) | undefined,
+  ) => ReactElement;
 }) {
   const only = props.segments.length === 1 ? props.segments[0] : undefined;
   if (props.segments.length === 0 || only?.kind === "markdown") {
@@ -1010,6 +1691,24 @@ function EnrichedMarkdownSegments(props: {
             />
           );
         }
+        if (segment.kind === "table") {
+          const tableOnLinkPress =
+            props.shared.props.onLinkPress || props.shared.props.onImagePress
+              ? props.shared.onLinkPress
+              : undefined;
+          return props.renderTable ? (
+            <View key={key} style={{ width: "100%" }}>
+              {props.renderTable(segment.table, tableOnLinkPress)}
+            </View>
+          ) : (
+            <FallbackInlineMarkdownTable
+              key={key}
+              table={segment.table}
+              textStyle={props.shared.props.textStyle}
+              onLinkPress={tableOnLinkPress}
+            />
+          );
+        }
         const previous = props.segments[index - 1];
         const next = props.segments[index + 1];
         // Matches Enriched's own rhythm: paragraph marginBottom 8, image marginBottom 16, no trailing margin.
@@ -1029,7 +1728,14 @@ function EnrichedMarkdownSegments(props: {
   );
 }
 
-export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
+export function MobileEnrichedMarkdownText(
+  props: SelectableMarkdownTextProps & {
+    readonly renderTable?: (
+      table: ParsedMarkdownTable,
+      onLinkPress: ((href: string) => void) | undefined,
+    ) => ReactElement;
+  },
+) {
   const t = useUiTranslation();
 
   const { renderImage, resolveImageSource, fileEmbedLabel, windowsDrivePaths } = props;
@@ -1204,7 +1910,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     () => (hasImageRenderer ? splitNativeMarkdownImages(markdown) : null),
     [markdown, hasImageRenderer],
   );
-  const segments = useMemo(
+  const imageSegments = useMemo(
     () =>
       splitSegments
         ? resolveNativeMarkdownSegments(splitSegments, (image) => {
@@ -1214,6 +1920,12 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : null,
     [splitSegments, renderImage],
   );
+  const segments = useMemo<ReadonlyArray<EnrichedRenderSegment<ReactElement>> | null>(() => {
+    const base: ReadonlyArray<ResolvedNativeMarkdownSegment<ReactElement>> = imageSegments ?? [
+      { kind: "markdown", markdown, taskIndexOffset: 0 },
+    ];
+    return expandSegmentsWithTables(base, markdown) ?? imageSegments;
+  }, [imageSegments, markdown]);
   const renderMarkdown = (openAndroidMenu?: () => void) => {
     const onLinkLongPress =
       Platform.OS === "android" && props.fileContextMenu
@@ -1284,6 +1996,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
             segments={segments}
             fallbackMarkdown={markdown}
             shared={shared}
+            renderTable={props.renderTable}
           />
         ) : (
           <EnrichedMarkdownSegment markdown={markdown} taskIndexOffset={0} shared={shared} />
