@@ -3,6 +3,7 @@ import {
   BotLaneEnsureError,
   type BotLaneEnsureInput,
   type BotLaneEnsureResult,
+  type BotReplyLanguage,
   type BotRouterActOnTriageInput,
   type BotRouterActOnTriageResult,
   type BotRouterConfirmIssueCreateResult,
@@ -11,8 +12,10 @@ import {
   type BotRouterInboxApprovalPayload,
   type BotRouterInboxDeliveryPayload,
   BotRouterInboxIssueCreatePayload,
+  BotRouterInboxLaneAttentionPayload,
   type BotRouterInboxItem,
   BotRouterInboxItemKind,
+  type BotRouterInboxRecentMessage,
   type BotRouterInboxUserInputPayload,
   BotRouterInboxWatchdogPayload,
   type BotRouterOverviewSnapshot,
@@ -20,6 +23,7 @@ import {
   type BranchIssueRef,
   type IssueSource,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
@@ -105,7 +109,7 @@ import {
   prFaultCardDedupeKeyPrefixes,
 } from "./botSupervisionReconcile.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
-import { resolveBotWorkspaceDir } from "./botCharter.ts";
+import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
 
 const MAX_INBOX_ITEMS = 100;
 const MAX_DELIVERY_BLOCKERS = 20;
@@ -118,6 +122,9 @@ const MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS = 500;
 const INBOX_STATE_VERSION = 1;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
+const INBOX_RECENT_MESSAGES_MAX = 2;
+const INBOX_RECENT_MESSAGE_FETCH_LIMIT = 6;
+const INBOX_RECENT_MESSAGE_MAX_CHARS = 280;
 
 const PersistedInboxEntry = Schema.Struct({
   id: Schema.String,
@@ -134,6 +141,7 @@ const PersistedInboxEntry = Schema.Struct({
   updatedSeq: Schema.Number,
   issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
   watchdog: Schema.optional(BotRouterInboxWatchdogPayload),
+  laneAttention: Schema.optional(BotRouterInboxLaneAttentionPayload),
 });
 type PersistedInboxEntry = typeof PersistedInboxEntry.Type;
 
@@ -162,6 +170,28 @@ const boundedOptionalText = (value: string | undefined, maxChars: number): strin
   return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars - 1)}…`;
 };
 
+const extractRecentInboxMessages = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): ReadonlyArray<BotRouterInboxRecentMessage> => {
+  const collected: Array<BotRouterInboxRecentMessage> = [];
+  for (const message of messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (message.notification !== undefined || message.workflowScript === true) continue;
+    const normalized = message.text.trim().replace(/\n{3,}/g, "\n\n");
+    const bounded = boundedOptionalText(normalized, INBOX_RECENT_MESSAGE_MAX_CHARS);
+    if (bounded === undefined) continue;
+    const createdAt = DateTime.isDateTime(message.createdAt)
+      ? IsoDateTime.make(DateTime.formatIso(message.createdAt))
+      : undefined;
+    collected.push({
+      role: message.role,
+      text: TrimmedNonEmptyString.make(bounded),
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+  }
+  return collected.slice(-INBOX_RECENT_MESSAGES_MAX);
+};
+
 const sameWatchdogPayload = (
   left: BotRouterInboxWatchdogPayload | undefined,
   right: BotRouterInboxWatchdogPayload | undefined,
@@ -175,6 +205,20 @@ const sameWatchdogPayload = (
     left.tier2Stagnant === right.tier2Stagnant &&
     left.withheldReason === right.withheldReason &&
     left.fingerprint === right.fingerprint);
+
+const sameLaneAttentionPayload = (
+  left: BotRouterInboxLaneAttentionPayload | undefined,
+  right: BotRouterInboxLaneAttentionPayload | undefined,
+): boolean =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.reason === right.reason &&
+    left.prRef === right.prRef &&
+    left.prUrl === right.prUrl &&
+    left.prNumber === right.prNumber &&
+    left.detail === right.detail &&
+    (left.prFaults?.join(",") ?? "") === (right.prFaults?.join(",") ?? ""));
 
 export const botLaneDispatchFailedDedupeKey = (targetThreadId: ThreadId): string =>
   `${String(targetThreadId)}\0lane_dispatch_failed`;
@@ -207,6 +251,7 @@ interface InboxEntry {
   readonly delivery?: BotRouterInboxDeliveryPayload | undefined;
   issueCreate?: BotRouterInboxIssueCreatePayload | undefined;
   watchdog?: BotRouterInboxWatchdogPayload | undefined;
+  laneAttention?: BotRouterInboxLaneAttentionPayload | undefined;
 }
 
 export interface BotSupervisionLaneDispatchInput {
@@ -234,6 +279,7 @@ export interface BotSupervisionRecordEscalationInput {
   readonly requestId?: RuntimeRequestId | null | undefined;
   readonly dedupeKey?: string | undefined;
   readonly watchdog?: BotRouterInboxWatchdogPayload | undefined;
+  readonly laneAttention?: BotRouterInboxLaneAttentionPayload | undefined;
 }
 
 export interface BotSupervisionResolveInboxInput {
@@ -586,6 +632,7 @@ const make = Effect.gen(function* () {
             updatedSeq: entry.updatedSeq,
             ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
             ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
+            ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
           }));
         inbox.splice(0, inbox.length, ...entries);
         for (const entry of entries) {
@@ -654,6 +701,7 @@ const make = Effect.gen(function* () {
             updatedSeq: entry.updatedSeq,
             ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
             ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
+            ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
           }));
         const notifiedMilestoneTokens = [...lastNotifiedMilestoneByKey]
           .slice(-MAX_PERSISTED_MILESTONE_TOKENS)
@@ -1173,6 +1221,7 @@ const make = Effect.gen(function* () {
     readonly targetTitle: string;
     readonly anchor: string | null;
     readonly autoRemediate: boolean;
+    readonly replyLanguage: BotReplyLanguage;
   }): string =>
     [
       "You are the dedicated supervision lane for exactly one thread.",
@@ -1182,6 +1231,7 @@ const make = Effect.gen(function* () {
       "- You own this single thread's completion gate checks, failure remediation, and watched-PR follow-up.",
       "- Stay silent during intermediate work: do not report progress or routine outcomes to the main Router.",
       '- Report to the main Router only through `t3_bot_lane_escalate` when the delivery gates are verified (`kind: "milestone_ready"`), when a blocker needs a human decision (`kind: "blocker"`), or to record a silent local-only hold (`kind: "defer_local"`) when the coding thread is explicitly waiting for user plan/design confirmation or the user asked not to push yet. Never message the main Router directly with `t3_thread_send`.',
+      `- ${formatBotReplyLanguageDirective(input.replyLanguage)}`,
       input.autoRemediate
         ? '- Remediation is enabled: verify delivery gates with `t3_thread_read` and relevant repository conventions/memories (`t3_bot_memory`, `action: "search"`), checking review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and `watch_pull_request` coverage; diagnose PRs with `pull_request_read`, and drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to finish missing gates or fix issues. Never edit application code directly in this coordination workspace, never auto-merge pull requests, and never force-push without explicit user authorization.'
         : "- Remediation is disabled: verify and summarize outcomes only. Wait for the user's confirmation before changing code, pushing, or driving any remediation.",
@@ -1197,6 +1247,7 @@ const make = Effect.gen(function* () {
     readonly outcome: "failed" | "updated" | "completed";
     readonly text: string;
     readonly autoRemediate: boolean;
+    readonly replyLanguage: BotReplyLanguage;
   }): string =>
     [
       "[Supervision Lane] Event for your assigned thread only:",
@@ -1209,6 +1260,7 @@ const make = Effect.gen(function* () {
       input.autoRemediate
         ? "Verify this one thread's delivery gates (consulting `t3_bot_memory` / repo rules as needed) and drive remediation or follow-up as the outcome requires. Stay silent on intermediate progress; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`) when waiting on user confirmation or requested to stay local, or a `blocker` needing human confirmation. Do not supervise any other thread."
         : "Verify this one thread's outcome and summarize it only. Wait for the user's confirmation before any remediation; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`), or a `blocker` needing user confirmation. Do not supervise any other thread.",
+      formatBotReplyLanguageDirective(input.replyLanguage),
     ].join("\n");
 
   const dispatchText = (input: {
@@ -1219,6 +1271,7 @@ const make = Effect.gen(function* () {
     readonly text: string;
     readonly anchor: string | null;
     readonly autoRemediate: boolean;
+    readonly replyLanguage: BotReplyLanguage;
   }): string =>
     input.anchor === null
       ? laneEventText(input)
@@ -1462,7 +1515,9 @@ const make = Effect.gen(function* () {
       readonly requiresGlobalSupervision?: boolean | undefined;
       readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
       readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
-      readonly buildPrompt?: ((autoRemediate: boolean, targetTitle: string) => string) | undefined;
+      readonly buildPrompt?:
+        | ((autoRemediate: boolean, targetTitle: string, replyLanguage: BotReplyLanguage) => string)
+        | undefined;
     },
   ) {
     return yield* laneEnsureMutex.withPermit(
@@ -1542,7 +1597,11 @@ const make = Effect.gen(function* () {
           const prompt =
             input.buildPrompt === undefined
               ? input.prompt
-              : input.buildPrompt(finalAutoRemediate, freshTarget.title);
+              : input.buildPrompt(
+                  finalAutoRemediate,
+                  freshTarget.title,
+                  finalSettings.botReplyLanguage,
+                );
           const modelSelection = resolveBotModelSelection({
             settings: finalSettings,
             providers,
@@ -1569,6 +1628,7 @@ const make = Effect.gen(function* () {
             targetTitle: freshTarget.title,
             anchor,
             autoRemediate: finalAutoRemediate,
+            replyLanguage: finalSettings.botReplyLanguage,
           });
           const text =
             prompt === undefined ? intro : [intro, "", "## Instruction", "", prompt].join("\n");
@@ -1736,7 +1796,11 @@ const make = Effect.gen(function* () {
         const prompt =
           input.buildPrompt === undefined
             ? input.prompt
-            : input.buildPrompt(finalAutoRemediate, freshTarget.title);
+            : input.buildPrompt(
+                finalAutoRemediate,
+                freshTarget.title,
+                finalSettings.botReplyLanguage,
+              );
 
         if (prompt !== undefined && input.sendPromptIfExisting !== false) {
           yield* threadManagement
@@ -1951,7 +2015,7 @@ const make = Effect.gen(function* () {
     let promptedTargetTitle: string | undefined;
     const ensured = yield* ensureLaneInternal({
       targetThreadId,
-      buildPrompt: (autoRemediate, targetTitle) => {
+      buildPrompt: (autoRemediate, targetTitle, replyLanguage) => {
         promptedTargetTitle = targetTitle;
         return laneEventText({
           targetThreadId,
@@ -1960,6 +2024,7 @@ const make = Effect.gen(function* () {
           outcome: input.outcome,
           text: resolvedEventText(autoRemediate, targetTitle),
           autoRemediate,
+          replyLanguage,
         });
       },
       sendPromptIfExisting: false,
@@ -2022,6 +2087,7 @@ const make = Effect.gen(function* () {
       text: resolvedEventText(finalAutoRemediate, freshTarget.title),
       anchor: null,
       autoRemediate: finalAutoRemediate,
+      replyLanguage: finalSettings.botReplyLanguage,
     });
     return yield* threadManagement
       .sendToThread({
@@ -2154,7 +2220,8 @@ const make = Effect.gen(function* () {
         existing.targetTitle === input.targetTitle &&
         existing.summary === input.summary &&
         existing.detail === nextDetail &&
-        sameWatchdogPayload(existing.watchdog, input.watchdog)
+        sameWatchdogPayload(existing.watchdog, input.watchdog) &&
+        sameLaneAttentionPayload(existing.laneAttention, input.laneAttention)
       ) {
         return null;
       }
@@ -2168,6 +2235,7 @@ const make = Effect.gen(function* () {
         existing.summary = input.summary;
         existing.detail = nextDetail;
         existing.watchdog = input.watchdog;
+        existing.laneAttention = input.laneAttention;
         existing.createdAtMs = atMs;
         existing.updatedSeq = state.updatedSeq;
         return state.laneThreadId;
@@ -2186,6 +2254,7 @@ const make = Effect.gen(function* () {
         resolvedAtMs: null,
         updatedSeq: state.updatedSeq,
         ...(input.watchdog === undefined ? {} : { watchdog: input.watchdog }),
+        ...(input.laneAttention === undefined ? {} : { laneAttention: input.laneAttention }),
       });
       trimInbox();
       return state.laneThreadId;
@@ -2379,6 +2448,7 @@ const make = Effect.gen(function* () {
     readonly openPullRequests: ReadonlyArray<ThreadPullRequestLink>;
     readonly runId: RunId | null;
     readonly commandPrefix: string;
+    readonly replyLanguage?: BotReplyLanguage | undefined;
   }) {
     const environmentId = Option.isSome(serverEnvironment)
       ? yield* serverEnvironment.value.getEnvironmentId
@@ -2398,6 +2468,7 @@ const make = Effect.gen(function* () {
       ...(input.detail === undefined ? [] : [`- Detail: ${truncate(input.detail, 600)}`]),
       "",
       "Report this milestone concisely to the user with the thread link and end your turn immediately. Do not wake the supervision lane again and do not auto-merge any pull request.",
+      formatBotReplyLanguageDirective(input.replyLanguage),
     ];
     const suffix = yield* randomId();
     return yield* threadManagement
@@ -2722,6 +2793,7 @@ const make = Effect.gen(function* () {
           openPullRequests: openPrs,
           runId: input.runId,
           commandPrefix: "bot-launched-milestone",
+          replyLanguage: settings.botReplyLanguage,
         });
         if (!dispatched) return false;
         rememberBoundedMapValue(
@@ -3008,6 +3080,7 @@ const make = Effect.gen(function* () {
               openPullRequests: openPrs,
               runId: effectiveRunId,
               commandPrefix: "bot-milestone",
+              replyLanguage: freshSettings.botReplyLanguage,
             }).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
@@ -3057,6 +3130,7 @@ const make = Effect.gen(function* () {
         ...(input.detail ? [`- Detail: ${truncate(input.detail, 600)}`] : []),
         "",
         "Present this blocker to the user immediately with the thread link and ask for direction. Do not wake or message the supervision lane again.",
+        formatBotReplyLanguageDirective(settings.botReplyLanguage),
       ];
       const suffix = yield* randomId();
       const dispatched = yield* threadManagement
@@ -3103,17 +3177,23 @@ const make = Effect.gen(function* () {
         kinds: ["lane_attention"],
         dedupeKeyPrefixes: [botLaneDispatchFailedDedupeKey(targetThreadId)],
       });
+      const detailText = input.detail ? truncate(input.detail, 600) : undefined;
       yield* recordEscalationDurable({
         kind: "lane_attention",
         targetThreadId,
         targetTitle: targetShell.title,
         summary: summaryText,
-        detail: input.detail
-          ? truncate(input.detail, 600)
-          : effectiveRunId !== null
-            ? String(effectiveRunId)
-            : null,
+        detail:
+          detailText !== undefined
+            ? detailText
+            : effectiveRunId !== null
+              ? String(effectiveRunId)
+              : null,
         dedupeKey: `${String(targetThreadId)}\0lane_blocker\0${token}`,
+        laneAttention: {
+          reason: "lane_blocker",
+          ...(detailText === undefined ? {} : { detail: detailText }),
+        },
       }).pipe(Effect.ignore);
       return {
         escalated: true,
@@ -3322,6 +3402,7 @@ const make = Effect.gen(function* () {
       ...(entry.delivery === undefined ? {} : { delivery: entry.delivery }),
       ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
       ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
+      ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
     };
   };
 
@@ -3813,7 +3894,7 @@ const make = Effect.gen(function* () {
       yield* schedulePersistInbox();
     }
 
-    const inboxItems = [
+    const sortedInboxItems = [
       ...activeInboxEntries,
       ...pendingRequestItems,
       ...deliveryItems,
@@ -3823,6 +3904,60 @@ const make = Effect.gen(function* () {
         BOT_ROUTER_INBOX_KIND_PRIORITY[left.kind] - BOT_ROUTER_INBOX_KIND_PRIORITY[right.kind] ||
         right.createdAt.localeCompare(left.createdAt),
     );
+
+    const recentMessagesByThreadId = new Map<
+      ThreadId,
+      ReadonlyArray<BotRouterInboxRecentMessage>
+    >();
+    if (typeof projections.getThreadRecords === "function") {
+      const threadIdsToRead = new Set<ThreadId>();
+      for (const item of sortedInboxItems) {
+        const previewThreadId =
+          item.kind === "approval" || item.kind === "user_input"
+            ? (item.requestThreadId ?? item.targetThreadId)
+            : item.targetThreadId;
+        if (previewThreadId !== null) {
+          threadIdsToRead.add(previewThreadId);
+        }
+      }
+      if (threadIdsToRead.size > 0) {
+        const loaded = yield* Effect.forEach(
+          [...threadIdsToRead],
+          (threadId) =>
+            projections
+              .getThreadRecords(threadId, ["messages"], {
+                messageRoles: ["user", "assistant"],
+                recentMessageLimit: INBOX_RECENT_MESSAGE_FETCH_LIMIT,
+              })
+              .pipe(
+                Effect.map((records) => ({
+                  threadId,
+                  messages: extractRecentInboxMessages(records?.messages ?? []),
+                })),
+                Effect.orElseSucceed(() => ({
+                  threadId,
+                  messages: [] as ReadonlyArray<BotRouterInboxRecentMessage>,
+                })),
+              ),
+          { concurrency: 4 },
+        );
+        for (const entry of loaded) {
+          if (entry.messages.length > 0) {
+            recentMessagesByThreadId.set(entry.threadId, entry.messages);
+          }
+        }
+      }
+    }
+
+    const inboxItems = sortedInboxItems.map((item) => {
+      const previewThreadId =
+        item.kind === "approval" || item.kind === "user_input"
+          ? (item.requestThreadId ?? item.targetThreadId)
+          : item.targetThreadId;
+      const recentMessages =
+        previewThreadId !== null ? recentMessagesByThreadId.get(previewThreadId) : undefined;
+      return recentMessages !== undefined ? { ...item, recentMessages } : item;
+    });
 
     return {
       enabled: settings?.botEnabled ?? false,

@@ -1,13 +1,17 @@
 import {
   BOT_ROUTER_INBOX_KIND_PRIORITY,
+  type BotLaneAttentionPrFaultKind,
   type BotRouterInboxItem,
   type BotRouterInboxItemKind,
+  type BotRouterInboxLaneAttentionPayload,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
   type OrchestrationV2ShellThreadStatus,
+  PositiveInt,
   type ProjectId,
   type ThreadId,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mSource, msg, part, plural, type M, type Msg } from "gt-i18n";
@@ -439,6 +443,248 @@ export function formatIssueTrackerLabel(tracker: string): string {
   return tracker;
 }
 
+const LEGACY_PR_BLOCKER_RE =
+  /^Pull request (\S+#(\d+)) on ".*" still needs human intervention after auto-remediation:\s*(.+)$/u;
+const LEGACY_PR_ATTENTION_RE = /^Pull request (\S+#(\d+)) needs attention on ".*":\s*(.+)$/u;
+const LEGACY_PR_REMEDIATION_PAUSED_RE =
+  /^Auto-remediation paused for (\S+#(\d+)) on ".*":\s*(.+)$/u;
+const LEGACY_LANE_CYCLE_LIMIT_RE = /^Supervision lane cycle limit reached on "/u;
+const LEGACY_LANE_UNAVAILABLE_RE = /^Supervision lane unavailable for "/u;
+const LEGACY_RUN_FAILED_RE = /^Run failed on "/u;
+const OPAQUE_RUN_ID_RE = /^[0-9a-f-]{20,}$/iu;
+
+function parseLegacyPrFaults(raw: string): BotLaneAttentionPrFaultKind[] {
+  const lower = raw.toLowerCase();
+  const faults: BotLaneAttentionPrFaultKind[] = [];
+  if (lower.includes("ci checks failing") || lower.includes("failing")) faults.push("failing");
+  if (lower.includes("merge conflict") || lower.includes("conflicting")) faults.push("conflicting");
+  if (lower.includes("changes requested") || lower.includes("changes-requested")) {
+    faults.push("changes-requested");
+  }
+  return faults;
+}
+
+function parsePositivePrNumber(raw: string | undefined): typeof PositiveInt.Type | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? PositiveInt.make(parsed) : undefined;
+}
+
+/**
+ * Returns structured lane-attention metadata for `lane_attention` cards, falling back to parsing
+ * legacy English server summaries so cards persisted before structured payloads still localize.
+ */
+export function resolveBotLaneAttention(
+  item: BotRouterInboxItem,
+): BotRouterInboxLaneAttentionPayload | null {
+  if (item.kind !== "lane_attention") return null;
+  if (item.laneAttention !== undefined) return item.laneAttention;
+  const summary = item.summary.trim();
+  const matchPr = (
+    regex: RegExp,
+    reason: "pr_blocker" | "pr_attention" | "pr_remediation_paused",
+  ): BotRouterInboxLaneAttentionPayload | null => {
+    const match = regex.exec(summary);
+    if (match === null) return null;
+    const prRef = match[1]?.trim();
+    const prNumber = parsePositivePrNumber(match[2]);
+    const prFaults = parseLegacyPrFaults(match[3] ?? "");
+    return {
+      reason,
+      ...(prRef ? { prRef: TrimmedNonEmptyString.make(prRef) } : {}),
+      ...(prNumber === undefined ? {} : { prNumber }),
+      ...(prFaults.length > 0 ? { prFaults } : {}),
+    };
+  };
+  const prMatch =
+    matchPr(LEGACY_PR_BLOCKER_RE, "pr_blocker") ??
+    matchPr(LEGACY_PR_ATTENTION_RE, "pr_attention") ??
+    matchPr(LEGACY_PR_REMEDIATION_PAUSED_RE, "pr_remediation_paused");
+  if (prMatch !== null) return prMatch;
+  if (LEGACY_LANE_CYCLE_LIMIT_RE.test(summary)) return { reason: "lane_cycle_limit" };
+  if (LEGACY_LANE_UNAVAILABLE_RE.test(summary)) return { reason: "lane_unavailable" };
+  if (LEGACY_RUN_FAILED_RE.test(summary)) return { reason: "run_failed" };
+  const detail = item.detail?.trim();
+  return {
+    reason: "lane_blocker",
+    ...(detail && !OPAQUE_RUN_ID_RE.test(detail) ? { detail } : {}),
+  };
+}
+
+export function isSafeBotExternalUrl(raw: string | null | undefined): raw is string {
+  if (typeof raw !== "string" || raw.trim().length === 0) return false;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function formatPrFaultPhrase(
+  faults: ReadonlyArray<BotLaneAttentionPrFaultKind> | undefined,
+  resolve: M,
+): string | null {
+  if (faults === undefined || faults.length === 0) return null;
+  const set = new Set(faults);
+  const failing = set.has("failing");
+  const conflicting = set.has("conflicting");
+  const changesRequested = set.has("changes-requested");
+  if (failing && conflicting && changesRequested) {
+    return resolve(msg`CI checks failing, merge conflicts, and changes requested`);
+  }
+  if (failing && conflicting) return resolve(msg`CI checks failing and merge conflicts`);
+  if (failing && changesRequested) return resolve(msg`CI checks failing and changes requested`);
+  if (conflicting && changesRequested) return resolve(msg`merge conflicts and changes requested`);
+  if (failing) return resolve(msg({ context: "pull request fault phrase" })`CI checks failing`);
+  if (conflicting) return resolve(msg({ context: "pull request fault phrase" })`merge conflicts`);
+  if (changesRequested) {
+    return resolve(msg({ context: "pull request fault phrase" })`changes requested`);
+  }
+  return null;
+}
+
+/** Context-specific kind label for cards, giving `lane_attention` concrete categories. */
+export function formatBotInboxKindLabel(item: BotRouterInboxItem, resolve: M = mSource): string {
+  if (item.kind === "lane_attention") {
+    const attention = resolveBotLaneAttention(item);
+    switch (attention?.reason) {
+      case "pr_blocker":
+      case "pr_attention":
+      case "pr_remediation_paused":
+        return resolve(msg`PR issue`);
+      case "run_failed":
+        return resolve(msg`Run failed`);
+      case "lane_cycle_limit":
+      case "lane_unavailable":
+        return resolve(msg`Supervision paused`);
+      case "lane_blocker":
+      default:
+        return resolve(msg`Supervision blocker`);
+    }
+  }
+  return resolve(BOT_ROUTER_INBOX_KIND_LABELS[item.kind]);
+}
+
+/** Actionable headline telling the user what happened and what decision/action is needed. */
+export function formatBotInboxHeadline(item: BotRouterInboxItem, resolve: M = mSource): string {
+  switch (item.kind) {
+    case "approval":
+      return isBotApprovalPreviewTruncated(item)
+        ? resolve(msg`Command preview is truncated. Inspect the full command in the thread.`)
+        : resolve(msg`Allow this command to run?`);
+    case "user_input":
+      return resolve(msg`Answer this agent question to continue`);
+    case "watchdog_circuit_open":
+      return resolve(msg`Automatic retries paused. Resume and retry?`);
+    case "watchdog_confirmation":
+      return resolve(msg`Confirm recovery for this stalled thread?`);
+    case "triage_proposal":
+      return resolve(msg`Start a supervised thread for this newly assigned issue?`);
+    case "delivery_attention":
+      if (
+        item.delivery?.reason === "delivery_exception" ||
+        item.delivery?.reason === "sync_error"
+      ) {
+        return resolve(msg`Delivery needs your attention before finishing`);
+      }
+      if (item.delivery?.reason === "awaiting_plan") {
+        return resolve(msg`Create or bind an MCM release plan?`);
+      }
+      return resolve(msg`Review and confirm this delivery scope?`);
+    case "issue_create_confirm":
+      return resolve(msg`Confirm creating this issue?`);
+    case "milestone_ready":
+      return resolve(msg`Milestone ready for review`);
+    case "mention":
+      return resolve(msg`New mention in this thread`);
+    case "lane_attention": {
+      const attention = resolveBotLaneAttention(item);
+      const prNumber = attention?.prNumber;
+      const faults = attention?.prFaults;
+      const singleFault = faults !== undefined && faults.length === 1 ? faults[0] : undefined;
+      const faultPhrase = formatPrFaultPhrase(faults, resolve);
+      switch (attention?.reason) {
+        case "pr_blocker":
+          if (prNumber !== undefined) {
+            if (singleFault === "failing") {
+              return resolve(
+                msg`PR #${{ number: prNumber }} CI is still failing after auto-remediation. Needs your input.`,
+              );
+            }
+            if (singleFault === "conflicting") {
+              return resolve(
+                msg`PR #${{ number: prNumber }} still has merge conflicts after auto-remediation. Needs your input.`,
+              );
+            }
+            if (singleFault === "changes-requested") {
+              return resolve(
+                msg`PR #${{ number: prNumber }} still has requested changes after auto-remediation. Needs your input.`,
+              );
+            }
+            if (faultPhrase !== null) {
+              return resolve(
+                msg`PR #${{ number: prNumber }} still needs your input after auto-remediation (${{ issue: faultPhrase }})`,
+              );
+            }
+            return resolve(
+              msg`PR #${{ number: prNumber }} still needs your input after auto-remediation`,
+            );
+          }
+          return resolve(msg`Pull request still needs your input after auto-remediation`);
+        case "pr_attention":
+          if (prNumber !== undefined) {
+            if (singleFault === "failing") {
+              return resolve(msg`PR #${{ number: prNumber }} CI checks failed. Needs your action.`);
+            }
+            if (singleFault === "conflicting") {
+              return resolve(
+                msg`PR #${{ number: prNumber }} has merge conflicts. Needs your action.`,
+              );
+            }
+            if (singleFault === "changes-requested") {
+              return resolve(
+                msg`PR #${{ number: prNumber }} has requested changes. Needs your action.`,
+              );
+            }
+            if (faultPhrase !== null) {
+              return resolve(
+                msg`PR #${{ number: prNumber }} needs attention (${{ issue: faultPhrase }})`,
+              );
+            }
+            return resolve(msg`PR #${{ number: prNumber }} needs your attention`);
+          }
+          return resolve(msg`Watched pull request needs your attention`);
+        case "pr_remediation_paused":
+          if (prNumber !== undefined && faultPhrase !== null) {
+            return resolve(
+              msg`Auto-remediation paused for PR #${{ number: prNumber }} (${{ issue: faultPhrase }}). Decide how to proceed.`,
+            );
+          }
+          if (prNumber !== undefined) {
+            return resolve(
+              msg`Auto-remediation paused for PR #${{ number: prNumber }}. Decide how to proceed.`,
+            );
+          }
+          return resolve(msg`Auto-remediation paused for this PR. Decide how to proceed.`);
+        case "lane_cycle_limit":
+          return resolve(msg`Supervision reached its retry limit. Decide the next step.`);
+        case "lane_unavailable":
+          return resolve(msg`Supervision could not start. Check this thread manually.`);
+        case "run_failed":
+          return resolve(msg`Run failed. Inspect the error and decide how to proceed.`);
+        case "lane_blocker":
+        default: {
+          const summary = item.summary.trim();
+          return summary.length > 0
+            ? summary
+            : resolve(msg`Supervision hit a blocker and needs your decision`);
+        }
+      }
+    }
+  }
+}
+
 function formatWatchdogFaultKind(
   kind: NonNullable<BotRouterInboxItem["watchdog"]>["faultKind"],
   resolve: M,
@@ -620,7 +866,59 @@ export function formatBotInboxSummary(item: BotRouterInboxItem, resolve: M = mSo
       }
       return resolve(msg`Automatic recovery requires your confirmation before resuming.`);
     }
-    case "lane_attention":
+    case "lane_attention": {
+      const attention = resolveBotLaneAttention(item);
+      const prRef = attention?.prRef?.trim();
+      const detail = attention?.detail?.trim();
+      switch (attention?.reason) {
+        case "pr_blocker":
+          return prRef
+            ? resolve(
+                msg`Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ${{ prRef }} directly.`,
+              )
+            : resolve(
+                msg`Auto-remediation stopped retrying. Open the thread to guide the fix or review the PR.`,
+              );
+        case "pr_attention":
+          if (detail && detail.length > 0) return detail;
+          return prRef
+            ? resolve(
+                msg`Auto-remediation is off. Open the thread to handle ${{ prRef }}, or inspect the PR directly.`,
+              )
+            : resolve(msg`Auto-remediation is off. Open the thread to review and handle this PR.`);
+        case "pr_remediation_paused":
+          return prRef
+            ? resolve(
+                msg`The supervision circuit is open for this thread. Open the thread to intervene, or inspect ${{ prRef }} directly.`,
+              )
+            : resolve(
+                msg`The supervision circuit is open for this thread. Open the thread to decide how to proceed.`,
+              );
+        case "lane_cycle_limit":
+          return resolve(
+            msg`Supervision paused after repeated automatic cycles. Open the thread to review progress and guide the next step.`,
+          );
+        case "lane_unavailable":
+          return resolve(
+            msg`The supervision lane failed to dispatch and events were routed back to the coordinator. Open the thread to check status.`,
+          );
+        case "run_failed":
+          if (detail && detail.length > 0) return detail;
+          return resolve(
+            msg`The latest run ended with an error. Open the thread to inspect what failed and decide how to proceed.`,
+          );
+        case "lane_blocker":
+        default: {
+          if (detail && detail.length > 0 && detail !== item.summary.trim()) {
+            return detail;
+          }
+          const summary = item.summary.trim();
+          if (summary.length > 0) return summary;
+          const fallbackDetail = item.detail?.trim() ?? "";
+          return OPAQUE_RUN_ID_RE.test(fallbackDetail) ? "" : fallbackDetail;
+        }
+      }
+    }
     case "milestone_ready":
     case "mention":
       return item.summary.trim() || item.detail?.trim() || "";

@@ -2,17 +2,19 @@ import type {
   BotEnvironmentSwitcherStatus,
   BotEnvironmentSwitcherTone,
 } from "@t3tools/client-runtime/bot";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface BotEnvironmentSwitcherItem {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly machineKind?: EnvironmentMachineKind | undefined;
   readonly status: BotEnvironmentSwitcherStatus;
 }
 
@@ -331,6 +333,12 @@ export function BotEnvironmentSwitcher({
             className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[activeItem.status.tone])}
           />
         ) : null}
+        <EnvironmentMachineIcon
+          aria-hidden
+          kind={activeItem.machineKind ?? "server"}
+          strokeWidth={1.5}
+          className="size-3 shrink-0 text-muted-foreground"
+        />
         <span data-privacy="project" className="min-w-0 max-w-28 truncate">
           {activeItem.label}
         </span>
@@ -408,6 +416,12 @@ export function BotEnvironmentSwitcher({
                     className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[item.status.tone])}
                   />
                 ) : null}
+                <EnvironmentMachineIcon
+                  aria-hidden
+                  kind={item.machineKind ?? "server"}
+                  strokeWidth={1.5}
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
                 <span data-privacy="project" className="max-w-28 truncate">
                   {item.label}
                 </span>

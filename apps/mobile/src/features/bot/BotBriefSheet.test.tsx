@@ -169,6 +169,9 @@ vi.mock("@effect/atom-react", () => ({
     return true;
   },
 }));
+vi.mock("../../components/EnvironmentMachineSymbol", () => ({
+  EnvironmentMachineSymbol: ({ kind }: { readonly kind: string }) => <i data-machine-kind={kind} />,
+}));
 vi.mock("../../components/GlobalEnvironmentPickerSheet", () => ({
   GlobalEnvironmentPill: ({ compact }: { compact?: boolean }) => (
     <div data-testid="global-env-pill" data-compact={String(compact === true)} />

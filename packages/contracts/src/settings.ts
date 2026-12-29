@@ -1775,6 +1775,11 @@ export const BotThreadMemoryHandoffMode = Schema.Literals(BOT_THREAD_MEMORY_HAND
 export type BotThreadMemoryHandoffMode = typeof BotThreadMemoryHandoffMode.Type;
 export const DEFAULT_BOT_THREAD_MEMORY_HANDOFF: BotThreadMemoryHandoffMode = "router_decides";
 
+const BOT_REPLY_LANGUAGES = ["en", "zh-CN"] as const;
+export const BotReplyLanguage = Schema.Literals(BOT_REPLY_LANGUAGES);
+export type BotReplyLanguage = typeof BotReplyLanguage.Type;
+export const DEFAULT_BOT_REPLY_LANGUAGE: BotReplyLanguage = "zh-CN";
+
 export const BotMemoryEmbeddingSettings = Schema.Struct({
   mode: BotMemoryEmbeddingMode.pipe(Schema.withDecodingDefault(Effect.succeed("off" as const))),
   localModelId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)).pipe(
@@ -2335,6 +2340,10 @@ export const ServerSettings = Schema.Struct({
   ),
   botGlobalSupervision: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botAutoRemediate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Preferred reply language for Bot Router, supervision lanes, and server-initiated reports. */
+  botReplyLanguage: BotReplyLanguage.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_REPLY_LANGUAGE)),
+  ),
   /** Tier-2 semantic stagnation inspection; on by default, runs when a watched thread stalls and a lightweight model is configured. */
   botWatchdogSemanticInspection: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -3210,6 +3219,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botLaneModelSelection: Schema.optionalKey(Schema.NullOr(PhysicalModelSelection)),
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
+  botReplyLanguage: Schema.optionalKey(BotReplyLanguage),
   botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
   botAutoTriageNewIssues: Schema.optionalKey(Schema.Boolean),
   botThreadMemoryHandoff: Schema.optionalKey(BotThreadMemoryHandoffMode),

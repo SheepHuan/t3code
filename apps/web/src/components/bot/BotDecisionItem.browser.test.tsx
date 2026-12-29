@@ -1,9 +1,11 @@
 import type { ScopedBotRouterInboxItem } from "@t3tools/client-runtime/bot-inbox";
 import {
   EnvironmentId,
+  PositiveInt,
   ProjectId,
   RuntimeRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
   WorkItemId,
   type BotRouterInboxItem,
 } from "@t3tools/contracts";
@@ -390,5 +392,149 @@ describe("BotDecisionItem safety and multi-machine guardrails", () => {
     );
 
     await expect.element(screen.getByText("Create or bind an MCM release plan?")).toBeVisible();
+  });
+
+  it("renders a localized, actionable PR blocker card without branch noise in Chinese", async () => {
+    const laneThreadId = ThreadId.make("bot:lane:thread-a1");
+    const item: BotRouterInboxItem = {
+      id: "lane-pr-blocker",
+      kind: "lane_attention",
+      targetThreadId: THREAD_A1,
+      targetTitle: "修复 apksim 上游问题并提交 Issue 与 PR",
+      laneThreadId,
+      summary:
+        'Pull request aglose/apksim#1673 on "修复 apksim 上游问题并提交 Issue 与 PR" still needs human intervention after auto-remediation: CI checks failing',
+      detail: "aglose/apksim#1673",
+      requestId: null,
+      createdAt: "2026-12-27T01:00:00.000Z",
+      resolvedAt: null,
+      laneAttention: {
+        reason: "pr_blocker",
+        prRef: TrimmedNonEmptyString.make("aglose/apksim#1673"),
+        prUrl: TrimmedNonEmptyString.make("https://github.com/aglose/apksim/pull/1673"),
+        prNumber: PositiveInt.make(1673),
+        prFaults: ["failing"],
+      },
+    };
+    const scopedItem: ScopedBotRouterInboxItem = {
+      key: scopedInboxKey(ENV_A, item.id),
+      environmentId: ENV_A,
+      environmentLabel: "GM5pro",
+      item,
+    };
+    const actions = makeActions();
+
+    await using screen = await render(
+      <BotDecisionItem
+        scopedItem={scopedItem}
+        actions={actions}
+        existingLaneKeys={new Set([`${ENV_A}:${String(laneThreadId)}`])}
+        projectTitle="apksim"
+        branch="fix/clip-bounds-matrix-and-autofill-bounds"
+        pullRequestRef="aglose/apksim#1673"
+        pullRequestUrl="https://github.com/aglose/apksim/pull/1673"
+        showEnvironment
+        environmentMachineKind="mac-studio"
+        density="compact"
+      />,
+      { locale: "zh" },
+    );
+
+    const envTag = screen.container.querySelector<HTMLElement>("[data-bot-environment-tag]");
+    expect(envTag).not.toBeNull();
+    expect(envTag?.getAttribute("data-machine-kind")).toBe("mac-studio");
+    expect(envTag?.querySelector("svg")).not.toBeNull();
+    expect(envTag?.textContent).toContain("GM5pro");
+
+    await expect.element(screen.getByText("PR 异常")).toBeVisible();
+    await expect
+      .element(screen.getByText("PR #1673 自动修复后 CI 仍失败，需要你介入处理"))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("still needs human intervention");
+    expect(screen.container.textContent).not.toContain(
+      "fix/clip-bounds-matrix-and-autofill-bounds",
+    );
+
+    const openThreadButton = screen.getByRole("button", { name: "打开会话处理" });
+    await expect.element(openThreadButton).toBeVisible();
+    await userEvent.click(openThreadButton);
+    expect(actions.openThread).toHaveBeenCalledWith(ENV_A, THREAD_A1);
+
+    const prLink = screen.getByRole("link", { name: /查看合并请求/ });
+    await expect
+      .element(prLink)
+      .toHaveAttribute("href", "https://github.com/aglose/apksim/pull/1673");
+
+    const logButton = screen.getByRole("button", { name: "督导记录" });
+    await userEvent.click(logButton);
+    expect(actions.openLane).toHaveBeenCalledWith(ENV_A, laneThreadId);
+  });
+
+  it("renders inline recent messages and supports card selection without intercepting action buttons", async () => {
+    const item: BotRouterInboxItem = {
+      id: "lane-inline-reply",
+      kind: "lane_attention",
+      targetThreadId: THREAD_A1,
+      targetTitle: "修复矩阵边界单测",
+      laneThreadId: null,
+      summary: "CI checks failing",
+      detail: null,
+      requestId: null,
+      createdAt: "2026-12-27T01:00:00.000Z",
+      resolvedAt: null,
+      recentMessages: [
+        { role: "user", text: "帮我检查 matrix_bounds_test 为什么挂了" },
+        { role: "assistant", text: "CI 在 matrix_bounds_test.cpp:142 断言失败，需要确认边界值。" },
+      ],
+      laneAttention: {
+        reason: "pr_blocker",
+        prRef: "aglose/apksim#1673",
+        prNumber: PositiveInt.make(1673),
+        prFaults: ["failing"],
+      },
+    };
+    const scopedItem: ScopedBotRouterInboxItem = {
+      key: scopedInboxKey(ENV_A, item.id),
+      environmentId: ENV_A,
+      environmentLabel: "GM5pro",
+      item,
+    };
+    const actions = makeActions();
+    const onSelect = vi.fn();
+
+    await using screen = await render(
+      <BotDecisionItem
+        scopedItem={scopedItem}
+        actions={actions}
+        existingLaneKeys={new Set()}
+        projectTitle="apksim"
+        showEnvironment
+        environmentMachineKind="mac-studio"
+        density="compact"
+        inlineReplyAvailable
+        selectable
+        selected
+        onSelect={onSelect}
+      />,
+      { locale: "zh" },
+    );
+
+    const recentRail = screen.container.querySelector<HTMLElement>("[data-bot-recent-messages]");
+    expect(recentRail).not.toBeNull();
+    expect(recentRail?.textContent).toContain("你");
+    expect(recentRail?.textContent).toContain("帮我检查 matrix_bounds_test 为什么挂了");
+    expect(recentRail?.textContent).toContain("智能体");
+    expect(recentRail?.textContent).toContain("matrix_bounds_test.cpp:142");
+
+    // In inline-reply mode, the primary "打开会话处理" button yields to a quiet "打开会话" action.
+    expect(screen.container.textContent).not.toContain("打开会话处理");
+    const openBtn = screen.getByRole("button", { name: "打开会话" });
+    await userEvent.click(openBtn);
+    expect(actions.openThread).toHaveBeenCalledWith(ENV_A, THREAD_A1);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Clicking the card body selects it for replying.
+    await userEvent.click(screen.getByText("修复矩阵边界单测"));
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });

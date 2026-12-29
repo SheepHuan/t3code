@@ -7,10 +7,12 @@ import {
 import {
   normalizeBotEntryPlacement,
   resolveEffectiveBotPetStyle as resolveBotPetStyleWithOverrides,
+  resolveEnvironmentMachineKind,
   type BotPetStyle,
   type BotRouterOverviewSnapshot,
   type CanonicalBotEntryPlacement,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -41,6 +43,7 @@ import { deriveBotPetVisualState, type BotPetVisualState } from "./botPetState";
 export interface BotEnvironmentOverviewEntry {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly machineKind: EnvironmentMachineKind;
   readonly settings: ServerSettings;
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly loading: boolean;
@@ -163,9 +166,13 @@ export function useAllEnvironmentsBotData(options?: {
     const label =
       environments.find((env) => env.environmentId === candidate.environmentId)?.label ??
       String(candidate.environmentId);
+    const machineKind = resolveEnvironmentMachineKind(
+      serverConfigs.get(candidate.environmentId) ?? null,
+    );
     return {
       environmentId: candidate.environmentId,
       label,
+      machineKind,
       settings: candidate.settings,
       overview: reconciled,
       loading: raw?.waiting === true && reconciled === null,

@@ -1,11 +1,26 @@
 import {
   BOT_LANE_THREAD_PREFIX,
+  type BotReplyLanguage,
   type BotThreadMemoryHandoffMode,
+  DEFAULT_BOT_REPLY_LANGUAGE,
   DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
   effectiveBotName,
 } from "@t3tools/contracts";
 
 export const BOT_FOLDER = "bot";
+
+export function botReplyLanguageDisplayName(
+  language: BotReplyLanguage = DEFAULT_BOT_REPLY_LANGUAGE,
+): string {
+  return language === "zh-CN" ? "Simplified Chinese" : "English";
+}
+
+export function formatBotReplyLanguageDirective(
+  language: BotReplyLanguage = DEFAULT_BOT_REPLY_LANGUAGE,
+): string {
+  const displayName = botReplyLanguageDisplayName(language);
+  return `Write all user-facing replies, status updates, blocker reports, and \`t3_bot_lane_escalate\` summaries/details in ${displayName}, unless the user explicitly asks for another language. Keep code identifiers, file paths, commands, branch names, and PR/issue refs unchanged.`;
+}
 
 export function resolveBotWorkspaceDir(input: {
   readonly path: {
@@ -26,6 +41,7 @@ export function buildBotAgentsMd(options: {
   readonly autoRemediate: boolean;
   readonly customInstructions: string;
   readonly threadMemoryHandoff?: BotThreadMemoryHandoffMode | undefined;
+  readonly replyLanguage?: BotReplyLanguage | undefined;
 }): string {
   const name = effectiveBotName(options.botName);
   const supervisionMode = options.globalSupervision
@@ -58,6 +74,7 @@ You are **${name}**, the user's primary coordinator bot in T3 Code.
 - **Never directly edit user application repositories from this coordination workspace.**
 - Keep this coordination workspace strictly for coordination notes and persistent memory (\`MEMORY.md\`).
 - **Stay lightweight and responsive**: delegate deep investigation and build/test work to background subagents instead of doing it in the Router turn.
+- **Communication language**: ${formatBotReplyLanguageDirective(options.replyLanguage)}
 
 ## Task Triage
 

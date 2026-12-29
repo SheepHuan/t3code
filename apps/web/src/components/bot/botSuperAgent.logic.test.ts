@@ -2,20 +2,24 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applyAmbientSessionSelection,
   applyBotBriefHandoffSelection,
+  buildAmbientBotRoutedPrompt,
   contractLinePreview,
   countOpenCircuits,
   countWatchdogAttention,
   deriveBotMemoryPreviewEntries,
-  formatBotAmbientMicroBriefSummary,
   formatBotBriefMastheadLead,
   formatRecoveryCount,
+  groupAmbientTargetsByEnvironment,
   parseLaneContract,
   rankInboxItems,
   rankWatchdogTargets,
+  resolveAmbientReplyRoute,
   watchdogHealthRank,
   watchdogTone,
   withBotTarget,
+  type AmbientReplyTarget,
 } from "./botSuperAgent.logic";
 
 const target = (
@@ -269,20 +273,7 @@ describe("watchdog ordering", () => {
     expect(emptyFallback).toEqual([]);
   });
 
-  it("formats ambient and brief summaries without placeholder conflicts when running and pending counts differ", () => {
-    expect(
-      formatBotAmbientMicroBriefSummary({ runningCount: 2, pendingCount: 1, botName: "Bot" }),
-    ).toBe("2 active · 1 waiting for your call");
-    expect(
-      formatBotAmbientMicroBriefSummary({ runningCount: 0, pendingCount: 2, botName: "Bot" }),
-    ).toBe("2 decisions waiting for your call");
-    expect(
-      formatBotAmbientMicroBriefSummary({ runningCount: 1, pendingCount: 0, botName: "Bot" }),
-    ).toBe("All clear · 1 supervised thread running");
-    expect(
-      formatBotAmbientMicroBriefSummary({ runningCount: 0, pendingCount: 0, botName: "Dewey" }),
-    ).toBe("All clear · Dewey is standing by");
-
+  it("formats brief summaries without placeholder conflicts when running and pending counts differ", () => {
     expect(
       formatBotBriefMastheadLead({
         runningCount: 2,
@@ -299,5 +290,134 @@ describe("watchdog ordering", () => {
         botName: "Bot",
       }),
     ).toBe("Moving 1 thread forward, with 3 decisions waiting for your sign-off.");
+  });
+});
+
+describe("Bot ambient multi-select and @bot routing", () => {
+  const envMac = EnvironmentId.make("env:mac");
+  const envLinux = EnvironmentId.make("env:linux");
+  const makeTarget = (
+    env: EnvironmentId,
+    label: string,
+    botName: string,
+    id: string,
+    title: string,
+  ): AmbientReplyTarget => ({
+    key: `${env}:${id}`,
+    environmentId: env,
+    environmentLabel: label,
+    machineKind: "server",
+    botName,
+    threadId: ThreadId.make(id),
+    title,
+    projectTitle: "t3code",
+  });
+
+  it("supports plain click, Shift range select, and Cmd/Ctrl toggle", () => {
+    const ordered = ["k1", "k2", "k3", "k4"];
+    const first = applyAmbientSessionSelection({
+      orderedKeys: ordered,
+      currentSelectedKeys: [],
+      anchorKey: null,
+      clickedKey: "k1",
+      shiftKey: false,
+      toggleKey: false,
+    });
+    expect(first).toEqual({ selectedKeys: ["k1"], anchorKey: "k1" });
+
+    const range = applyAmbientSessionSelection({
+      orderedKeys: ordered,
+      currentSelectedKeys: first.selectedKeys,
+      anchorKey: first.anchorKey,
+      clickedKey: "k3",
+      shiftKey: true,
+      toggleKey: false,
+    });
+    expect(range).toEqual({ selectedKeys: ["k1", "k2", "k3"], anchorKey: "k1" });
+
+    const toggled = applyAmbientSessionSelection({
+      orderedKeys: ordered,
+      currentSelectedKeys: range.selectedKeys,
+      anchorKey: range.anchorKey,
+      clickedKey: "k2",
+      shiftKey: false,
+      toggleKey: true,
+    });
+    expect(toggled).toEqual({ selectedKeys: ["k1", "k3"], anchorKey: "k2" });
+  });
+
+  it("routes directly to selected threads when no bot is mentioned, and groups by environment when @bot is mentioned", () => {
+    const t1 = makeTarget(envMac, "GM5pro", "哈基米", "t1", "PR #1673");
+    const t2 = makeTarget(envMac, "GM5pro", "哈基米", "t2", "Login fix");
+    const t3 = makeTarget(envLinux, "Cloud IDE", "七喜", "t3", "Deploy worker");
+    const fallback = {
+      environmentId: envMac,
+      environmentLabel: "GM5pro",
+      machineKind: "server" as const,
+      botName: "哈基米",
+    };
+
+    const direct = resolveAmbientReplyRoute({
+      text: "先重新跑一下单测",
+      selectedTargets: [t1, t3],
+      knownBotNames: ["哈基米", "七喜"],
+      fallbackBotTarget: fallback,
+    });
+    expect(direct.kind).toBe("threads");
+    if (direct.kind === "threads") {
+      expect(direct.targets.map((target) => target.key)).toEqual([t1.key, t3.key]);
+      expect(
+        groupAmbientTargetsByEnvironment(direct.targets).map((group) => [
+          group.environmentLabel,
+          group.targets.length,
+        ]),
+      ).toEqual([
+        ["GM5pro", 1],
+        ["Cloud IDE", 1],
+      ]);
+    }
+
+    const botRouted = resolveAmbientReplyRoute({
+      text: "请 @哈基米 统一帮我跟进这三个会话",
+      selectedTargets: [t1, t3, t2],
+      knownBotNames: ["哈基米", "七喜"],
+      fallbackBotTarget: fallback,
+    });
+    expect(botRouted.kind).toBe("bot_by_environment");
+    if (botRouted.kind === "bot_by_environment") {
+      expect(botRouted.groups.map((group) => group.environmentId)).toEqual([envMac, envLinux]);
+      expect(botRouted.groups[0]?.targets.map((target) => target.threadId)).toEqual([
+        t1.threadId,
+        t2.threadId,
+      ]);
+      expect(botRouted.groups[1]?.targets.map((target) => target.threadId)).toEqual([t3.threadId]);
+    }
+
+    const genericBotMention = resolveAmbientReplyRoute({
+      text: "@bot 帮我看下",
+      selectedTargets: [t3],
+      knownBotNames: ["七喜"],
+      fallbackBotTarget: fallback,
+    });
+    expect(genericBotMention.kind).toBe("bot_by_environment");
+
+    const empty = resolveAmbientReplyRoute({
+      text: "今天有什么待办",
+      selectedTargets: [],
+      knownBotNames: ["哈基米"],
+      fallbackBotTarget: fallback,
+    });
+    expect(empty).toEqual({ kind: "default_bot", target: fallback });
+  });
+
+  it("formats single and multi-thread routed prompts with thread context", () => {
+    const t1 = makeTarget(envMac, "GM5pro", "哈基米", "t1", "PR #1673");
+    const t2 = makeTarget(envMac, "GM5pro", "哈基米", "t2", "Login fix");
+    expect(buildAmbientBotRoutedPrompt({ targets: [t1], text: "@哈基米 盯着 CI" })).toBe(
+      "[Context: Project: t3code · Thread: PR #1673 · Thread id: t1]\n@哈基米 盯着 CI",
+    );
+    expect(buildAmbientBotRoutedPrompt({ targets: [t1, t2], text: "@哈基米 一起检查" })).toBe(
+      "[Context threads:\n- Project: t3code · Thread: PR #1673 · Thread id: t1\n- Project: t3code · Thread: Login fix · Thread id: t2]\n@哈基米 一起检查",
+    );
   });
 });

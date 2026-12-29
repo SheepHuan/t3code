@@ -1,8 +1,10 @@
 import {
   EnvironmentId,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
+  TrimmedNonEmptyString,
   type BotRouterInboxItem,
   type BotRouterInboxItemKind,
   type BotRouterOverviewSnapshot,
@@ -21,6 +23,8 @@ import {
   BOT_SUPERVISION_VIEWS,
   canDismissBotRouterInboxItem,
   compareBotSupervisionLanes,
+  formatBotInboxHeadline,
+  formatBotInboxKindLabel,
   formatBotInboxPrimaryActionLabel,
   formatBotInboxSettledActionLabel,
   formatBotInboxSubject,
@@ -33,6 +37,7 @@ import {
   isBotApprovalPreviewTruncated,
   parseBotInstructionBullets,
   parseBotMemoryEntries,
+  resolveBotLaneAttention,
   partitionBotRouterInboxItems,
   rankBotRouterInboxItems,
   reconcileBotRouterInboxItemsWithShells,
@@ -843,6 +848,56 @@ describe("bot inbox summary", () => {
     ).toBe("repo #42");
     expect(formatDeliveryPullRequestShortRef("https://example.com/pull/9")).toBe("#9");
     expect(formatDeliveryPullRequestShortRef("not a url")).toBe("not a url");
+  });
+
+  it("formats structured and legacy lane_attention items with specific kinds, headlines, and guidance", () => {
+    const structuredPrBlocker = withItem("lane_attention", {
+      targetTitle: "修复 apksim 上游问题并提交 Issue 与 PR",
+      summary:
+        'Pull request aglose/apksim#1673 on "修复 apksim 上游问题并提交 Issue 与 PR" still needs human intervention after auto-remediation: CI checks failing',
+      laneAttention: {
+        reason: "pr_blocker",
+        prRef: TrimmedNonEmptyString.make("aglose/apksim#1673"),
+        prUrl: TrimmedNonEmptyString.make("https://github.com/aglose/apksim/pull/1673"),
+        prNumber: PositiveInt.make(1673),
+        prFaults: ["failing"],
+      },
+    });
+    expect(formatBotInboxKindLabel(structuredPrBlocker)).toBe("PR issue");
+    expect(formatBotInboxHeadline(structuredPrBlocker)).toBe(
+      "PR #1673 CI is still failing after auto-remediation. Needs your input.",
+    );
+    expect(formatBotInboxSummary(structuredPrBlocker)).toBe(
+      "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect aglose/apksim#1673 directly.",
+    );
+
+    // Persisted cards from older servers without laneAttention still localize cleanly.
+    const legacyPrBlocker = withItem("lane_attention", {
+      targetTitle: "修复 apksim 上游问题并提交 Issue 与 PR",
+      summary:
+        'Pull request aglose/apksim#1673 on "修复 apksim 上游问题并提交 Issue 与 PR" still needs human intervention after auto-remediation: CI checks failing',
+      detail: "aglose/apksim#1673",
+    });
+    expect(resolveBotLaneAttention(legacyPrBlocker)).toEqual({
+      reason: "pr_blocker",
+      prRef: "aglose/apksim#1673",
+      prNumber: 1673,
+      prFaults: ["failing"],
+    });
+    expect(formatBotInboxKindLabel(legacyPrBlocker)).toBe("PR issue");
+    expect(formatBotInboxHeadline(legacyPrBlocker)).toBe(
+      "PR #1673 CI is still failing after auto-remediation. Needs your input.",
+    );
+
+    const runFailed = withItem("lane_attention", {
+      summary: 'Run failed on "Build app"',
+      laneAttention: { reason: "run_failed", detail: "Typecheck failed with 2 errors" },
+    });
+    expect(formatBotInboxKindLabel(runFailed)).toBe("Run failed");
+    expect(formatBotInboxHeadline(runFailed)).toBe(
+      "Run failed. Inspect the error and decide how to proceed.",
+    );
+    expect(formatBotInboxSummary(runFailed)).toBe("Typecheck failed with 2 errors");
   });
 });
 
