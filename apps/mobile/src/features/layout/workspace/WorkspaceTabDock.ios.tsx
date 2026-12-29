@@ -1,4 +1,4 @@
-import { parseCustomBotPetId } from "@t3tools/contracts";
+import { parseCustomBotPetId, type BuiltInBotPetStyle } from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
@@ -38,7 +38,7 @@ const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     labels: Readonly<Record<string, string>>;
-    botPetStyle: "dewey" | "pixel_cat";
+    botPetStyle: BuiltInBotPetStyle;
     botCustomIconUri?: string | null;
     botBadgeValue?: string | null;
     selectedTab: string;
@@ -69,7 +69,8 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
   const botPetStyle = useActiveBotPetStyle();
-  const nativeBotPetStyle = botPetStyle === "pixel_cat" ? "pixel_cat" : "dewey";
+  const nativeBotPetStyle: BuiltInBotPetStyle =
+    botPetStyle === "pixel_cat" ? "pixel_cat" : botPetStyle === "dewey" ? "dewey" : "hakimi";
   const customBotPetPack = useCustomBotPetPack(parseCustomBotPetId(botPetStyle));
   const botCustomIconUri = customBotPetPack?.nativeNavIconUri ?? null;
   const botPendingCount = useActiveBotPendingCount();

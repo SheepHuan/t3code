@@ -14,9 +14,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
+import { localizedBotName } from "../bot/bot.logic";
 import {
   AuthOrchestrationOperateScope,
-  effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   threadRequiresMultipleRoots,
@@ -528,7 +528,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.serverConfig?.settings.botEnabled === true
       ? {
           threadId: props.serverConfig.settings.botThreadId,
-          name: effectiveBotName(props.serverConfig.settings.botName),
+          name: localizedBotName(props.serverConfig.settings.botName, messages),
           icon: props.serverConfig.settings.botIcon,
         }
       : null;

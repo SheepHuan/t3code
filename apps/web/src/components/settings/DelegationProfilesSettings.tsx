@@ -27,6 +27,7 @@ import {
   isProviderInstancePickerReady,
 } from "../../providerInstances";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { useLinkedEnvironments, usePeerModelCatalog } from "../../state/peerLinks";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -140,6 +141,7 @@ function DelegationProfilesEditor(props: {
     slug?: string;
     description?: string;
     capabilities?: DelegationProfile["capabilities"];
+    environmentId?: EnvironmentId | undefined;
     modelMode: "inherit" | "override";
     modelSelection: ModelSelection | null;
   } | null>(null);
@@ -149,6 +151,25 @@ function DelegationProfilesEditor(props: {
   const permitted = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(props.environmentId),
   );
+  const linkedEnvironments = useLinkedEnvironments(props.environmentId);
+  const hasRemoteProfiles = props.profiles.some(
+    (profile) =>
+      profile.environmentId !== undefined && profile.environmentId !== props.environmentId,
+  );
+  const peerCatalog = usePeerModelCatalog(
+    props.environmentId,
+    linkedEnvironments.size > 0 && (draft !== null || hasRemoteProfiles),
+  );
+  const selectablePeers = peerCatalog.environments.filter(
+    (peer) => peer.access !== "read-only" && peer.providers.length > 0,
+  );
+  const selectedPeer =
+    draft?.environmentId !== undefined && draft.environmentId !== props.environmentId
+      ? (peerCatalog.environments.find((peer) => peer.environmentId === draft.environmentId) ??
+        null)
+      : null;
+  const isRemoteDraft =
+    draft?.environmentId !== undefined && draft.environmentId !== props.environmentId;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ??
     EMPTY_SERVER_PROVIDERS;
@@ -162,9 +183,9 @@ function DelegationProfilesEditor(props: {
       draft?.modelSelection?.model,
     ),
   );
-  const selectedProvider = entries.find(
-    (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
-  );
+  const selectedProvider = isRemoteDraft
+    ? undefined
+    : entries.find((entry) => entry.instanceId === draft?.modelSelection?.instanceId);
   const model = selectedProvider?.models.find(
     (model) => model.slug === draft?.modelSelection?.model,
   );
@@ -174,24 +195,38 @@ function DelegationProfilesEditor(props: {
       modelOptions.set(selectedProvider.instanceId, [model, ...options]);
     }
   }
+  const remoteModelChoices =
+    selectedPeer?.providers.flatMap((provider) => {
+      const providerLabel = provider.displayName?.trim() || provider.providerInstanceId;
+      return provider.models.map((item) => ({
+        key: `${provider.providerInstanceId}\u0000${item.slug}`,
+        instanceId: provider.providerInstanceId,
+        model: item.slug,
+        label: `${providerLabel} · ${item.name}`,
+      }));
+    }) ?? [];
   const inheritsParentModel = draft?.modelMode === "inherit";
   const modelAvailable =
     inheritsParentModel ||
-    (selectedProvider !== undefined &&
-      isProviderInstancePickerReady(selectedProvider) &&
-      model !== undefined);
+    (isRemoteDraft
+      ? draft?.modelSelection !== null
+      : selectedProvider !== undefined &&
+        isProviderInstancePickerReady(selectedProvider) &&
+        model !== undefined);
   const optionDescriptors =
     model?.capabilities?.optionDescriptors?.filter(
       (descriptor): descriptor is SelectProviderOptionDescriptor =>
         descriptor.type === "select" && descriptor.role !== "mode",
     ) ?? [];
-  const selectedOptions = draft?.modelSelection?.options?.filter((option) =>
-    optionDescriptors.some(
-      (descriptor) =>
-        descriptor.id === option.id &&
-        descriptor.options.some((choice) => choice.id === option.value),
-    ),
-  );
+  const selectedOptions = isRemoteDraft
+    ? draft?.modelSelection?.options
+    : draft?.modelSelection?.options?.filter((option) =>
+        optionDescriptors.some(
+          (descriptor) =>
+            descriptor.id === option.id &&
+            descriptor.options.some((choice) => choice.id === option.value),
+        ),
+      );
   const traits: TraitsSelectionInput | null =
     selectedProvider && model && draft?.modelSelection
       ? {
@@ -319,6 +354,16 @@ function DelegationProfilesEditor(props: {
                         {gt({ context: "agent profile status" })`Disabled`}
                       </Badge>
                     )}
+                    {profile.environmentId !== undefined &&
+                    profile.environmentId !== props.environmentId ? (
+                      <Badge variant="outline" data-privacy="project">
+                        {linkedEnvironments.get(profile.environmentId) ??
+                          peerCatalog.environments.find(
+                            (entry) => entry.environmentId === profile.environmentId,
+                          )?.label ??
+                          profile.environmentId}
+                      </Badge>
+                    ) : null}
                   </div>
                   <p className="wrap-anywhere text-sm text-muted-foreground">
                     {profile.modelSelection === undefined
@@ -405,6 +450,11 @@ function DelegationProfilesEditor(props: {
                         : {}),
                       ...(draft.capabilities ? { capabilities: draft.capabilities } : {}),
                       ...(draft.prompt?.trim() ? { prompt: draft.prompt.trim() } : {}),
+                      ...(draft.modelMode === "override" &&
+                      draft.environmentId !== undefined &&
+                      draft.environmentId !== props.environmentId
+                        ? { environmentId: draft.environmentId }
+                        : {}),
                       ...(draft.modelMode === "override" && draft.modelSelection !== null
                         ? {
                             modelSelection: {
@@ -494,7 +544,9 @@ function DelegationProfilesEditor(props: {
                       setDraft({
                         ...draft,
                         modelMode: value,
-                        ...(value === "inherit" ? { modelSelection: null } : {}),
+                        ...(value === "inherit"
+                          ? { modelSelection: null, environmentId: undefined }
+                          : {}),
                       });
                     }}
                   >
@@ -510,7 +562,92 @@ function DelegationProfilesEditor(props: {
                       <SelectItem value="override">{gt`Custom model`}</SelectItem>
                     </SelectPopup>
                   </Select>
-                  {inheritsParentModel ? null : activeInstanceId === undefined ? (
+                  {!inheritsParentModel && (selectablePeers.length > 0 || isRemoteDraft) ? (
+                    <Select
+                      value={draft.environmentId ?? props.environmentId}
+                      disabled={saving || !permitted}
+                      onValueChange={(value) => {
+                        if (value === null) return;
+                        const nextEnvId =
+                          value === props.environmentId ? undefined : (value as EnvironmentId);
+                        setDraft({
+                          ...draft,
+                          environmentId: nextEnvId,
+                          modelSelection: null,
+                        });
+                      }}
+                    >
+                      <SelectTrigger aria-label={gt`Target machine`}>
+                        <SelectValue>
+                          {isRemoteDraft
+                            ? (selectedPeer?.label ??
+                              linkedEnvironments.get(draft.environmentId!) ??
+                              draft.environmentId)
+                            : gt`This machine (${{ environment: props.label }})`}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value={props.environmentId}>
+                          {gt`This machine (${{ environment: props.label }})`}
+                        </SelectItem>
+                        {selectablePeers.map((peer) => (
+                          <SelectItem key={peer.environmentId} value={peer.environmentId}>
+                            {peer.label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  ) : null}
+                  {inheritsParentModel ? null : isRemoteDraft ? (
+                    remoteModelChoices.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        {peerCatalog.isPending
+                          ? gt`Loading models from linked machine…`
+                          : gt`No runnable models found on this linked machine.`}
+                      </p>
+                    ) : (
+                      <Select
+                        value={
+                          draft.modelSelection
+                            ? `${draft.modelSelection.instanceId}\u0000${draft.modelSelection.model}`
+                            : ""
+                        }
+                        disabled={saving || !permitted}
+                        onValueChange={(value) => {
+                          if (!value) return;
+                          const matched = remoteModelChoices.find((choice) => choice.key === value);
+                          if (!matched) return;
+                          setDraft({
+                            ...draft,
+                            modelSelection: {
+                              instanceId: matched.instanceId,
+                              model: matched.model,
+                            },
+                          });
+                        }}
+                      >
+                        <SelectTrigger aria-label={gt`Remote provider and model`}>
+                          <SelectValue>
+                            {draft.modelSelection
+                              ? (remoteModelChoices.find(
+                                  (choice) =>
+                                    choice.instanceId === draft.modelSelection?.instanceId &&
+                                    choice.model === draft.modelSelection?.model,
+                                )?.label ??
+                                `${draft.modelSelection.instanceId} · ${draft.modelSelection.model}`)
+                              : gt`Choose model`}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {remoteModelChoices.map((choice) => (
+                            <SelectItem key={choice.key} value={choice.key}>
+                              {choice.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    )
+                  ) : activeInstanceId === undefined ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`No available models. Set up a provider first.`}
                     </p>

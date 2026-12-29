@@ -5,7 +5,6 @@ import {
   type MultiEnvBotInboxAggregation,
 } from "@t3tools/client-runtime/bot-inbox";
 import {
-  effectiveBotName,
   normalizeBotEntryPlacement,
   resolveEffectiveBotPetStyle as resolveBotPetStyleWithOverrides,
   type BotPetStyle,
@@ -15,9 +14,15 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 
 import { useClientSettings } from "../../hooks/useSettings";
-import { listBotTargets, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
+import {
+  listBotTargets,
+  localizedBotName,
+  resolveBotTarget,
+  summarizeBotStatus,
+} from "../../lib/bot";
 import {
   filterVisibleEnvironmentIds,
   useGlobalEnvironmentFilter,
@@ -111,6 +116,7 @@ export function useAllEnvironmentsBotData(options?: {
   readonly preferredEnvironmentId?: EnvironmentId | null | undefined;
   readonly celebrating?: boolean | undefined;
 }): AllEnvironmentsBotData {
+  const m = useMessages();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
@@ -163,7 +169,7 @@ export function useAllEnvironmentsBotData(options?: {
       settings: candidate.settings,
       overview: reconciled,
       loading: raw?.waiting === true && reconciled === null,
-      botName: effectiveBotName(candidate.settings.botName),
+      botName: localizedBotName(candidate.settings.botName, m),
       effectivePetStyle: resolveEffectiveBotPetStyle(
         clientPetStyleOverride,
         candidate.settings.botPetStyle,

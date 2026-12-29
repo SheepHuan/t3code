@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
-import { AuthOrchestrationOperateScope, effectiveBotName } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
@@ -38,6 +38,7 @@ import {
 } from "../../state/workbench-shortcuts";
 import { useWorkspaceState } from "../../state/workspace";
 import { BotPetIcon } from "../bot/BotPetIcon";
+import { localizedBotName } from "../bot/bot.logic";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -291,7 +292,7 @@ export function WorkbenchScreen() {
 
   const resolveShortcutLabel = (entry: WorkbenchPinnableSetting): string => {
     if (entry.target === "SettingsBot" && botTarget) {
-      return effectiveBotName(botTarget.serverConfig.settings.botName);
+      return localizedBotName(botTarget.serverConfig.settings.botName, m);
     }
     return t(m(entry.label));
   };

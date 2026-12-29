@@ -383,6 +383,18 @@ function RemoteSubagentRow(props: {
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
   const remoteLabel = <span data-privacy="project">{remoteChild.label}</span>;
+  const attachedDiffLabel =
+    subagent.attachedLocalDiff !== undefined
+      ? subagent.attachedLocalDiff.truncated
+        ? gt`Local diff attached (${{ count: subagent.attachedLocalDiff.filesChanged }} files, truncated)`
+        : gt`Local diff attached (${{ count: subagent.attachedLocalDiff.filesChanged }} files)`
+      : null;
+  const fallbackLabel =
+    subagent.fallbackAttribution !== undefined
+      ? subagent.fallbackAttribution.requestedEnvironmentLabel
+        ? gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }} on ${{ machine: subagent.fallbackAttribution.requestedEnvironmentLabel }}`
+        : gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }}`
+      : null;
 
   return (
     <div role="listitem">
@@ -415,16 +427,33 @@ function RemoteSubagentRow(props: {
           />
         }
         meta={
-          preview ? (
-            <span
-              data-privacy="message"
-              className={cn(
-                "min-w-0 flex-1 truncate",
-                row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
-              )}
-            >
-              {preview}
-            </span>
+          fallbackLabel || attachedDiffLabel || preview ? (
+            <>
+              {fallbackLabel ? (
+                <span
+                  data-privacy={
+                    subagent.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                  }
+                  className="shrink-0 text-warning"
+                >
+                  {fallbackLabel}
+                </span>
+              ) : null}
+              {attachedDiffLabel ? (
+                <span className="shrink-0 text-muted-foreground">{attachedDiffLabel}</span>
+              ) : null}
+              {preview ? (
+                <span
+                  data-privacy="message"
+                  className={cn(
+                    "min-w-0 flex-1 truncate",
+                    row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
+                  )}
+                >
+                  {fallbackLabel || attachedDiffLabel ? `· ${preview}` : preview}
+                </span>
+              ) : null}
+            </>
           ) : null
         }
         updatedAt={!row.active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
@@ -439,6 +468,19 @@ function RemoteSubagentRow(props: {
                 ? gt`Read the thread on ${{ label: remoteChild.label }}`
                 : gt`Open on ${{ label: remoteChild.label }}`}
             </span>
+            {fallbackLabel ? (
+              <span
+                data-privacy={
+                  subagent.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                }
+                className="block text-warning"
+              >
+                {fallbackLabel}
+              </span>
+            ) : null}
+            {attachedDiffLabel ? (
+              <span className="block text-muted-foreground">{attachedDiffLabel}</span>
+            ) : null}
           </TooltipPopup>
         }
       />
@@ -510,6 +552,12 @@ function SubagentRowItem(props: {
       : attentionKind === "user_input"
         ? gt`Needs input`
         : null;
+  const localFallbackLabel =
+    subagent?.fallbackAttribution !== undefined
+      ? subagent.fallbackAttribution.requestedEnvironmentLabel
+        ? gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }} on ${{ machine: subagent.fallbackAttribution.requestedEnvironmentLabel }}`
+        : gt`Fallback from ${{ model: subagent.fallbackAttribution.requestedModel ?? subagent.fallbackAttribution.requestedInstanceId ?? "" }}`
+      : null;
   const preview = formatCompactPreview(
     (subagent ? subagentDetailPreview(subagent) : null) ??
       (childShell?.latestVisibleMessage?.role === "assistant"
@@ -689,9 +737,19 @@ function SubagentRowItem(props: {
           />
         }
         meta={
-          modelLabel || branchLabel || preview ? (
+          modelLabel || branchLabel || localFallbackLabel || preview ? (
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+              {localFallbackLabel ? (
+                <span
+                  data-privacy={
+                    subagent?.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                  }
+                  className="shrink-0 text-warning"
+                >
+                  {localFallbackLabel}
+                </span>
+              ) : null}
               {branchLabel ? (
                 <span className="inline-flex min-w-0 max-w-28 shrink-0 items-center gap-0.5 font-mono">
                   <GitBranchIcon aria-hidden className="size-2.5 shrink-0" />
@@ -710,7 +768,7 @@ function SubagentRowItem(props: {
                     failed ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {modelLabel || branchLabel ? `· ${preview}` : preview}
+                  {modelLabel || branchLabel || localFallbackLabel ? `· ${preview}` : preview}
                 </span>
               ) : null}
             </>

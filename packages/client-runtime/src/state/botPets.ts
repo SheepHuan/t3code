@@ -178,7 +178,9 @@ export function disambiguateCustomBotPetId(
 
 export interface ReconcileConnectedBotPetsEnvironment {
   readonly environmentId: EnvironmentId;
-  readonly capabilities?: Pick<ExecutionEnvironmentCapabilities, "botPets"> | undefined;
+  readonly capabilities?:
+    | Pick<ExecutionEnvironmentCapabilities, "botPets" | "botPetSpritesheet">
+    | undefined;
   readonly hasWritePermission: boolean;
   readonly snapshot: BotPetCatalogSnapshot | undefined;
 }
@@ -281,7 +283,13 @@ export const reconcileConnectedBotPets = Effect.fn("botPets.reconcileConnectedBo
       if (pack.deletedAt === null) localDigests.add(pack.digest);
     }
 
-    const diff = mergeBotPetManifests(target.snapshot.packs, merged.allPacks, localDigests);
+    const supportsSpritesheet = target.capabilities?.botPetSpritesheet === true;
+    // Older servers advertising only `capabilities.botPets` reject `format: "spritesheet"` in schema validation.
+    const compatibleRemotePacks = supportsSpritesheet
+      ? merged.allPacks
+      : merged.allPacks.filter((pack) => pack.format !== "spritesheet");
+
+    const diff = mergeBotPetManifests(target.snapshot.packs, compatibleRemotePacks, localDigests);
     if (diff.changed.length === 0 && diff.missingFromLocal.length === 0) {
       continue;
     }
@@ -513,10 +521,11 @@ export function createBotPetBridgeSync(deps: CreateBotPetBridgeSyncOptions): () 
       }
       return;
     }
-    if (signature !== lastObservedSignature) {
-      lastObservedSignature = signature;
-      retryAttempts = 0;
+    if (signature === lastObservedSignature) {
+      return;
     }
+    lastObservedSignature = signature;
+    retryAttempts = 0;
     schedule(BRIDGE_SYNC_DEBOUNCE_MS);
   };
 
@@ -534,6 +543,7 @@ export function createBotPetBridgeSync(deps: CreateBotPetBridgeSyncOptions): () 
       rerunPending = true;
       return;
     }
+    lastObservedSignature = signature;
     running = true;
     void deps
       .runReconcile()
@@ -594,7 +604,7 @@ export interface CreateBotPetAtomsOptions {
   readonly getEnvironmentCapabilities?: (
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
-  ) => Pick<ExecutionEnvironmentCapabilities, "botPets"> | undefined;
+  ) => Pick<ExecutionEnvironmentCapabilities, "botPets" | "botPetSpritesheet"> | undefined;
 }
 
 const MAX_PACK_CACHE_ENTRIES = 64;

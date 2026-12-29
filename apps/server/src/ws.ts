@@ -45,6 +45,7 @@ import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts"
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as PeerModelCatalogService from "./peer/PeerModelCatalogService.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as ServerSshEnvironmentManager from "./ssh/ServerSshEnvironmentManager.ts";
@@ -3997,6 +3998,9 @@ const layerWsRpc = (
         const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const peerLinks = yield* PeerLinks.PeerLinks;
+        const peerModelCatalogOption = yield* Effect.serviceOption(
+          PeerModelCatalogService.PeerModelCatalogService,
+        );
         const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
         const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
         const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -4849,6 +4853,10 @@ const layerWsRpc = (
             ),
           [WS_METHODS.peerLinksNames]: (_input) =>
             peerLinks.names.pipe(Effect.map((links) => ({ links }))),
+          [WS_METHODS.peerLinksModelCatalog]: (input) =>
+            Option.isSome(peerModelCatalogOption)
+              ? peerModelCatalogOption.value.listPeerCatalogs(input)
+              : Effect.succeed({ environments: [] }),
           [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
           [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
           [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
@@ -5895,6 +5903,9 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const peerModelCatalogOption = yield* Effect.serviceOption(
+      PeerModelCatalogService.PeerModelCatalogService,
+    );
     const tagService = yield* TagService.TagService;
     const botPetService = yield* BotPetService.BotPetService;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
@@ -5929,6 +5940,14 @@ export const layer = Layer.unwrap(
       OtlpEndpointCheck.layer,
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+      ...(Option.isSome(peerModelCatalogOption)
+        ? [
+            Layer.succeed(
+              PeerModelCatalogService.PeerModelCatalogService,
+              peerModelCatalogOption.value,
+            ),
+          ]
+        : []),
       Layer.succeed(TagService.TagService, tagService),
       Layer.succeed(BotPetService.BotPetService, botPetService),
       Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),

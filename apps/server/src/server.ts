@@ -140,6 +140,8 @@ import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as WorkspaceRepositoryResolver from "./workspace/WorkspaceRepositoryResolver.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as PeerModelCatalogService from "./peer/PeerModelCatalogService.ts";
+import * as PeerRouteDecisionStore from "./peer/PeerRouteDecisionStore.ts";
 import * as BotPetSync from "./botPets/BotPetSync.ts";
 import * as TagSync from "./tags/TagSync.ts";
 import * as NoisePeerTrust from "./peer/noiseTrust.ts";
@@ -1028,6 +1030,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerBotWatchdogServices),
     Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
+    Layer.provide(GitVcsDriver.layer),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(IdAllocator.layer),
@@ -1290,6 +1293,12 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Syncs managed skill definitions and blobs across linked peers on mutations and link/reconnect events.
   Layer.effectDiscard(SkillSyncService.SkillSyncService.pipe(Effect.flatMap((sync) => sync.start))),
+  // Keeps cached peer model catalogs evicted when links change or are removed.
+  Layer.effectDiscard(
+    PeerModelCatalogService.PeerModelCatalogService.pipe(
+      Effect.flatMap((catalog) => catalog.start),
+    ),
+  ),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
@@ -1323,6 +1332,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     Layer.mergeAll(
       PeerForwarding.layer,
+      PeerModelCatalogService.layer.pipe(
+        Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+      ),
+      PeerRouteDecisionStore.layer,
       PeerThreadRelay.layer,
       PeerClientPairing.layer,
       TagSync.layer,

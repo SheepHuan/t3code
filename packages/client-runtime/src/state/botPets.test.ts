@@ -31,15 +31,17 @@ const sampleSvgBase64 = Buffer.from(
 function makeManifest(input: {
   readonly id: string;
   readonly name?: string;
+  readonly format?: BotPetPackManifest["format"];
   readonly digest: string;
   readonly updatedAt: string;
   readonly deletedAt?: string | null;
   readonly updatedByEnvironmentId?: EnvironmentId;
+  readonly spriteLayout?: BotPetPackManifest["spriteLayout"];
 }): BotPetPackManifest {
   return {
     id: CustomBotPetId.make(input.id),
     name: input.name ?? input.id,
-    format: "svg",
+    format: input.format ?? "svg",
     digest: BotPetDigest.make(input.digest),
     states: BOT_PET_PACK_STATES,
     sizeBytes: NonNegativeInt.make(256),
@@ -48,6 +50,7 @@ function makeManifest(input: {
     ...(input.updatedByEnvironmentId
       ? { updatedByEnvironmentId: input.updatedByEnvironmentId }
       : {}),
+    ...(input.spriteLayout ? { spriteLayout: input.spriteLayout } : {}),
   };
 }
 
@@ -413,6 +416,108 @@ describe("client-runtime botPets sync", () => {
         ]);
         expect(syncApplyPayloads[1]?.manifests).toEqual([CustomBotPetId.make("unique-c")]);
         expect(result.transferredPackCount).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "skips spritesheet manifests and tombstones for older servers without capabilities.botPetSpritesheet while syncing compatible packs",
+    () =>
+      Effect.gen(function* () {
+        const envModern = EnvironmentId.make("env-modern");
+        const envLegacyBotPets = EnvironmentId.make("env-legacy-bot-pets");
+        const spriteDigest = "6".repeat(64);
+        const retiredSpriteDigest = "7".repeat(64);
+        const svgDigest = "8".repeat(64);
+
+        const activeSprite = makeManifest({
+          id: "hakimi",
+          name: "Hakimi",
+          format: "spritesheet",
+          digest: spriteDigest,
+          updatedAt: "2026-04-02T00:00:00.000Z",
+          spriteLayout: { cols: 8, rows: 11 },
+        });
+        const retiredSprite = makeManifest({
+          id: "old-sprite",
+          name: "Old Sprite",
+          format: "spritesheet",
+          digest: retiredSpriteDigest,
+          updatedAt: "2026-04-02T01:00:00.000Z",
+          deletedAt: "2026-04-02T01:00:00.000Z",
+          spriteLayout: { cols: 8, rows: 11 },
+        });
+        const svgPet = makeManifest({
+          id: "mochi",
+          name: "Mochi",
+          format: "svg",
+          digest: svgDigest,
+          updatedAt: "2026-04-02T02:00:00.000Z",
+        });
+
+        const syncCallsByEnv = new Map<EnvironmentId, Array<CustomBotPetId>>();
+
+        const result = yield* reconcileConnectedBotPets({
+          environments: [
+            {
+              environmentId: envA,
+              capabilities: { botPets: true, botPetSpritesheet: true },
+              hasWritePermission: true,
+              snapshot: { packs: [activeSprite, retiredSprite, svgPet] },
+            },
+            {
+              environmentId: envLegacyBotPets,
+              capabilities: { botPets: true },
+              hasWritePermission: true,
+              snapshot: { packs: [] },
+            },
+            {
+              environmentId: envModern,
+              capabilities: { botPets: true, botPetSpritesheet: true },
+              hasWritePermission: true,
+              snapshot: { packs: [] },
+            },
+          ],
+          transport: {
+            getPack: (_envId, input) => {
+              const manifest = input.id === "hakimi" ? activeSprite : svgPet;
+              return Effect.succeed({
+                manifest,
+                frames:
+                  manifest.format === "spritesheet"
+                    ? { idle: sampleSvgBase64, sheet: sampleSvgBase64 }
+                    : { idle: sampleSvgBase64 },
+              });
+            },
+            syncApply: (environmentId, input) => {
+              if (
+                environmentId === envLegacyBotPets &&
+                input.payload.manifests.some((manifest) => manifest.format === "spritesheet")
+              ) {
+                return Effect.fail(
+                  new BotPetError({ reason: "invalid", message: 'Expected "webp" | "svg"' }),
+                );
+              }
+              const list = syncCallsByEnv.get(environmentId) ?? [];
+              list.push(...input.payload.manifests.map((manifest) => manifest.id));
+              syncCallsByEnv.set(environmentId, list);
+              return Effect.succeed({
+                changed: input.payload.manifests,
+                snapshot: { packs: input.payload.manifests },
+                missingPacks: [],
+              });
+            },
+          },
+        });
+
+        expect(result.failures).toEqual([]);
+        expect(syncCallsByEnv.get(envLegacyBotPets)).toEqual([CustomBotPetId.make("mochi")]);
+        expect(syncCallsByEnv.get(envModern)).toEqual(
+          expect.arrayContaining([
+            CustomBotPetId.make("hakimi"),
+            CustomBotPetId.make("old-sprite"),
+            CustomBotPetId.make("mochi"),
+          ]),
+        );
       }),
   );
 });

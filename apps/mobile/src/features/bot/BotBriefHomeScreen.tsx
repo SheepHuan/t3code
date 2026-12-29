@@ -1,7 +1,7 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { part, plural, useGT } from "gt-react-native";
+import { part, plural, useGT, useMessages } from "gt-react-native";
 import { use, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
@@ -45,7 +45,7 @@ import {
 } from "./BotBriefShared";
 import { BotMemorySheet } from "./BotMemorySheet";
 import { BotPetIcon } from "./BotPetIcon";
-import { buildMobileBriefActiveThreads, type ActiveBotTarget } from "./bot.logic";
+import { buildMobileBriefActiveThreads, localizedBotName, type ActiveBotTarget } from "./bot.logic";
 import { useMobileMultiEnvBotInboxActions } from "./useMobileMultiEnvBotInboxActions";
 
 function formatEditorialDate(locale: string): string {
@@ -67,6 +67,7 @@ function formatEditorialDate(locale: string): string {
  */
 export function BotBriefHomeScreen() {
   const gt = useGT();
+  const m = useMessages();
   const locale = useFormattingLocale();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -119,7 +120,7 @@ export function BotBriefHomeScreen() {
 
   const activeEnvironmentId = dispatchTarget?.environmentId ?? null;
   const botName =
-    dispatchTarget !== null ? effectiveBotName(dispatchTarget.settings.botName) : defaultBotName;
+    dispatchTarget !== null ? localizedBotName(dispatchTarget.settings.botName, m) : defaultBotName;
   const petStyle = useEffectiveBotPetStyle(
     dispatchTarget?.settings.botPetStyle,
     dispatchTarget?.environmentId,

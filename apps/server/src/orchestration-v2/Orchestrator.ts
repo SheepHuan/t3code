@@ -24,7 +24,10 @@ import {
   threadIssueKeysEqual,
   threadRequiresMultipleRoots,
 } from "@t3tools/contracts";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import {
+  isRewatchableAutoMergeCancellation,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -1112,6 +1115,7 @@ function withPullRequestWatch(
   link: ThreadPullRequestLink,
   watch: ThreadPullRequestWatch | undefined,
   autoMergeOutcome?: ThreadPullRequestAutoMergeOutcome,
+  options?: { readonly clearAutoMergeOutcome?: boolean },
 ): ThreadPullRequestLink {
   const { watch: previous, endedWatch, autoMergeOutcome: previousOutcome, ...rest } = link;
   if (watch !== undefined) {
@@ -1124,7 +1128,13 @@ function withPullRequestWatch(
     };
   }
   const ended = previous ?? endedWatch;
-  const nextOutcome = autoMergeOutcome ?? previousOutcome;
+  // Clear a carried-over outcome whenever an active watch ends without a new outcome,
+  // or when an explicit unwatch converts a rewatchable auto-merge cancellation to unwatched.
+  const nextOutcome =
+    autoMergeOutcome ??
+    (previous !== undefined || options?.clearAutoMergeOutcome === true
+      ? undefined
+      : previousOutcome);
   return {
     ...rest,
     ...(ended !== undefined ? { endedWatch: withoutAutoMerge(ended) } : {}),
@@ -5572,7 +5582,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const { runs } = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"])
         .pipe(mapDispatchError(command));
-      const latest = latestExecutedRun(runs);
+      const latest = latestExecutedRun(runs.filter((run) => run.status !== "rolled_back"));
       if (latest !== null && (yield* stopReachedRun(command, command.threadId, latest.id))) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -6741,14 +6751,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) {
             return thread;
           }
+          const hasExplicitEndedWatch = (link: ThreadPullRequestLink | undefined): boolean =>
+            link?.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link);
           if (
             command.type === "thread.pull-request.watch" &&
             command.watching &&
             command.skipIfAlreadyWatched === true &&
             ((current !== undefined &&
-              (current.watch !== undefined || current.endedWatch !== undefined)) ||
+              (current.watch !== undefined || hasExplicitEndedWatch(current))) ||
               dismissed?.source === "stack-dismissed" ||
-              dismissed?.endedWatch !== undefined)
+              hasExplicitEndedWatch(dismissed))
           ) {
             return thread;
           }
@@ -6858,7 +6870,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       },
                       command.until,
                     );
-          if (watch === existing.watch && links === linked) return thread;
+          const clearingRewatchableAutoMergeCancel =
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            existing.watch === undefined &&
+            isRewatchableAutoMergeCancellation(existing);
+          if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
+            return thread;
+          }
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
               ? command.endedWatch
@@ -6875,6 +6894,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     final ? { ...link, watch: final } : link,
                     watch,
                     autoMergeOutcome,
+                    { clearAutoMergeOutcome: clearingRewatchableAutoMergeCancel },
                   )
                 : link,
             ),
@@ -12192,6 +12212,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.delegationProfileName === undefined
           ? {}
           : { delegationProfileName: command.delegationProfileName }),
+        ...(command.fallbackAttribution === undefined
+          ? {}
+          : { fallbackAttribution: command.fallbackAttribution }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -12920,6 +12943,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(command.fallbackAttribution === undefined
+          ? {}
+          : { fallbackAttribution: command.fallbackAttribution }),
+        ...(command.attachedLocalDiff === undefined
+          ? {}
+          : { attachedLocalDiff: command.attachedLocalDiff }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status,
         result: null,

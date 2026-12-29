@@ -10,6 +10,8 @@ import {
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -249,6 +251,60 @@ export const make = Effect.gen(function* () {
     return output.stdout.split(/\r?\n/u).filter(Boolean).length;
   });
 
+  const COMPLETE_LIST_CACHE_LIMIT = 256;
+  type CompleteListEntry = {
+    readonly revision: string;
+    readonly expiresAt: number;
+    readonly rows: ReadonlyArray<Json.PullRequest>;
+  };
+  // An unfiltered list under its limit is the repository's complete list for that state and query,
+  // so the later `--author` query can be answered without spawning another CLI process.
+  const completeLists = new Map<string, CompleteListEntry>();
+  const completeListKey = (input: {
+    readonly repository: string;
+    readonly state: string;
+    readonly query?: string | undefined;
+  }) => `${input.repository.toLowerCase()}\u0000${input.state}\u0000${input.query ?? ""}`;
+  const readCompleteList = (
+    key: string,
+    now: number,
+    revision: string,
+  ): CompleteListEntry | undefined => {
+    const held = completeLists.get(key);
+    if (held === undefined) return undefined;
+    if (held.expiresAt <= now || held.revision !== revision) {
+      completeLists.delete(key);
+      return undefined;
+    }
+    completeLists.delete(key);
+    completeLists.set(key, held);
+    return held;
+  };
+  const recordCompleteList = (
+    key: string,
+    revision: string,
+    expiresAt: number,
+    rows: ReadonlyArray<Json.PullRequest>,
+  ) => {
+    completeLists.delete(key);
+    completeLists.set(key, { revision, expiresAt, rows });
+    while (completeLists.size > COMPLETE_LIST_CACHE_LIMIT) {
+      const oldest = completeLists.keys().next().value;
+      if (oldest === undefined) break;
+      completeLists.delete(oldest);
+    }
+  };
+  const forgetCompleteLists = (repository?: string) => {
+    if (repository === undefined) {
+      completeLists.clear();
+      return;
+    }
+    const prefix = `${repository.toLowerCase()}\u0000`;
+    for (const key of completeLists.keys()) {
+      if (key.startsWith(prefix)) completeLists.delete(key);
+    }
+  };
+
   const dedupeUsers = <T extends { readonly mis: string }>(
     users: ReadonlyArray<T>,
     excludeLogin?: string,
@@ -340,6 +396,7 @@ export const make = Effect.gen(function* () {
     readsPublicHostWithoutCheckout: true,
     forgetChangeRequestReads: (scope) => {
       if (scope === undefined) changedFilesByPr.clear();
+      forgetCompleteLists(scope?.repository);
       return cli.invalidate(
         scope?.repository,
         scope?.preserveAuth === true ? { preserveAuth: true } : undefined,
@@ -347,9 +404,43 @@ export const make = Effect.gen(function* () {
     },
     getViewer,
     listChangeRequests: Effect.fn("MCodePullRequestProvider.listChangeRequests")(function* (input) {
+      yield* validate(input, "listChangeRequests");
       const offset = input.cursor?.delivered ?? 0;
       if (offset >= 1000) return { items: [], truncated: true, continues: false };
       const limit = Math.min(offset + input.limit + 1, 1000);
+      const key = completeListKey(input);
+      const now = yield* Clock.currentTimeMillis;
+      const revision = yield* cli.readRevision(input.repository);
+      const cached = readCompleteList(key, now, revision);
+      if (cached !== undefined) {
+        if (input.involvement === "authored") {
+          const authored = cached.rows.filter(
+            (pr) => pr.author.mis.toLowerCase() === input.viewer.toLowerCase(),
+          );
+          const page = authored.slice(offset, offset + input.limit);
+          return {
+            items: page.map(Json.providerChangeRequest),
+            cursorAdvance: page.length,
+            truncated: false,
+            continues: authored.length > offset + input.limit,
+          };
+        }
+        const page = cached.rows.slice(offset, offset + input.limit);
+        return {
+          items: page
+            .filter(
+              (pr) =>
+                input.involvement !== "reviewing" ||
+                pr.reviewers.some((user) => user.mis.toLowerCase() === input.viewer.toLowerCase()),
+            )
+            .map(Json.providerChangeRequest),
+          cursorAdvance: page.length,
+          truncated: false,
+          continues: cached.rows.length > offset + input.limit,
+        };
+      }
+      const revisionBefore =
+        input.involvement === "authored" ? undefined : yield* cli.readRevision(input.repository);
       const rows = yield* read(
         input,
         "listChangeRequests",
@@ -364,6 +455,19 @@ export const make = Effect.gen(function* () {
         ],
         Schema.Array(Json.PullRequest),
       );
+      if (revisionBefore !== undefined) {
+        const revisionAfter = yield* cli.readRevision(input.repository);
+        if (rows.length < limit && revisionAfter === revisionBefore) {
+          recordCompleteList(
+            key,
+            revisionBefore,
+            (yield* Clock.currentTimeMillis) + Duration.toMillis(MCodeCli.READ_CACHE_TTL),
+            rows,
+          );
+        } else if (rows.length >= limit) {
+          completeLists.delete(key);
+        }
+      }
       const page = rows.slice(offset, offset + input.limit);
       return {
         items: page

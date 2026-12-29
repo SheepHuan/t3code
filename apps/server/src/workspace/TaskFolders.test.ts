@@ -484,6 +484,92 @@ it.live.each([false, true])(
           yield* fileSystem.readFileString(path.join(api, "README.md")),
           "pending changes\n",
         );
+
+        // When the project checkout and one sibling checkout were removed (and the project's
+        // source branch deleted), carrySourcePath still carries surviving sibling changes, lets
+        // the missing sibling inherit its surviving source branch under newWorktreesMainBranchOnly,
+        // and resolves a valid T3_WORKTREE_BASE for worktreeLayout.create.
+        const siblingB = yield* repository("sibling-b");
+        state.trackedFolders = tracked(api, siblingB);
+        const partialPlan = (yield* taskFolders.plan({ projectId }))!;
+        const partialSource = yield* taskFolders.create({
+          plan: partialPlan,
+          branch: "feature/partial-source",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "main",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const sourceA = partialSource.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === api,
+        )!.worktreePath;
+        const sourceB = partialSource.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        yield* fileSystem.writeFileString(path.join(sourceA, "dirty.txt"), "carry-me");
+        yield* fileSystem.writeFileString(path.join(sourceB, "b.txt"), "branch-b-commit");
+        yield* run(sourceB, "add", ".");
+        yield* run(sourceB, "commit", "-m", "sibling B commit");
+        const siblingBSha = yield* run(sourceB, "rev-parse", "HEAD");
+        yield* run(siblingB, "worktree", "remove", "--force", sourceB);
+        yield* run(shop, "worktree", "remove", "--force", partialSource.taskFolder.projectPath);
+        yield* run(shop, "branch", "-D", "feature/partial-source");
+
+        const normalFork = yield* taskFolders.create({
+          plan: partialPlan,
+          branch: "feature/fork-normal",
+          carrySourcePath: partialSource.taskFolder.projectPath,
+          inheritedSourceBranch: "feature/partial-source",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "feature/partial-source",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const normalForkA = normalFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === api,
+        )!.worktreePath;
+        const normalForkB = normalFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(normalForkA, "dirty.txt")),
+          "carry-me",
+        );
+        assert.equal(yield* run(normalForkB, "rev-parse", "HEAD"), siblingBSha);
+
+        yield* fileSystem.writeFileString(
+          path.join(shop, "t3.json"),
+          JSON.stringify({
+            worktreeLayout: {
+              create:
+                'git -C "$T3_PROJECT_ROOT" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BASE" && git -C "$T3_PROJECT_ROOT/../api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_ROOT/api" main && git -C "$T3_PROJECT_ROOT/../sibling-b" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_ROOT/sibling-b" main',
+            },
+          }),
+        );
+        yield* approveLayoutCommands.pipe(Effect.provide(context));
+        const layoutPlan = (yield* taskFolders.plan({ projectId }))!;
+        const layoutFork = yield* taskFolders.create({
+          plan: layoutPlan,
+          branch: "feature/fork-layout",
+          carrySourcePath: partialSource.taskFolder.projectPath,
+          inheritedSourceBranch: "feature/partial-source",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "feature/partial-source",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        assert.isTrue(layoutFork.laidOutByProject);
+        const layoutForkA = layoutFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === api,
+        )!.worktreePath;
+        const layoutForkB = layoutFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(layoutForkA, "dirty.txt")),
+          "carry-me",
+        );
+        assert.equal(yield* run(layoutForkB, "rev-parse", "HEAD"), siblingBSha);
       }
     }).pipe(Effect.provide(layerGit), Effect.scoped);
   },

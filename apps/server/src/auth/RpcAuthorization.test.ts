@@ -148,6 +148,12 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+
+  it("lets readers inspect cached peer model catalogs under orchestration read scope", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.peerLinksModelCatalog)).toBe(
+      AuthOrchestrationReadScope,
+    );
+  });
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {

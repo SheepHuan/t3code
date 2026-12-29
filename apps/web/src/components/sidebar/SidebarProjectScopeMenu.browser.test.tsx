@@ -163,7 +163,11 @@ it("reflects live environment online state, solo actions, and privacy tagging in
   expect(onChange).toHaveBeenCalledWith(new Set([server]));
 
   await serverCheckbox.hover();
-  await page.getByRole("button", { name: "Only Server", exact: true }).click();
+  const onlyServerButton = page.getByRole("button", { name: "Only Server", exact: true });
+  await vi.waitFor(() => {
+    expect(getComputedStyle(onlyServerButton.element()).opacity).toBe("1");
+  });
+  await onlyServerButton.click();
   expect(onChange).toHaveBeenLastCalledWith(new Set([laptop]));
 
   await screen.rerender(

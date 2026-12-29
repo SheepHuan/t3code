@@ -145,6 +145,12 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
 }
 export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
 
+/** An expired peer link; keeps `capability_denied` wire code while staying distinct from permission denials. */
+export class PeerLinkExpiredFailure extends OrchestratorMcpFailure.extend<PeerLinkExpiredFailure>(
+  "PeerLinkExpiredFailure",
+)({ label: Schema.optional(Schema.String) }) {}
+export const isPeerLinkExpiredFailure = Schema.is(PeerLinkExpiredFailure);
+
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
   "PeerSessionNotStarted",
@@ -165,15 +171,20 @@ const fromLinkError = (error: PeerLinkError) =>
         { kind: "unreachable", label: error.label, urls: error.urls },
         error,
       )
-    : new OrchestratorMcpFailure({
-        code:
-          error.reason === "unknown_link"
-            ? "invalid_request"
-            : error.reason === "expired" || error.reason === "incompatible"
-              ? "capability_denied"
-              : "orchestration_error",
-        message: error.message,
-      });
+    : error.reason === "expired"
+      ? new PeerLinkExpiredFailure({
+          code: "capability_denied",
+          message: error.message,
+        })
+      : new OrchestratorMcpFailure({
+          code:
+            error.reason === "unknown_link"
+              ? "invalid_request"
+              : error.reason === "incompatible"
+                ? "capability_denied"
+                : "orchestration_error",
+          message: error.message,
+        });
 
 /** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({

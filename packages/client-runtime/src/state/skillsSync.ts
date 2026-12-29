@@ -36,6 +36,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import { AsyncResult } from "effect/reactivity";
 
 import {
   generateTagUuidV4,
@@ -793,27 +794,33 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
     const summaryByEnv = new Map<EnvironmentId, SkillSyncSummaryResult>();
     const healthyEnvs: Array<SkillSyncBridgeEnvironmentInput> = [];
 
-    for (const env of skillEligibleEnvs) {
-      const summary = yield* input.transport.syncSummary(env.environmentId).pipe(
-        Effect.matchEffect({
-          onFailure: (error) => {
-            pendingEnvironmentSet.add(env.environmentId);
-            return recordFailure({
-              stage: "summary",
-              environmentId: env.environmentId,
-              error,
-            }).pipe(Effect.as(null));
-          },
-          onSuccess: (value) => Effect.succeed(value),
-        }),
-      );
-      if (summary !== null) {
-        summaryByEnv.set(env.environmentId, summary);
-        healthyEnvs.push(env);
-        const report = reportStateByEnv.get(env.environmentId);
+    const summaryOutcomes = yield* Effect.forEach(
+      skillEligibleEnvs,
+      (env) =>
+        input.transport.syncSummary(env.environmentId).pipe(
+          Effect.match({
+            onFailure: (error) => ({ ok: false as const, env, error }),
+            onSuccess: (summary) => ({ ok: true as const, env, summary }),
+          }),
+        ),
+      { concurrency: "unbounded" },
+    );
+
+    for (const outcome of summaryOutcomes) {
+      if (outcome.ok) {
+        summaryByEnv.set(outcome.env.environmentId, outcome.summary);
+        healthyEnvs.push(outcome.env);
+        const report = reportStateByEnv.get(outcome.env.environmentId);
         if (report !== undefined) {
-          report.bridgeOptedIn = summary.skillSyncBridgeOptIn;
+          report.bridgeOptedIn = outcome.summary.skillSyncBridgeOptIn;
         }
+      } else {
+        pendingEnvironmentSet.add(outcome.env.environmentId);
+        yield* recordFailure({
+          stage: "summary",
+          environmentId: outcome.env.environmentId,
+          error: outcome.error,
+        });
       }
     }
 
@@ -1590,4 +1597,135 @@ export function createSkillSyncBridgeCoordinator<TResult, ERun = never>(
     isRunning: () => inFlight,
     drain,
   };
+}
+
+export interface SkillsBridgeTriggerEnvironmentInput {
+  readonly environmentId: EnvironmentId;
+  readonly configLoaded: boolean;
+  readonly supportsTags: boolean;
+  readonly supportsSkills: boolean;
+  readonly bridgeOptIn: boolean;
+  readonly tagResult?: AsyncResult.AsyncResult<TagRegistrySnapshot, unknown> | undefined;
+  readonly skillResult?: AsyncResult.AsyncResult<SkillSyncedState, unknown> | undefined;
+}
+
+export interface SkillsBridgeCleanReconcileState {
+  readonly entries: ReadonlyMap<EnvironmentId, string>;
+  readonly legacyEnvironmentIds: ReadonlySet<EnvironmentId>;
+}
+
+const isInitialSubscriptionPending = (result: AsyncResult.AsyncResult<unknown, unknown>): boolean =>
+  !AsyncResult.isSuccess(result) && !(AsyncResult.isFailure(result) && !result.waiting);
+
+/**
+ * Computes a deterministic trigger key from environments whose config and initial tag/skill
+ * subscriptions have settled, so reconnecting peers do not fire premature reconciliations
+ * followed immediately by a dirty rerun when their first frames arrive.
+ */
+export function deriveSkillsBridgeTriggerKey(
+  environments: ReadonlyArray<SkillsBridgeTriggerEnvironmentInput>,
+): string | null {
+  const sorted = [...environments].sort((left, right) =>
+    compareStrings(left.environmentId, right.environmentId),
+  );
+  const readyEntries: Array<readonly [EnvironmentId, string]> = [];
+  let readySkillSyncCount = 0;
+
+  for (const env of sorted) {
+    if (!env.configLoaded) continue;
+
+    let tagSig = "na";
+    if (env.supportsTags) {
+      if (env.tagResult === undefined || isInitialSubscriptionPending(env.tagResult)) {
+        continue;
+      }
+      if (AsyncResult.isSuccess(env.tagResult)) {
+        const tagsPart = [...env.tagResult.value.tags]
+          .sort((left, right) => compareStrings(left.id, right.id))
+          .map(
+            (tag) =>
+              `${tag.id}:${tag.updatedAt}:${tag.deletedAt ?? ""}:${tag.mergedIntoTagId ?? ""}`,
+          )
+          .join(",");
+        const bindingsPart = [...env.tagResult.value.repositoryTags]
+          .sort((left, right) => {
+            const byRepo = compareStrings(left.repositoryKey, right.repositoryKey);
+            return byRepo !== 0 ? byRepo : compareStrings(left.tagId, right.tagId);
+          })
+          .map(
+            (binding) =>
+              `${binding.repositoryKey}:${binding.tagId}:${binding.updatedAt}:${binding.deletedAt ?? ""}`,
+          )
+          .join(",");
+        tagSig = `ready:${tagsPart}#${bindingsPart}`;
+      } else {
+        tagSig = "error";
+      }
+    }
+
+    let skillSig = "na";
+    if (env.supportsSkills) {
+      if (env.skillResult === undefined || isInitialSubscriptionPending(env.skillResult)) {
+        continue;
+      }
+      if (AsyncResult.isSuccess(env.skillResult)) {
+        const defsPart = [...env.skillResult.value.definitions]
+          .sort((left, right) => compareStrings(left.id, right.id))
+          .map((definition) => {
+            const clock = maxSkillDefinitionClock(definition);
+            return `${definition.id}:${clock.physicalMs}:${clock.logical}:${clock.environmentId}:${definition.desiredRelease.value.digest}:${definition.propagation.value.mode}:${definition.deleted.value ?? ""}`;
+          })
+          .join(",");
+        const installsPart = [...env.skillResult.value.installations]
+          .sort((left, right) => compareStrings(left.skillId, right.skillId))
+          .map(
+            (installation) =>
+              `${installation.skillId}:${installation.status}:${installation.installedDigest ?? ""}`,
+          )
+          .join(",");
+        skillSig = `ready:${defsPart}#${installsPart}`;
+      } else {
+        skillSig = "error";
+      }
+      readySkillSyncCount += 1;
+    }
+
+    readyEntries.push([
+      env.environmentId,
+      `t=${env.supportsTags ? 1 : 0}|s=${env.supportsSkills ? 1 : 0}|opt=${env.bridgeOptIn ? 1 : 0}|tags=${tagSig}|skills=${skillSig}`,
+    ]);
+  }
+
+  if (readyEntries.length < 2 || readySkillSyncCount === 0) return null;
+  return JSON.stringify(readyEntries);
+}
+
+export function parseSkillsBridgeTriggerKey(key: string): ReadonlyMap<EnvironmentId, string> {
+  const entries = JSON.parse(key) as ReadonlyArray<readonly [EnvironmentId, string]>;
+  return new Map(entries);
+}
+
+/**
+ * Returns true when `nextEntries` is a strict subset of a previously converged environment set
+ * with identical per-environment signatures and no removed legacy server (whose removal must
+ * still refresh `legacyEnvironmentIds` in bridge status).
+ */
+export function isConvergedSkillsBridgeSubsetShrink(
+  lastClean: SkillsBridgeCleanReconcileState | null,
+  nextEntries: ReadonlyMap<EnvironmentId, string>,
+): boolean {
+  if (lastClean === null || nextEntries.size >= lastClean.entries.size) {
+    return false;
+  }
+  for (const [environmentId, signature] of nextEntries) {
+    if (lastClean.entries.get(environmentId) !== signature) {
+      return false;
+    }
+  }
+  for (const environmentId of lastClean.entries.keys()) {
+    if (!nextEntries.has(environmentId) && lastClean.legacyEnvironmentIds.has(environmentId)) {
+      return false;
+    }
+  }
+  return true;
 }

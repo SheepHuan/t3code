@@ -49,6 +49,7 @@ import { workspaceBottomNavigationColors } from "./workspace-navigation-colors";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+const BOT_PET_HAKIMI_ICON = require("../../../../assets/icons/bot-pet-hakimi.png");
 const BOT_PET_DEWEY_ICON = require("../../../../assets/icons/bot-pet-dewey.png");
 const BOT_PET_PIXEL_CAT_ICON = require("../../../../assets/icons/bot-pet-pixel-cat.png");
 
@@ -192,11 +193,17 @@ export function WorkspaceNativeTabs(props: {
           },
           renderingMode: "original",
         } as const)
-      : ({
-          type: "imageSource",
-          imageSource: botPetStyle === "pixel_cat" ? BOT_PET_PIXEL_CAT_ICON : BOT_PET_DEWEY_ICON,
-          renderingMode: "template",
-        } as const);
+      : botPetStyle === "dewey" || botPetStyle === "pixel_cat"
+        ? ({
+            type: "imageSource",
+            imageSource: botPetStyle === "pixel_cat" ? BOT_PET_PIXEL_CAT_ICON : BOT_PET_DEWEY_ICON,
+            renderingMode: "template",
+          } as const)
+        : ({
+            type: "imageSource",
+            imageSource: BOT_PET_HAKIMI_ICON,
+            renderingMode: "original",
+          } as const);
   const botAccessibilityLabel =
     botPendingCount > 0
       ? gt`${plural(

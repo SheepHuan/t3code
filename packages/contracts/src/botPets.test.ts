@@ -45,11 +45,14 @@ function makeManifest(input: {
 
 describe("botPets contracts", () => {
   it("validates built-in and custom Bot pet styles while rejecting reserved or unsafe slugs", () => {
+    expect(decodeBotPetStyle("hakimi")).toBe("hakimi");
     expect(decodeBotPetStyle("dewey")).toBe("dewey");
     expect(decodeBotPetStyle("pixel_cat")).toBe("pixel_cat");
+    expect(decodeBotPetStyle("custom:hakimi")).toBe("custom:hakimi");
     expect(decodeBotPetStyle("custom:mochi-cat")).toBe("custom:mochi-cat");
     expect(isBotPetStyle("custom:mochi-2")).toBe(true);
     expect(parseCustomBotPetId(customBotPetStyle(CustomBotPetId.make("mochi-2")))).toBe("mochi-2");
+    expect(parseCustomBotPetId("hakimi")).toBeNull();
     expect(parseCustomBotPetId("dewey")).toBeNull();
     expect(parseCustomBotPetId("pixel_cat")).toBeNull();
 
@@ -59,7 +62,7 @@ describe("botPets contracts", () => {
     }
   });
 
-  it("resolves effective Bot pet style with explicit > per-env > global > env default > dewey precedence", () => {
+  it("resolves effective Bot pet style with explicit > per-env > global > env default > hakimi precedence", () => {
     const envA = EnvironmentId.make("env-a");
     const envB = EnvironmentId.make("env-b");
     const envOverrides = { [envA]: "custom:mochi" as BotPetStyle };
@@ -102,7 +105,7 @@ describe("botPets contracts", () => {
       }),
     ).toBe("custom:yuzu");
 
-    expect(resolveEffectiveBotPetStyle({})).toBe("dewey");
+    expect(resolveEffectiveBotPetStyle({})).toBe("hakimi");
   });
 
   it("merges Bot pet manifests via LWW with tombstones and content-hash deduplication", () => {

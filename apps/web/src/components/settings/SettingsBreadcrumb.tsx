@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { effectiveBotName } from "@t3tools/contracts";
+import { localizedBotName } from "../../lib/bot";
 import { msg, useMessages } from "gt-react";
 import {
   WorkspaceBreadcrumb,
@@ -24,6 +24,7 @@ function settingsBreadcrumbLabel(pathname: string): string | null {
 
 /** The Bot page is named after the assistant, which the user can rename. */
 function useBotBreadcrumbLabel(pathname: string): string | null {
+  const m = useMessages();
   const scope = useOptionalSettingsScope();
   if ((pathname.replace(/\/+$/, "") || "/") !== "/settings/bot") return null;
   const selectedSettings = scope?.environment?.serverConfig?.settings;
@@ -33,7 +34,7 @@ function useBotBreadcrumbLabel(pathname: string): string | null {
       (environment) => environment.serverConfig?.settings.botEnabled === true,
     )?.serverConfig?.settings ??
     null;
-  return settings ? effectiveBotName(settings.botName) : null;
+  return settings ? localizedBotName(settings.botName, m) : null;
 }
 
 export function SettingsBreadcrumb({

@@ -1,4 +1,8 @@
-import type { ThreadPullRequestKey, ThreadPullRequestLink } from "@t3tools/contracts";
+import type {
+  PullRequestAutoMergeStopReason,
+  ThreadPullRequestKey,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts";
 import { makeThreadPullRequests } from "@t3tools/source-control-core/shared/threadPullRequests";
 
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
@@ -46,5 +50,41 @@ export function pullRequestUrlMatchesLink(url: string, link: ThreadPullRequestLi
   return threadPullRequestKeysEqual(
     { ...link, target: undefined },
     { ...canonical, target: undefined },
+  );
+}
+
+const REWATCHABLE_AUTO_MERGE_STOP_REASONS: ReadonlySet<PullRequestAutoMergeStopReason> = new Set([
+  "checks-failed",
+  "checks-awaiting-approval",
+  "no-checks",
+  "conflicting",
+  "needs-rebase",
+  "changes-requested",
+  "new-comments",
+  "head-changed",
+  "merge-queue-removed",
+  "merge-failed",
+]);
+
+/**
+ * True when a PR link lost its watch only because server auto-merge was cancelled for an open-PR
+ * condition (not an explicit unwatch, terminal/draft transition, or unreadable host failure).
+ */
+export function isRewatchableAutoMergeCancellation(
+  link: Pick<ThreadPullRequestLink, "watch" | "endedWatch" | "autoMergeOutcome">,
+): boolean {
+  if (
+    link.watch !== undefined ||
+    link.endedWatch === undefined ||
+    link.autoMergeOutcome?.status !== "cancelled" ||
+    link.autoMergeOutcome.reason === undefined ||
+    !REWATCHABLE_AUTO_MERGE_STOP_REASONS.has(link.autoMergeOutcome.reason)
+  ) {
+    return false;
+  }
+  const endedStartedAtMs = Date.parse(link.endedWatch.startedAt);
+  const outcomeAtMs = Date.parse(link.autoMergeOutcome.at);
+  return (
+    !Number.isNaN(endedStartedAtMs) && !Number.isNaN(outcomeAtMs) && endedStartedAtMs <= outcomeAtMs
   );
 }

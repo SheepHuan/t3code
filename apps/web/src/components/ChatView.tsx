@@ -71,6 +71,7 @@ import {
 } from "./ChatView.logic";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
 import {
+  canOfferWorktreeForkDestination,
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   resolveProactiveDiffIsGitRepo,
@@ -143,7 +144,6 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   botLaneTargetThreadId,
-  effectiveBotName,
   missingWorkspacePath,
   sideChatContextThreadId,
   threadRequiresMultipleRoots,
@@ -325,7 +325,7 @@ import {
 } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
-import { filterNonBotProjects } from "../lib/bot";
+import { filterNonBotProjects, localizedBotName } from "../lib/bot";
 import { BotCornerPet, BotTopbarCapsule } from "./bot/BotAmbientAnchors";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { BotEmptyWelcome } from "./bot/BotEmptyWelcome";
@@ -1013,7 +1013,7 @@ export default function ChatView(props: ChatViewProps) {
     serverProjection,
   );
   const settings = useEnvironmentSettings(environmentId);
-  const botDisplayName = effectiveBotName(settings.botName);
+  const botDisplayName = localizedBotName(settings.botName, m);
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -5078,7 +5078,12 @@ export default function ChatView(props: ChatViewProps) {
                             true &&
                           activeThread.projectId !== null &&
                           !activeProjectIsScratch &&
-                          (isGitRepo || hasBoundWorkspaceRepositories)
+                          canOfferWorktreeForkDestination({
+                            isGitRepo,
+                            hasBoundWorkspaceRepositories,
+                            hasWorktreePath: activeThread.worktreePath !== null,
+                            tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+                          })
                             ? {
                                 inWorktree:
                                   activeThread.worktreePath !== null ||

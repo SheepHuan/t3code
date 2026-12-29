@@ -4,11 +4,13 @@ import { assert, describe, it } from "vite-plus/test";
 import {
   buildMenuItems,
   canThreadInitializeGit,
+  canThreadMutateWorkspace,
   requiresDefaultBranchConfirmation,
   resolveChangesTotals,
   resolveLiveThreadBranchUpdate,
   resolveQuickAction,
   getMenuActionDisabledReason,
+  showsInlineCreatePrAction,
 } from "./GitActionsControl.logic";
 
 function status(overrides: Partial<VcsStatusResult> = {}): VcsStatusResult {
@@ -240,7 +242,7 @@ describe("resolveChangesTotals", () => {
 });
 
 describe("canThreadInitializeGit", () => {
-  it("allows regular threads and blocks local/remote subagents, read-only workspaces, and side chats", () => {
+  it("allows regular root threads and blocks subagents, read-only, side chats, worktrees, and bound workspaces", () => {
     assert.isTrue(canThreadInitializeGit(null));
     assert.isTrue(
       canThreadInitializeGit({
@@ -255,6 +257,94 @@ describe("canThreadInitializeGit", () => {
       canThreadInitializeGit({
         lineage: { relationshipToParent: null },
         delegatedFrom: { environmentId: "env-remote", threadId: "parent" },
+      }),
+    );
+    assert.isFalse(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        worktreePath: "/work/.t3/worktrees/workspace-1/repo",
+      }),
+    );
+    assert.isFalse(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        workspace: { id: "rev-1" },
+      }),
+    );
+    const worktreeThread = {
+      lineage: { relationshipToParent: null },
+      worktreePath: "/work/.t3/worktrees/workspace-1/repo",
+      workspace: { id: "rev-1" },
+    };
+    assert.isFalse(canThreadInitializeGit(worktreeThread));
+    assert.isTrue(canThreadMutateWorkspace(worktreeThread));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { relationshipToParent: "subagent" } }));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { readOnlyWorkspace: true } }));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { sideChat: true } }));
+  });
+});
+
+describe("showsInlineCreatePrAction", () => {
+  it("hides Create PR when an open PR exists and shows it for unsubmitted changes without an open PR", () => {
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: true,
+          aheadCount: 1,
+          pr: {
+            number: 802,
+            title: "Open PR",
+            url: "https://github.com/org/repo/pull/802",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "open",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isTrue(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: true,
+          pr: {
+            number: 602,
+            title: "Merged PR",
+            url: "https://github.com/org/repo/pull/602",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "merged",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: false,
+          aheadCount: 0,
+          aheadOfDefaultCount: 0,
+          pr: {
+            number: 602,
+            title: "Merged PR",
+            url: "https://github.com/org/repo/pull/602",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "merged",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({ hasWorkingTreeChanges: true }),
+        canWriteSourceControl: false,
+        pullRequestsEnabled: true,
       }),
     );
   });

@@ -44,7 +44,7 @@ import {
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
-import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
+import { offersLinkedEnvironmentsAtom, usePeerModelCatalog } from "~/state/peerLinks";
 import {
   pullRequestEnvironment,
   usePullRequestList,
@@ -168,6 +168,10 @@ export function useComposerMenuItems({
   const environmentIdentities = useEnvironmentIdentities();
   const environmentMachines = useEnvironmentMachines();
   const offersMachines = useAtomValue(offersLinkedEnvironmentsAtom(environmentId));
+  const peerModelCatalog = usePeerModelCatalog(
+    environmentId,
+    isPathTrigger && questionAttachmentTarget === null && linkedEnvironments.size > 0,
+  );
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
@@ -274,6 +278,7 @@ export function useComposerMenuItems({
         ...matchComposerModelItems({
           instanceEntries: modelMentions.instanceEntries,
           modelOptionsByInstance: modelMentions.modelOptionsByInstance,
+          peerCatalogs: peerModelCatalog.environments,
           query: pathTriggerQuery,
         }),
         ...matchComposerProjectItems({

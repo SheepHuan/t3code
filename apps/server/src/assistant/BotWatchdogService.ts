@@ -247,6 +247,7 @@ function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): b
   const snoozedUntil = millisOf(shell.snoozedUntil);
   if (snoozedUntil !== null && snoozedUntil > nowMs) return true;
   if (shell.settledOverride === "active") return false;
+  if (shell.settledOverride === "settled") return true;
   return shell.settledAt != null;
 }
 
@@ -2151,7 +2152,7 @@ const make = Effect.gen(function* () {
 
       if (settings.botGlobalSupervision) {
         const snapshot = yield* projections
-          .getShellSnapshot({ location: "active", listedOnly: true })
+          .getShellSnapshot({ location: "active", listedOnly: true, unsettledOnly: true })
           .pipe(Effect.orElseSucceed(() => null));
         // A transient read failure must not wipe circuits, mutes, or recovery counters.
         if (snapshot === null) return;

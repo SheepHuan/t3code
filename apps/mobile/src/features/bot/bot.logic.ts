@@ -27,6 +27,7 @@ import type {
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   DEFAULT_BOT_ICON,
+  effectiveBotName,
   resolveEffectiveBotPetStyle as resolveEffectiveBotPetStyleFromContracts,
   type BotIconId,
   type BotPetStyle,
@@ -41,6 +42,18 @@ import {
   type WechatState,
   type WorkItemSummary,
 } from "@t3tools/contracts";
+import { msg } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
+
+export const DEFAULT_BOT_NAME_MSG = msg({ context: "default bot name" })`Bot`;
+
+export function localizedBotName(
+  name: string | null | undefined,
+  resolve: MessageResolver,
+): string {
+  return effectiveBotName(name, resolve(DEFAULT_BOT_NAME_MSG));
+}
 
 /** A connected environment with Bot enabled, as the Bot page and bottom tab render it. */
 export interface ActiveBotTarget {

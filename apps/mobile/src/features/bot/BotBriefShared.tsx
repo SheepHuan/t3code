@@ -11,7 +11,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type BotRouterOverviewSnapshot,
   type EnvironmentId,
@@ -46,7 +45,9 @@ import {
 import { BotInboxCard, BotSettledReceiptRow } from "./BotInboxCard";
 import type { BotPetVisualState } from "./BotPetIcon";
 import {
+  DEFAULT_BOT_NAME_MSG,
   formatMobileCompactAge,
+  localizedBotName,
   type ActiveBotTarget,
   type MobileBriefActiveThreadRow,
   type MobileBriefThreadStatus,
@@ -398,8 +399,8 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
   if (props.activeTab === "active") {
     const dispatchBotName =
       props.dispatchTarget !== null
-        ? effectiveBotName(props.dispatchTarget.settings.botName)
-        : gt`Bot`;
+        ? localizedBotName(props.dispatchTarget.settings.botName, m)
+        : m(DEFAULT_BOT_NAME_MSG);
     const hasQuickLinks =
       props.dispatchTarget !== null &&
       (props.onOpenSupervision !== undefined || props.onOpenChat !== undefined);
@@ -567,7 +568,7 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
           const globalSupervision =
             envOptimistic?.botGlobalSupervision ?? target.settings.botGlobalSupervision;
           const autoRemediate = envOptimistic?.botAutoRemediate ?? target.settings.botAutoRemediate;
-          const targetBotName = effectiveBotName(target.settings.botName);
+          const targetBotName = localizedBotName(target.settings.botName, m);
           return (
             <View
               key={target.environmentId}

@@ -2953,3 +2953,68 @@ it("fills a secret request field that holds only whitespace from a composer past
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
 });
+
+it("links the Bot name in a mention receipt directly to Bot chat without a trailing Open action", async () => {
+  setup();
+  const at = DateTime.makeUnsafe(CREATED_AT);
+  const botThreadId = ThreadId.make("bot:main");
+  const excerpt = "这个对话你没监督吗？为什么他让我来操作的时候，你没有代我回复，让他提交 PR 呢？";
+  const entries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      v2Item("system_notice", {
+        id: "turn-item:bot-mention:message:1",
+        title: "Sent to 哈基米",
+        level: "info",
+        message: `哈基米 is now supervising this thread. Sent to 哈基米 without adding to this thread's context: "${excerpt}"`,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        botMentionReceipt: {
+          botName: "哈基米",
+          botThreadId,
+          excerpt,
+        },
+      }),
+    ],
+    optimisticMessages: [],
+  });
+
+  const container = document.createElement("div");
+  container.style.cssText = "height: 400px; width: 900px; display: flex; flex-direction: column;";
+  await using screen = await render(
+    <MessagesTimeline {...baseProps()} timelineEntries={entries} />,
+    { container, locale: "zh" },
+  );
+
+  let row: HTMLElement | null = null;
+  await vi.waitFor(() => {
+    row = container.querySelector<HTMLElement>('[data-v2-item-type="system_notice"]');
+    expect(row).not.toBeNull();
+  });
+
+  const noticeRow = row!;
+  expect(noticeRow.textContent).toContain("已转交 哈基米");
+  expect(noticeRow.textContent).toContain("已开启监督 · 未写入当前上下文");
+  expect(noticeRow.textContent).toContain(`“${excerpt}”`);
+  expect(noticeRow.textContent).not.toContain("打开 哈基米");
+
+  const links = [...noticeRow.querySelectorAll<HTMLAnchorElement>("a")];
+  expect(links).toHaveLength(1);
+  const [botLink] = links;
+  expect(botLink?.textContent).toBe("哈基米");
+  expect(botLink?.getAttribute("aria-label")).toBe("打开 哈基米");
+  expect(botLink?.getAttribute("data-bot-mention-chip")).toBe("true");
+  expect(botLink?.querySelector("svg, img")).not.toBeNull();
+  expect(noticeRow.querySelectorAll("svg, img")).toHaveLength(1);
+  const href = new URL(botLink!.getAttribute("href")!, "http://t3.test");
+  expect(href.pathname).toBe("/bot");
+  expect(href.searchParams.get("env")).toBe(ENVIRONMENT_ID);
+  expect(href.searchParams.get("view")).toBe("router");
+
+  await userEvent.click(botLink!);
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/bot");
+    expect(screen.router?.state.location.searchStr).toContain(`env=${ENVIRONMENT_ID}`);
+    expect(screen.router?.state.location.searchStr).toContain("view=router");
+  });
+});

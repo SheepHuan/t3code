@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { closeBotAmbientSheet, useBotAmbientState } from "./botAmbientStore";
 import type { BotPetVisualState } from "./botPetState";
 import type { AllEnvironmentsBotData } from "./useAllEnvironmentsBotData";
@@ -138,8 +138,22 @@ function withCleanState(): Disposable {
 }
 
 describe("BotPetIcon", () => {
-  it("resolves explicit petStyle over client override and defaults to Dewey", async () => {
+  it("defaults to Hakimi when unoverridden and resolves explicit petStyle over client override", async () => {
     using _cleanup = withCleanState();
+
+    await using defaultScreen = await render(
+      <div data-testid="default-hakimi">
+        <BotPetIcon visualState="idle" animated interactive />
+      </div>,
+    );
+    const defaultPet = defaultScreen.container.querySelector(
+      '[data-testid="default-hakimi"] [data-bot-pet-style]',
+    );
+    expect(defaultPet?.getAttribute("data-bot-pet-style")).toBe("hakimi");
+    expect(
+      defaultPet?.querySelector('[data-bot-pet-sprite="true"]')?.getAttribute("data-sprite-rows"),
+    ).toBe("11");
+
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, botPetStyleOverride: "pixel_cat" });
 
     await using screen = await render(
@@ -150,6 +164,9 @@ describe("BotPetIcon", () => {
         <div data-testid="explicit-dewey">
           <BotPetIcon petStyle="dewey" visualState="attention" hideCornerCue />
         </div>
+        <div data-testid="explicit-hakimi">
+          <BotPetIcon petStyle="hakimi" visualState="idle" animated interactive />
+        </div>
       </div>,
     );
 
@@ -159,10 +176,17 @@ describe("BotPetIcon", () => {
     const explicitPet = screen.container.querySelector(
       '[data-testid="explicit-dewey"] [data-bot-pet-style]',
     );
+    const hakimiPet = screen.container.querySelector(
+      '[data-testid="explicit-hakimi"] [data-bot-pet-style]',
+    );
     expect(overridePet?.getAttribute("data-bot-pet-style")).toBe("pixel_cat");
     expect(overridePet?.getAttribute("data-bot-pet-state")).toBe("attention");
     expect(explicitPet?.getAttribute("data-bot-pet-style")).toBe("dewey");
     expect(explicitPet?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(hakimiPet?.getAttribute("data-bot-pet-style")).toBe("hakimi");
+    expect(
+      hakimiPet?.querySelector('[data-bot-pet-sprite="true"]')?.getAttribute("data-sprite-rows"),
+    ).toBe("11");
   });
 });
 
@@ -338,6 +362,155 @@ describe("Bot ambient entry anchors", () => {
         col: sprite?.getAttribute("data-sprite-col"),
       }))
       .toEqual({ mode: "look", row: "9", col: "4" });
+
+    // Leaving idle clears the look cell so returning to idle resumes idle instead of a stale gaze.
+    await screen.rerender(
+      <div className="p-24">
+        <BotPetSprite
+          sheetUrl={fakeSheetUrl}
+          layout={{ cols: 8, rows: 11 }}
+          visualState="attention"
+          interactive
+          className="size-14"
+        />
+      </div>,
+    );
+    await expect
+      .poll(() => ({
+        mode: sprite?.getAttribute("data-sprite-mode"),
+        row: sprite?.getAttribute("data-sprite-row"),
+      }))
+      .toEqual({ mode: "attention", row: "6" });
+
+    await screen.rerender(
+      <div className="p-24">
+        <BotPetSprite
+          sheetUrl={fakeSheetUrl}
+          layout={{ cols: 8, rows: 11 }}
+          visualState="idle"
+          interactive
+          className="size-14"
+        />
+      </div>,
+    );
+    await expect
+      .poll(() => ({
+        mode: sprite?.getAttribute("data-sprite-mode"),
+        row: sprite?.getAttribute("data-sprite-row"),
+      }))
+      .toEqual({ mode: "idle", row: "0" });
+
+    // Working briefly follows the cursor (including over children that call stopPropagation),
+    // clears lookCell when switching between idle and working, and returns after the shorter timeout.
+    {
+      using _timers = fakeTimers();
+      await screen.rerender(
+        <div
+          className="p-24"
+          onPointerMove={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          <BotPetSprite
+            sheetUrl={fakeSheetUrl}
+            layout={{ cols: 8, rows: 11 }}
+            visualState="working"
+            interactive
+            className="size-14"
+          />
+          <button type="button" data-testid="stop-prop-target">
+            Inner
+          </button>
+        </div>,
+      );
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("working");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("7");
+
+      const stopPropTarget = screen.container.querySelector('[data-testid="stop-prop-target"]')!;
+      await act(() => {
+        stopPropTarget.dispatchEvent(
+          new PointerEvent("pointermove", {
+            bubbles: true,
+            clientX: rect.left + rect.width / 2 + 120,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      });
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("look");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("9");
+      expect(sprite?.getAttribute("data-sprite-col")).toBe("4");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_200);
+      });
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("working");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("7");
+
+      // Switching working -> idle while looking drops the working lookCell instead of carrying it over.
+      await act(() => {
+        window.dispatchEvent(
+          new PointerEvent("pointermove", {
+            clientX: rect.left + rect.width / 2 - 120,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      });
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("look");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("10");
+
+      await screen.rerender(
+        <div className="p-24">
+          <BotPetSprite
+            sheetUrl={fakeSheetUrl}
+            layout={{ cols: 8, rows: 11 }}
+            visualState="idle"
+            interactive
+            className="size-14"
+          />
+        </div>,
+      );
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("idle");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("0");
+
+      // Switching idle -> working while looking drops the idle lookCell too.
+      await act(() => {
+        window.dispatchEvent(
+          new PointerEvent("pointermove", {
+            clientX: rect.left + rect.width / 2 + 120,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      });
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("look");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("9");
+
+      await screen.rerender(
+        <div className="p-24">
+          <BotPetSprite
+            sheetUrl={fakeSheetUrl}
+            layout={{ cols: 8, rows: 11 }}
+            visualState="working"
+            interactive
+            className="size-14"
+          />
+        </div>,
+      );
+      expect(sprite?.getAttribute("data-sprite-mode")).toBe("working");
+      expect(sprite?.getAttribute("data-sprite-row")).toBe("7");
+    }
+
+    // Restore idle before hover gesture assertion.
+    await screen.rerender(
+      <div className="p-24">
+        <BotPetSprite
+          sheetUrl={fakeSheetUrl}
+          layout={{ cols: 8, rows: 11 }}
+          visualState="idle"
+          interactive
+          className="size-14"
+        />
+      </div>,
+    );
 
     // Hovering triggers the waving gesture (row 3).
     sprite!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));

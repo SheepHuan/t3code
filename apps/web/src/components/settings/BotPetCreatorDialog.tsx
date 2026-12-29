@@ -505,7 +505,7 @@ export function BotPetCreatorDialog({
                       ))}
                     </div>
                     <p className="text-2xs text-muted-foreground">
-                      {gt`Hover to wave, click to jump, or move your cursor around while idle.`}
+                      {gt`Hover to wave, click to jump, or move your cursor around while idle or working.`}
                     </p>
                   </div>
                 </div>
