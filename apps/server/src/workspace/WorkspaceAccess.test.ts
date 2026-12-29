@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { emptyProjection, threadShellFromProjection } from "../orchestration-v2/ProjectionStore.ts";
@@ -28,10 +29,23 @@ it.effect(
         payload: thread,
       });
       const writes = yield* Ref.make(0);
+      const missingCwd = "/tmp/missing-cleaned-worktree";
       const dependencies = Layer.mergeAll(
         Layer.succeed(
           FileSystem.FileSystem,
-          FileSystem.makeNoop({ realPath: (value) => Effect.succeed(value) }),
+          FileSystem.makeNoop({
+            realPath: (value) =>
+              value === missingCwd
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "NotFound",
+                      module: "FileSystem",
+                      method: "realPath",
+                      pathOrDescriptor: value,
+                    }),
+                  )
+                : Effect.succeed(value),
+          }),
         ),
         Layer.mock(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver)({
           inspect: () => Effect.succeed(workspace.resources[1]!.identity),
@@ -95,6 +109,21 @@ it.effect(
         }
         assert.equal(yield* Ref.get(writes), 0);
         yield* access.run({ cwd: resource.checkoutRoot, repositoryTarget: target }, write);
+        assert.equal(yield* Ref.get(writes), 1);
+        const missingScopedError = yield* access
+          .run({ cwd: missingCwd, repositoryTarget: target }, write)
+          .pipe(Effect.flip);
+        assert.strictEqual(
+          missingScopedError.detail,
+          "The repository directory does not exist on disk.",
+        );
+        const missingUnscopedError = yield* access
+          .run({ cwd: missingCwd }, write)
+          .pipe(Effect.flip);
+        assert.strictEqual(
+          missingUnscopedError.detail,
+          "The repository directory does not exist on disk.",
+        );
         assert.equal(yield* Ref.get(writes), 1);
       }).pipe(Effect.provide(WorkspaceAccess.layer.pipe(Layer.provide(dependencies))));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

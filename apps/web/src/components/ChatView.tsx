@@ -71,6 +71,7 @@ import {
 } from "./ChatView.logic";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
 import {
+  canOfferWorktreeForkDestination,
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   resolveProactiveDiffIsGitRepo,
@@ -5078,7 +5079,12 @@ export default function ChatView(props: ChatViewProps) {
                             true &&
                           activeThread.projectId !== null &&
                           !activeProjectIsScratch &&
-                          (isGitRepo || hasBoundWorkspaceRepositories)
+                          canOfferWorktreeForkDestination({
+                            isGitRepo,
+                            hasBoundWorkspaceRepositories,
+                            hasWorktreePath: activeThread.worktreePath !== null,
+                            tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+                          })
                             ? {
                                 inWorktree:
                                   activeThread.worktreePath !== null ||

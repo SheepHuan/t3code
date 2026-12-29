@@ -59,6 +59,13 @@ export const layer = Layer.effect(
             cwd: input.cwd,
             detail,
           });
+        const resolveRealPath = (cwd: string) =>
+          fs.realPath(cwd).pipe(
+            Effect.catchIf(
+              (error) => error.reason._tag === "NotFound",
+              () => Effect.fail(reject("The repository directory does not exist on disk.")),
+            ),
+          );
         const target = input.repositoryTarget;
         if (
           target !== undefined &&
@@ -71,7 +78,7 @@ export const layer = Layer.effect(
           if (write === "agent")
             return yield* reject("Select a repository from the task workspace.");
           const shell = yield* threads.getShellSnapshot();
-          const cwd = yield* fs.realPath(input.cwd);
+          const cwd = yield* resolveRealPath(input.cwd);
           const containingResources = [...shell.threads, ...shell.archivedThreads]
             .flatMap((thread) => thread.workspace?.resources ?? [])
             .filter((resource) => {
@@ -107,7 +114,7 @@ export const layer = Layer.effect(
           projection.thread.deletedAt !== null
         )
           return yield* reject("The task workspace changed. Reopen this repository action.");
-        if ((yield* fs.realPath(input.cwd)) !== resource.checkoutRoot)
+        if ((yield* resolveRealPath(input.cwd)) !== resource.checkoutRoot)
           return yield* reject(
             "The repository path does not match the selected workspace resource.",
           );

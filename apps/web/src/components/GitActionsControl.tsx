@@ -1208,7 +1208,6 @@ function CheckoutGitActionsControl({
   );
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
-  const canInitializeGit = canThreadInitializeGit(activeServerThread);
   const scopedResource = activeServerThread?.workspace?.resources.find(
     (resource) =>
       requestedGitCwd !== null &&
@@ -1224,6 +1223,10 @@ function CheckoutGitActionsControl({
           resourceId: scopedResource.id,
         }
       : undefined);
+  const canInitializeGit =
+    repositoryTarget === undefined &&
+    scopedResource === undefined &&
+    canThreadInitializeGit(activeServerThread);
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");

@@ -24,6 +24,7 @@ import {
   deriveThreadPendingBackgroundTasks,
   hasThreadStartCheckpoint,
   snapshotComposerSend,
+  canOfferWorktreeForkDestination,
   resolveProactiveDiffIsGitRepo,
   resolveProactiveSubagentsOfferRevision,
   resolveProactiveTurnDiffAction,
@@ -1785,5 +1786,32 @@ describe("multi-repo workspace git status and diff availability", () => {
         liveIsGitRepo: undefined,
       }),
     ).toBeUndefined();
+  });
+
+  it("keeps worktree fork destinations offered when a managed worktree checkout was removed", () => {
+    expect(
+      canOfferWorktreeForkDestination({
+        isGitRepo: false,
+        hasBoundWorkspaceRepositories: false,
+        hasWorktreePath: true,
+        tracksGitRepositories: false,
+      }),
+    ).toBe(true);
+    expect(
+      canOfferWorktreeForkDestination({
+        isGitRepo: false,
+        hasBoundWorkspaceRepositories: false,
+        hasWorktreePath: false,
+        tracksGitRepositories: true,
+      }),
+    ).toBe(true);
+    expect(
+      canOfferWorktreeForkDestination({
+        isGitRepo: false,
+        hasBoundWorkspaceRepositories: false,
+        hasWorktreePath: false,
+        tracksGitRepositories: false,
+      }),
+    ).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { assert, describe, it } from "vite-plus/test";
 import {
   buildMenuItems,
   canThreadInitializeGit,
+  canThreadMutateWorkspace,
   requiresDefaultBranchConfirmation,
   resolveChangesTotals,
   resolveLiveThreadBranchUpdate,
@@ -240,7 +241,7 @@ describe("resolveChangesTotals", () => {
 });
 
 describe("canThreadInitializeGit", () => {
-  it("allows regular threads and blocks local/remote subagents, read-only workspaces, and side chats", () => {
+  it("allows regular root threads and blocks subagents, read-only, side chats, worktrees, and bound workspaces", () => {
     assert.isTrue(canThreadInitializeGit(null));
     assert.isTrue(
       canThreadInitializeGit({
@@ -257,5 +258,27 @@ describe("canThreadInitializeGit", () => {
         delegatedFrom: { environmentId: "env-remote", threadId: "parent" },
       }),
     );
+    assert.isFalse(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        worktreePath: "/work/.t3/worktrees/workspace-1/repo",
+      }),
+    );
+    assert.isFalse(
+      canThreadInitializeGit({
+        lineage: { relationshipToParent: null },
+        workspace: { id: "rev-1" },
+      }),
+    );
+    const worktreeThread = {
+      lineage: { relationshipToParent: null },
+      worktreePath: "/work/.t3/worktrees/workspace-1/repo",
+      workspace: { id: "rev-1" },
+    };
+    assert.isFalse(canThreadInitializeGit(worktreeThread));
+    assert.isTrue(canThreadMutateWorkspace(worktreeThread));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { relationshipToParent: "subagent" } }));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { readOnlyWorkspace: true } }));
+    assert.isFalse(canThreadMutateWorkspace({ lineage: { sideChat: true } }));
   });
 });

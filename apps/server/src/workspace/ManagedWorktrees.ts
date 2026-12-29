@@ -1636,38 +1636,58 @@ const make = Effect.gen(function* () {
     }
     let restorable = saved !== undefined && liveThreads.length > 0 && restoreIdleReason === null;
     if (restorable && saved) {
+      const hasRecoveryRef = Effect.fn("ManagedWorktrees.hasRecoveryRef")(function* (
+        commonDir: string,
+        refName: string,
+      ) {
+        const prefetchedRefs = context.commitRefsByCommonDir.get(commonDir);
+        const coveredByPrefetch =
+          refName.startsWith("refs/heads/") || refName.startsWith("refs/t3/worktree-cleanup/");
+        if (prefetchedRefs !== undefined && coveredByPrefetch) {
+          return prefetchedRefs.has(refName);
+        }
+        const check = yield* git.execute({
+          operation: "ManagedWorktrees.inspectRecovery",
+          cwd: commonDir,
+          args: [
+            "--git-dir",
+            commonDir,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            `${refName}^{commit}`,
+          ],
+          allowNonZeroExit: true,
+        });
+        return check.exitCode === 0;
+      });
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
         Effect.gen(function* () {
           yield* context.verifyRepositoryCached(resource.identity);
-          // A leftover directory without `.git` is rebuilt by restore, not verified as a worktree.
-          if (
-            (yield* context.existsCached(resource.identity.checkoutRoot)) &&
-            (yield* context.existsCached(path.join(resource.identity.checkoutRoot, ".git")))
-          )
-            yield* context.verifyPathsCached(resource.restoredIdentity ?? resource.identity);
-          const targetRef =
-            resource.branch === null ? resource.ref : `refs/heads/${resource.branch}`;
-          const prefetchedRefs = context.commitRefsByCommonDir.get(resource.identity.commonDir);
-          const coveredByPrefetch =
-            targetRef.startsWith("refs/heads/") ||
-            targetRef.startsWith("refs/t3/worktree-cleanup/");
-          if (prefetchedRefs !== undefined && coveredByPrefetch) {
-            if (!prefetchedRefs.has(targetRef)) {
-              return yield* new ManagedWorktreeError({
-                detail: `Retained reference '${targetRef}' was not found.`,
-              });
+          if (yield* context.existsCached(resource.identity.checkoutRoot)) {
+            if (yield* context.existsCached(path.join(resource.identity.checkoutRoot, ".git"))) {
+              yield* context.verifyPathsCached(resource.restoredIdentity ?? resource.identity);
+            } else {
+              // Empty folders can be checked out into; directories with user files stay retained.
+              const entries = yield* fs.readDirectory(resource.identity.checkoutRoot);
+              if (entries.length > 0) {
+                return yield* new ManagedWorktreeError({
+                  detail: `Directory ${resource.identity.checkoutRoot} contains non-Git files and must be inspected before rebuilding.`,
+                });
+              }
             }
-          } else {
-            yield* git.execute({
-              operation: "ManagedWorktrees.inspectRecovery",
-              cwd: resource.identity.commonDir,
-              args: [
-                "--git-dir",
-                resource.identity.commonDir,
-                "rev-parse",
-                "--verify",
-                `${targetRef}^{commit}`,
-              ],
+          }
+          const primaryRef =
+            resource.branch === null ? resource.ref : `refs/heads/${resource.branch}`;
+          const hasPrimary = yield* hasRecoveryRef(resource.identity.commonDir, primaryRef);
+          const hasRecoverableRef =
+            hasPrimary || resource.branch === null
+              ? hasPrimary
+              : yield* hasRecoveryRef(resource.identity.commonDir, resource.ref);
+          if (!hasRecoverableRef) {
+            return yield* new ManagedWorktreeError({
+              detail: `Retained reference '${primaryRef}' was not found.`,
             });
           }
         }),
@@ -2039,7 +2059,16 @@ const make = Effect.gen(function* () {
   const restore = Effect.fn("ManagedWorktrees.restore")(function* (
     input: ManagedWorktreesRestoreInput,
   ) {
-    const saved = yield* findSnapshotForThread(input.threadId);
+    let saved = yield* findSnapshotForThread(input.threadId);
+    if (!saved) {
+      const candidateGroups = yield* inventory({
+        include: (entry) => entry.threads.some((thread) => thread.id === input.threadId),
+      });
+      for (const candidate of candidateGroups) {
+        saved = yield* findSnapshotByGroupId(candidate.id);
+        if (saved) break;
+      }
+    }
     if (!saved) return;
     const group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
       (entry) => entry.id === saved.id,
@@ -2060,31 +2089,104 @@ const make = Effect.gen(function* () {
           yield* assertIdle(group, { allowOwedDelegatedCompletion: true });
           let snapshot = yield* findSnapshotByGroupId(saved.id);
           if (!snapshot) return;
+          const extraThreads = group.threads
+            .filter(
+              (thread) =>
+                thread.deletedAt === null &&
+                thread.workspace !== undefined &&
+                !snapshot!.threads.some((member) => member.id === thread.id),
+            )
+            .map((thread) => ({ id: thread.id, workspace: thread.workspace }));
+          if (extraThreads.length > 0) {
+            snapshot = Object.assign({}, snapshot, {
+              threads: [...snapshot.threads, ...extraThreads],
+            });
+            yield* save(snapshot);
+          }
           for (const resource of snapshot.resources) {
             if (yield* fs.exists(resource.identity.checkoutRoot)) {
-              yield* resolver.verify(resource.restoredIdentity ?? resource.identity);
-              continue;
+              if (yield* fs.exists(path.join(resource.identity.checkoutRoot, ".git"))) {
+                yield* resolver.verify(resource.restoredIdentity ?? resource.identity);
+                continue;
+              }
+              const entries = yield* fs.readDirectory(resource.identity.checkoutRoot);
+              if (entries.length > 0) {
+                return yield* new ManagedWorktreeError({
+                  detail: `Directory ${resource.identity.checkoutRoot} already contains non-Git files. Inspect or move them before rebuilding the worktree.`,
+                });
+              }
             }
             const common = yield* fs.realPath(resource.identity.commonDir);
             yield* resolver.verifyRepository(resource.identity);
+            const hasCommitRef = (refName: string) =>
+              git
+                .execute({
+                  operation: "ManagedWorktrees.restoreInspectRef",
+                  cwd: common,
+                  args: [
+                    "--git-dir",
+                    common,
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    `${refName}^{commit}`,
+                  ],
+                  allowNonZeroExit: true,
+                })
+                .pipe(Effect.map((result) => result.exitCode === 0));
             const branch = resource.branch;
-            const revision = branch === null ? resource.ref : `refs/heads/${branch}`;
+            let restoreArgs: string[];
+            if (branch === null) {
+              if (!(yield* hasCommitRef(resource.ref))) {
+                return yield* new ManagedWorktreeError({
+                  detail: `Cannot rebuild worktree: retained reference '${resource.ref}' no longer exists.`,
+                });
+              }
+              restoreArgs = [
+                "--git-dir",
+                common,
+                "worktree",
+                "add",
+                "--detach",
+                "--",
+                resource.identity.checkoutRoot,
+                resource.ref,
+              ];
+            } else if (yield* hasCommitRef(`refs/heads/${branch}`)) {
+              restoreArgs = [
+                "--git-dir",
+                common,
+                "worktree",
+                "add",
+                "--",
+                resource.identity.checkoutRoot,
+                branch,
+              ];
+            } else if (yield* hasCommitRef(resource.ref)) {
+              restoreArgs = [
+                "--git-dir",
+                common,
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                "--",
+                resource.identity.checkoutRoot,
+                resource.ref,
+              ];
+            } else {
+              return yield* new ManagedWorktreeError({
+                detail: `Cannot rebuild worktree for branch '${branch}': neither the branch nor its retained reference exists.`,
+              });
+            }
             yield* fs.makeDirectory(path.dirname(resource.identity.checkoutRoot), {
               recursive: true,
             });
             yield* git.execute({
               operation: "ManagedWorktrees.restore",
               cwd: common,
-              args: [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                ...(branch === null ? ["--detach"] : []),
-                "--",
-                resource.identity.checkoutRoot,
-                branch ?? revision,
-              ],
+              args: restoreArgs,
             });
             const restoredIdentity = yield* resolver.inspect(resource.identity.checkoutRoot);
             if (
