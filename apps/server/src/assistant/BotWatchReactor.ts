@@ -73,6 +73,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
@@ -89,16 +90,19 @@ import { resolveBotWorkspaceDir } from "./botCharter.ts";
 import { extractReferencedLocalThreadIds, truncateChars } from "./botMemoryScoring.ts";
 import { deriveDeliveryAttention, type BotDeliveryAttention } from "./botDeliveryDerivation.ts";
 import {
+  MAX_PERSISTED_COMPLETED_DELIVERY_WAKES,
   MAX_PERSISTED_FAILED_RUN_WAKE_KEYS,
   MAX_PERSISTED_PR_FAULT_ENTRIES,
   PR_FAULT_MAX_ESCALATIONS,
   decodeSupervisionReconcileState,
   encodeSupervisionReconcileState,
+  evaluateLocalGitDeliveryState,
   evaluatePrFaultAction,
   extractOpenPullRequestFaults,
   backgroundWorkHoldsMilestoneCompletion,
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
+  isCompletedThreadShellDeliveryEligible,
   isExplicitlyUnwatchedPullRequest,
   isHandedBackOpenPullRequest,
   isPullRequestFaultDimensionResolved,
@@ -110,6 +114,9 @@ import {
   mergeUnresolvedFaultDimensions,
   prFaultCardDedupeKeyPrefixes,
   pullRequestFaultFingerprint,
+  shouldSkipCompletedDeliveryWake,
+  type LocalDeliveryCheckoutStatus,
+  type PersistedCompletedDeliveryWake,
   type PersistedPrFaultEntry,
   type PullRequestFaultKind,
 } from "./botSupervisionReconcile.ts";
@@ -216,7 +223,12 @@ interface PendingLaneItem extends PendingDeliveryHooks {
   readonly thread: OrchestrationV2ThreadShell;
   readonly custom?: PendingLaneCustomInstruction | undefined;
   readonly requiresAutoRemediate?: boolean | undefined;
+  readonly requiresGlobalSupervision?: boolean | undefined;
+  readonly suppressRouterFallback?: boolean | undefined;
+  readonly localDeliveryCheck?: boolean | undefined;
+  readonly localDeliverySummary?: string | undefined;
   readonly onAutoRemediateDisabled?: (() => Effect.Effect<void>) | undefined;
+  readonly onDegradedFallback?: (() => Effect.Effect<void>) | undefined;
   readonly validateBeforeDispatch?:
     | ((
         latestShell: OrchestrationV2ThreadShell | null,
@@ -714,9 +726,12 @@ function formatLaneItem(
       if (hasUnresolvedPullRequestFollowUp(thread)) {
         return `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) while a watched pull request is still open. Inspect the pull request and finish its CI/review follow-up. Stay silent while checks or reviews are still in progress; call \`t3_bot_lane_escalate\` (sourceRunId: "${event.runId}") only when it is ready (\`kind: "milestone_ready"\`) or blocked (\`kind: "blocker"\`) to report to the main Router.`;
       }
+      if (item.localDeliverySummary !== undefined && autoRemediate) {
+        return `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) with unpushed/local changes and no open pull request (${item.localDeliverySummary}). Inspect the thread with \`t3_thread_read\` and recall relevant repo conventions via \`t3_bot_memory\` (\`action: "search"\`, \`projectId: "${String(thread.projectId)}"\`) when helpful. First check if the thread is explicitly waiting for user confirmation of a plan/design draft or the user asked to keep changes local / not push yet; if so, call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently without disturbing the user or main Router. Otherwise, verify delivery gates (independent code review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and \`watch_pull_request\` coverage); if required steps are missing, drive the coding thread directly with \`t3_thread_send\` to finish them and open the PR, then end silently without waking the main Router. Never auto-merge PRs or force-push without explicit user authorization. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human decision is needed.`;
+      }
       return autoRemediate
-        ? `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify delivery gates with \`t3_thread_read\` (tests/checks, code review, PR creation, and \`watch_pull_request\` coverage). If required steps are missing or need fixes, drive the coding thread directly with \`t3_thread_send\` (or enable a PR watch) and end your turn silently without waking the main Router. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human decision or confirmation is needed; otherwise end silently.`
-        : `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify the outcome with \`t3_thread_read\` only; do not edit code, push, or drive remediation automatically. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") for a verified ready milestone, or with \`kind: "blocker"\` for an issue that needs the user's confirmation; otherwise end silently.`;
+        ? `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify delivery gates with \`t3_thread_read\` (consulting \`t3_bot_memory\` / repo conventions as needed: tests/checks, code review, PR creation, and \`watch_pull_request\` coverage). If the thread is waiting on user plan/design confirmation or the user asked to stay local, call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently. If required steps are missing or need fixes, drive the coding thread directly with \`t3_thread_send\` (or enable a PR watch) and end your turn silently without waking the main Router. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human decision or confirmation is needed; otherwise end silently.`
+        : `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify the outcome with \`t3_thread_read\` only; do not edit code, push, or drive remediation automatically. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") for a verified ready milestone, \`kind: "defer_local"\` when waiting on user confirmation, or \`kind: "blocker"\` for an issue that needs the user's confirmation; otherwise end silently.`;
     case "pr.watch_wake": {
       const prs = event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ");
       const summary = item.custom?.formatSummary?.(targetTitle) ?? event.summary;
@@ -757,6 +772,7 @@ const make = Effect.gen(function* () {
   const path = yield* Effect.serviceOption(Path.Path);
   const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
   const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+  const gitVcsDriver = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const serviceScope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
   const readServerSettingsSafe = () =>
@@ -989,6 +1005,30 @@ const make = Effect.gen(function* () {
   const reconciledFailedRunWakeDedupe = new Set<string>();
   const deliveryExceptionWakeKeys = new Set<string>();
   const deliveryExceptionPendingKeys = new Set<string>();
+  const completedDeliveryWakeByThread = new Map<ThreadId, PersistedCompletedDeliveryWake>();
+  const completedDeliveryWakePending = new Map<
+    ThreadId,
+    { readonly runId: RunId; readonly branchFingerprint: string }
+  >();
+  const trimCompletedDeliveryWakes = () => {
+    while (completedDeliveryWakeByThread.size > MAX_PERSISTED_COMPLETED_DELIVERY_WAKES) {
+      const oldest = completedDeliveryWakeByThread.keys().next().value;
+      if (oldest === undefined) break;
+      completedDeliveryWakeByThread.delete(oldest);
+    }
+  };
+  const isLocalDeliveryDeferredSafe = Effect.fnUntraced(function* (targetThreadId: ThreadId) {
+    if (Option.isNone(laneService)) return false;
+    const reader = readOptionalServiceMember(() => laneService.value.isLocalDeliveryDeferred);
+    if (reader === null) return false;
+    return yield* reader(targetThreadId).pipe(Effect.orElseSucceed(() => false));
+  });
+  const clearLocalDeliveryDeferralSafe = Effect.fnUntraced(function* (targetThreadId: ThreadId) {
+    if (Option.isNone(laneService)) return false;
+    const clearer = readOptionalServiceMember(() => laneService.value.clearLocalDeliveryDeferral);
+    if (clearer === null) return false;
+    return yield* clearer(targetThreadId).pipe(Effect.orElseSucceed(() => false));
+  });
   const prFaultEntryKey = (threadId: ThreadId, prKey: string): string =>
     `${String(threadId)}\0${prKey}`;
   // Global monotonic epochs: deleting a key on thread.deleted can never let a later capture
@@ -1164,7 +1204,7 @@ const make = Effect.gen(function* () {
   const isAutoRemediateDisabledCallbackStale = (
     item: Pick<
       PendingWakeItem,
-      "thread" | "prFaultEpoch" | "validateFinalTargetShell" | "failedRunId"
+      "event" | "thread" | "prFaultEpoch" | "validateFinalTargetShell" | "failedRunId"
     >,
     invalidatedTargets: ReadonlySet<ThreadId>,
     runChangedTargets: ReadonlyMap<ThreadId, ReadonlyMap<RunId, number | undefined>>,
@@ -1172,7 +1212,9 @@ const make = Effect.gen(function* () {
     invalidatedTargets.has(item.thread.id) ||
     isPrFaultEpochStale(item) ||
     (item.validateFinalTargetShell !== undefined &&
-      hasOtherRunChanged(runChangedTargets, item.thread.id, item.failedRunId));
+      hasOtherRunChanged(runChangedTargets, item.thread.id, item.failedRunId)) ||
+    (isCompletedRunSettledItem(item) &&
+      hasOtherRunChanged(runChangedTargets, item.thread.id, item.event.runId));
   const trimReconciledFailedRunWakeDedupe = () => {
     while (reconciledFailedRunWakeDedupe.size > MAX_PERSISTED_FAILED_RUN_WAKE_KEYS) {
       const oldest = reconciledFailedRunWakeDedupe.values().next().value;
@@ -1974,7 +2016,20 @@ const make = Effect.gen(function* () {
           filteredBatch.splice(index, 1);
           continue;
         }
-        if (item.requiresAutoRemediate === true && !currentSettings.botAutoRemediate) {
+        if (
+          (item.localDeliveryCheck === true ||
+            (isCompletedRunSettledItem(item) &&
+              latestTargetMergedVisible?.ok === true &&
+              !hasOpenLinkedPullRequest(latestTargetMergedVisible.visibleLinks))) &&
+          (yield* isLocalDeliveryDeferredSafe(targetThreadId))
+        ) {
+          filteredBatch.splice(index, 1);
+          continue;
+        }
+        const disabledByPolicy =
+          (item.requiresAutoRemediate === true && !currentSettings.botAutoRemediate) ||
+          (item.requiresGlobalSupervision === true && !currentSettings.botGlobalSupervision);
+        if (disabledByPolicy) {
           if (
             !isAutoRemediateDisabledCallbackStale(item, invalidatedTargets, runChangedTargets) &&
             item.onAutoRemediateDisabled !== undefined
@@ -1987,7 +2042,9 @@ const make = Effect.gen(function* () {
                 freshTargetRead.ok &&
                 freshTargetRead.shell !== null &&
                 latestSettings !== null &&
-                !latestSettings.botAutoRemediate &&
+                ((item.requiresAutoRemediate === true && !latestSettings.botAutoRemediate) ||
+                  (item.requiresGlobalSupervision === true &&
+                    !latestSettings.botGlobalSupervision)) &&
                 isCompletedRunTargetEligible(freshTargetRead.shell, latestSettings) &&
                 item.validateFinalTargetShell(freshTargetRead.shell) &&
                 !isAutoRemediateDisabledCallbackStale(item, invalidatedTargets, runChangedTargets);
@@ -2101,11 +2158,13 @@ const make = Effect.gen(function* () {
       const deliveryExceptionChecks = filteredBatch.flatMap((item) =>
         item.deliveryExceptionCheck === undefined ? [] : [item.deliveryExceptionCheck],
       );
-      const verifyDeliveryExceptionChecks = Effect.fn(
-        "BotWatchReactor.verifyDeliveryExceptionChecks",
-      )(function* () {
+      const hasLocalDeliveryCheck = filteredBatch.some((item) => item.localDeliveryCheck === true);
+      const verifyBeforeLaneSend = Effect.fn("BotWatchReactor.verifyBeforeLaneSend")(function* () {
         for (const check of deliveryExceptionChecks) {
           if (!(yield* isDeliveryExceptionStillValid(check))) return false;
+        }
+        if (hasLocalDeliveryCheck && (yield* isLocalDeliveryDeferredSafe(targetThreadId))) {
+          return false;
         }
         return true;
       });
@@ -2132,6 +2191,10 @@ const make = Effect.gen(function* () {
               }
               if (isRunCompletionSupersededOrHeld(freshTarget, item.event.runId)) return false;
             }
+            if (item.localDeliveryCheck === true) {
+              if (!isCompletedThreadShellDeliveryEligible(freshTarget)) return false;
+              if (hasOpenLinkedPullRequest(freshTarget)) return false;
+            }
             return (
               item.completedRunRetryEpoch === undefined ||
               completedRunRetryEpochs.get(item.thread.id)?.epoch === item.completedRunRetryEpoch
@@ -2147,10 +2210,13 @@ const make = Effect.gen(function* () {
           outcome: laneOutcomeForItems(filteredBatch),
           autoRemediate: currentSettings.botAutoRemediate,
           requiresAutoRemediate: filteredBatch.some((item) => item.requiresAutoRemediate === true),
+          requiresGlobalSupervision: filteredBatch.some(
+            (item) => item.requiresGlobalSupervision === true,
+          ),
           isStillValid,
-          ...(deliveryExceptionChecks.length === 0
+          ...(deliveryExceptionChecks.length === 0 && !hasLocalDeliveryCheck
             ? {}
-            : { verifyBeforeSend: verifyDeliveryExceptionChecks }),
+            : { verifyBeforeSend: verifyBeforeLaneSend }),
           ...(completedRun === undefined ? {} : { completedRun }),
         });
         if (
@@ -2305,12 +2371,31 @@ const make = Effect.gen(function* () {
             continue;
           }
         }
-        if (item.requiresAutoRemediate === true && !finalSettings.botAutoRemediate) {
+        if (
+          (item.requiresAutoRemediate === true && !finalSettings.botAutoRemediate) ||
+          (item.requiresGlobalSupervision === true && !finalSettings.botGlobalSupervision)
+        ) {
           if (
             !isAutoRemediateDisabledCallbackStale(item, invalidatedTargets, runChangedTargets) &&
             item.onAutoRemediateDisabled !== undefined
           ) {
             yield* item.onAutoRemediateDisabled();
+          }
+          continue;
+        }
+        if (item.suppressRouterFallback === true) {
+          if (
+            item.localDeliveryCheck === true &&
+            (yield* isLocalDeliveryDeferredSafe(targetThreadId))
+          ) {
+            continue;
+          }
+          const degradedHandler = item.onDegradedFallback ?? item.onAutoRemediateDisabled;
+          if (
+            !isAutoRemediateDisabledCallbackStale(item, invalidatedTargets, runChangedTargets) &&
+            degradedHandler !== undefined
+          ) {
+            yield* degradedHandler();
           }
           continue;
         }
@@ -2396,10 +2481,13 @@ const make = Effect.gen(function* () {
       ) {
         return;
       }
-      if (!dispatchSettings.botAutoRemediate) {
+      if (!dispatchSettings.botAutoRemediate || !dispatchSettings.botGlobalSupervision) {
         for (let index = forwardBatch.length - 1; index >= 0; index -= 1) {
           const item = forwardBatch[index]!;
-          if (item.requiresAutoRemediate !== true) continue;
+          const disabledByDispatchSettings =
+            (item.requiresAutoRemediate === true && !dispatchSettings.botAutoRemediate) ||
+            (item.requiresGlobalSupervision === true && !dispatchSettings.botGlobalSupervision);
+          if (!disabledByDispatchSettings) continue;
           forwardBatch.splice(index, 1);
           if (isAutoRemediateDisabledCallbackStale(item, invalidatedTargets, runChangedTargets)) {
             continue;
@@ -2632,7 +2720,18 @@ const make = Effect.gen(function* () {
               reconciledFailedRunWakeDedupe.delete(key);
               reconciledFailedRunWakeDedupe.add(key);
             }
+            const inMemoryCompletedDeliveryWakes = [...completedDeliveryWakeByThread.values()];
+            completedDeliveryWakeByThread.clear();
+            for (const entry of state.completedDeliveryWakes ?? []) {
+              completedDeliveryWakeByThread.delete(entry.threadId);
+              completedDeliveryWakeByThread.set(entry.threadId, entry);
+            }
+            for (const entry of inMemoryCompletedDeliveryWakes) {
+              completedDeliveryWakeByThread.delete(entry.threadId);
+              completedDeliveryWakeByThread.set(entry.threadId, entry);
+            }
             trimReconciledFailedRunWakeDedupe();
+            trimCompletedDeliveryWakes();
             trimPrFaultEntries();
           }
         }
@@ -2655,6 +2754,7 @@ const make = Effect.gen(function* () {
     yield* prFaultPersistMutex.withPermit(
       Effect.gen(function* () {
         const entries = [...prFaultEntries.values()];
+        const completedDeliveryWakes = [...completedDeliveryWakeByThread.values()];
         yield* writeFileStringAtomically({
           filePath,
           contents: `${encodeSupervisionReconcileState({
@@ -2662,6 +2762,7 @@ const make = Effect.gen(function* () {
             prFaults: entries,
             deliveryExceptions: [...deliveryExceptionWakeKeys],
             failedRunWakeKeys: [...reconciledFailedRunWakeDedupe],
+            ...(completedDeliveryWakes.length === 0 ? {} : { completedDeliveryWakes }),
           })}\n`,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
@@ -2710,6 +2811,53 @@ const make = Effect.gen(function* () {
       if (oldest !== undefined) deliveryExceptionWakeKeys.delete(oldest);
     }
     yield* persistPrFaultState();
+  });
+
+  const releasePendingCompletedDeliveryWake = (
+    threadId: ThreadId,
+    runId: RunId,
+    branchFingerprint: string,
+  ) => {
+    const pending = completedDeliveryWakePending.get(threadId);
+    if (
+      pending !== undefined &&
+      pending.runId === runId &&
+      pending.branchFingerprint === branchFingerprint
+    ) {
+      completedDeliveryWakePending.delete(threadId);
+    }
+  };
+
+  const persistCompletedDeliveryWake = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    branchFingerprint: string,
+  ) {
+    yield* Effect.gen(function* () {
+      yield* loadPrFaultState();
+      completedDeliveryWakeByThread.delete(threadId);
+      completedDeliveryWakeByThread.set(threadId, {
+        threadId,
+        lastRunId: String(runId),
+        branchFingerprint,
+      });
+      trimCompletedDeliveryWakes();
+      yield* persistPrFaultState();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          releasePendingCompletedDeliveryWake(threadId, runId, branchFingerprint);
+        }),
+      ),
+    );
+  });
+
+  const clearCompletedDeliveryWake = Effect.fnUntraced(function* (threadId: ThreadId) {
+    completedDeliveryWakePending.delete(threadId);
+    yield* loadPrFaultState();
+    if (completedDeliveryWakeByThread.delete(threadId)) {
+      yield* persistPrFaultState();
+    }
   });
 
   const markFailedRunWakeHandled = Effect.fnUntraced(function* (dedupeKey: string) {
@@ -4324,6 +4472,125 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const isPathInsideDirectory = (candidate: string, directory: string): boolean => {
+    if (Option.isNone(path)) return false;
+    const rel = path.value.relative(path.value.resolve(directory), path.value.resolve(candidate));
+    return rel === "" || (!rel.startsWith("..") && !path.value.isAbsolute(rel));
+  };
+
+  const resolveTargetCheckouts = Effect.fnUntraced(function* (
+    target: OrchestrationV2ThreadShell,
+  ): Effect.fn.Return<
+    ReadonlyArray<{ readonly cwd: string; readonly isIsolatedWorktree: boolean }>
+  > {
+    const byCwd = new Map<string, boolean>();
+    const addCheckout = (cwd: string, isIsolatedWorktree: boolean) => {
+      const trimmed = cwd.trim();
+      if (trimmed.length === 0) return;
+      byCwd.set(trimmed, (byCwd.get(trimmed) ?? false) || isIsolatedWorktree);
+    };
+    if (target.workspace !== undefined && target.workspace.resources.length > 0) {
+      const writableResourceIds = new Set(
+        target.workspace.bindings
+          .filter((binding) => binding.accessIntent === "write")
+          .map((binding) => binding.resourceId),
+      );
+      for (const resource of target.workspace.resources) {
+        if (!writableResourceIds.has(resource.id)) continue;
+        addCheckout(resource.checkoutRoot, resource.ownership === "managed");
+      }
+    } else if (target.worktreePath !== null && target.worktreePath.trim().length > 0) {
+      addCheckout(target.worktreePath, true);
+    } else if (
+      target.projectWorkspaceRoot !== undefined &&
+      target.projectWorkspaceRoot.trim().length > 0
+    ) {
+      addCheckout(target.projectWorkspaceRoot, false);
+    } else if (Option.isSome(projectService)) {
+      const projects =
+        typeof projectService.value.listShells === "function"
+          ? yield* projectService.value.listShells().pipe(Effect.orElseSucceed(() => []))
+          : ((yield* projectService.value.snapshot.pipe(Effect.orElseSucceed(() => null)))
+              ?.projects ?? []);
+      const project = projects.find(
+        (entry) =>
+          entry.id === target.projectId && (!("deletedAt" in entry) || entry.deletedAt === null),
+      );
+      if (project !== undefined && project.workspaceRoot.trim().length > 0) {
+        addCheckout(project.workspaceRoot, false);
+      }
+    }
+    return [...byCwd.entries()].map(([cwd, isIsolatedWorktree]) => ({ cwd, isIsolatedWorktree }));
+  });
+
+  const inspectCompletedRunLocalDelivery = Effect.fnUntraced(function* (
+    target: OrchestrationV2ThreadShell,
+    visibleLinks: ReadonlyArray<ThreadPullRequestLink>,
+    settings: ServerSettingsType,
+    options?: { readonly hasPriorDeliveryWake?: boolean | undefined },
+  ) {
+    if (Option.isNone(gitVcsDriver)) return null;
+    if (!settings.botGlobalSupervision || !settings.botAutoRemediate) return null;
+    if (hasOpenLinkedPullRequest(visibleLinks)) return null;
+    if (!isCompletedThreadShellDeliveryEligible(target)) return null;
+    if (Option.isSome(managedFolders)) {
+      const isScratch = yield* managedFolders.value
+        .isScratchProject(target.projectId)
+        .pipe(Effect.orElseSucceed(() => false));
+      if (isScratch) return null;
+    }
+
+    const targets = yield* resolveTargetCheckouts(target);
+    if (targets.length === 0) return null;
+
+    const scratchRoot = Option.isSome(managedFolders)
+      ? Option.getOrNull(
+          yield* managedFolders.value.scratchRoot.pipe(Effect.orElseSucceed(() => Option.none())),
+        )
+      : null;
+    const botWorkspaceDir =
+      Option.isSome(serverConfig) && Option.isSome(path)
+        ? resolveBotWorkspaceDir({
+            path: path.value,
+            scratchRoot,
+            baseDir: serverConfig.value.baseDir,
+          })
+        : null;
+    const candidateTargets = targets.filter(
+      ({ cwd }) =>
+        (scratchRoot === null || !isPathInsideDirectory(cwd, scratchRoot)) &&
+        (botWorkspaceDir === null || !isPathInsideDirectory(cwd, botWorkspaceDir)),
+    );
+    if (candidateTargets.length === 0) return null;
+
+    const checkouts: Array<LocalDeliveryCheckoutStatus> = [];
+    for (const { cwd, isIsolatedWorktree } of candidateTargets) {
+      const details = yield* gitVcsDriver.value
+        .statusDetailsLocal(cwd, { includeNumstat: true, includeBranchChanges: false })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (details === null || !details.isRepo) continue;
+      checkouts.push({
+        cwd,
+        isIsolatedWorktree,
+        isRepo: details.isRepo,
+        hasOriginRemote: details.hasOriginRemote,
+        isDefaultBranch: details.isDefaultBranch,
+        branch: details.branch,
+        headSha: details.headSha,
+        hasWorkingTreeChanges: details.hasWorkingTreeChanges,
+        workingTreeFiles: details.workingTree.files,
+        hasUpstream: details.hasUpstream,
+        aheadCount: details.aheadCount,
+        aheadOfDefaultCount: details.aheadOfDefaultCount,
+      });
+    }
+    return evaluateLocalGitDeliveryState({
+      checkouts,
+      hasAnyLinkedPr: visibleLinks.length > 0,
+      hasPriorDeliveryWake: options?.hasPriorDeliveryWake,
+    });
+  });
+
   const handleOpenPullRequestSync = Effect.fnUntraced(function* (input: {
     readonly targetThreadId: ThreadId;
     readonly targetShell: OrchestrationV2ThreadShell;
@@ -4541,10 +4808,129 @@ const make = Effect.gen(function* () {
                 };
                 yield* recordMilestoneEscalationDurable(laneService.value, escalationInput);
               });
+        const recordCompletedMilestoneAndNotify = Effect.fnUntraced(function* () {
+          yield* recordMilestoneCard();
+          const notifyBotLaunchedMilestone = readOptionalServiceMember(
+            () => laneService.value.notifyBotLaunchedMilestone,
+          );
+          if (notifyBotLaunchedMilestone !== null && !hasUnresolvedPr) {
+            if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
+            yield* notifyBotLaunchedMilestone({
+              targetThreadId: thread.id,
+              runId: event.runId,
+              summary: `Run completed on "${freshTarget.title}"`,
+            }).pipe(Effect.ignore);
+          }
+        });
+        const recordDeferredFallbackMilestoneAndNotify = Effect.fnUntraced(function* (options: {
+          readonly notifyBotLaunched: boolean;
+        }) {
+          if (yield* isLocalDeliveryDeferredSafe(thread.id)) return;
+          const latestTargetRead = yield* readShellChecked(thread.id);
+          if (!latestTargetRead.ok || latestTargetRead.shell === null) return;
+          const latestTarget = latestTargetRead.shell;
+          if ((yield* readActiveTargetSettings(latestTarget)) === null) return;
+          const latestLaneRead = yield* readShellChecked(botLaneThreadIdFor(thread.id));
+          if (!latestLaneRead.ok) return;
+          const latestVisible = mergeVisiblePullRequestsWithOwners(
+            thread.id,
+            visibleThreadPullRequests(threadPullRequestsOf(latestTarget)),
+            latestLaneRead.shell === null
+              ? []
+              : visibleThreadPullRequests(threadPullRequestsOf(latestLaneRead.shell)),
+          ).visibleLinks;
+          if (
+            hasUnresolvedPullRequestFollowUpLinks(latestVisible, Option.isSome(pullRequestWatches))
+          ) {
+            return;
+          }
+          if (yield* isLocalDeliveryDeferredSafe(thread.id)) return;
+          yield* laneService.value
+            .resolveInboxItems({
+              targetThreadId: thread.id,
+              kinds: ["lane_attention"],
+              dedupeKeyPrefixes: [
+                `${String(thread.id)}\0failed_run\0`,
+                `${String(thread.id)}\0pr_attention\0`,
+              ],
+            })
+            .pipe(Effect.ignore);
+          if ((yield* readActiveTargetSettings(latestTarget)) === null) return;
+          if (yield* isLocalDeliveryDeferredSafe(thread.id)) return;
+          yield* recordMilestoneEscalationDurable(laneService.value, {
+            kind: "milestone_ready" as const,
+            targetThreadId: thread.id,
+            targetTitle: latestTarget.title,
+            summary: `Run completed on "${latestTarget.title}"`,
+            detail: String(event.runId),
+            dedupeKey: runSettledMilestoneDedupeKey(thread.id),
+          });
+          if (!options.notifyBotLaunched) return;
+          const notifyBotLaunchedMilestone = readOptionalServiceMember(
+            () => laneService.value.notifyBotLaunchedMilestone,
+          );
+          if (notifyBotLaunchedMilestone !== null) {
+            if ((yield* readActiveTargetSettings(latestTarget)) === null) return;
+            yield* notifyBotLaunchedMilestone({
+              targetThreadId: thread.id,
+              runId: event.runId,
+              summary: `Run completed on "${latestTarget.title}"`,
+            }).pipe(Effect.ignore);
+          }
+        });
+        const scheduleLocalDeliveryGateLaneWake = (localDelivery: {
+          readonly branchFingerprint: string;
+          readonly summary: string;
+        }) => {
+          completedDeliveryWakePending.set(thread.id, {
+            runId: event.runId,
+            branchFingerprint: localDelivery.branchFingerprint,
+          });
+          return scheduleLaneWake(
+            {
+              event,
+              thread: freshTarget,
+              completedRunRetryCount: retryCount,
+              completedRunRetryEpoch: activeEpoch,
+              requiresAutoRemediate: true,
+              requiresGlobalSupervision: true,
+              suppressRouterFallback: true,
+              localDeliveryCheck: true,
+              localDeliverySummary: localDelivery.summary,
+              validateBeforeDispatch: (latestShell, latestVisibleLinks) =>
+                latestShell !== null &&
+                latestVisibleLinks !== null &&
+                !hasOpenLinkedPullRequest(latestVisibleLinks) &&
+                isCompletedThreadShellDeliveryEligible(latestShell),
+              onAutoRemediateDisabled: () =>
+                recordDeferredFallbackMilestoneAndNotify({ notifyBotLaunched: true }),
+              onDegradedFallback: () =>
+                recordDeferredFallbackMilestoneAndNotify({ notifyBotLaunched: false }),
+              onDelivered: () =>
+                persistCompletedDeliveryWake(
+                  thread.id,
+                  event.runId,
+                  localDelivery.branchFingerprint,
+                ),
+              onDropped: () => {
+                releasePendingCompletedDeliveryWake(
+                  thread.id,
+                  event.runId,
+                  localDelivery.branchFingerprint,
+                );
+              },
+            },
+            scope,
+          );
+        };
         const activeLaneExists = yield* hasActiveLane(thread.id);
         if (!isActiveEpoch()) return;
         const postLaneSettings = yield* readActiveTargetSettings(freshTarget);
         if (postLaneSettings === null) return;
+        const openPrLinked = hasOpenLinkedPullRequest(visibleLinks);
+        const deferredLocal =
+          !openPrLinked && !hasUnresolvedPr ? yield* isLocalDeliveryDeferredSafe(thread.id) : false;
+        if (!isActiveEpoch()) return;
         if (!activeLaneExists || !postLaneSettings.botAutoRemediate) {
           if (postLaneSettings.botAutoRemediate) {
             const itemsRead = yield* readActiveDeliveryWorkItemsSafe();
@@ -4566,21 +4952,132 @@ const make = Effect.gen(function* () {
                 attention: exceptionItem.attention,
                 scope,
               });
+              yield* recordCompletedMilestoneAndNotify();
+              return;
+            }
+            if (
+              postLaneSettings.botGlobalSupervision &&
+              !openPrLinked &&
+              !hasUnresolvedPr &&
+              !deferredLocal &&
+              !laneCycleLimitEscalated.has(thread.id)
+            ) {
+              const suppressedByWatchdog =
+                Option.isSome(watchdog) &&
+                ((yield* watchdog.value
+                  .isMuted(thread.id)
+                  .pipe(Effect.orElseSucceed(() => false))) ||
+                  (yield* watchdog.value
+                    .isCircuitOpen(thread.id)
+                    .pipe(Effect.orElseSucceed(() => false))) ||
+                  (yield* watchdog.value
+                    .isCircuitOpen(botLaneThreadIdFor(thread.id))
+                    .pipe(Effect.orElseSucceed(() => false))));
+              if (!isActiveEpoch()) return;
+              if (!suppressedByWatchdog) {
+                yield* loadPrFaultState();
+                if (!isActiveEpoch()) return;
+                const existingWake = completedDeliveryWakeByThread.get(thread.id);
+                const localDelivery = yield* inspectCompletedRunLocalDelivery(
+                  freshTarget,
+                  visibleLinks,
+                  postLaneSettings,
+                  { hasPriorDeliveryWake: existingWake !== undefined },
+                );
+                if (!isActiveEpoch()) return;
+                if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
+                if (localDelivery !== null) {
+                  const latestDeferred = yield* isLocalDeliveryDeferredSafe(thread.id);
+                  if (!isActiveEpoch()) return;
+                  if (latestDeferred) return;
+                  const latestExistingWake = completedDeliveryWakeByThread.get(thread.id);
+                  const pendingWake = completedDeliveryWakePending.get(thread.id);
+                  const matchesPending =
+                    pendingWake !== undefined &&
+                    (pendingWake.runId === event.runId ||
+                      pendingWake.branchFingerprint === localDelivery.branchFingerprint);
+                  if (
+                    !matchesPending &&
+                    !shouldSkipCompletedDeliveryWake(latestExistingWake, {
+                      runId: event.runId,
+                      branchFingerprint: localDelivery.branchFingerprint,
+                      deferredLocal: latestDeferred,
+                    })
+                  ) {
+                    yield* scheduleLocalDeliveryGateLaneWake(localDelivery);
+                    return;
+                  }
+                }
+              }
             }
           }
-          yield* recordMilestoneCard();
-          const notifyBotLaunchedMilestone = readOptionalServiceMember(
-            () => laneService.value.notifyBotLaunchedMilestone,
-          );
-          if (notifyBotLaunchedMilestone !== null && !hasUnresolvedPr) {
-            if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
-            yield* notifyBotLaunchedMilestone({
-              targetThreadId: thread.id,
-              runId: event.runId,
-              summary: `Run completed on "${freshTarget.title}"`,
-            }).pipe(Effect.ignore);
-          }
+          if (deferredLocal) return;
+          yield* recordCompletedMilestoneAndNotify();
           return;
+        }
+        if (!openPrLinked && !hasUnresolvedPr) {
+          if (deferredLocal) return;
+          yield* loadPrFaultState();
+          if (!isActiveEpoch()) return;
+          const existingDeliveryWake = completedDeliveryWakeByThread.get(thread.id);
+          const hasPriorDeliveryWake =
+            existingDeliveryWake !== undefined || completedDeliveryWakePending.has(thread.id);
+          const shouldInspectLocalDelivery =
+            hasPriorDeliveryWake ||
+            (Option.isSome(gitVcsDriver) && postLaneSettings.botGlobalSupervision);
+          if (shouldInspectLocalDelivery) {
+            const localDelivery = yield* inspectCompletedRunLocalDelivery(
+              freshTarget,
+              visibleLinks,
+              postLaneSettings,
+              { hasPriorDeliveryWake },
+            );
+            if (!isActiveEpoch()) return;
+            if ((yield* readActiveTargetSettings(freshTarget)) === null) return;
+            const latestDeferred = yield* isLocalDeliveryDeferredSafe(thread.id);
+            if (!isActiveEpoch()) return;
+            if (latestDeferred) return;
+            if (localDelivery !== null || hasPriorDeliveryWake) {
+              const latestExistingDeliveryWake = completedDeliveryWakeByThread.get(thread.id);
+              const pendingWake = completedDeliveryWakePending.get(thread.id);
+              const matchesPending =
+                localDelivery !== null &&
+                pendingWake !== undefined &&
+                (pendingWake.runId === event.runId ||
+                  pendingWake.branchFingerprint === localDelivery.branchFingerprint);
+              if (
+                laneCycleLimitEscalated.has(thread.id) ||
+                localDelivery === null ||
+                matchesPending ||
+                shouldSkipCompletedDeliveryWake(latestExistingDeliveryWake, {
+                  runId: event.runId,
+                  branchFingerprint: localDelivery.branchFingerprint,
+                  deferredLocal: latestDeferred,
+                })
+              ) {
+                yield* recordCompletedMilestoneAndNotify();
+                return;
+              }
+              const suppressedByWatchdog =
+                Option.isSome(watchdog) &&
+                ((yield* watchdog.value
+                  .isMuted(thread.id)
+                  .pipe(Effect.orElseSucceed(() => false))) ||
+                  (yield* watchdog.value
+                    .isCircuitOpen(thread.id)
+                    .pipe(Effect.orElseSucceed(() => false))) ||
+                  (yield* watchdog.value
+                    .isCircuitOpen(botLaneThreadIdFor(thread.id))
+                    .pipe(Effect.orElseSucceed(() => false))));
+              if (!isActiveEpoch()) return;
+              if (suppressedByWatchdog) {
+                yield* recordCompletedMilestoneAndNotify();
+                return;
+              }
+              yield* scheduleLocalDeliveryGateLaneWake(localDelivery);
+              return;
+            }
+          }
         }
         const laneCircuitOpen =
           Option.isSome(watchdog) &&
@@ -4909,6 +5406,9 @@ const make = Effect.gen(function* () {
         : event.threadId;
       failureWakeCounts.delete(targetThreadId);
       resetLaneCompletionWakeCount(targetThreadId);
+      if (yield* clearLocalDeliveryDeferralSafe(targetThreadId)) {
+        yield* clearCompletedDeliveryWake(targetThreadId);
+      }
       if (Option.isSome(laneService)) {
         yield* laneService.value
           .resolveInboxItems({
@@ -6151,6 +6651,8 @@ const make = Effect.gen(function* () {
         }
         yield* cancelStaleQueuedCompletedWakes({ targetThreadId: event.threadId });
         yield* clearThreadPrFaultState(event.threadId);
+        yield* clearCompletedDeliveryWake(event.threadId);
+        yield* clearLocalDeliveryDeferralSafe(event.threadId);
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         if (Option.isSome(laneService) && settings?.botThreadId !== event.threadId) {
           yield* laneService.value
@@ -6200,6 +6702,9 @@ const make = Effect.gen(function* () {
           : event.threadId;
         failureWakeCounts.delete(targetThreadId);
         resetLaneCompletionWakeCount(targetThreadId);
+        if (yield* clearLocalDeliveryDeferralSafe(targetThreadId)) {
+          yield* clearCompletedDeliveryWake(targetThreadId);
+        }
         if (Option.isSome(laneService)) {
           yield* laneService.value
             .resolveInboxItems({
@@ -6285,6 +6790,9 @@ const make = Effect.gen(function* () {
     if (!event.payload.streaming && event.payload.notification === undefined) {
       resetLaneCompletionWakeCount(targetThreadId);
       yield* resetThreadPrFaultEscalations(targetThreadId);
+      if (yield* clearLocalDeliveryDeferralSafe(targetThreadId)) {
+        yield* clearCompletedDeliveryWake(targetThreadId);
+      }
       if (Option.isSome(laneService)) {
         yield* laneService.value
           .resolveInboxItems({
