@@ -184,6 +184,7 @@ class T3NativeControlsModule : Module() {
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     controller.isAppearanceLightNavigationBars = light
   }
+
   // Clears a consumed cold-start navigation intent so an in-process JS reload
   // (such as an expo-updates background restart) or activity recreation cannot reopen the same thread.
   private fun consumeLaunchIntent(kind: String): Boolean {
