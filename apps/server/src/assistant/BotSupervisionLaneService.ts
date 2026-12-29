@@ -82,6 +82,7 @@ import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService
 import { isProjectPullRequest } from "../pullRequest/pullRequestTarget.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import {
+  isRewatchableAutoMergeCancellation,
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
   threadPullRequestsOf,
@@ -2510,7 +2511,8 @@ const make = Effect.gen(function* () {
           botLinks.some(
             (link) =>
               threadPullRequestKeysEqual(link, candidate) &&
-              (link.source === "stack-dismissed" || link.endedWatch !== undefined),
+              (link.source === "stack-dismissed" ||
+                (link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link))),
           )
         ) {
           continue;
