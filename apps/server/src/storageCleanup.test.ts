@@ -2302,6 +2302,170 @@ describe("checkpoint ref cleanup", () => {
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );
+
+  it.effect(
+    "skips already-verified deleted legacy checkpoint threads until a manual sweep rechecks them",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* checkpointCleanupFixture(undefined, disabledCleanup);
+          const { service, addThread, listRefs } = fixture;
+          const events = yield* Queue.unbounded<{
+            readonly event: OrchestrationV2DomainEvent;
+            readonly delivered: Deferred.Deferred<void>;
+          }>();
+          yield* fixture.activate(
+            Stream.fromQueue(events).pipe(
+              Stream.flatMap(({ event, delivered }) =>
+                Stream.make(event).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                  ),
+                ),
+              ),
+            ),
+          );
+          yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* fixture.service.drain;
+
+          yield* addThread("legacy-deleted", { deleted: true, legacyOnly: true });
+          const listCalls: Array<readonly string[]> = [];
+          fixture.setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              if (input.operation === "StorageCleanup.listCheckpointRefs")
+                listCalls.push(input.args);
+            }),
+          );
+          const emitDeleted = (id: string) =>
+            Effect.gen(function* () {
+              const delivered = yield* Deferred.make<void>();
+              yield* Queue.offer(events, {
+                event: {
+                  id: EventId.make(`event:${id}`),
+                  type: "thread.deleted",
+                  threadId: ThreadId.make(id),
+                  occurredAt: at(0),
+                  payload: shell({
+                    id: ThreadId.make(id),
+                    projectId: ProjectId.make("project-1"),
+                  }),
+                } as unknown as OrchestrationV2DomainEvent,
+                delivered,
+              });
+              yield* Deferred.await(delivered);
+            });
+
+          yield* emitDeleted("legacy-deleted");
+          yield* fixture.service.drain;
+          expect(yield* listRefs()).toEqual([]);
+          expect(listCalls).toHaveLength(1);
+
+          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* emitDeleted("legacy-deleted");
+          yield* fixture.service.drain;
+          expect(listCalls).toHaveLength(1);
+
+          yield* service.runNow;
+          expect(listCalls).toHaveLength(2);
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+
+  it.effect(
+    "does not cache a deleted legacy checkpoint thread when its repository listing fails",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          let failNextList = true;
+          let listCalls = 0;
+          const fixture = yield* checkpointCleanupFixture(undefined, disabledCleanup).pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, {
+              ...git,
+              execute: (input) => {
+                if (input.operation === "StorageCleanup.listCheckpointRefs") {
+                  listCalls += 1;
+                  if (failNextList) {
+                    failNextList = false;
+                    return Effect.fail(
+                      new GitCommandError({
+                        operation: input.operation,
+                        command: "git",
+                        cwd: input.cwd,
+                        detail: "simulated legacy checkpoint listing failure",
+                      }),
+                    );
+                  }
+                }
+                return git.execute(input);
+              },
+            }),
+          );
+          const { repo, addThread, listRefs } = fixture;
+          const events = yield* Queue.unbounded<{
+            readonly event: OrchestrationV2DomainEvent;
+            readonly delivered: Deferred.Deferred<void>;
+          }>();
+          yield* fixture.activate(
+            Stream.fromQueue(events).pipe(
+              Stream.flatMap(({ event, delivered }) =>
+                Stream.make(event).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                  ),
+                ),
+              ),
+            ),
+          );
+          yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* fixture.service.drain;
+
+          const deleted = yield* addThread("legacy-deleted", {
+            deleted: true,
+            legacyOnly: true,
+          });
+          const emitDeleted = (id: string) =>
+            Effect.gen(function* () {
+              const delivered = yield* Deferred.make<void>();
+              yield* Queue.offer(events, {
+                event: {
+                  id: EventId.make(`event:${id}`),
+                  type: "thread.deleted",
+                  threadId: ThreadId.make(id),
+                  occurredAt: at(0),
+                  payload: shell({
+                    id: ThreadId.make(id),
+                    projectId: ProjectId.make("project-1"),
+                  }),
+                } as unknown as OrchestrationV2DomainEvent,
+                delivered,
+              });
+              yield* Deferred.await(delivered);
+            });
+
+          yield* emitDeleted("legacy-deleted");
+          yield* fixture.service.drain;
+          expect(yield* listRefs()).toEqual(deleted);
+
+          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* emitDeleted("legacy-deleted");
+          yield* fixture.service.drain;
+          expect(yield* listRefs()).toEqual([]);
+          expect(listCalls).toBe(2);
+          expect((yield* fixture.command(repo, ["for-each-ref", "refs/t3/"])).stdout).toBe("");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
 });
 
 describe("deleted workspace artifact cleanup", () => {
