@@ -104,11 +104,17 @@ interface SettingsSnapshot {
   readonly botLaneModelSelection: ModelSelection | null;
 }
 
+type PullRequestWatchIdentity = Pick<
+  ThreadPullRequestKey,
+  "host" | "repository" | "number" | "target"
+>;
+
 interface EmptyDiscoveryBackoffEntry {
   readonly emptySweeps: number;
   readonly recordedAtMs: number;
   readonly nextSweepAtMs: number;
   readonly activitySignature: string;
+  readonly watchedPrIdentities: ReadonlyArray<PullRequestWatchIdentity>;
 }
 
 interface ActionableOrphanPullRequest {
@@ -708,10 +714,6 @@ const make = Effect.gen(function* () {
           ? allActiveThreads
           : allActiveThreads.filter((thread) => candidateWatchedIdSet.has(thread.id));
 
-      type PullRequestWatchIdentity = Pick<
-        ThreadPullRequestKey,
-        "host" | "repository" | "number" | "target"
-      >;
       const watchedPullRequestKeys = new Set<string>();
       const watchedPullRequestSources: Array<PullRequestWatchIdentity> = [];
       const rememberWatchedPullRequest = (source: PullRequestWatchIdentity) => {
@@ -894,7 +896,8 @@ const make = Effect.gen(function* () {
           backoff !== undefined &&
           backoff.activitySignature === activitySignature &&
           sweepStartedAtMs >= backoff.recordedAtMs &&
-          sweepStartedAtMs < backoff.nextSweepAtMs
+          sweepStartedAtMs < backoff.nextSweepAtMs &&
+          backoff.watchedPrIdentities.every((identity) => isPullRequestWatched(identity))
         ) {
           continue;
         }
@@ -941,10 +944,24 @@ const make = Effect.gen(function* () {
               emptyDiscoveryBackoff.delete(targetKey);
               continue;
             }
-            if (
-              listed.errors.length > 0 ||
-              listed.entries.some((entry) => entry.state === "open")
-            ) {
+            const watchedOpenPrIdentities: PullRequestWatchIdentity[] = [];
+            const quietSteadyState =
+              listed.errors.length === 0 &&
+              !listed.truncated &&
+              listed.entries.every((entry) => {
+                if (entry.state !== "open") return true;
+                if (entry.isDraft === true) return false;
+                const identity: PullRequestWatchIdentity = {
+                  host: entry.host,
+                  repository: entry.repository,
+                  number: entry.number,
+                  ...(entry.target === undefined ? {} : { target: entry.target }),
+                };
+                if (!isPullRequestWatched(identity)) return false;
+                watchedOpenPrIdentities.push(identity);
+                return true;
+              });
+            if (!quietSteadyState) {
               emptyDiscoveryBackoff.delete(targetKey);
             } else {
               const previous = emptyDiscoveryBackoff.get(targetKey);
@@ -961,6 +978,7 @@ const make = Effect.gen(function* () {
                 recordedAtMs: sweepStartedAtMs,
                 nextSweepAtMs: sweepStartedAtMs + delayMs,
                 activitySignature,
+                watchedPrIdentities: watchedOpenPrIdentities,
               });
             }
 
