@@ -950,6 +950,7 @@ const make = Effect.gen(function* () {
     }
   >();
   const completedMentionWakeMessageIds = new Set<MessageId>();
+  const capturedTurnRunKeys = new Set<string>();
   let activeBotRun: {
     readonly botThreadId: ThreadId;
     readonly runId: RunId;
@@ -1139,6 +1140,14 @@ const make = Effect.gen(function* () {
     if (completedMentionWakeMessageIds.size > MAX_TRACKED_MENTION_IDS) {
       const oldest = completedMentionWakeMessageIds.values().next().value;
       if (oldest !== undefined) completedMentionWakeMessageIds.delete(oldest);
+    }
+  };
+
+  const rememberCapturedTurnRunKey = (key: string) => {
+    capturedTurnRunKeys.add(key);
+    if (capturedTurnRunKeys.size > MAX_TRACKED_MENTION_IDS) {
+      const oldest = capturedTurnRunKeys.values().next().value;
+      if (oldest !== undefined) capturedTurnRunKeys.delete(oldest);
     }
   };
 
@@ -6212,6 +6221,8 @@ const make = Effect.gen(function* () {
             activeBotRun = null;
           }
           // Non-blocking background Perception Gate capture on completed Router Bot turns.
+          // A completed run emits follow-up `run.updated` events (e.g. post-turn checkpoint
+          // capture), so claim each `(threadId, runId)` once before forking.
           if (
             event.payload.status === "completed" &&
             !isSilentIdleCompactionRun(event.payload) &&
@@ -6219,50 +6230,63 @@ const make = Effect.gen(function* () {
           ) {
             const botThreadId = event.threadId;
             const completedRunId = event.payload.id;
-            const userMessageId = event.payload.userMessageId;
-            const mentionTargetThreadId = trackedMention?.targetThreadId;
-            yield* Effect.gen(function* () {
-              const records = yield* projections
-                .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
-                .pipe(Effect.orElseSucceed(() => null));
-              if (records === null) return;
-              const userMessage = records.messages.find((m) => m.id === userMessageId);
-              const assistantMessages = records.messages
-                .filter((m) => m.role === "assistant")
-                .toSorted(
-                  (a, b) =>
-                    DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
-                );
-              const userText = userMessage?.text.trim() ?? "";
-              const assistantText = assistantMessages[0]?.text.trim() ?? "";
-              if (userText.length === 0 && assistantText.length === 0) return;
-              const inferredProjectId = yield* inferConversationProjectId({
-                botThreadId,
-                mentionTargetThreadId,
-                userText,
-                assistantText,
-              });
-              yield* memoryEvolution.value.captureFromConversation({
-                threadId: botThreadId,
-                runId: completedRunId,
-                userText,
-                assistantText,
-                ...(inferredProjectId !== undefined ? { projectId: inferredProjectId } : {}),
-                reason: "turn_end",
-              });
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Bot memory turn capture failed", {
-                      threadId: botThreadId,
-                      runId: completedRunId,
-                      cause,
-                    }),
-              ),
-              Effect.forkIn(scope),
-              Effect.asVoid,
-            );
+            const captureKey = `${String(botThreadId)}\0${String(completedRunId)}`;
+            if (!capturedTurnRunKeys.has(captureKey)) {
+              rememberCapturedTurnRunKey(captureKey);
+              const userMessageId = event.payload.userMessageId;
+              const mentionTargetThreadId = trackedMention?.targetThreadId;
+              yield* Effect.gen(function* () {
+                const records = yield* projections
+                  .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (records === null) {
+                  capturedTurnRunKeys.delete(captureKey);
+                  return;
+                }
+                const userMessage = records.messages.find((m) => m.id === userMessageId);
+                const assistantMessages = records.messages
+                  .filter((m) => m.role === "assistant")
+                  .toSorted(
+                    (a, b) =>
+                      DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
+                  );
+                const userText = userMessage?.text.trim() ?? "";
+                const assistantText = assistantMessages[0]?.text.trim() ?? "";
+                if (userText.length === 0 && assistantText.length === 0) return;
+                const inferredProjectId = yield* inferConversationProjectId({
+                  botThreadId,
+                  mentionTargetThreadId,
+                  userText,
+                  assistantText,
+                });
+                yield* memoryEvolution.value.captureFromConversation({
+                  threadId: botThreadId,
+                  runId: completedRunId,
+                  userText,
+                  assistantText,
+                  ...(inferredProjectId !== undefined ? { projectId: inferredProjectId } : {}),
+                  reason: "turn_end",
+                });
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.sync(() => {
+                        capturedTurnRunKeys.delete(captureKey);
+                      }).pipe(
+                        Effect.andThen(
+                          Effect.logWarning("Bot memory turn capture failed", {
+                            threadId: botThreadId,
+                            runId: completedRunId,
+                            cause,
+                          }),
+                        ),
+                      ),
+                ),
+                Effect.forkIn(scope),
+                Effect.asVoid,
+              );
+            }
           }
           if (trackedMention?.botThreadId === event.threadId) {
             if (event.payload.status === "completed") {
