@@ -4654,7 +4654,7 @@ it.effect("notifies linked threads when detail changes draft status in either di
     );
     assert.deepStrictEqual(
       events,
-      Array.from({ length: 3 }, () => ({
+      [true, false, true].map((expectedDraft) => ({
         host: "github.com",
         target: {
           provider: SourceControlProviderKind.make("github"),
@@ -4662,6 +4662,8 @@ it.effect("notifies linked threads when detail changes draft status in either di
         },
         repository: "acme/web",
         number: 1,
+        state: "open",
+        isDraft: expectedDraft,
       })),
     );
   }),

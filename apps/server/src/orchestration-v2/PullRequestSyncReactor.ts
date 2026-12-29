@@ -2,6 +2,7 @@ import {
   CommandId,
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
+  type PullRequestState,
   type PullRequestSummary,
   type ThreadId,
   type ThreadPullRequestKey,
@@ -523,6 +524,29 @@ function isMeituanPullRequestLink(link: ThreadPullRequestLink): boolean {
   );
 }
 
+interface ObservedPullRequestState {
+  readonly state: PullRequestState;
+  readonly isDraft?: boolean | undefined;
+}
+
+function entryMatchesObservedState(entry: LinkEntry, observed: ObservedPullRequestState): boolean {
+  const { link } = entry;
+  const snapshot = link.snapshot;
+  if (snapshot === null || snapshot.state !== observed.state) return false;
+  if (snapshot.state === "merged" && !isMeituanPullRequestLink(link) && snapshot.mergedAt == null) {
+    return false;
+  }
+  if (observed.isDraft !== undefined) return snapshot.isDraft === observed.isDraft;
+  return snapshot.state !== "open" || !snapshot.isDraft;
+}
+
+function groupNeedsObservedStateSync(
+  entries: ReadonlyArray<LinkEntry>,
+  observed: ObservedPullRequestState,
+): boolean {
+  return entries.some((entry) => !entryMatchesObservedState(entry, observed));
+}
+
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
@@ -545,6 +569,8 @@ export const make = Effect.gen(function* () {
   const requested = new Set<string>();
   // Requests arriving during a host read wait for the next sweep.
   const pendingRequests = new Set<string>();
+  // Observed states from reader/lookup streams skip forced host reads when snapshots already match.
+  const pendingStateChanges = new Map<string, Map<string, ObservedPullRequestState>>();
   // PR keys wait in `pendingRequests` for one queued sweep, so a burst of links (an agent
   // linking dozens of pull requests) is read together and shares the summary batches.
   let requestedSweepQueued = false;
@@ -616,7 +642,13 @@ export const make = Effect.gen(function* () {
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
-    if (scope === "requested" && pendingRequests.size === 0 && requested.size === 0) return;
+    if (
+      scope === "requested" &&
+      pendingRequests.size === 0 &&
+      pendingStateChanges.size === 0 &&
+      requested.size === 0
+    )
+      return;
     const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -649,17 +681,25 @@ export const make = Effect.gen(function* () {
     // A host-level refresh reaches every project, each retaining its own pending retry.
     for (const [key, entries] of groups) {
       const link = normalizeThreadPullRequestKey(entries[0]!.link);
-      if (
-        !pendingRequests.has(threadPullRequestKeyOf(link)) &&
-        !pendingRequests.has(threadPullRequestKeyOf({ ...link, target: undefined }))
-      )
-        continue;
+      const exactKey = threadPullRequestKeyOf(link);
+      const untargetedKey = threadPullRequestKeyOf({ ...link, target: undefined });
+      const explicitRequest = pendingRequests.has(exactKey) || pendingRequests.has(untargetedKey);
+      if (!explicitRequest) {
+        const observed = [
+          ...(pendingStateChanges.get(exactKey)?.values() ?? []),
+          ...(untargetedKey === exactKey
+            ? []
+            : (pendingStateChanges.get(untargetedKey)?.values() ?? [])),
+        ];
+        if (!observed.some((state) => groupNeedsObservedStateSync(entries, state))) continue;
+      }
       requested.add(key);
       // A new request reads at once; a failure after it backs off further, not from the start.
       const failed = failedReads.get(key);
       if (failed !== undefined) failedReads.set(key, { ...failed, retryAtMs: nowMs });
     }
     pendingRequests.clear();
+    pendingStateChanges.clear();
 
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
     for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
@@ -1103,7 +1143,7 @@ export const make = Effect.gen(function* () {
       yield* git.subscribePullRequestStateChanges,
     );
     yield* forkParked(
-      Stream.runForEach(stateChanges, requestSync).pipe(
+      Stream.runForEach(stateChanges, requestStateChange).pipe(
         Effect.catchCause(logSkipped("pull request state change stream failed", {})),
       ),
     );
@@ -1160,12 +1200,38 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const enqueueRequestedSweep = () => {
+    if (requestedSweepQueued) return Effect.void;
+    requestedSweepQueued = true;
+    return worker.enqueue("requested");
+  };
+
   const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key) =>
     Effect.suspend(() => {
-      pendingRequests.add(threadPullRequestKeyOf(key));
-      if (requestedSweepQueued) return Effect.void;
-      requestedSweepQueued = true;
-      return worker.enqueue("requested");
+      const requestKey = threadPullRequestKeyOf(key);
+      pendingRequests.add(requestKey);
+      pendingStateChanges.delete(requestKey);
+      return enqueueRequestedSweep();
+    });
+
+  const requestStateChange = (change: PullRequestService.PullRequestStateChange) =>
+    Effect.suspend(() => {
+      if (change.state === undefined) return requestSync(change);
+      const requestKey = threadPullRequestKeyOf(change);
+      if (!pendingRequests.has(requestKey)) {
+        const observed: ObservedPullRequestState = {
+          state: change.state,
+          ...(change.isDraft === undefined ? {} : { isDraft: change.isDraft }),
+        };
+        const variantKey = `${observed.state}:${String(observed.isDraft)}`;
+        let states = pendingStateChanges.get(requestKey);
+        if (states === undefined) {
+          states = new Map();
+          pendingStateChanges.set(requestKey, states);
+        }
+        states.set(variantKey, observed);
+      }
+      return enqueueRequestedSweep();
     });
 
   return { start, drain: worker.drain, requestSync } satisfies PullRequestSyncReactor["Service"];

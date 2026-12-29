@@ -140,6 +140,11 @@ export interface PullRequestMergeEvent extends PullRequestRef {
   readonly url: string;
 }
 
+export interface PullRequestStateChange extends ThreadPullRequestKey {
+  readonly state?: PullRequestState;
+  readonly isDraft?: boolean;
+}
+
 const isMeituanPullRequestRef = (ref: Pick<PullRequestRef, "target" | "host">) => {
   const host = ref.host?.trim().toLowerCase();
   return (
@@ -286,7 +291,7 @@ export class PullRequestService extends Context.Service<
       Scope.Scope
     >;
     readonly subscribeStateChanges: Effect.Effect<
-      Stream.Stream<ThreadPullRequestKey>,
+      Stream.Stream<PullRequestStateChange>,
       never,
       Scope.Scope
     >;
@@ -1105,7 +1110,7 @@ const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A,
 
 const make = Effect.gen(function* () {
   const mergedPullRequests = yield* PubSub.sliding<PullRequestMergeEvent>(64);
-  const stateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
+  const stateChanges = yield* PubSub.sliding<PullRequestStateChange>(64);
   const pullRequestRefreshEvents = yield* PubSub.sliding<PullRequestRefreshEvent>(64);
   let latestRefreshEvent: PullRequestRefreshEvent | null = null;
   let refreshSequence = 0;
@@ -5235,6 +5240,8 @@ const make = Effect.gen(function* () {
             ...(ref.target === undefined ? {} : { target: ref.target }),
             repository: ref.repository,
             number: ref.number,
+            state: next.state,
+            ...(next.isDraft === undefined ? {} : { isDraft: next.isDraft }),
           })
         : Effect.void;
     });
@@ -5276,6 +5283,8 @@ const make = Effect.gen(function* () {
                 ...(ref.target === undefined ? {} : { target: ref.target }),
                 repository: ref.repository,
                 number: ref.number,
+                state,
+                ...(isDraft === undefined ? {} : { isDraft }),
               });
         }),
       ),

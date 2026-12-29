@@ -17,7 +17,6 @@ import {
   type PullRequestRef,
   type PullRequestStack,
   type PullRequestSummary,
-  type ThreadPullRequestKey,
   type ThreadPullRequestLink,
   type ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
@@ -234,7 +233,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   const summaryCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const stackCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-  const stateChanges = yield* Queue.unbounded<ThreadPullRequestKey>();
+  const stateChanges = yield* Queue.unbounded<PullRequestService.PullRequestStateChange>();
 
   const summary: PullRequestService.PullRequestService["Service"]["summary"] = (
     input,
@@ -855,6 +854,123 @@ describe("PullRequestSyncReactor", () => {
         );
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect(
+    "skips observed state-change refreshes when snapshots already match, but refreshes real transitions",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
+        const fixture = yield* makeHarness({
+          threads: [],
+          summary: (input) =>
+            Effect.succeed(
+              makeSummary(
+                input,
+                input.number === 4
+                  ? { state: "merged", mergedAt: NOW, isDraft: false }
+                  : input.number === 2
+                    ? { state: "open", isDraft: false }
+                    : { state: "merged", mergedAt: NOW, isDraft: false },
+              ),
+            ),
+          invalidate: ({ reference }) =>
+            Ref.update(invalidated, (numbers) => [...numbers, reference?.number ?? -1]),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          yield* seedThreads([
+            makeThread("merged", {
+              settledOverride: "settled",
+              settledAt: NOW,
+              pullRequests: [makeLink(1, { state: "merged", mergedAt: NOW, isDraft: false })],
+            }),
+            makeThread("draft", {
+              pullRequests: [makeLink(2, { state: "open", isDraft: true })],
+            }),
+            makeThread("open", {
+              pullRequests: [makeLink(3, { state: "open", isDraft: false })],
+            }),
+            makeThread("missing-merged-at", {
+              pullRequests: [makeLink(4, { state: "merged", mergedAt: null, isDraft: false })],
+            }),
+          ]);
+
+          // Startup/detail observations matching persisted snapshots do not force cache invalidation.
+          yield* Queue.offerAll(fixture.stateChanges, [
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 1,
+              state: "merged",
+              isDraft: false,
+            },
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 2,
+              state: "open",
+              isDraft: true,
+            },
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 3,
+              state: "open",
+            },
+          ]);
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+
+          assert.deepStrictEqual(yield* Ref.get(invalidated), []);
+          assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+
+          // Missing mergedAt, omitted isDraft against a draft PR, or a burst containing a real
+          // transition alongside a matching state still triggers immediate refresh.
+          yield* Queue.offerAll(fixture.stateChanges, [
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 4,
+              state: "merged",
+              isDraft: false,
+            },
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 2,
+              state: "open",
+            },
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 3,
+              state: "merged",
+              isDraft: false,
+            },
+            {
+              host: "github.com",
+              repository: "owner/repository",
+              number: 3,
+              state: "open",
+              isDraft: false,
+            },
+          ]);
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+
+          assert.deepStrictEqual(
+            [...(yield* Ref.get(invalidated))].sort((a, b) => a - b),
+            [2, 3, 4],
+          );
+          assert.deepStrictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number).sort((a, b) => a - b),
+            [2, 3, 4],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
   );
 
   it.effect("preserves a refresh requested while an older host read is in flight", () =>
