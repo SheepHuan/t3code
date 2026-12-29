@@ -24,6 +24,7 @@ import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
+import { resolveDesktopBaseDir } from "./DesktopStatePaths.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 
 export interface DesktopPreReadyCommandLineReader {
@@ -77,6 +78,16 @@ function watchForWaylandWithoutOutputs(isDevelopment: boolean): void {
   } catch {}
 }
 
+// Chromium sets NO_AT_BRIDGE=1 here before ready so its own GTK skips the accessibility bridge.
+// GTK reads it once, so by ready the launch value can return for the server and relaunches to inherit.
+function restoreAccessibilityBridgeAfterReady(): void {
+  const launchValue = process.env.NO_AT_BRIDGE;
+  Electron.app.once("ready", () => {
+    if (launchValue === undefined) delete process.env.NO_AT_BRIDGE;
+    else process.env.NO_AT_BRIDGE = launchValue;
+  });
+}
+
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
 ): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
@@ -92,8 +103,84 @@ export class DesktopPreReadyElectronOptions extends Context.Service<
   {
     readonly linux: DesktopEarlyElectronStartup.EarlyLinuxElectronOptions | null;
     readonly linuxPasswordStoreCommandLine: string | null;
+    /** Call before a launch that lost the single-instance lock exits, which it does before ready. */
+    readonly completeForwardedLaunch: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopPreReadyPlatform/DesktopPreReadyElectronOptions") {}
+
+function isX11UrlLaunch(scheme: string): boolean {
+  // Electron resolves this switch before JavaScript runs, also when both display variables are set.
+  return (
+    Electron.app.commandLine.getSwitchValue("ozone-platform") === "x11" &&
+    process.argv.some((arg) => arg.toLowerCase().startsWith(`${scheme}://`))
+  );
+}
+
+// Electron leaves X11 launches busy until timeout. GDK took the startup ID out of the environment
+// when it loaded, so only a GDK display can complete the launch.
+async function completeX11Startup(): Promise<void> {
+  const library = "t3-linux-gdk";
+  let closeLib: ((name: string) => void) | undefined;
+  let opened = false;
+  try {
+    const { close, DataType, isNullPointer, load, open } = await import("ffi-rs");
+    closeLib = close;
+    open({ library, path: "libgdk-3.so.0" });
+    opened = true;
+    const defaultDisplay = load({
+      library,
+      funcName: "gdk_display_get_default",
+      retType: DataType.External,
+      paramsType: [],
+      paramsValue: [],
+    });
+    const display = !isNullPointer(defaultDisplay)
+      ? defaultDisplay
+      : process.env.DISPLAY
+        ? // Before ready there is no display yet.
+          load({
+            library,
+            funcName: "gdk_display_open",
+            retType: DataType.External,
+            paramsType: [DataType.String],
+            paramsValue: [process.env.DISPLAY],
+          })
+        : null;
+    if (!display || isNullPointer(display)) return;
+    load({
+      library,
+      funcName: "gdk_display_notify_startup_complete",
+      retType: DataType.Void,
+      paramsType: [DataType.External, DataType.BigInt],
+      paramsValue: [display, 0n],
+    });
+    load({
+      library,
+      funcName: "gdk_display_flush",
+      retType: DataType.Void,
+      paramsType: [DataType.External],
+      paramsValue: [display],
+    });
+  } catch {
+    // Some Electron builds do not expose GDK symbols.
+  } finally {
+    if (opened && closeLib) {
+      try {
+        closeLib(library);
+      } catch {}
+    }
+  }
+}
+
+function completeX11StartupOnFirstShow(): void {
+  const onWindowCreated = (_event: Electron.Event, window: Electron.BrowserWindow) => {
+    window.once("show", () => {
+      Electron.app.off("browser-window-created", onWindowCreated);
+      void completeX11Startup();
+    });
+  };
+  Electron.app.on("browser-window-created", onWindowCreated);
+}
 
 const LinuxDesktopEntryConfig = Config.all({
   xdgDataHome: xdgBaseDirectory("XDG_DATA_HOME"),
@@ -118,7 +205,12 @@ export const make = Effect.gen(function* () {
     const linux =
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
 
+    const x11UrlLaunch =
+      linux !== null && isX11UrlLaunch(ElectronProtocol.getDesktopScheme(linux.isDevelopment));
+
     if (linux !== null) {
+      restoreAccessibilityBridgeAfterReady();
+      if (x11UrlLaunch) completeX11StartupOnFirstShow();
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
         env: process.env,
         homeDirectory,
@@ -198,7 +290,16 @@ export const make = Effect.gen(function* () {
                 appImagePath: appImagePath.value,
                 executablePath: process.execPath,
                 pid: process.pid,
-                t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
+                t3Home: Option.as(
+                  linuxDesktopEntryConfig.t3Home,
+                  NodePath.posix.resolve(
+                    resolveDesktopBaseDir({
+                      homeDirectory,
+                      joinPath: NodePath.posix.join,
+                      t3Home: linuxDesktopEntryConfig.t3Home,
+                    }),
+                  ),
+                ),
               }),
               { encoding: "utf8", mode: 0o755 },
             );
@@ -258,7 +359,11 @@ export const make = Effect.gen(function* () {
       Electron.app.commandLine.appendSwitch("disable-features", disableFeatures);
     }
 
-    return { linux, linuxPasswordStoreCommandLine };
+    return {
+      linux,
+      linuxPasswordStoreCommandLine,
+      completeForwardedLaunch: x11UrlLaunch ? Effect.promise(completeX11Startup) : Effect.void,
+    };
   });
 }).pipe(Effect.withSpan("desktop.electron.configureBeforeReady"));
 

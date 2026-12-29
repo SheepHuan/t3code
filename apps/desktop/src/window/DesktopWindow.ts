@@ -38,6 +38,7 @@ import {
   TRACKPAD_SCROLL_BEGIN_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
+  WINDOW_HIDDEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
@@ -983,6 +984,10 @@ export const make = Effect.gen(function* () {
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
       popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
+      popout.webContents.on("zoom-changed", (_event, direction) => {
+        if (window.isDestroyed()) return;
+        runFork(zoomWindow(window, direction));
+      });
       if (environment.platform === "darwin") {
         syncMacosWindowButtons(popout);
         // The page that draws the pop-out runs in this window, so it hears the pop-out's state here.
@@ -1133,6 +1138,7 @@ export const make = Effect.gen(function* () {
       runFork(
         Effect.gen(function* () {
           const canHide = yield* linuxTrayHostAvailable;
+          if (canHide) yield* yield* Ref.get(desktopState.restoreTrayIcon);
           if (window.isDestroyed()) return;
           if (canHide && (yield* shouldHideOnClose)) {
             trayHostCheck = "none";
@@ -1145,15 +1151,28 @@ export const make = Effect.gen(function* () {
         }),
       );
     });
+    // While a pop-out holds throttling off, this page reads as visible even when minimized or hidden.
+    const sendHiddenState = () => {
+      if (window.isDestroyed()) return;
+      window.webContents.send(
+        WINDOW_HIDDEN_STATE_CHANNEL,
+        window.isMinimized() || !window.isVisible(),
+      );
+    };
+    window.on("minimize", sendHiddenState);
+    window.on("restore", sendHiddenState);
+    window.on("hide", sendHiddenState);
+    window.on("show", sendHiddenState);
 
     if (environment.platform === "darwin") {
       // scheduleBoundsPersist has just read the display for the same maximize event.
       fitUnmaximizedWindowAfterDisplayRemoval(window, () => lastDisplayId);
       // Mouse drivers can deliver Back/Forward as macOS swipe gestures instead of buttons.
       window.on("swipe", (_event, direction) => {
-        const history = window.webContents.navigationHistory;
-        if (direction === "left" && history.canGoBack()) history.goBack();
-        else if (direction === "right" && history.canGoForward()) history.goForward();
+        // The page moves itself: webContents history also counts pages visited inside HTML files.
+        if (direction === "left") window.webContents.send(MENU_ACTION_CHANNEL, "navigation.back");
+        else if (direction === "right")
+          window.webContents.send(MENU_ACTION_CHANNEL, "navigation.forward");
       });
     }
     window.on("enter-full-screen", () => {
