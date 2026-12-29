@@ -13864,6 +13864,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             threadId === undefined &&
             options?.watchedOnly !== true &&
             pullRequestSweepWarm[variant];
+          // Watched-only sweeps read only the active watch candidates, so walk migration 179's
+          // partial index instead of parsing every thread that ever linked a pull request.
+          const useWatchCandidateIndex =
+            threadId === undefined &&
+            options?.watchedOnly === true &&
+            options?.includeArchived !== true;
           const decodeRows = Effect.fnUntraced(function* (
             rows: ReadonlyArray<{
               readonly thread_id: string;
@@ -14018,7 +14024,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL
                 ORDER BY updated_at ASC, thread_id ASC
               `
-            : yield* sql<PayloadRow & { readonly thread_id: string; readonly updated_at: string }>`
+            : useWatchCandidateIndex
+              ? yield* sql<
+                  PayloadRow & { readonly thread_id: string; readonly updated_at: string }
+                >`
+                  SELECT thread_id, updated_at, json_remove(payload_json, ${unusedSweepPaths}) AS payload_json
+                  FROM orchestration_v2_projection_threads
+                    INDEXED BY orchestration_v2_projection_threads_pull_request_watch_idx
+                  WHERE ${sql.literal(PULL_REQUEST_WATCH_CANDIDATE_CONDITION)}
+                    -- CASE, not AND: SQLite 3.50 evaluates both AND operands here.
+                    AND CASE WHEN (CASE WHEN json_valid(payload_json)
+                        THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL
+                      THEN EXISTS (
+                        SELECT 1 FROM json_each(
+                          CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,
+                          '$.pullRequests'
+                        ) AS link
+                        WHERE json_type(link.value, '$.watch') = 'object'
+                          AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
+                      )
+                      ELSE 0 END
+                  ORDER BY updated_at ASC, thread_id ASC
+                `
+              : yield* sql<
+                  PayloadRow & { readonly thread_id: string; readonly updated_at: string }
+                >`
                 SELECT thread_id, updated_at, json_remove(payload_json, ${unusedSweepPaths}) AS payload_json
                 FROM orchestration_v2_projection_threads
                 WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
