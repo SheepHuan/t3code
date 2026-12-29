@@ -61,6 +61,7 @@ import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withGitWorktreeRegistrationLeases, withWorkspaceLease } from "./workspaceLease.ts";
 import { applyCarriedCheckoutChanges, readCarriedCheckoutChanges } from "./carryCheckoutChanges.ts";
+import { checkoutExistsOrFail } from "./missingCarryFallback.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
@@ -170,7 +171,10 @@ export class TaskFolders extends Context.Service<
       readonly baseBranch?: string | undefined;
       readonly startFromOrigin: boolean;
       readonly childWorktree?: boolean;
+      readonly carrySourcePath?: string;
       readonly carryChangesFromCwd?: string;
+      readonly inheritedSourceBranch?: string | null;
+      readonly inheritedProjectBase?: boolean;
       /**
        * Whether the project's own layout command may run for whoever asks. A project that
        * declares one gets no worktree without it: the default layout is not what it asked for.
@@ -878,6 +882,7 @@ const make = Effect.gen(function* () {
     cwd: string,
     startFromOrigin: boolean,
     baseBranch?: string,
+    preferDefaultBranch = false,
   ) {
     const startAt = Effect.fnUntraced(function* (branchName: string | null | undefined) {
       // Clients send `HEAD` when no base was chosen; as a name it would match `origin/HEAD`.
@@ -911,8 +916,17 @@ const make = Effect.gen(function* () {
     const wanted = baseBranch?.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
     const selected = yield* startAt(wanted);
     if (selected) return selected;
-    const defaultBranch =
-      (yield* gitDriver.resolveDefaultBranchName(cwd, "origin")) ?? (yield* git.currentBranch(cwd));
+    let defaultBranch = yield* gitDriver.resolveDefaultBranchName(cwd, "origin");
+    if (defaultBranch === null && preferDefaultBranch) {
+      const localBranches = yield* git
+        .listLocalBranchNames(cwd)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      defaultBranch =
+        localBranches.find((name) => name === "main") ??
+        localBranches.find((name) => name === "master") ??
+        null;
+    }
+    defaultBranch ??= yield* git.currentBranch(cwd);
     return (yield* startAt(defaultBranch)) ?? { refName: "HEAD", baseRefName: "HEAD" };
   });
 
@@ -1263,7 +1277,11 @@ const make = Effect.gen(function* () {
     branch: string,
     startFromOrigin: boolean,
     baseBranch: string | undefined,
-    options: { readonly childWorktree?: boolean; readonly carryChangesFromCwd?: string },
+    options: {
+      readonly childWorktree?: boolean;
+      readonly carryChangesFromCwd?: string;
+      readonly inheritedSourceBranch?: string | null;
+    },
     recordBranch: <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<void>,
     onClaimed: (repository: TaskFolderRepository) => Effect.Effect<void>,
   ) {
@@ -1283,7 +1301,12 @@ const make = Effect.gen(function* () {
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
     const start =
       options.carryChangesFromCwd === undefined
-        ? yield* repositoryStart(repository.path, startFromOrigin, baseBranch)
+        ? yield* repositoryStart(
+            repository.path,
+            startFromOrigin,
+            options.inheritedSourceBranch ?? baseBranch,
+            options.inheritedSourceBranch !== undefined,
+          )
         : {
             refName: (yield* git.resolveCommit({
               cwd: options.carryChangesFromCwd,
@@ -1292,6 +1315,16 @@ const make = Effect.gen(function* () {
             baseRefName:
               (yield* git.currentBranch(options.carryChangesFromCwd)) ?? baseBranch ?? "HEAD",
           };
+    const normalizedInheritedBranch = options.inheritedSourceBranch?.replace(
+      /^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/,
+      "",
+    );
+    const inheritedSourceBase =
+      options.carryChangesFromCwd === undefined &&
+      normalizedInheritedBranch != null &&
+      normalizedInheritedBranch.length > 0 &&
+      (start.baseRefName === `refs/heads/${normalizedInheritedBranch}` ||
+        start.baseRefName === `refs/remotes/origin/${normalizedInheritedBranch}`);
     let madeBranch = false;
     yield* git
       .createWorktree(
@@ -1304,7 +1337,11 @@ const make = Effect.gen(function* () {
         },
         {
           projectId: taskFolder.projectId,
-          ...options,
+          ...(options.childWorktree === undefined ? {} : { childWorktree: options.childWorktree }),
+          ...(options.carryChangesFromCwd === undefined
+            ? {}
+            : { carryChangesFromCwd: options.carryChangesFromCwd }),
+          ...(inheritedSourceBase ? { inheritedSourceBase: true } : {}),
           progress: {
             onBranchCreated: () =>
               Effect.sync(() => {
@@ -1342,17 +1379,19 @@ const make = Effect.gen(function* () {
   const create: TaskFolders["Service"]["create"] = Effect.fn("TaskFolders.create")(
     function* (input) {
       const taskPlan = input.plan;
+      const sourceLookupPath = input.carrySourcePath ?? input.carryChangesFromCwd;
       const carrySource =
-        input.carryChangesFromCwd === undefined
+        sourceLookupPath === undefined
           ? null
           : yield* store
-              .findContaining(input.carryChangesFromCwd)
+              .findContaining(sourceLookupPath)
               .pipe(Effect.mapError(fail("create", "Could not read the source task folder")));
       const repositoryCarrySource = (repositoryPath: string) =>
-        input.carryChangesFromCwd === undefined
+        sourceLookupPath === undefined
           ? undefined
           : carrySource === null
-            ? path.resolve(input.carryChangesFromCwd) === path.resolve(taskPlan.projectRoot)
+            ? input.carryChangesFromCwd !== undefined &&
+              path.resolve(input.carryChangesFromCwd) === path.resolve(taskPlan.projectRoot)
               ? repositoryPath
               : undefined
             : carrySource.repositories.find(
@@ -1473,13 +1512,57 @@ const make = Effect.gen(function* () {
           });
         }
         if (layout !== null) {
+          let layoutBaseBranch = baseBranch;
+          if (taskPlan.projectIsRepository) {
+            const resolveCommitSha = (refName: string | undefined) =>
+              refName === undefined
+                ? Effect.succeed(null)
+                : gitDriver.resolveCommit({ cwd: taskPlan.projectRoot, revision: refName }).pipe(
+                    Effect.map(({ commitSha }) => commitSha),
+                    Effect.orElseSucceed(() => null),
+                  );
+            const expectedMissingCarrySha =
+              sourceLookupPath !== undefined && input.carryChangesFromCwd === undefined
+                ? yield* resolveCommitSha(input.projectStart.refName)
+                : null;
+            const layoutBaseSha = yield* resolveCommitSha(layoutBaseBranch);
+            const layoutBaseValid =
+              layoutBaseSha !== null &&
+              (expectedMissingCarrySha === null || layoutBaseSha === expectedMissingCarrySha);
+            if (!layoutBaseValid) {
+              const startBaseSha = yield* resolveCommitSha(input.projectStart.baseRefName);
+              layoutBaseBranch =
+                startBaseSha !== null &&
+                (expectedMissingCarrySha === null || startBaseSha === expectedMissingCarrySha)
+                  ? input.projectStart.baseRefName
+                  : input.projectStart.refName;
+            }
+          } else if (layoutBaseBranch !== undefined && repositories.length > 0) {
+            const existingFlags = yield* Effect.forEach(
+              repositories,
+              (repository) =>
+                git
+                  .hasCommit({ cwd: repository.path, refName: layoutBaseBranch! })
+                  .pipe(Effect.orElseSucceed(() => false)),
+              { concurrency: REPOSITORY_CONCURRENCY },
+            );
+            if (!existingFlags.some(Boolean)) {
+              const firstStart = yield* repositoryStart(
+                repositories[0]!.path,
+                input.startFromOrigin,
+                undefined,
+                true,
+              );
+              layoutBaseBranch = firstStart.baseRefName;
+            }
+          }
           const ran = yield* Effect.exit(
             runLayoutCommand(
               "create",
               layout.command,
               empty,
               branch,
-              baseBranch,
+              layoutBaseBranch,
               taskPlan.repositories.map((repository) => repository.path),
               // Listed only now: a branch that appeared during the wait is not this attempt's to
               // delete. Noted only once the command is cleared: one refused after its wait made
@@ -1534,7 +1617,7 @@ const make = Effect.gen(function* () {
             projectIsWorktree:
               taskPlan.projectIsRepository && (yield* isRepository(empty.projectPath)),
           };
-          if (input.carryChangesFromCwd !== undefined) {
+          if (sourceLookupPath !== undefined) {
             yield* Effect.forEach(
               [
                 ...(taskFolder.projectIsWorktree
@@ -1543,6 +1626,7 @@ const make = Effect.gen(function* () {
                         source: input.carryChangesFromCwd,
                         target: taskFolder.projectPath,
                         repositoryPath: taskPlan.projectRoot,
+                        isProject: true,
                       },
                     ]
                   : []),
@@ -1550,48 +1634,83 @@ const make = Effect.gen(function* () {
                   source: repositoryCarrySource(repository.repositoryPath),
                   target: repository.worktreePath,
                   repositoryPath: repository.repositoryPath,
+                  isProject: false,
                 })),
               ],
-              ({ source, target, repositoryPath }) =>
-                source === undefined
-                  ? Effect.void
-                  : Effect.gen(function* () {
-                      if (!(yield* exists(source))) return;
-                      const { commitSha } = yield* gitDriver.resolveCommit({
-                        cwd: source,
-                        revision: "HEAD",
-                      });
-                      const targetHead = yield* gitDriver.resolveCommit({
+              ({ source, target, repositoryPath, isProject }) =>
+                Effect.gen(function* () {
+                  const hasLiveSource =
+                    source !== undefined &&
+                    (yield* checkoutExistsOrFail(fileSystem, source).pipe(
+                      Effect.mapError(
+                        fail("create", `Could not access the source checkout at ${source}`),
+                      ),
+                    ));
+                  if (!hasLiveSource) {
+                    if (hadBranch.has(repositoryPath)) return;
+                    const expectedRef = isProject
+                      ? input.projectStart.refName
+                      : input.inheritedSourceBranch != null
+                        ? (yield* repositoryStart(
+                            repositoryPath,
+                            false,
+                            input.inheritedSourceBranch,
+                            true,
+                          )).refName
+                        : null;
+                    if (expectedRef === null) return;
+                    const expected = yield* gitDriver
+                      .resolveCommit({ cwd: repositoryPath, revision: expectedRef })
+                      .pipe(Effect.orElseSucceed(() => null));
+                    if (expected === null) return;
+                    const targetHead = yield* gitDriver.resolveCommit({
+                      cwd: target,
+                      revision: "HEAD",
+                    });
+                    if (targetHead.commitSha !== expected.commitSha) {
+                      yield* gitDriver.execute({
+                        operation: "TaskFolders.carryLayoutBase",
                         cwd: target,
-                        revision: "HEAD",
+                        args: ["reset", "--keep", expected.commitSha],
                       });
-                      if (targetHead.commitSha !== commitSha) {
-                        if (hadBranch.has(repositoryPath)) {
-                          return yield* new TaskFolderError({
-                            operation: "create",
-                            detail: `Cannot carry changes by moving the existing branch '${branch}' in ${repositoryPath}.`,
-                          });
-                        }
-                        yield* gitDriver.execute({
-                          operation: "TaskFolders.carryLayoutBase",
-                          cwd: target,
-                          args: ["reset", "--keep", commitSha],
-                        });
-                      }
-                      const changes = yield* readCarriedCheckoutChanges({
-                        git: gitDriver,
-                        fs: fileSystem,
-                        sourceCwd: source,
-                        commit: commitSha,
+                    }
+                    return;
+                  }
+                  const { commitSha } = yield* gitDriver.resolveCommit({
+                    cwd: source,
+                    revision: "HEAD",
+                  });
+                  const targetHead = yield* gitDriver.resolveCommit({
+                    cwd: target,
+                    revision: "HEAD",
+                  });
+                  if (targetHead.commitSha !== commitSha) {
+                    if (hadBranch.has(repositoryPath)) {
+                      return yield* new TaskFolderError({
+                        operation: "create",
+                        detail: `Cannot carry changes by moving the existing branch '${branch}' in ${repositoryPath}.`,
                       });
-                      yield* applyCarriedCheckoutChanges({
-                        git: gitDriver,
-                        fs: fileSystem,
-                        path,
-                        targetCheckoutRoot: target,
-                        changes,
-                      });
-                    }).pipe(Effect.scoped),
+                    }
+                    yield* gitDriver.execute({
+                      operation: "TaskFolders.carryLayoutBase",
+                      cwd: target,
+                      args: ["reset", "--keep", commitSha],
+                    });
+                  }
+                  const changes = yield* readCarriedCheckoutChanges({
+                    git: gitDriver,
+                    fs: fileSystem,
+                    sourceCwd: source,
+                    commit: commitSha,
+                  });
+                  yield* applyCarriedCheckoutChanges({
+                    git: gitDriver,
+                    fs: fileSystem,
+                    path,
+                    targetCheckoutRoot: target,
+                    changes,
+                  });
+                }).pipe(Effect.scoped),
               { concurrency: REPOSITORY_CONCURRENCY, discard: true },
             );
           }
@@ -1623,6 +1742,7 @@ const make = Effect.gen(function* () {
                 ...(input.carryChangesFromCwd === undefined
                   ? {}
                   : { carryChangesFromCwd: input.carryChangesFromCwd }),
+                ...(input.inheritedProjectBase === true ? { inheritedSourceBase: true } : {}),
                 ...(input.projectProgress === undefined ? {} : { progress: input.projectProgress }),
               },
             )
@@ -1653,7 +1773,8 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 const rawCarrySource = repositoryCarrySource(repository.path);
                 const carryChangesFromCwd =
-                  rawCarrySource !== undefined && (yield* exists(rawCarrySource))
+                  rawCarrySource !== undefined &&
+                  (yield* checkoutExistsOrFail(fileSystem, rawCarrySource))
                     ? rawCarrySource
                     : undefined;
                 return yield* skipped.some((outer) => isWithinRoot(path, repository.path, outer))
@@ -1669,6 +1790,9 @@ const make = Effect.gen(function* () {
                           ? {}
                           : { childWorktree: input.childWorktree }),
                         ...(carryChangesFromCwd === undefined ? {} : { carryChangesFromCwd }),
+                        ...(input.inheritedSourceBranch === undefined
+                          ? {}
+                          : { inheritedSourceBranch: input.inheritedSourceBranch }),
                       },
                       recordBranch(repository.path),
                       (worktree) => Effect.sync(() => created.push(worktree)),

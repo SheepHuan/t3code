@@ -1337,6 +1337,11 @@ it.live.each([
         assert.equal(unrecoverable!.status, "removed");
         assert.isFalse(unrecoverable!.actions!.restore);
         assert.include(unrecoverable!.reason!, "cannot be rebuilt");
+        // restore() agrees with list(): it refuses when both the branch and retained ref are gone.
+        const restoreFailure = yield* service
+          .restore({ threadId: context.thread.id })
+          .pipe(Effect.flip);
+        assert.include(restoreFailure.message, "neither the branch nor its retained reference");
       }).pipe(
         Effect.provide(context.layer),
         Effect.provideService(GitVcsDriver.GitVcsDriver, {
@@ -1408,29 +1413,53 @@ it.live(
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
-it.live("keeps a leftover directory without .git restorable", () =>
-  Effect.gen(function* () {
-    const context = yield* fixture();
-    const { fs, path, resources } = context;
-    const leftover = resources[0]!.checkoutRoot;
-    yield* Effect.gen(function* () {
-      const service = yield* ManagedWorktrees.ManagedWorktrees;
-      const [initial] = yield* service.list({});
-      const [removed] = yield* service.remove({
-        targets: [initial!],
-        deleteIgnoredFiles: true,
-      });
-      assert.equal(removed!.outcome, "removed", removed!.detail);
-      yield* fs.makeDirectory(leftover, { recursive: true });
-      yield* fs.writeFileString(path.join(leftover, "CLAUDE.md"), "leftover");
-      const [group] = yield* service.list({});
-      assert.isTrue(group!.actions!.restore);
-      assert.equal(
-        group!.resources.find((entry) => entry.path === leftover)!.inspection,
-        "non-git",
-      );
-    }).pipe(Effect.provide(context.layer));
-  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+it.live(
+  "rebuilds an empty leftover directory without .git and retains user files when non-empty",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { thread, fs, path, resources } = context;
+      const leftover = resources[0]!.checkoutRoot;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({
+          targets: [initial!],
+          deleteIgnoredFiles: true,
+        });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+
+        // Non-empty non-git leftover retains user files and blocks both list and restore.
+        yield* fs.makeDirectory(leftover, { recursive: true });
+        yield* fs.writeFileString(path.join(leftover, "CLAUDE.md"), "leftover");
+        const [blocked] = yield* service.list({});
+        assert.isFalse(blocked!.actions!.restore);
+        assert.equal(
+          blocked!.resources.find((entry) => entry.path === leftover)!.inspection,
+          "non-git",
+        );
+        const restoreError = yield* service.restore({ threadId: thread.id }).pipe(Effect.flip);
+        assert.include(restoreError.message, "non-Git files");
+        assert.equal(yield* fs.readFileString(path.join(leftover, "CLAUDE.md")), "leftover");
+
+        // Once user files are removed, an empty directory without .git is restorable and rebuilds,
+        // including when restore is triggered through a post-cleanup sibling thread sharing the path.
+        yield* fs.remove(path.join(leftover, "CLAUDE.md"));
+        const siblingThreadId = ThreadId.make("post-cleanup-in-place-fork");
+        yield* context.persist({
+          ...thread,
+          id: siblingThreadId,
+          title: "Post-cleanup fork",
+          workspace: undefined,
+          worktreePath: leftover,
+        });
+        const [emptyGroup] = yield* service.list({});
+        assert.isTrue(emptyGroup!.actions!.restore);
+        yield* service.restore({ threadId: siblingThreadId });
+        assert.isTrue(yield* fs.exists(path.join(leftover, ".git")));
+        assert.equal(yield* fs.readFileString(path.join(leftover, "file.txt")), resources[0]!.name);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
 it.live("preloads provider sessions and terminals once for a multi-group listing", () =>

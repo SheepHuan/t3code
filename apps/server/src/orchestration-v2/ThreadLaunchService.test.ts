@@ -2286,8 +2286,9 @@ it.live(
             interactionMode: "default",
             workspaceStrategy: {
               type: "worktree",
-              baseRef: "feature/source-cleaned",
-              startFromOrigin: false,
+              // Client passing an unrelated branch or startFromOrigin=true must not hijack fallback.
+              baseRef: "unrelated/checked-out",
+              startFromOrigin: true,
             },
             createdBy: "user",
             creationSource: "web",

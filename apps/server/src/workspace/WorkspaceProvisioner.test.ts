@@ -1271,7 +1271,16 @@ it.live(
           args: ["commit", "-m", "unrelated work"],
         });
 
-        // 1) With a managed_worktree_snapshots entry, fork uses the retained snapshot commit.
+        // 1) Even if someone recreated the same branch name on an unrelated commit, and the
+        // carry path arrives through a symlink, the retained snapshot commit still wins.
+        yield* git.execute({
+          operation: "test",
+          cwd: repo,
+          args: ["branch", "feature/source-work", "unrelated/active"],
+        });
+        const symlinkParent = path.join(temp, "worktrees-alias");
+        yield* fs.symlink(path.dirname(sourceCheckout), symlinkParent);
+        const aliasedSourceCheckout = path.join(symlinkParent, path.basename(sourceCheckout));
         yield* sql`
           INSERT INTO managed_worktree_snapshots (group_id, payload_json)
           VALUES (
@@ -1297,13 +1306,20 @@ it.live(
           config,
           strategy: {
             type: "worktree",
-            baseRef: "feature/source-work",
+            baseRef: "unrelated/active",
             startFromOrigin: false,
           },
           carryChanges: true,
           carrySourceThreadId: sourceThreadId,
-          carrySourceWorkspace: sourcePrepared.workspace,
-          carrySourceWorktreePath: sourceCheckout,
+          carrySourceBranch: "feature/source-work",
+          carrySourceWorkspace: {
+            ...sourcePrepared.workspace,
+            resources: sourcePrepared.workspace.resources.map((resource) => ({
+              ...resource,
+              checkoutRoot: aliasedSourceCheckout,
+            })),
+          },
+          carrySourceWorktreePath: aliasedSourceCheckout,
         });
         yield* fromSnapshot.completion;
         const snapshotForkRoot = fromSnapshot.workspace.resources[0]!.checkoutRoot;
@@ -1313,7 +1329,9 @@ it.live(
           "source-work",
         );
 
-        // 2) Without a snapshot and with the branch deleted, fork falls back to main (not unrelated/active).
+        // 2) Without a snapshot and with the source branch deleted, client baseRef cannot bypass
+        // main-branch fallback: fork ignores unrelated/active and falls back to main.
+        yield* git.deleteLocalBranch({ cwd: repo, refName: "feature/source-work", force: true });
         yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'group-missing'`;
         const fromDefault = yield* provisioner.prepare({
           threadId: ThreadId.make("fork-from-default"),
@@ -1321,11 +1339,12 @@ it.live(
           config,
           strategy: {
             type: "worktree",
-            baseRef: "feature/source-work",
+            baseRef: "unrelated/active",
             startFromOrigin: false,
           },
           carryChanges: true,
           carrySourceThreadId: sourceThreadId,
+          carrySourceBranch: "feature/source-work",
           carrySourceWorkspace: sourcePrepared.workspace,
           carrySourceWorktreePath: sourceCheckout,
         });
@@ -1334,6 +1353,39 @@ it.live(
         assert.equal(fromDefault.workspace.bindings[0]!.launchBaseCommit, mainSha);
         assert.equal(fromDefault.workspace.bindings[0]!.launchBaseRef, "main");
         assert.equal(yield* fs.readFileString(path.join(defaultForkRoot, "file.txt")), "main-v1");
+
+        // 3) Under newWorktreesMainBranchOnly, falling back to an unrelated non-main HEAD when no
+        // main/master branch exists must still be refused.
+        yield* git.deleteLocalBranch({ cwd: repo, refName: "main", force: true });
+        const strictLayer = Layer.fresh(layer).pipe(
+          Layer.provide(
+            ServerSettings.layerTest({
+              ...DEFAULT_SERVER_SETTINGS,
+              newWorktreesMainBranchOnly: true,
+            }),
+          ),
+        );
+        const refused = yield* Effect.gen(function* () {
+          const strictProvisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+          return yield* strictProvisioner
+            .prepare({
+              threadId: ThreadId.make("fork-strict-refused"),
+              projectId: ProjectId.make("project-carry-missing"),
+              config,
+              strategy: {
+                type: "worktree",
+                baseRef: "unrelated/active",
+                startFromOrigin: false,
+              },
+              carryChanges: true,
+              carrySourceThreadId: sourceThreadId,
+              carrySourceBranch: "feature/source-work",
+              carrySourceWorkspace: sourcePrepared.workspace,
+              carrySourceWorktreePath: sourceCheckout,
+            })
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(strictLayer));
+        assert.include(refused.message, "main");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

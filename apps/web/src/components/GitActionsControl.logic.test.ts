@@ -270,11 +270,13 @@ describe("canThreadInitializeGit", () => {
         workspace: { id: "rev-1" },
       }),
     );
-    assert.isTrue(
-      canThreadMutateWorkspace({
-        lineage: { relationshipToParent: null },
-      }),
-    );
+    const worktreeThread = {
+      lineage: { relationshipToParent: null },
+      worktreePath: "/work/.t3/worktrees/workspace-1/repo",
+      workspace: { id: "rev-1" },
+    };
+    assert.isFalse(canThreadInitializeGit(worktreeThread));
+    assert.isTrue(canThreadMutateWorkspace(worktreeThread));
     assert.isFalse(canThreadMutateWorkspace({ lineage: { relationshipToParent: "subagent" } }));
     assert.isFalse(canThreadMutateWorkspace({ lineage: { readOnlyWorkspace: true } }));
     assert.isFalse(canThreadMutateWorkspace({ lineage: { sideChat: true } }));
