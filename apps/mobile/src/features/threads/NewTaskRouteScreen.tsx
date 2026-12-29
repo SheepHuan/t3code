@@ -58,7 +58,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView as RNScrollView, View } from "react-native";
-import { tagDotClassName } from "../tags/tagColors";
+import { TagGlyph } from "../tags/TagGlyph";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
@@ -844,11 +844,12 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
                     )}
                   >
-                    <View
-                      className={cn(
-                        "size-2 rounded-full",
-                        selected ? "bg-primary-foreground" : tagDotClassName(tag.color),
-                      )}
+                    <TagGlyph
+                      icon={tag.icon}
+                      size={12}
+                      tintColorClassName={
+                        selected ? "accent-primary-foreground" : "accent-foreground-muted"
+                      }
                     />
                     <Text
                       className={cn(
@@ -856,7 +857,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                         selected ? "text-primary-foreground" : "text-foreground",
                       )}
                     >
-                      #{tag.name}
+                      {tag.name}
                     </Text>
                   </Pressable>
                 );
@@ -1176,17 +1177,16 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                                 key={tag.id}
                                 className="max-w-full flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5"
                               >
-                                <View
-                                  className={cn(
-                                    "size-1.5 shrink-0 rounded-full",
-                                    tagDotClassName(tag.color),
-                                  )}
+                                <TagGlyph
+                                  icon={tag.icon}
+                                  size={10}
+                                  tintColorClassName="accent-foreground-muted"
                                 />
                                 <Text
                                   className="shrink text-[11px] text-foreground-muted"
                                   numberOfLines={1}
                                 >
-                                  #{tag.name}
+                                  {tag.name}
                                 </Text>
                               </View>
                             ))}

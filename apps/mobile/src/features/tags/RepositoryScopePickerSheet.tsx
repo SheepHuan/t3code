@@ -51,7 +51,7 @@ import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { tagDotClassName } from "./tagColors";
+import { TagGlyph } from "./TagGlyph";
 
 export interface RepositoryScopePickerEnvironment {
   readonly environmentId: EnvironmentId;
@@ -593,11 +593,12 @@ export function RepositoryScopePickerSheet(props: {
                     selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
                   )}
                 >
-                  <View
-                    className={cn(
-                      "size-2 rounded-full",
-                      selected ? "bg-primary-foreground" : tagDotClassName(tag.color),
-                    )}
+                  <TagGlyph
+                    icon={tag.icon}
+                    size={12}
+                    tintColorClassName={
+                      selected ? "accent-primary-foreground" : "accent-foreground-muted"
+                    }
                   />
                   <Text
                     className={cn(
@@ -703,11 +704,13 @@ export function RepositoryScopePickerSheet(props: {
                             key={tagId}
                             className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5"
                           >
-                            <View
-                              className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))}
+                            <TagGlyph
+                              icon={tag.icon}
+                              size={11}
+                              tintColorClassName="accent-foreground-muted"
                             />
                             <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                              #{tag.name}
+                              {tag.name}
                             </Text>
                           </View>
                         );

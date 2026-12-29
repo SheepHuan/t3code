@@ -19,7 +19,9 @@ export function DraftHeroProjectHeading({
     PROJECT_SLOT,
   );
   const buildIn = before.trim();
-  const buildInSuffix = after.trimEnd();
+  const rawSuffix = after.trimEnd();
+  const hasLeadingSuffixSpace = /^\s/.test(rawSuffix);
+  const buildInSuffix = hasLeadingSuffixSpace ? rawSuffix.trimStart() : rawSuffix;
   const containerRef = useRef<HTMLDivElement>(null);
   const inlineRef = useRef<HTMLSpanElement>(null);
   const [fitsInline, setFitsInline] = useState(false);
@@ -48,12 +50,21 @@ export function DraftHeroProjectHeading({
       >
         <span
           ref={inlineRef}
-          className="flex w-max items-baseline gap-2 whitespace-nowrap font-normal text-3xl tracking-tight"
+          className="flex w-max items-center gap-2 whitespace-nowrap font-normal text-3xl tracking-tight"
         >
           <span>{buildIn}</span>
-          <span>
-            <span className="font-medium">{projectName}</span>
-            {buildInSuffix}
+          <span
+            className={
+              hasLeadingSuffixSpace
+                ? "inline-flex items-center gap-2"
+                : "inline-flex items-center gap-0.5"
+            }
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-transparent px-3 py-0.5 text-xl font-medium tracking-normal">
+              <span className="size-[0.9em] shrink-0" />
+              <span>{projectName}</span>
+            </span>
+            <span>{buildInSuffix}</span>
           </span>
         </span>
       </span>
@@ -64,8 +75,16 @@ export function DraftHeroProjectHeading({
           </span>
           <span className="hidden lg:group-data-[inline=true]/draft-hero:inline">{buildIn}</span>
         </span>
-        <span className="flex min-w-0 max-w-full items-baseline justify-center text-base tracking-normal lg:group-data-[inline=true]/draft-hero:text-3xl lg:group-data-[inline=true]/draft-hero:tracking-tight">
-          <span className="min-w-0">{children}</span>
+        <span
+          className={
+            hasLeadingSuffixSpace
+              ? "flex min-w-0 max-w-full items-center justify-center gap-2"
+              : "flex min-w-0 max-w-full items-center justify-center gap-0.5"
+          }
+        >
+          <span className="inline-flex min-w-0 max-w-full items-center text-base tracking-normal lg:group-data-[inline=true]/draft-hero:text-xl">
+            {children}
+          </span>
           <span className="hidden shrink-0 whitespace-pre lg:group-data-[inline=true]/draft-hero:inline [@media(max-height:28rem)]:hidden!">
             {buildInSuffix}
           </span>

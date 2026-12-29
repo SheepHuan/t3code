@@ -1,11 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createEnabledEnvironmentIdsAtom } from "@t3tools/client-runtime/state/connections";
 import { createTagAtoms, type MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import {
-  resolveRepositoryKey,
-  type EnvironmentId,
-  type ProjectIconColor,
-} from "@t3tools/contracts";
+import { resolveRepositoryKey, type EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { Atom } from "effect/reactivity";
 
@@ -79,23 +75,4 @@ export function resolveProjectRepositoryKey(
     workspaceRoot: project.workspaceRoot,
     repositoryIdentity: project.repositoryIdentity,
   });
-}
-
-const TAG_DEFAULT_COLORS: ReadonlyArray<ProjectIconColor> = [
-  "blue",
-  "emerald",
-  "amber",
-  "violet",
-  "rose",
-  "cyan",
-  "orange",
-  "indigo",
-  "teal",
-  "pink",
-  "lime",
-  "sky",
-];
-
-export function nextDefaultTagColor(existingCount: number): ProjectIconColor {
-  return TAG_DEFAULT_COLORS[existingCount % TAG_DEFAULT_COLORS.length] ?? "blue";
 }

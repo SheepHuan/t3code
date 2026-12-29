@@ -793,8 +793,8 @@ it("filters repositories by tag chips, follows route/merge changes, handles empt
     Array.from(container.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === label,
     );
-  const beidouChip = findChip("#Beidou");
-  if (!beidouChip) throw new Error("Expected #Beidou tag filter chip to render");
+  const beidouChip = findChip("Beidou");
+  if (!beidouChip) throw new Error("Expected Beidou tag filter chip to render");
   await act(async () => beidouChip.click());
 
   expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
@@ -806,8 +806,8 @@ it("filters repositories by tag chips, follows route/merge changes, handles empt
   });
 
   // 2. Empty tag filter renders tag-specific empty state instead of "No projects found".
-  const emptyChip = findChip("#EmptyTag");
-  if (!emptyChip) throw new Error("Expected #EmptyTag chip");
+  const emptyChip = findChip("EmptyTag");
+  if (!emptyChip) throw new Error("Expected EmptyTag chip");
   await act(async () => emptyChip.click());
   expect(container.textContent).toContain("No repositories in #EmptyTag.");
   expect(container.textContent).not.toContain("No projects found");
@@ -1164,20 +1164,20 @@ it("filters repositories by tag chips, follows route/merge changes, handles empt
     },
   ]);
   act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
-  expect(findChip("#OverflowB")).toBeUndefined();
+  expect(findChip("OverflowB")).toBeUndefined();
   const moreToggle = container.querySelector<HTMLElement>('[aria-label="More tags"]');
   if (!moreToggle) throw new Error("Expected mobile +N overflow tag toggle");
   expect(moreToggle.textContent?.trim()).toBe("+2");
   await act(async () => moreToggle.click());
-  const overflowChip = findChip("#OverflowB");
-  if (!overflowChip) throw new Error("Expected #OverflowB after expanding");
+  const overflowChip = findChip("OverflowB");
+  if (!overflowChip) throw new Error("Expected OverflowB after expanding");
   await act(async () => overflowChip.click());
-  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(findChip("OverflowB")).not.toBeUndefined();
   expect(container.querySelector('[aria-label="More tags"]')?.textContent?.trim()).toBe("+2");
 
-  // Opening via derived "+N" with expandTags: true reveals overflow tags immediately.
+  // Opening with expandTags: true reveals overflow tags immediately.
   act(() => root.render(<NewTaskRouteScreen route={{ params: { expandTags: true } } as never} />));
-  expect(findChip("#OverflowA")).not.toBeUndefined();
-  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(findChip("OverflowA")).not.toBeUndefined();
+  expect(findChip("OverflowB")).not.toBeUndefined();
   expect(container.querySelector('[aria-label="Show less"]')).not.toBeNull();
 });

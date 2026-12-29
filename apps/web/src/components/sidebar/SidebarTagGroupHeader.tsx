@@ -11,7 +11,7 @@ import { memo } from "react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
-import { projectIconSwatchClassName } from "../../projectIconColors";
+import { TagGlyph } from "../TagGlyph";
 import { Button } from "../ui/button";
 
 export const TAG_GROUP_DROP_PREFIX = "tag-group-drop:";
@@ -140,12 +140,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
         >
           <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
             {isTag ? (
-              <span
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  projectIconSwatchClassName(tag.color),
-                )}
-              />
+              <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
             ) : (
               <FolderIcon
                 className={cn(

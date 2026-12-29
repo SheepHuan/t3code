@@ -12,6 +12,7 @@ import {
   resolveTagDraftScopeDefault,
   ScratchThreadTagAssignment,
   TagEntity,
+  TagIconName,
   TagId,
   TagName,
   type TagSyncPayload,
@@ -28,6 +29,7 @@ const makeTag = (
   name: TagName.make(overrides.name),
   normalizedName: overrides.normalizedName ?? normalizeTagName(overrides.name),
   color: overrides.color ?? "blue",
+  ...(overrides.icon !== undefined ? { icon: overrides.icon } : {}),
   sortOrder: overrides.sortOrder ?? 0,
   pinnedAt: overrides.pinnedAt ?? null,
   ...(overrides.draftScopeDefault !== undefined
@@ -478,5 +480,20 @@ describe("tag contracts", () => {
       mode: "repositories",
       repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
     });
+
+    const remoteWithIcon = makeTag({
+      id: "tag-sync-default",
+      name: "Beidou",
+      updatedAt: IsoDateTime.make("2026-12-25T02:00:00.000Z"),
+      updatedByEnvironmentId: envB,
+      icon: TagIconName.make("compass"),
+      draftScopeDefault: {
+        mode: "repositories",
+        repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
+      },
+    });
+    const iconSync = mergeTagRegistries(merged, { tags: [remoteWithIcon], repositoryTags: [] });
+    expect(iconSync.changed.tags).toHaveLength(1);
+    expect(iconSync.merged.tags[0]?.icon).toBe("compass");
   });
 });

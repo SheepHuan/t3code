@@ -7,6 +7,7 @@ import {
   normalizeTagName,
   PeerLinkError,
   ProjectIconColor,
+  TagIconName,
   TagId,
   TagName,
   TrimmedNonEmptyString,
@@ -1016,5 +1017,39 @@ describe("TagStore & TagService", () => {
       );
       assert.equal(invalidRemote.reason, "invalid");
     }).pipe(Effect.provide(makeTagLayer("env-default-scope"))),
+  );
+
+  it.effect("persists, preserves, updates, clears, and syncs semantic tag icons", () =>
+    Effect.gen(function* () {
+      const tags = yield* TagService.TagService;
+      const created = yield* tags.create({
+        id: TagId.make("tag-icon-1"),
+        name: TagName.make("Beidou"),
+        color: ProjectIconColor.make("gray"),
+        icon: TagIconName.make("compass"),
+      });
+      assert.equal(created.icon, "compass");
+
+      // Renaming without passing icon preserves the configured icon.
+      const renamed = yield* tags.update({
+        id: created.id,
+        name: TagName.make("Beidou Core"),
+      });
+      assert.equal(renamed.icon, "compass");
+
+      // Explicit null resets back to the default hash icon.
+      const cleared = yield* tags.update({
+        id: created.id,
+        icon: null,
+      });
+      assert.equal(cleared.icon, null);
+
+      const upserted = yield* tags.upsert({
+        id: created.id,
+        name: TagName.make("Beidou Core"),
+        icon: TagIconName.make("terminal"),
+      });
+      assert.equal(upserted.icon, "terminal");
+    }).pipe(Effect.provide(makeTagLayer("env-tag-icon"))),
   );
 });

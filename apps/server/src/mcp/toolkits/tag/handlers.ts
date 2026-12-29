@@ -59,13 +59,14 @@ export const layer = McpToolAccess.toLayer(TagToolkit, {
       return { tags: entries };
     }),
   ),
-  t3_tag_upsert: McpToolAccess.writesEnvironment(({ tagId, name, color, sortOrder, pinned }) =>
-    Effect.gen(function* () {
-      const tags = yield* TagService.TagService;
-      return yield* tags
-        .upsert({ id: tagId, name, color, sortOrder, pinned })
-        .pipe(Effect.mapError(mapTagError));
-    }),
+  t3_tag_upsert: McpToolAccess.writesEnvironment(
+    ({ tagId, name, color, icon, sortOrder, pinned }) =>
+      Effect.gen(function* () {
+        const tags = yield* TagService.TagService;
+        return yield* tags
+          .upsert({ id: tagId, name, color, icon, sortOrder, pinned })
+          .pipe(Effect.mapError(mapTagError));
+      }),
   ),
   t3_tag_delete: McpToolAccess.writesEnvironment(({ tagId }) =>
     Effect.gen(function* () {

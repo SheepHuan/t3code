@@ -62,9 +62,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { projectIconSwatchClassName } from "../../projectIconColors";
+import { TagGlyph } from "../TagGlyph";
 import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../../state/tags";
-import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipPath } from "../ui/tooltip";
 
@@ -557,14 +556,11 @@ function ProjectDetail({
                             });
                           }}
                         >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "size-2 shrink-0 rounded-full",
-                              projectIconSwatchClassName(tag.color),
-                            )}
+                          <TagGlyph
+                            icon={tag.icon}
+                            className="size-3 shrink-0 text-muted-foreground"
                           />
-                          <span>#{tag.name}</span>
+                          <span>{tag.name}</span>
                           {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}
                         </Button>
                       );

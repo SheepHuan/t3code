@@ -5,12 +5,14 @@ import {
 import {
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   normalizeTagDraftScopeDefault,
+  normalizeTagIconName,
   resolveTagDraftScopeDefault,
   TrimmedNonEmptyString,
   type EnvironmentId,
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
+  type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
 import { CheckIcon, FolderIcon } from "lucide-react";
@@ -18,8 +20,8 @@ import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
-import { PROJECT_ICON_COLORS, projectIconSwatchClassName } from "../projectIconColors";
 import { useMergedTagRegistry } from "../state/tags";
+import { TAG_ICON_OPTIONS, TagGlyph } from "./TagGlyph";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -102,14 +104,11 @@ export function ScratchThreadTagDialog({
                         selected && "bg-accent",
                       )}
                     >
-                      <span
-                        aria-hidden
-                        className={cn(
-                          "size-2.5 shrink-0 rounded-full",
-                          projectIconSwatchClassName(tag.color),
-                        )}
+                      <TagGlyph
+                        icon={tag.icon}
+                        className="size-3.5 shrink-0 text-muted-foreground"
                       />
-                      <span className="min-w-0 flex-1 truncate font-medium">#{tag.name}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{tag.name}</span>
                       {selected ? (
                         <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden />
                       ) : null}
@@ -157,7 +156,7 @@ type TagDraftDefaultMode = TagDraftScopeDefault["mode"];
 export function TagEditDialog({
   open,
   tag,
-  defaultColor = "blue",
+  defaultColor = "gray",
   boundRepositories = [],
   environmentLabelsById,
   saving,
@@ -174,6 +173,7 @@ export function TagEditDialog({
   readonly onSave: (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly icon: TagIconName | null;
     readonly draftScopeDefault: TagDraftScopeDefault | null;
   }) => void;
 }) {
@@ -181,7 +181,7 @@ export function TagEditDialog({
   const m = useMessages();
   const initialDefault = resolveTagDraftScopeDefault(tag);
   const [name, setName] = useState(tag?.name ?? "");
-  const [color, setColor] = useState<ProjectIconColor>(tag?.color ?? defaultColor);
+  const [icon, setIcon] = useState<TagIconName | null>(normalizeTagIconName(tag?.icon));
   const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
   const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(
     initialDefault.mode === "repositories" ? initialDefault.repositoryKeys : [],
@@ -193,11 +193,12 @@ export function TagEditDialog({
     if (open) {
       const nextDefault = resolveTagDraftScopeDefault(tag);
       setName(tag?.name ?? "");
-      setColor(tag?.color ?? defaultColor);
+      setIcon(normalizeTagIconName(tag?.icon));
       setDefaultMode(nextDefault.mode);
       setDefaultRepoKeys(nextDefault.mode === "repositories" ? nextDefault.repositoryKeys : []);
     }
   }
+  const persistedColor = tag?.color ?? defaultColor;
   const trimmedName = name.trim();
   const boundRepoKeySet = new Set(boundRepositories.map((repo) => repo.repositoryKey));
   const activeSelectedRepoKeys = defaultRepoKeys.filter((key) => boundRepoKeySet.has(key));
@@ -255,7 +256,7 @@ export function TagEditDialog({
           <DialogTitle>{tag ? gt`Edit tag` : gt`New tag`}</DialogTitle>
           <DialogDescription>
             {tag
-              ? gt`Update this tag's name, color, and default new-thread scope.`
+              ? gt`Update this tag's name, icon, and default new-thread scope.`
               : gt`Create a tag to group repositories and scratch threads.`}
           </DialogDescription>
         </DialogHeader>
@@ -275,7 +276,8 @@ export function TagEditDialog({
                     event.preventDefault();
                     onSave({
                       name: trimmedName,
-                      color,
+                      color: persistedColor,
+                      icon,
                       draftScopeDefault: buildDraftScopeDefault(),
                     });
                   }
@@ -284,26 +286,49 @@ export function TagEditDialog({
                 aria-label={gt`Tag name`}
               />
             </div>
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>Color</T>
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {PROJECT_ICON_COLORS.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    aria-label={m(option.label)}
-                    aria-pressed={color === option.value}
-                    onClick={() => setColor(option.value)}
-                    className={cn(
-                      "flex size-7 cursor-pointer items-center justify-center rounded-full outline-none transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      color === option.value && "ring-2 ring-inset ring-foreground",
-                    )}
-                  >
-                    <span className={cn("size-5 rounded-full", option.swatchClassName)} />
-                  </button>
-                ))}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Icon</T>
+                </span>
+                <span className="inline-flex max-w-44 items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs font-medium text-foreground">
+                  <TagGlyph icon={icon} className="size-3 text-muted-foreground" />
+                  <span className="truncate">{trimmedName || gt`Tag`}</span>
+                </span>
+              </div>
+              <div
+                className="grid grid-cols-8 gap-1"
+                role="radiogroup"
+                aria-label={gt`Icon`}
+                data-testid="tag-edit-icon-grid"
+              >
+                {TAG_ICON_OPTIONS.map((option) => {
+                  const selected =
+                    (option.value === null && icon === null) ||
+                    (option.value !== null && icon === option.value);
+                  const OptionIcon = option.Icon;
+                  return (
+                    <button
+                      key={option.value ?? "default-hash"}
+                      type="button"
+                      role="radio"
+                      aria-label={m(option.label)}
+                      aria-checked={selected}
+                      data-tag-icon-option={option.value ?? "hash"}
+                      onClick={() =>
+                        setIcon(option.value === null ? null : normalizeTagIconName(option.value))
+                      }
+                      className={cn(
+                        "flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        selected
+                          ? "border-foreground/30 bg-accent text-foreground"
+                          : "border-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                      )}
+                    >
+                      <OptionIcon aria-hidden="true" strokeWidth={1.8} className="size-4" />
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div className="flex flex-col gap-2">
@@ -428,7 +453,8 @@ export function TagEditDialog({
             onClick={() =>
               onSave({
                 name: trimmedName,
-                color,
+                color: persistedColor,
+                icon,
                 draftScopeDefault: buildDraftScopeDefault(),
               })
             }

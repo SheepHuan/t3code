@@ -125,6 +125,7 @@ const inlineButtonVariants = cva(
         destructive: "text-destructive/80 hover:text-destructive",
         picker:
           "gap-1 text-foreground decoration-from-font underline-offset-4 data-popup-open:underline",
+        pill: "gap-1.5 rounded-full border border-border bg-card/85 px-3 py-0.5 text-foreground shadow-2xs no-underline transition-colors hover:border-foreground/20 hover:bg-accent/70 hover:no-underline data-popup-open:border-foreground/25 data-popup-open:bg-accent",
       },
     },
   },

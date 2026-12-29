@@ -4756,7 +4756,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? occurrence.secondaryTagIds.flatMap((id) => {
                                   const tag = tagRegistry.activeTagsById.get(id);
                                   return tag
-                                    ? [{ id: tag.id, name: tag.name, color: tag.color }]
+                                    ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }]
                                     : [];
                                 })
                               : undefined;
@@ -5247,24 +5247,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         environmentLabelsById={environmentLabelById}
         saving={tagMutationPending}
         onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
-        onSave={({ name, color, draftScopeDefault }) => {
+        onSave={({ name, color, icon, draftScopeDefault }) => {
           const targetTag = editingTagState.tag;
           if (!targetTag) return;
           setTagMutationPending(true);
-          void updateTag({ id: targetTag.id, name, color, draftScopeDefault }).then((result) => {
-            setTagMutationPending(false);
-            if (result._tag === "Success") {
-              setEditingTagState({ open: false, tag: null });
-            } else if (!isAtomCommandInterrupted(result)) {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: gt`Failed to update tag`,
-                  description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
-                }),
-              );
-            }
-          });
+          void updateTag({ id: targetTag.id, name, color, icon, draftScopeDefault }).then(
+            (result) => {
+              setTagMutationPending(false);
+              if (result._tag === "Success") {
+                setEditingTagState({ open: false, tag: null });
+              } else if (!isAtomCommandInterrupted(result)) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: gt`Failed to update tag`,
+                    description:
+                      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+                  }),
+                );
+              }
+            },
+          );
         }}
       />
     </SidebarFolderDrop>
