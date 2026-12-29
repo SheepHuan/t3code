@@ -3152,6 +3152,7 @@ export const make = Effect.gen(function* () {
         ...options,
         refreshUpstream: false,
         includeAheadOfDefault: false,
+        includeUpstreamDivergence: false,
         requireUpstreamDivergence: false,
       });
       if (pre === null || !pre.isRepo) {
@@ -3162,12 +3163,15 @@ export const make = Effect.gen(function* () {
         // Only overlap when the branch tracks its own published remote branch (not a base branch
         // like origin/main or local "." upstream), so lookupStatusPr never probes refs/remotes/*
         // before git fetch finishes.
-        const branchRemote = yield* readConfigValueNullable(cwd, `branch.${branch}.remote`);
+        const [branchRemote, branchMergeValue] = yield* Effect.all(
+          [
+            readConfigValueNullable(cwd, `branch.${branch}.remote`),
+            readConfigValueNullable(cwd, `branch.${branch}.merge`),
+          ],
+          { concurrency: "unbounded" },
+        );
         const remoteName = publishedRemoteName(branchRemote);
-        const branchMerge =
-          remoteName === null
-            ? null
-            : yield* readConfigValueNullable(cwd, `branch.${branch}.merge`);
+        const branchMerge = remoteName === null ? null : branchMergeValue;
         const upstreamHeadBranch =
           remoteName !== null && branchMerge !== null
             ? extractBranchNameFromRemoteRef(upstreamRef, { remoteName })
@@ -4545,7 +4549,11 @@ export const make = Effect.gen(function* () {
       result.action === "commit"
         ? null
         : yield* gitCore
-            .statusDetailsRemote(cwd, { refreshUpstream: false, includeAheadOfDefault: false })
+            .statusDetailsRemote(cwd, {
+              refreshUpstream: false,
+              includeAheadOfDefault: false,
+              includeUpstreamDivergence: false,
+            })
             .pipe(Effect.orElseSucceed(() => null));
     if (finalStatus?.branch) {
       finalBranchContext = {
