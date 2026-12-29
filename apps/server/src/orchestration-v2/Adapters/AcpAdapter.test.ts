@@ -4805,6 +4805,50 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "does not keep a post-settle tool blocked after a later update identifies it as a background command",
+    () =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: {
+            deferFinalizeForBackgroundWork: true,
+            enablePostSettleContinuation: true,
+            isBackgroundCommandTool: (tool) => tool.kind === "execute",
+            extractBackgroundTaskId: (tool) =>
+              typeof tool.data.rawOutput === "string" && tool.data.rawOutput.startsWith("task:")
+                ? tool.data.rawOutput.slice("task:".length)
+                : undefined,
+          },
+        });
+        assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
+        yield* acp.controller().emitSessionUpdate(u.msg("Woke up."));
+        yield* acp.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        const cont = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        const terminalFiber = yield* cont
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        // Initial tool_call arrives before the background task id is known.
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tc("call_bg_late", "Start dev server", "execute", "in_progress"));
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // Later update attaches the background command task id; deferred finalize should proceed.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_bg_late",
+          status: "in_progress",
+          rawOutput: "task:bg-server-1",
+        });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* Fiber.join(terminalFiber)).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   const monitorMutation = (ids: ReadonlyArray<string>) => (text: string) =>
     ids.flatMap((id) =>
       text.includes(`Monitor "${id}" ended`)

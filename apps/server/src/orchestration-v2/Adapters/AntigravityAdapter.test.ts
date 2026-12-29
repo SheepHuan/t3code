@@ -2028,6 +2028,152 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "fails promptly with the native error when a continuation run hits a terminal SQLite error instead of waiting 15 minutes",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-cont-terminal-err-");
+        const agy = yield* openRunningCommand(
+          { IsDaemon: true, WaitMsBeforeAsync: 500 },
+          { profileDirectory: profile.dir, holdsFirstPrompt: false },
+        );
+        yield* agy.thread.turn("run tests");
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        const cont = yield* agy.thread.startTurn("Background task completed.", agy.continuation);
+        const terminalFiber = yield* cont
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        // Retryable backoff writes SQLite step_type=17 + transcript ERROR_MESSAGE: must stay open.
+        yield* profile.appendStep(
+          17,
+          3,
+          "API error (attempt 1): stream reading error: unexpected EOF",
+        );
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(1, "ERROR_MESSAGE", undefined, {
+            error: "API error (attempt 1): stream reading error: unexpected EOF",
+          }),
+        ]);
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("4 seconds");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        // Terminal error is written only to SQLite while transcript stays on PLANNER_RESPONSE ERROR:
+        // must fail on the 3s debounce with the native error instead of waiting 15 minutes.
+        yield* profile.appendStep(
+          17,
+          3,
+          "FAILED_PRECONDITION (code 400): The response was blocked by content safety filters.",
+        );
+        yield* profile.writeTranscript(SESSION_ID, [
+          tStep(2, "PLANNER_RESPONSE", undefined, {
+            status: "ERROR",
+            error:
+              "FAILED_PRECONDITION (code 400): The response was blocked by content safety filters.",
+          }),
+        ]);
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("3 seconds");
+
+        const terminal = yield* Fiber.join(terminalFiber);
+        assert.equal(terminal.status, "failed");
+        assert.equal(
+          terminal.failure?.message,
+          "The response was blocked by content safety filters.",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "fails a continuation run after 30 minutes when a non-command tool loses its completion update",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-cont-stuck-tool-");
+        const agy = yield* openRunningCommand(
+          { IsDaemon: true, WaitMsBeforeAsync: 500 },
+          { profileDirectory: profile.dir, holdsFirstPrompt: false },
+        );
+        yield* agy.thread.turn("run tests");
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        const cont = yield* agy.thread.startTurn("Background task completed.", agy.continuation);
+        const terminalFiber = yield* cont
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        yield* agy.send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_stuck_edit",
+          kind: "edit",
+          title: "Edit BotPetSprite.tsx",
+          status: "in_progress",
+        });
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("15 minutes");
+        assert.isUndefined(terminalFiber.pollUnsafe());
+
+        yield* TestClock.adjust("15 minutes");
+        const terminal = yield* Fiber.join(terminalFiber);
+        assert.equal(terminal.status, "failed");
+        assert.include(terminal.failure?.message ?? "", "30 minutes");
+        assert.equal(
+          agy.harness.turnItems(cont).find((i) => i.nativeItemRef?.nativeId === "call_stuck_edit")
+            ?.status,
+          "failed",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not let an in-flight deferred finalize fail a continuation run after fresh output resumes it",
+    () =>
+      Effect.gen(function* () {
+        const probeEntered = yield* Deferred.make<void>();
+        const releaseProbe = yield* Deferred.make<boolean>();
+        let gateNextProbe = false;
+        const agy = yield* openRunningCommand(
+          { IsDaemon: true, WaitMsBeforeAsync: 500 },
+          {
+            holdsFirstPrompt: false,
+            hasPendingReply: () =>
+              gateNextProbe
+                ? Deferred.succeed(probeEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseProbe)),
+                  )
+                : Effect.succeed(false),
+          },
+        );
+        yield* agy.thread.turn("run tests");
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        const cont = yield* agy.thread.startTurn("Background task completed.", agy.continuation);
+        const terminalFiber = yield* cont
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        gateNextProbe = true;
+        yield* agy.send(u.thought("Still thinking..."));
+        yield* TestClock.adjust("15 minutes");
+        yield* Deferred.await(probeEntered);
+
+        // Fresh output arrives while the 15-minute quiet probe is still in-flight.
+        gateNextProbe = false;
+        yield* agy.send(u.msg("Finished after resuming."));
+        yield* Deferred.succeed(releaseProbe, true);
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("3 seconds");
+
+        const terminal = yield* Fiber.join(terminalFiber);
+        assert.equal(terminal.status, "completed");
+        assert.include(agy.harness.assistantText(cont), "Finished after resuming.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("ends the run when t3_background_wait releases a running command", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
