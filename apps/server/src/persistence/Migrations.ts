@@ -240,6 +240,7 @@ import Migration0220 from "./Migrations/220_RunningNativeSubagentIndex.ts";
 import Migration0221 from "./Migrations/221_RefreshMultilineInlineCodeSearchText.ts";
 import Migration0222 from "./Migrations/222_WorkItemThreadIndex.ts";
 import Migration0223 from "./Migrations/223_RepairCrossProjectSubagentWorkspaceRoot.ts";
+import Migration0224 from "./Migrations/224_EventPromptSequenceIndexJsonValid.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -468,6 +469,7 @@ const migrationEntries = [
   [221, "RefreshMultilineInlineCodeSearchText", Migration0221],
   [222, "WorkItemThreadIndex", Migration0222],
   [223, "RepairCrossProjectSubagentWorkspaceRoot", Migration0223],
+  [224, "EventPromptSequenceIndexJsonValid", Migration0224],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -476,7 +478,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 80, 92, 93, 96, 97, 99, 104, 106, 108, 112, 151, 154, 157, 162, 171,
-  173, 174, 175, 185, 205, 217, 218, 219, 221,
+  173, 174, 175, 185, 205, 217, 218, 219, 221, 224,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>

@@ -546,8 +546,12 @@ export const CodexDriver: ProviderDriver<
     const checkProvider = modelCatalog.refreshInBackground.pipe(
       Effect.andThen(
         Effect.zipWith(
-          Ref.get(previousModels).pipe(
-            Effect.flatMap((models) =>
+          Effect.zipWith(
+            Ref.get(previousModels),
+            Ref.get(nativeQuota),
+            (models, assumeNativeQuota) => ({ models, assumeNativeQuota }),
+          ).pipe(
+            Effect.flatMap(({ models, assumeNativeQuota }) =>
               resolveRuntime.pipe(
                 Effect.flatMap((runtime) =>
                   checkCodexProviderStatus(
@@ -556,6 +560,7 @@ export const CodexDriver: ProviderDriver<
                     runtime.environment,
                     undefined,
                     models,
+                    { assumeNativeQuota: !byok && assumeNativeQuota },
                   ).pipe(Effect.provideService(Scope.Scope, providerScope)),
                 ),
                 Effect.scoped,

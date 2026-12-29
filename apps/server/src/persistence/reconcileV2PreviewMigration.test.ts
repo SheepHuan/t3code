@@ -130,6 +130,7 @@ describe("V2 preview upgrade", () => {
           [221, "RefreshMultilineInlineCodeSearchText"],
           [222, "WorkItemThreadIndex"],
           [223, "RepairCrossProjectSubagentWorkspaceRoot"],
+          [224, "EventPromptSequenceIndexJsonValid"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -231,6 +232,7 @@ describe("V2 preview upgrade", () => {
             { name: "RefreshMultilineInlineCodeSearchText" },
             { name: "WorkItemThreadIndex" },
             { name: "RepairCrossProjectSubagentWorkspaceRoot" },
+            { name: "EventPromptSequenceIndexJsonValid" },
           ],
         );
         assert.deepStrictEqual(
@@ -348,6 +350,7 @@ describe("V2 preview upgrade", () => {
                 [221, "RefreshMultilineInlineCodeSearchText"],
                 [222, "WorkItemThreadIndex"],
                 [223, "RepairCrossProjectSubagentWorkspaceRoot"],
+                [224, "EventPromptSequenceIndexJsonValid"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -433,6 +436,7 @@ describe("V2 preview upgrade", () => {
                 [221, "RefreshMultilineInlineCodeSearchText"],
                 [222, "WorkItemThreadIndex"],
                 [223, "RepairCrossProjectSubagentWorkspaceRoot"],
+                [224, "EventPromptSequenceIndexJsonValid"],
               ],
         );
         assert.deepStrictEqual(
@@ -522,6 +526,7 @@ describe("V2 preview upgrade", () => {
             { name: "RefreshMultilineInlineCodeSearchText" },
             { name: "WorkItemThreadIndex" },
             { name: "RepairCrossProjectSubagentWorkspaceRoot" },
+            { name: "EventPromptSequenceIndexJsonValid" },
           ],
         );
         assert.deepStrictEqual(
@@ -712,6 +717,7 @@ describe("V2 preview upgrade", () => {
         [221, "RefreshMultilineInlineCodeSearchText"],
         [222, "WorkItemThreadIndex"],
         [223, "RepairCrossProjectSubagentWorkspaceRoot"],
+        [224, "EventPromptSequenceIndexJsonValid"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -963,6 +969,7 @@ describe("V2 preview upgrade", () => {
         [221, "RefreshMultilineInlineCodeSearchText"],
         [222, "WorkItemThreadIndex"],
         [223, "RepairCrossProjectSubagentWorkspaceRoot"],
+        [224, "EventPromptSequenceIndexJsonValid"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

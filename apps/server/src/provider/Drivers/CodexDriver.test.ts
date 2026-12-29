@@ -1911,4 +1911,176 @@ it.layer(layerTest)("CodexDriver", (it) => {
       expect(refreshed.usageLimits?.unavailable?.reason).toBe("unsupported");
     }),
   );
+
+  it.effect("second native status probe overlaps the quota read after the first refreshes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-native-probe-" });
+      yield* fs.writeFileString(
+        path.join(codexHome, "models_cache.json"),
+        JSON.stringify({ fetched_at: "2099-01-01T00:00:00.000Z" }),
+      );
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      const decodeRequest = Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ id: Schema.optionalKey(Schema.Number), method: Schema.String }),
+        ),
+      );
+      const connections = new Map<number, Queue.Queue<Uint8Array>>();
+      let appServerSpawns = 0;
+      let holdAccount = false;
+      let heldAccount: { readonly connectionId: number; readonly id: number } | undefined;
+      const accountHeld = Deferred.makeUnsafe<void>();
+      const rateLimitsWhileHeld = Deferred.makeUnsafe<void>();
+      let rateLimitsBeforeAccount = false;
+      const chatgptAccount = {
+        account: { type: "chatgpt", email: "a@example.com", planType: "pro" },
+        requiresOpenaiAuth: true,
+      };
+      const nativeRateLimitsResult = {
+        rateLimits: {
+          primary: { usedPercent: 46, windowDurationMins: 10_080, resetsAt: null },
+          secondary: null,
+        },
+      };
+      const nativeModelListResult = {
+        data: [
+          {
+            id: "gpt-5.4",
+            model: "gpt-5.4",
+            displayName: "GPT 5.4",
+            hidden: false,
+            isDefault: true,
+            description: "Native",
+            defaultReasoningEffort: "medium",
+            supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Medium" }],
+          },
+        ],
+        nextCursor: null,
+      };
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")) {
+          const connectionId = ++appServerSpawns;
+          return Effect.gen(function* () {
+            const output = yield* Effect.acquireRelease(
+              Queue.unbounded<Uint8Array>(),
+              Queue.shutdown,
+            );
+            connections.set(connectionId, output);
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(2),
+              exitCode: Effect.never,
+              exitStatus: Effect.never,
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((chunk: Uint8Array) =>
+                Effect.gen(function* () {
+                  const { id, method } = yield* decodeRequest(decoder.decode(chunk)).pipe(
+                    Effect.orDie,
+                  );
+                  if (id === undefined) return;
+                  if (method === "account/read" && holdAccount && heldAccount === undefined) {
+                    heldAccount = { connectionId, id };
+                    Deferred.doneUnsafe(accountHeld, Effect.void);
+                    return;
+                  }
+                  if (
+                    method === "account/rateLimits/read" &&
+                    heldAccount?.connectionId === connectionId
+                  ) {
+                    rateLimitsBeforeAccount = true;
+                    Deferred.doneUnsafe(rateLimitsWhileHeld, Effect.void);
+                    yield* Queue.offer(
+                      output,
+                      encoder.encode(`${JSON.stringify({ id, result: nativeRateLimitsResult })}\n`),
+                    );
+                    return;
+                  }
+                  const result =
+                    method === "initialize"
+                      ? {
+                          userAgent: "codex/1.0.0",
+                          codexHome,
+                          platformFamily: "unix",
+                          platformOs: "linux",
+                        }
+                      : method === "account/read"
+                        ? chatgptAccount
+                        : method === "config/read"
+                          ? { config: {}, origins: {} }
+                          : method === "account/rateLimits/read"
+                            ? nativeRateLimitsResult
+                            : method === "model/list"
+                              ? nativeModelListResult
+                              : { data: [] };
+                  yield* Queue.offer(output, encoder.encode(`${JSON.stringify({ id, result })}\n`));
+                }),
+              ),
+              stdout: Stream.fromQueue(output),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          });
+        }
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.make(encoder.encode("codex-cli 0.179.0\n")),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("native-probe-overlap"),
+        displayName: "Native Probe Overlap",
+        enabled: true,
+        environment: [],
+        config: {
+          ...CodexDriver.defaultConfig(),
+          runtimeSource: "local",
+          binaryPath: "/selected/codex",
+          homePath: codexHome,
+        },
+      }).pipe(
+        Effect.updateService(ProviderHost.ProviderHost, (host) => ({
+          ...host,
+          awaitServerReady: Effect.never,
+        })),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const first = yield* instance.snapshot.refresh;
+      expect(first.auth.status).toBe("authenticated");
+      const spawnsAfterFirst = appServerSpawns;
+      holdAccount = true;
+      const second = yield* instance.snapshot.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(accountHeld);
+      yield* Deferred.await(rateLimitsWhileHeld);
+      expect(rateLimitsBeforeAccount).toBe(true);
+      const pending = heldAccount!;
+      holdAccount = false;
+      heldAccount = undefined;
+      yield* Queue.offer(
+        connections.get(pending.connectionId)!,
+        encoder.encode(`${JSON.stringify({ id: pending.id, result: chatgptAccount })}\n`),
+      );
+      const refreshed = yield* Fiber.join(second);
+      expect(refreshed.auth.status).toBe("authenticated");
+      expect(appServerSpawns).toBeGreaterThan(spawnsAfterFirst);
+      expect(refreshed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([46]);
+    }),
+  );
 });
