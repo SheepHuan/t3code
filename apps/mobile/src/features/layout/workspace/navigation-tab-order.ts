@@ -5,10 +5,10 @@ export const NAVIGATION_TAB_ORDER = [
   "bot",
   "requirements",
   "pullRequests",
-  "usage",
+  "workbench",
 ] as const;
-/** Built, but left out of the tab bar while workflows are a soft launch on web. */
-type UnlistedTab = "issues" | "workflows";
+/** Built, but hosted inside Workbench or hidden from primary tabs. */
+type UnlistedTab = "issues" | "workflows" | "usage";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
 
 const SHARED_SLOT_TABS = ["pullRequests", "issues"] as const;
@@ -44,11 +44,9 @@ export function effectiveHiddenNavigationTabs(
 ) {
   const botEnabled = options?.botEnabled === true;
   const hidden = resolveHiddenNavigationTabs(saved);
-  // Bot and Requirements are two presentations of the same board; only one can hold a tab.
+  // Bot and Requirements sit side-by-side when Bot is enabled, matching desktop's primary rail.
   const withAvailability: readonly NavigationTab[] = botEnabled
-    ? hidden.includes("requirements")
-      ? hidden
-      : [...hidden, "requirements"]
+    ? hidden
     : hidden.includes("bot")
       ? hidden
       : [...hidden, "bot"];
@@ -73,6 +71,7 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   bot: msg({ context: "navigation tab, personal bot assistant" })`Bot`,
   requirements: msg("Requirements"),
   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
+  workbench: msg({ context: "navigation tab, tools and settings hub" })`Workbench`,
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,

@@ -1161,7 +1161,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   /** Every watch, or with `changed`, only that pull request's after its host reported a change. */
   // The sweep and change reads each name their own span.
   const pass = Effect.fnUntraced(
-    function* (changed: string | undefined) {
+    function* (changed: string | undefined, options?: { readonly onlyIfUnread?: boolean }) {
       held = [];
       const threads = yield* projections.getThreadsWithPullRequests(undefined, {
         watchedOnly: true,
@@ -1225,11 +1225,26 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ),
         { discard: true },
       );
+      // Watch sync events queued before an earlier read committed can carry a stale payload, so a
+      // group whose watch the last read answered has nothing new to invalidate or ask the host for.
+      const readable =
+        options?.onlyIfUnread === true
+          ? groups.filter((group) => {
+              const last = lastReads.get(group.key);
+              return (
+                last === undefined ||
+                group.targets.some(
+                  (target) =>
+                    !last.watches.has(watchKey(target)) || target.watch.checksPending === undefined,
+                )
+              );
+            })
+          : groups;
       // Every fingerprint is asked for at once so the host can batch them, and each group reads
       // as soon as its own answer lands rather than waiting on the slowest host.
       const reads = yield* Semaphore.make(GROUP_READS);
       yield* Effect.forEach(
-        groups,
+        readable,
         (group) =>
           // The host just reported a change, so a cached fingerprint may predate it.
           (changed === undefined
@@ -1291,6 +1306,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   const readOnChange = (pullRequest: string) =>
     pass(pullRequest).pipe(
+      Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
+      Effect.withSpan("PullRequestWatchReactor.readOnChange"),
+    );
+
+  // A watch sync only means something when the watch still misses a read or its checks answer.
+  const readUnreadOnSync = (pullRequest: string) =>
+    pass(pullRequest, { onlyIfUnread: true }).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
       Effect.withSpan("PullRequestWatchReactor.readOnChange"),
     );
@@ -1467,7 +1489,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             ? []
             : [threadPullRequestKeyOf(link)],
         );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
+        return Effect.forEach(new Set(unread), readUnreadOnSync, { discard: true });
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     if (pullRequests.subscribeMerges !== undefined) {

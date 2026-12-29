@@ -2,6 +2,7 @@ import {
   PEER_LINK_THREAD_STREAM_ROUTE,
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
+  PEER_MODEL_CATALOG_ROUTE,
   SSH_BRIDGE_AUTH_HEADER,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
@@ -90,6 +91,7 @@ const reads = new Set<string>([
   PEER_LINK_THREAD_STREAM_ROUTE,
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
+  PEER_MODEL_CATALOG_ROUTE,
 ]);
 const posts = new Set([
   "/oauth/mcp/register",

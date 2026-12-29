@@ -87,6 +87,7 @@ function makeBotData(overrides?: {
   const target = {
     environmentId: ENV_LOCAL,
     label: "Local",
+    machineKind: "server" as const,
     settings,
     overview: null,
     loading: false,

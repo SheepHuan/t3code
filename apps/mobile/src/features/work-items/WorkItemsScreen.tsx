@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   ProjectId,
   MessageId,
+  type ChatImageAttachment,
   type DeliverySummary,
   type ModelSelection,
   type RuntimeMode,
@@ -22,16 +23,27 @@ import {
   workItemExecutionIsActive,
   WORK_ITEM_STATUS_LABELS,
 } from "@t3tools/client-runtime/work-item";
+import { Image } from "expo-image";
+import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { FilePreviewModal } from "../../components/ui/FilePreviewModal";
+import type {
+  FilePreviewItem,
+  FilePreviewSource,
+} from "../../components/ui/FilePreviewModal.types";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { assetImageSource } from "../../lib/assetImageSource";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { uuidv4 } from "../../lib/uuid";
+import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import {
   appendComposerDraftText,
@@ -84,6 +96,7 @@ function Field(props: {
   readonly value: string;
   readonly onChange: (text: string) => void;
   readonly multiline?: boolean;
+  readonly maxLength?: number;
   readonly disabled?: boolean;
 }) {
   return (
@@ -94,10 +107,122 @@ function Field(props: {
         value={props.value}
         onChangeText={props.onChange}
         multiline={props.multiline}
-        readOnly={props.disabled}
+        maxLength={props.maxLength}
+        editable={!props.disabled}
+        scrollEnabled={props.multiline ? false : undefined}
         textAlignVertical={props.multiline ? "top" : "center"}
+        className={props.multiline ? "min-h-24 py-3" : undefined}
       />
     </View>
+  );
+}
+
+function WorkItemImageThumbnail({
+  environmentId,
+  image,
+  onPress,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly image: ChatImageAttachment;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const resource = {
+    _tag: "attachment" as const,
+    attachmentId: image.id,
+    fileName: image.name,
+  };
+  const asset = useAssetUrlState(environmentId, resource);
+  const refresh = useRefreshAssetUrl(environmentId, resource);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Preview ${{ name: image.name }}`}
+      onPress={() => {
+        if (asset._tag === "Failure") {
+          void refresh();
+          return;
+        }
+        onPress();
+      }}
+      className="size-20 items-center justify-center overflow-hidden rounded-xl border border-border-subtle bg-subtle active:opacity-80"
+    >
+      {asset._tag === "Success" ? (
+        <Image
+          source={assetImageSource(environmentId, resource, asset.url)}
+          style={{ width: "100%", height: "100%" }}
+          contentFit="cover"
+          accessibilityLabel={image.name}
+          onError={() => void refresh()}
+        />
+      ) : asset._tag === "Loading" ? (
+        <AppActivityIndicator size="small" colorClassName="accent-foreground-muted" />
+      ) : (
+        <View className="items-center justify-center gap-1 px-1.5">
+          <SymbolView
+            name="photo"
+            size={16}
+            tintColorClassName="accent-foreground-muted"
+            type="monochrome"
+          />
+          <Text numberOfLines={2} className="text-center text-[10px] text-foreground-muted">
+            {image.name}
+          </Text>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function WorkItemImages({
+  environmentId,
+  images,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly images: ReadonlyArray<ChatImageAttachment>;
+}) {
+  const gt = useGT();
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const gallery: ReadonlyArray<FilePreviewItem> = images.map((image) => {
+    const resource = {
+      _tag: "attachment" as const,
+      attachmentId: image.id,
+      fileName: image.name,
+    };
+    return {
+      kind: "image",
+      name: image.name,
+      mimeType: image.mimeType,
+      environmentId,
+      resource,
+      actionsSource: {
+        name: image.name,
+        mimeType: image.mimeType,
+        environmentId,
+        resource,
+      },
+    };
+  });
+  const selectedItem = previewIndex !== null ? gallery[previewIndex] : undefined;
+  const previewSource: FilePreviewSource | null = selectedItem
+    ? { ...selectedItem, gallery }
+    : null;
+
+  return (
+    <Section title={gt`Images (${{ count: images.length }})`}>
+      <View className="flex-row flex-wrap gap-2">
+        {images.map((image, index) => (
+          <WorkItemImageThumbnail
+            key={image.id}
+            environmentId={environmentId}
+            image={image}
+            onPress={() => setPreviewIndex(index)}
+          />
+        ))}
+      </View>
+      <FilePreviewModal source={previewSource} onRequestClose={() => setPreviewIndex(null)} />
+    </Section>
   );
 }
 
@@ -128,7 +253,7 @@ export function TaskEditor(props: {
   const save = async () => {
     const fields = {
       title: title.trim(),
-      description,
+      description: description.replace(/\r\n?/g, "\n"),
       constraints: lines(constraints),
       acceptanceCriteria: lines(criteria),
       priority,
@@ -166,12 +291,19 @@ export function TaskEditor(props: {
           setCriteria(draft.acceptanceCriteria.join("\n"));
         }}
       />
-      <Field label={t("Title")} value={title} onChange={setTitle} disabled={disabled} />
+      <Field
+        label={t("Title")}
+        value={title}
+        onChange={setTitle}
+        maxLength={300}
+        disabled={disabled}
+      />
       <Field
         label={t("Goal")}
         value={description}
         onChange={setDescription}
         multiline
+        maxLength={16000}
         disabled={disabled}
       />
       <Field
@@ -240,6 +372,7 @@ export function TaskDetail(props: {
   const selectDetail = useSelectWorkspaceDetail();
   const [editing, setEditing] = useState(false);
   const [assigning, setAssigning] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(!item.delivery && Boolean(item.description));
   const [summary, setSummary] = useState("");
   const [reviewNote, setReviewNote] = useState("");
   const [artifacts, setArtifacts] = useState("");
@@ -315,7 +448,10 @@ export function TaskDetail(props: {
           summary={props.deliverySummary}
         />
       ) : null}
-      <Disclosure title={t("Goal")}>
+      {item.images?.length ? (
+        <WorkItemImages environmentId={environmentId} images={item.images} />
+      ) : null}
+      <Disclosure title={t("Goal")} open={goalOpen} onToggle={() => setGoalOpen((open) => !open)}>
         <Text selectable>{item.description || t("No description.")}</Text>
       </Disclosure>
       {item.constraints.length ? (

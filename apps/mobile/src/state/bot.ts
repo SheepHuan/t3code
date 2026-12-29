@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_BOT_NAME,
   effectiveBotName,
+  resolveEnvironmentMachineKind,
   type BotPetStyle,
   type BotRouterOverviewSnapshot,
   type BotWatchdogSnapshot,
@@ -103,9 +104,14 @@ export function resolveActiveBotTarget(input: {
     }
     const config = serverConfigs.get(environmentId);
     if (config === undefined || config.settings.botEnabled !== true) return null;
+    const machineKind =
+      "platform" in config.environment && config.environment.platform !== undefined
+        ? resolveEnvironmentMachineKind(config)
+        : (config.settings.environmentIcon ?? "server");
     return {
       environmentId,
       label: config.environment.label,
+      machineKind,
       settings: config.settings,
     };
   };
@@ -136,9 +142,14 @@ export const activeBotTargetsAtom = Atom.make((get): ReadonlyArray<ActiveBotTarg
     if (environment.connectionState !== "connected") continue;
     const config = configs.get(environment.environmentId);
     if (config?.settings.botEnabled === true) {
+      const machineKind =
+        "platform" in config.environment && config.environment.platform !== undefined
+          ? resolveEnvironmentMachineKind(config)
+          : (config.settings.environmentIcon ?? "server");
       targets.push({
         environmentId: environment.environmentId,
         label: config.environment.label,
+        machineKind,
         settings: config.settings,
       });
     }

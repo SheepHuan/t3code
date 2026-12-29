@@ -27,6 +27,9 @@ vi.mock("../../state/use-composer-drafts", async () => {
 });
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
+vi.mock("../../state/peerLinks", () => ({
+  usePeerModelCatalog: () => ({ environments: [], isPending: false, refresh: vi.fn() }),
+}));
 vi.mock("../../state/skills", () => ({
   skillAtoms: {
     readPackageFile: {

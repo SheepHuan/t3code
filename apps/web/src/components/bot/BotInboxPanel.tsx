@@ -1,6 +1,6 @@
 import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
   canDismissBotRouterInboxItem,
+  formatBotInboxKindLabel,
   formatBotInboxSummary,
   type BotRouterUpdateGroup,
 } from "@t3tools/client-runtime/bot-inbox";
@@ -178,7 +178,7 @@ function CompactDecisionCard({
         ) : delivery !== undefined ? (
           <TrackerPill tracker={delivery.provider} />
         ) : null}
-        <span className="shrink-0 font-medium">{m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}</span>
+        <span className="shrink-0 font-medium">{formatBotInboxKindLabel(item, m)}</span>
         {triage !== undefined ? (
           isSafeHttpUrl(triage.issueUrl) ? (
             <a

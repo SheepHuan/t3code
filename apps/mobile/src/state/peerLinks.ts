@@ -6,7 +6,7 @@ import {
   type SharedSshLinkCandidate,
 } from "@t3tools/client-runtime/link-request";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, PeerModelCatalogEntry } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useMemo } from "react";
 
@@ -39,6 +39,15 @@ const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) 
       get(environmentPresentations.presentationAtom(environmentId))?.serverConfig,
     ),
   ).pipe(Atom.withLabel(`mobile-peer-links:offered:${environmentId}`)),
+);
+
+const offersPeerModelCatalogAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(environmentPresentations.presentationAtom(environmentId))?.serverConfig;
+    return (
+      offersLinkedEnvironments(config) && config?.environment.capabilities.peerModelCatalog === true
+    );
+  }).pipe(Atom.withLabel(`mobile-peer-links:model-catalog-offered:${environmentId}`)),
 );
 
 const OFFERS_NO_LINKS_ATOM = Atom.make(false).pipe(
@@ -99,6 +108,40 @@ export function useLinkedEnvironments(
         : EMPTY_LINKED_ENVIRONMENTS,
     [identities, linkRows, offered],
   );
+}
+
+const EMPTY_PEER_MODEL_CATALOGS: ReadonlyArray<PeerModelCatalogEntry> = [];
+
+/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and supported. */
+export function usePeerModelCatalog(
+  environmentId: EnvironmentId | null,
+  enabled: boolean,
+): {
+  readonly environments: ReadonlyArray<PeerModelCatalogEntry>;
+  readonly isPending: boolean;
+  readonly refresh: () => void;
+} {
+  const offered = useAtomValue(
+    environmentId === null ? OFFERS_NO_LINKS_ATOM : offersPeerModelCatalogAtom(environmentId),
+  );
+  const queried = enabled && offered && environmentId !== null ? environmentId : null;
+  const query = useEnvironmentQuery(
+    queried === null
+      ? null
+      : peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }),
+  );
+  const runRefresh = useAtomCommand(peerLinkEnvironment.refreshModelCatalog, {
+    reportFailure: false,
+  });
+  const refresh = () => {
+    if (queried === null) return;
+    void runRefresh({ environmentId: queried, input: { refresh: true } });
+  };
+  return {
+    environments: query.data?.environments ?? EMPTY_PEER_MODEL_CATALOGS,
+    isPending: query.isPending,
+    refresh,
+  };
 }
 
 /**

@@ -1084,6 +1084,14 @@ it("renders a collapsed inline pill switcher that expands on click or hover and 
   await expect.element(macMiniBtn).toBeVisible();
   expect(laneDot(macMiniBtn.element())).toContain("bg-warning");
   expect(laneDot(cloudVpsBtn.element())).toBe("");
+  const switcherPanel = switcher.element().querySelector<HTMLElement>('[role="group"]')!;
+  await expect
+    .poll(
+      () =>
+        cloudVpsBtn.element().getBoundingClientRect().right <=
+        switcherPanel.getBoundingClientRect().right + 1,
+    )
+    .toBe(true);
   await userEvent.hover(cloudVpsBtn);
   await expect.element(page.getByText("Connected · Idle")).toBeVisible();
 

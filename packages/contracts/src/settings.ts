@@ -70,6 +70,7 @@ import {
   ProviderInstanceConfig,
   ProviderInstanceId,
   ProviderDriverKind,
+  ProviderUnavailableFallbackPolicy,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
@@ -1643,6 +1644,8 @@ export const DelegationProfileTier = Schema.Struct({
   slug: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  /** Optional linked environment hosting `modelSelection`; omit for this environment. */
+  environmentId: Schema.optionalKey(EnvironmentId),
   /** Omit to inherit the parent agent's provider, model, and options. */
   modelSelection: Schema.optionalKey(PhysicalModelSelection),
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
@@ -1697,6 +1700,8 @@ const DelegationProfile = Schema.Struct({
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  /** Optional linked environment hosting `modelSelection`; omit for this environment. */
+  environmentId: Schema.optionalKey(EnvironmentId),
   /** Omit to inherit the parent agent's model (or when using provider-scoped `tiers`). */
   modelSelection: Schema.optionalKey(PhysicalModelSelection),
   /** Binds this profile's subagent tiers to threads running on this provider instance. */
@@ -1769,6 +1774,11 @@ export const BOT_THREAD_MEMORY_HANDOFF_MODES = ["off", "router_decides", "auto"]
 export const BotThreadMemoryHandoffMode = Schema.Literals(BOT_THREAD_MEMORY_HANDOFF_MODES);
 export type BotThreadMemoryHandoffMode = typeof BotThreadMemoryHandoffMode.Type;
 export const DEFAULT_BOT_THREAD_MEMORY_HANDOFF: BotThreadMemoryHandoffMode = "router_decides";
+
+const BOT_REPLY_LANGUAGES = ["en", "zh-CN"] as const;
+export const BotReplyLanguage = Schema.Literals(BOT_REPLY_LANGUAGES);
+export type BotReplyLanguage = typeof BotReplyLanguage.Type;
+export const DEFAULT_BOT_REPLY_LANGUAGE: BotReplyLanguage = "zh-CN";
 
 export const BotMemoryEmbeddingSettings = Schema.Struct({
   mode: BotMemoryEmbeddingMode.pipe(Schema.withDecodingDefault(Effect.succeed("off" as const))),
@@ -2220,6 +2230,13 @@ export const ServerSettings = Schema.Struct({
   providerInstanceOrder: Schema.Array(ProviderInstanceId).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  peerModelRoutingPriority: Schema.Array(EnvironmentId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  peerProviderPolicies: Schema.Record(
+    TrimmedNonEmptyString,
+    ProviderUnavailableFallbackPolicy,
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   removedProviderInstances: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   meituanReleaseDefaults: MeituanReleaseDefaults.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2323,6 +2340,10 @@ export const ServerSettings = Schema.Struct({
   ),
   botGlobalSupervision: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botAutoRemediate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Preferred reply language for Bot Router, supervision lanes, and server-initiated reports. */
+  botReplyLanguage: BotReplyLanguage.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_REPLY_LANGUAGE)),
+  ),
   /** Tier-2 semantic stagnation inspection; on by default, runs when a watched thread stalls and a lightweight model is configured. */
   botWatchdogSemanticInspection: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -3141,6 +3162,11 @@ export const ServerSettingsPatch = Schema.Struct({
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   providerInstanceOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  peerModelRoutingPriority: Schema.optionalKey(Schema.Array(EnvironmentId)),
+  // Merge per peer provider key (`peerProviderPolicyKey`); null removes an entry.
+  peerProviderPolicies: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(ProviderUnavailableFallbackPolicy)),
+  ),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
@@ -3193,6 +3219,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botLaneModelSelection: Schema.optionalKey(Schema.NullOr(PhysicalModelSelection)),
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
+  botReplyLanguage: Schema.optionalKey(BotReplyLanguage),
   botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
   botAutoTriageNewIssues: Schema.optionalKey(Schema.Boolean),
   botThreadMemoryHandoff: Schema.optionalKey(BotThreadMemoryHandoffMode),
@@ -3252,6 +3279,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "providerInstanceOrder" ||
+      key === "peerModelRoutingPriority" ||
+      key === "peerProviderPolicies" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "virtualModels" ||

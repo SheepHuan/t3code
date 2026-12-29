@@ -4,6 +4,24 @@ import { rankModelPickerSearch, type ModelPickerSearchableModel } from "./modelS
 const COMPOSER_MODEL_MENTION_LIMIT = 8;
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+const EXTRA_ENV_ESCAPE = /[!'()*[\]]/gu;
+
+export function encodeComposerMentionEnvironmentId(environmentId: string): string {
+  return encodeURIComponent(environmentId).replace(
+    EXTRA_ENV_ESCAPE,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
+}
+
+export function decodeComposerMentionEnvironmentId(encoded: string): string | null {
+  if (encoded.length === 0) return null;
+  try {
+    const decoded = decodeURIComponent(encoded);
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Mentions can't contain spaces, so `:`, `/` and `-` split words, as in `@gpt:traex`. */
 function mentionSearchQueries(query: string): ReadonlyArray<string> {
@@ -14,11 +32,15 @@ function mentionSearchQueries(query: string): ReadonlyArray<string> {
   return unhyphenated === spaced ? [spaced] : [spaced, unhyphenated];
 }
 
+export type ComposerModelMentionSearchable = ModelPickerSearchableModel & {
+  readonly environmentLabel?: string;
+};
+
 /** Returns the models matching an `@` mention, best first. A bare `@` matches none. */
 export function rankComposerModelMentions<T>(
   candidates: ReadonlyArray<T>,
   query: string,
-  toSearchable: (candidate: T) => ModelPickerSearchableModel,
+  toSearchable: (candidate: T) => ComposerModelMentionSearchable,
 ): T[] {
   for (const words of mentionSearchQueries(query)) {
     // Every word must start a word of the model's names. Fuzzy hits would push files out of the `@` menu.
@@ -34,24 +56,43 @@ export function rankComposerModelMentions<T>(
         model.subProvider,
         model.driverKind,
         model.providerDisplayName,
+        model.environmentLabel,
       ]
         .join(" ")
         .toLowerCase()
         .normalize("NFC");
       return tokens.every((token) => token.test(haystack));
     });
-    const ranked = rankModelPickerSearch(literal, words, toSearchable);
+    const ranked = rankModelPickerSearch(literal, words, (candidate) => {
+      const model = toSearchable(candidate);
+      return model.environmentLabel
+        ? {
+            ...model,
+            providerDisplayName: model.providerDisplayName
+              ? `${model.providerDisplayName} ${model.environmentLabel}`
+              : model.environmentLabel,
+          }
+        : model;
+    });
     if (ranked.length > 0) return ranked.slice(0, COMPOSER_MODEL_MENTION_LIMIT);
   }
   return [];
 }
 
-/** Prompt text naming a provider instance and model for the agent. No `@`, which the editor would turn into a file chip. */
-export function formatComposerModelMention(instanceId: string, model: string): string {
+/** Prompt text naming a provider instance and model (optionally on a linked environment). No `@`, which the editor turns into a file chip. */
+export function formatComposerModelMention(
+  instanceId: string,
+  model: string,
+  environmentId?: string,
+): string {
+  if (environmentId !== undefined && environmentId.length > 0) {
+    return `model:${encodeComposerMentionEnvironmentId(environmentId)}:${instanceId}/${model}`;
+  }
   return `model:${instanceId}/${model}`;
 }
 
 export interface ComposerModelMentionOccurrence {
+  readonly environmentId?: string;
   readonly instanceId: string;
   readonly model: string;
   readonly source: string;
@@ -59,8 +100,10 @@ export interface ComposerModelMentionOccurrence {
   readonly end: number;
 }
 
-// Instance ids match ProviderInstanceId; model slugs may contain `/`, as in `opencode/anthropic/opus`.
-const MODEL_MENTION_PATTERN = /(?<![^\s,(["'])model:([a-zA-Z][a-zA-Z0-9_-]*)\/([^\s,"']+)/gu;
+// Instance ids match ProviderInstanceId; an optional encoded environmentId precedes `:` before
+// the instance id. Everything after the first `/` is the model slug (e.g. `opencode/anthropic/opus`).
+const MODEL_MENTION_PATTERN =
+  /(?<![^\s,(["'])model:(?:([^\s:/,"'()[\]]+):)?([a-zA-Z][a-zA-Z0-9_-]*)\/([^\s,"']+)/gu;
 const SENTENCE_PUNCTUATION = ".;:!?";
 const CLOSING_BRACKETS: Readonly<Record<string, string>> = { ")": "(", "]": "[" };
 
@@ -78,19 +121,38 @@ function trimModelSlug(slug: string): string {
   return slug.slice(0, end);
 }
 
-/** Finds the `model:<instance>/<model>` references that `formatComposerModelMention` writes. */
+/** Finds the `model:<instance>/<model>` and `model:<env>:<instance>/<model>` references that `formatComposerModelMention` writes. */
 export function collectComposerModelMentions(
   text: string,
 ): ReadonlyArray<ComposerModelMentionOccurrence> {
   if (!text.includes("model:")) return [];
   const occurrences: ComposerModelMentionOccurrence[] = [];
   for (const match of text.matchAll(MODEL_MENTION_PATTERN)) {
-    const instanceId = match[1]!;
-    const model = trimModelSlug(match[2]!);
+    const encodedEnv = match[1];
+    const instanceId = match[2]!;
+    const model = trimModelSlug(match[3]!);
     if (model.length === 0) continue;
+    let environmentId: string | undefined;
+    if (encodedEnv !== undefined) {
+      const decoded = decodeComposerMentionEnvironmentId(encodedEnv);
+      if (decoded === null) continue;
+      environmentId = decoded;
+    }
     const start = match.index;
-    const end = start + "model:".length + instanceId.length + 1 + model.length;
-    occurrences.push({ instanceId, model, source: text.slice(start, end), start, end });
+    const prefixLength =
+      "model:".length +
+      (encodedEnv === undefined ? 0 : encodedEnv.length + 1) +
+      instanceId.length +
+      1;
+    const end = start + prefixLength + model.length;
+    occurrences.push({
+      ...(environmentId === undefined ? {} : { environmentId }),
+      instanceId,
+      model,
+      source: text.slice(start, end),
+      start,
+      end,
+    });
   }
   return occurrences;
 }

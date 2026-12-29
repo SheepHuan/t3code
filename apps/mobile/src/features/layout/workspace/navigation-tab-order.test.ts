@@ -25,8 +25,16 @@ describe("navigation tab order", () => {
 
   it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {
     expect(
-      resolveNavigationTabOrder(["usage", "home", "issues", "inbox", "settings", "usage", null]),
-    ).toEqual(["usage", "threads", "bot", "requirements", "pullRequests"]);
+      resolveNavigationTabOrder([
+        "workbench",
+        "home",
+        "issues",
+        "inbox",
+        "settings",
+        "workbench",
+        null,
+      ]),
+    ).toEqual(["workbench", "threads", "bot", "requirements", "pullRequests"]);
     expect(resolveNavigationTabOrder()).toEqual(NAVIGATION_TAB_ORDER);
   });
 
@@ -34,7 +42,7 @@ describe("navigation tab order", () => {
     expect(sharedSlotAbsentee("issues", "pullRequests")).toBe("pullRequests");
     expect(sharedSlotAbsentee("pullRequests", "issues")).toBe("issues");
     expect(sharedSlotAbsentee("threads", "issues")).toBe("pullRequests");
-    expect(sharedSlotAbsentee("usage", undefined)).toBe("issues");
+    expect(sharedSlotAbsentee("workbench", undefined)).toBe("issues");
   });
 
   it("moves a section without changing the relative order of the others", () => {
@@ -51,22 +59,22 @@ describe("navigation tab order", () => {
 
   it("shows four primary tabs with overflow for the fifth and keeps Settings selected during editing", () => {
     expect(visibleNavigationTabs()).toEqual(["threads", "bot", "requirements", "pullRequests"]);
-    expect(overflowNavigationTabs()).toEqual(["usage"]);
+    expect(overflowNavigationTabs()).toEqual(["workbench"]);
     expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
     expect(selectedNavigationTab(undefined, "pullRequests", false)).toBe("pullRequests");
-    expect(selectedNavigationTab(undefined, "usage", false)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false, [], 5)).toBe("usage");
-    expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "workbench", false)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "workbench", false, [], 5)).toBe("workbench");
+    expect(selectedNavigationTab(undefined, "workbench", false, [], 2)).toBe("settings");
   });
 
   it("overflows past the requested capacity so wider bars can show every tab", () => {
-    expect(overflowNavigationTabs()).toEqual(["usage"]);
+    expect(overflowNavigationTabs()).toEqual(["workbench"]);
     expect(overflowNavigationTabs(undefined, [], 5)).toEqual([]);
     expect(visibleNavigationTabs(undefined, [], 5)).toEqual(NAVIGATION_TAB_ORDER);
-    expect(selectedNavigationTab(undefined, "usage", false, [], 5)).toBe("usage");
+    expect(selectedNavigationTab(undefined, "workbench", false, [], 5)).toBe("workbench");
   });
 
-  it("hides bot when disabled and overflows usage into Settings when bot is enabled", () => {
+  it("hides bot when disabled and keeps bot and requirements side-by-side when bot is enabled", () => {
     const withoutBot = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: false,
     });
@@ -74,46 +82,51 @@ describe("navigation tab order", () => {
       "threads",
       "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
     ]);
     expect(overflowNavigationTabs(undefined, withoutBot)).toEqual([]);
 
-    // Bot and Requirements are mutually exclusive: Bot on hides the Requirements tab and its
-    // place in the bar is taken by Usage.
     const withBotDefault = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: true,
     });
     expect(visibleNavigationTabs(undefined, withBotDefault)).toEqual([
       "threads",
       "bot",
+      "requirements",
       "pullRequests",
-      "usage",
     ]);
-    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual([]);
+    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual(["workbench"]);
+    expect(visibleNavigationTabs(undefined, withBotDefault, 5)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+      "workbench",
+    ]);
 
     const withBotAllShown = effectiveHiddenNavigationTabs([], "threads", undefined, {
       botEnabled: true,
     });
-    expect(visibleNavigationTabs(undefined, withBotAllShown)).toEqual([
+    expect(visibleNavigationTabs(undefined, withBotAllShown, 5)).toEqual([
       "threads",
       "bot",
+      "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
     ]);
-    expect(overflowNavigationTabs(undefined, withBotAllShown)).toEqual([]);
-    expect(toggleNavigationTabVisibility(undefined, "usage")).toEqual(["usage"]);
+    expect(toggleNavigationTabVisibility(undefined, "workbench")).toEqual(["workbench"]);
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {
-    const order = moveNavigationTab(undefined, "usage", 0);
-    const hidden = toggleNavigationTabVisibility([], "usage");
+    const order = moveNavigationTab(undefined, "workbench", 0);
+    const hidden = toggleNavigationTabVisibility([], "workbench");
     expect(enabledNavigationTabs(order, hidden)).toEqual([
       "threads",
       "bot",
       "requirements",
       "pullRequests",
     ]);
-    expect(toggleNavigationTabVisibility(hidden, "usage")).toEqual([]);
+    expect(toggleNavigationTabVisibility(hidden, "workbench")).toEqual([]);
     expect(visibleNavigationTabs(order, [], 5)).toEqual(order);
     expect(enabledNavigationTabs(undefined, ["home", "inbox", "settings"])).toEqual(
       NAVIGATION_TAB_ORDER,
@@ -125,20 +138,20 @@ describe("navigation tab order", () => {
     expect(resolveSelectedNavigationTab(undefined, ["threads", "bot"], "threads")).toBe(
       "requirements",
     );
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
+    expect(resolveSelectedNavigationTab(undefined, ["threads"], "workbench")).toBe("workbench");
     expect(
       visibleNavigationTabs(
         undefined,
         effectiveHiddenNavigationTabs(["issues", "pullRequests"], "threads", "issues"),
       ),
-    ).toEqual(["threads", "requirements", "usage"]);
+    ).toEqual(["threads", "requirements", "workbench"]);
     // The fork registers no Issues tab, so the shared slot cannot hide Pull requests even when a
     // saved preference still names Issues.
     expect(
       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
-    ).toEqual(["threads", "requirements", "pullRequests", "usage"]);
+    ).toEqual(["threads", "requirements", "pullRequests", "workbench"]);
     expect(
       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "pullRequests", "issues")),
-    ).toEqual(["threads", "requirements", "pullRequests", "usage"]);
+    ).toEqual(["threads", "requirements", "pullRequests", "workbench"]);
   });
 });

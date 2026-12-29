@@ -30,6 +30,7 @@ export const NAVIGATION_TAB_ICONS = {
   bot: "cat",
   requirements: "list.clipboard",
   pullRequests: PullRequestGlyph.pullRequest,
+  workbench: "square.grid.2x2",
   issues: "git.issue",
   workflows: "point.3.connected.trianglepath.dotted",
   usage: "chart.bar.xaxis",

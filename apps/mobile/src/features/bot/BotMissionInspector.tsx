@@ -499,6 +499,9 @@ export function BotMissionInspector(props: {
   const closeInspectorSheet = use(InspectorSheetContext);
 
   const connectedBotTargets = useActiveBotTargets();
+  const machineKindByEnvId = new Map(
+    connectedBotTargets.map((target) => [target.environmentId, target.machineKind ?? "server"]),
+  );
   const allConnectedOverviews = useAllConnectedBotOverviews();
   const isMultiMachine = connectedBotTargets.length >= 2;
   const [filterEnvironmentId, setFilterEnvironmentId] = useState<EnvironmentId | null>(null);
@@ -972,6 +975,7 @@ export function BotMissionInspector(props: {
             item={entry.item}
             inbox={inbox.actionsFor(entry)}
             environmentLabel={showAllMachines ? entry.environmentLabel : null}
+            environmentMachineKind={machineKindByEnvId.get(entry.environmentId)}
             onOpenThread={(threadId) => openThread(threadId, entry.environmentId)}
             onOpenLedger={() => props.onTabChange("fleet")}
           />

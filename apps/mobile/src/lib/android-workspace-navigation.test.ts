@@ -191,14 +191,14 @@ describe("Android Settings tab", () => {
     const railTabs = androidWorkspaceNavigationTabs(undefined, ["bot"], true);
     const barTabs = androidWorkspaceNavigationTabs(undefined, ["bot"], false);
 
-    expect(railTabs).toEqual(["threads", "requirements", "pullRequests", "usage", "settings"]);
-    expect(barTabs).toEqual(["threads", "requirements", "pullRequests", "usage"]);
+    expect(railTabs).toEqual(["threads", "requirements", "pullRequests", "workbench", "settings"]);
+    expect(barTabs).toEqual(["threads", "requirements", "pullRequests", "workbench"]);
     expect(androidWorkspaceSelectedTab(railTabs, "settings")).toBe("settings");
     expect(androidWorkspaceSelectedTab(barTabs, "threads")).toBe("threads");
     expect(androidWorkspaceSelectedTab(barTabs, "settings")).toBe("");
     expect(androidWorkspaceSelectedTab(barTabs, "issues")).toBe("");
 
-    expect(androidWorkspaceNavigationTabs(undefined, ["usage"], false)).toEqual([
+    expect(androidWorkspaceNavigationTabs(undefined, ["workbench"], false)).toEqual([
       "threads",
       "bot",
       "requirements",
@@ -209,7 +209,7 @@ describe("Android Settings tab", () => {
       "bot",
       "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
       "settings",
     ]);
   });

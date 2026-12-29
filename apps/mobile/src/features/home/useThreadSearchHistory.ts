@@ -21,6 +21,10 @@ export function useThreadSearchHistory(onRecall: (query: string) => void, onClea
       }),
     });
   };
+  const clear = () => {
+    onClear?.();
+    void save({ threadSearchHistory: [] });
+  };
   const menu: AppBarMenu | null =
     queries.length === 0
       ? null
@@ -36,12 +40,9 @@ export function useThreadSearchHistory(onRecall: (query: string) => void, onClea
             {
               id: "clear-search-history",
               title: gt`Clear search history`,
-              onPress: () => {
-                onClear?.();
-                void save({ threadSearchHistory: [] });
-              },
+              onPress: clear,
             },
           ],
         };
-  return { remember, menu };
+  return { queries, remember, clear, menu };
 }

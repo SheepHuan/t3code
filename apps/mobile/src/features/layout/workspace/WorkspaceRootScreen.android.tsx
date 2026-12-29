@@ -95,7 +95,11 @@ function WorkspaceRoot() {
   const renderPane = (tab: WorkspaceTab) =>
     tab === "threads" ? (
       <HomeRouteScreen />
-    ) : tab === "bot" ? null : tab === "usage" || tab === "requirements" || tab === "workflows" ? (
+    ) : tab === "bot" ||
+      tab === "workbench" ||
+      tab === "usage" ||
+      tab === "requirements" ||
+      tab === "workflows" ? (
       <WorkspacePageFrame width={workspacePageWidth ?? null}>
         <WorkspaceExtraTab tab={tab} />
       </WorkspacePageFrame>
@@ -127,7 +131,7 @@ function WorkspaceRoot() {
 
   return (
     <WorkspaceTabsContext value={panes[tab].context}>
-      <View className={layout.usesSplitView ? "flex-1 bg-screen" : "flex-1 bg-header"}>
+      <View className="flex-1 bg-screen">
         {!layout.usesSplitView ? (
           <NativeStackScreenOptions options={{ headerShown: false }} />
         ) : null}

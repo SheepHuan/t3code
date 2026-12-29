@@ -170,26 +170,10 @@ import IconWifi from "@tabler/icons-react-native/IconWifi";
 import IconWifiOff from "@tabler/icons-react-native/IconWifiOff";
 import IconWorld from "@tabler/icons-react-native/IconWorld";
 import IconX from "@tabler/icons-react-native/IconX";
-import ReiconArchiveBox from "reicon-react-native/icons/ArchiveBox";
-import ReiconArrowLeft from "reicon-react-native/icons/ArrowLeft";
-import ReiconBellRing from "reicon-react-native/icons/BellRing";
-import ReiconBrush from "reicon-react-native/icons/Brush";
-import ReiconChevronRight from "reicon-react-native/icons/ChevronRight";
-import ReiconFolder from "reicon-react-native/icons/Folder";
-import ReiconFolderPlus from "reicon-react-native/icons/FolderPlus";
-import ReiconKeyboard from "reicon-react-native/icons/Keyboard";
-import ReiconSearch from "reicon-react-native/icons/Search";
-import ReiconMicrophone from "reicon-react-native/icons/Microphone";
-import ReiconMonitor from "reicon-react-native/icons/Monitor";
-import ReiconMore from "reicon-react-native/icons/More";
-import ReiconSettings from "reicon-react-native/icons/Settings";
-import ReiconSliders from "reicon-react-native/icons/Sliders";
-import ReiconTask from "reicon-react-native/icons/Task";
-import ReiconTerminalSquare from "reicon-react-native/icons/TerminalSquare";
-import ReiconUserCircle from "reicon-react-native/icons/UserCircle";
 import type { AndroidSymbol, SFSymbol, SymbolViewProps } from "expo-symbols";
 import { StyleSheet, View } from "react-native";
 import { withUniwind } from "uniwind";
+import { MingCuteIcon, type MingCuteIconName } from "./mingcuteIcons";
 
 const ANDROID_ICON_BY_SF_SYMBOL = {
   plusminus: IconPlusMinus,
@@ -211,6 +195,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "lock.fill": IconLock,
   "arrow.triangle.merge": IconGitMerge,
   "arrow.triangle.pull": IconGitPullRequest,
+  "arrow.triangle.pull.fill": IconGitPullRequest,
   "square.3.layers.3d": IconStack2,
   "arrow.turn.left.up": IconArrowBackUp,
   "arrow.up": IconArrowUp,
@@ -255,6 +240,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   tag: IconTag,
   ticket: IconTicket,
   "list.clipboard": IconClipboard,
+  "list.clipboard.fill": IconClipboard,
   cloud: IconCloud,
   cube: IconBox,
   "chevron.down": IconChevronDown,
@@ -322,6 +308,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "person.badge.plus": IconUserPlus,
   photo: IconPhoto,
   pin: IconPin,
+  "pin.fill": IconPin,
   "pin.slash": IconPinnedOff,
   play: IconPlayerPlay,
   "play.fill": IconPlayerPlayFilled,
@@ -344,6 +331,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "square.and.pencil": IconEdit,
   "square.on.square": IconCopy,
   "square.grid.2x2": IconApps,
+  "square.grid.2x2.fill": IconApps,
   "square.split.2x1": IconLayoutColumns,
   star: IconStar,
   "star.fill": IconStarFilled,
@@ -354,6 +342,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   tortoise: IconBug,
   "text.alignleft": IconAlignLeft,
   "text.bubble": IconMessage,
+  "text.bubble.fill": IconMessage,
   "quote.bubble": IconQuote,
   "questionmark.bubble": IconMessageCircleQuestion,
   "questionmark.circle.fill": IconHelpCircleFilled,
@@ -388,6 +377,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
 } satisfies Partial<
   Record<
     | SFSymbol
+    | "arrow.triangle.pull.fill"
     | "git.pull-request.closed"
     | "git.pull-request.draft"
     | "git.commit"
@@ -404,6 +394,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
 const SF_ICON_LOOKUP: Partial<
   Record<
     | SFSymbol
+    | "arrow.triangle.pull.fill"
     | "git.pull-request.closed"
     | "git.pull-request.draft"
     | "git.commit"
@@ -462,25 +453,74 @@ export function isAppSymbolName(name: string): name is Extract<AppSymbolName, st
   return Object.prototype.hasOwnProperty.call(ANDROID_ICON_BY_SF_SYMBOL, name);
 }
 
-const NAVIGATION_ICONS: Partial<Record<string, typeof ReiconArrowLeft>> = {
-  "arrow.left": ReiconArrowLeft,
-  "chevron.right": ReiconChevronRight,
-  keyboard: ReiconKeyboard,
-  archivebox: ReiconArchiveBox,
-  folder: ReiconFolder,
-  "folder.badge.plus": ReiconFolderPlus,
-  gearshape: ReiconSettings,
-  "bell.badge": ReiconBellRing,
-  paintbrush: ReiconBrush,
-  mic: ReiconMicrophone,
-  "person.crop.circle": ReiconUserCircle,
-  desktopcomputer: ReiconMonitor,
-  magnifyingglass: ReiconSearch,
-  "line.3.horizontal.decrease.circle": ReiconSliders,
-  "line.3.horizontal.decrease.circle.fill": ReiconSliders,
-  checklist: ReiconTask,
-  terminal: ReiconTerminalSquare,
-  ellipsis: ReiconMore,
+const MINGCUTE_BY_SYMBOL: Partial<Record<string, MingCuteIconName>> = {
+  "arrow.left": "arrowLeft",
+  "arrow.up": "arrowUp",
+  "arrow.clockwise": "refresh",
+  "arrow.triangle.2.circlepath": "refresh",
+  "arrow.triangle.branch": "gitBranch",
+  "arrow.branch": "gitBranch",
+  "arrow.triangle.pull": "pr",
+  "arrow.triangle.pull.fill": "pr",
+  "arrow.up.left.and.arrow.down.right": "maximize",
+  "chevron.right": "chevronRight",
+  "chevron.down": "chevronDown",
+  "chart.bar.xaxis": "usage",
+  "chart.bar": "usage",
+  checkmark: "check",
+  "checkmark.circle": "checkCircle",
+  "checkmark.circle.fill": "checkCircle",
+  "checkmark.shield": "shield",
+  clock: "clock",
+  cube: "box",
+  "doc.on.doc": "copy",
+  "square.on.square": "worktree",
+  eye: "eye",
+  "info.circle": "info",
+  keyboard: "keyboard",
+  archivebox: "archive",
+  "archivebox.fill": "archive",
+  folder: "folder",
+  "folder.fill": "folder",
+  "folder.badge.plus": "folderPlus",
+  gearshape: "settings",
+  "bell.badge": "bell",
+  paintbrush: "palette",
+  photo: "photo",
+  pin: "pin",
+  "pin.fill": "pin",
+  plus: "plus",
+  minus: "minus",
+  link: "link",
+  "list.clipboard": "board",
+  "list.clipboard.fill": "board",
+  mic: "mic",
+  "person.crop.circle": "userCircle",
+  desktopcomputer: "computer",
+  laptopcomputer: "computer",
+  magnifyingglass: "search",
+  "line.3.horizontal.decrease.circle": "sliders",
+  "line.3.horizontal.decrease.circle.fill": "sliders",
+  "slider.horizontal.3": "sliders",
+  "server.rack": "server",
+  macmini: "server",
+  "tag.layers": "skills",
+  "square.and.pencil": "edit",
+  "square.grid.2x2": "workbench",
+  "square.grid.2x2.fill": "workbench",
+  "text.bubble": "chat",
+  "text.bubble.fill": "chat",
+  "bubble.left": "chat",
+  "bubble.left.and.bubble.right": "chat",
+  checklist: "checklist",
+  terminal: "terminal",
+  trash: "trash",
+  "tray.and.arrow.down": "download",
+  "tray.and.arrow.up": "upload",
+  "wrench.and.screwdriver": "plug",
+  "cable.connector": "plug",
+  ellipsis: "more",
+  xmark: "close",
 };
 
 function AppSymbolView(props: AppSymbolViewProps) {
@@ -497,14 +537,15 @@ function AppSymbolView(props: AppSymbolViewProps) {
   // react-native-svg applies style.transform to its inner path around (0,0), so a
   // rotated icon draws outside its box. Transform a wrapping View instead.
   const transformed = StyleSheet.flatten(props.style)?.transform !== undefined;
-  const NavigationIcon = NAVIGATION_ICONS[materialName ?? sfSymbol ?? ""];
+  const mingCuteName = MINGCUTE_BY_SYMBOL[materialName ?? sfSymbol ?? ""];
   const icon =
-    NavigationIcon && typeof props.tintColor === "string" ? (
-      <NavigationIcon
+    mingCuteName && typeof props.tintColor === "string" ? (
+      <MingCuteIcon
         accessibilityLabel={props.accessibilityLabel}
         color={props.tintColor}
-        size={props.size}
-        weight={sfSymbol?.endsWith(".fill") ? "Filled" : "Outline"}
+        name={mingCuteName}
+        size={props.size ?? 24}
+        filled={sfSymbol?.endsWith(".fill") === true}
         style={transformed ? undefined : props.style}
         testID={props.testID}
       />

@@ -18,8 +18,10 @@ import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
+  resolveEnvironmentMachineKind,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   type OrchestrationV2ThreadFamily,
   type ServerSettings,
   type ThreadId,
@@ -195,6 +197,7 @@ export function BotPage() {
     label:
       environments.find((env) => env.environmentId === candidate.environmentId)?.label ??
       candidate.environmentId,
+    machineKind: resolveEnvironmentMachineKind(serverConfigs.get(candidate.environmentId) ?? null),
     settings: candidate.settings,
   }));
 
@@ -259,6 +262,7 @@ export function BotPage() {
 interface BotPageEnvironmentTarget {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly machineKind: EnvironmentMachineKind;
   readonly settings: ServerSettings;
 }
 
@@ -503,6 +507,7 @@ function BotEnvironmentSession({
           return {
             environmentId: candidate.environmentId,
             label: candidate.label,
+            machineKind: candidate.machineKind,
             status: resolveBotEnvironmentSwitcherStatus({
               environmentId: candidate.environmentId,
               settings: candidate.settings,

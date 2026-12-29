@@ -44,6 +44,10 @@ import {
   useWorkspaceBotEnvironmentId,
 } from "../../state/bot";
 import { useEnvironmentQuery } from "../../state/query";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../state/global-environment-filter";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection";
@@ -88,8 +92,21 @@ export function BotRouteScreen({
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
   const tabActive = tabActivity?.active ?? true;
-  const botTargets = useActiveBotTargets();
-  const resolvedActiveTarget = useActiveBotTarget();
+  const allBotTargets = useActiveBotTargets();
+  const globalFilter = useGlobalEnvironmentFilter(
+    allBotTargets.map((target) => target.environmentId),
+  );
+  const visibleBotTargets = filterVisibleEnvironments(
+    allBotTargets,
+    globalFilter.excludedEnvironmentIds,
+  );
+  const botTargets = visibleBotTargets.length > 0 ? visibleBotTargets : allBotTargets;
+  const rawActiveTarget = useActiveBotTarget();
+  const resolvedActiveTarget =
+    rawActiveTarget !== null &&
+    !globalFilter.excludedEnvironmentIds.has(rawActiveTarget.environmentId)
+      ? rawActiveTarget
+      : (visibleBotTargets[0] ?? rawActiveTarget);
   const preferredEnvironmentId = usePreferredBotEnvironmentId();
   const workspaceEnvironmentId = useWorkspaceBotEnvironmentId();
   // An explicit route param (deep link or thread push) names a host that may open while offline,
@@ -127,10 +144,16 @@ export function BotRouteScreen({
     routeEnvironmentId,
   }));
   const pinnedEnvironment = useBotEnvironmentSnapshot(pinnedState.target?.environmentId ?? null);
+  const pinnedExcludedByFilter =
+    routeEnvironmentId === null &&
+    pinnedState.target !== null &&
+    visibleBotTargets.length > 0 &&
+    globalFilter.excludedEnvironmentIds.has(pinnedState.target.environmentId);
   const selectionChanged =
     preferredEnvironmentId !== pinnedState.preferredEnvironmentId ||
     workspaceEnvironmentId !== pinnedState.workspaceEnvironmentId ||
-    routeEnvironmentId !== pinnedState.routeEnvironmentId;
+    routeEnvironmentId !== pinnedState.routeEnvironmentId ||
+    pinnedExcludedByFilter;
   const activeTarget = reconcilePinnedBotTarget({
     pinned: pinnedState.target,
     pinnedEnvironment,
@@ -613,6 +636,21 @@ export function BotRouteScreen({
       }}
       onOpenMemory={(targetEnvironmentId) => setMemoryTargetEnvId(targetEnvironmentId)}
       onOpenSettings={(targetEnvironmentId) => handleOpenSettings(targetEnvironmentId)}
+      onOpenSupervision={(targetEnvironmentId, targetBotName) => {
+        navigation.dispatch(
+          StackActions.push("BotSupervision", {
+            environmentId: targetEnvironmentId,
+            botName: targetBotName,
+          }),
+        );
+      }}
+      onOpenWechat={(targetEnvironmentId) => {
+        navigation.dispatch(
+          StackActions.push("SettingsSharingAccess", {
+            environmentId: targetEnvironmentId,
+          }),
+        );
+      }}
       onSelectEnvironment={handleSelectEnvironment}
     />
   ) : null;

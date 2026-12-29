@@ -18565,6 +18565,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
         const subagentId = ThreadId.make("thread:active-shell-subagent");
         const sideChatId = ThreadId.make("thread:active-shell-side-chat");
+        const workflowStepId = ThreadId.make("thread:active-shell-workflow-step");
         const activeOverrideWithTimestampId = ThreadId.make("thread:active-shell-active-override");
         const settledThreadId = ThreadId.make("thread:active-shell-settled");
         for (const [id, lineage, settledOverride, settledAt] of [
@@ -18585,6 +18586,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               rootThreadId: threadId,
               relationshipToParent: null,
               sideChat: true,
+            },
+            null,
+            null,
+          ],
+          [
+            workflowStepId,
+            {
+              parentThreadId: threadId,
+              rootThreadId: threadId,
+              relationshipToParent: null,
+              workflowStep: true,
             },
             null,
             null,
@@ -18654,6 +18666,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.isTrue(listedIds.has(activeOverrideWithTimestampId));
           assert.isFalse(listedIds.has(subagentId));
           assert.isFalse(listedIds.has(sideChatId));
+          assert.isFalse(listedIds.has(workflowStepId));
           assert.equal(listedIds.has(settledThreadId), !("unsettledOnly" in snapshotOptions));
 
           const listedQuery = listedTrace.statements.find((statement) =>
@@ -18675,6 +18688,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
                 typeof op.p4 === "string" &&
                 (op.p4.includes("$.lineage.relationshipToParent") ||
                   op.p4.includes("$.lineage.sideChat") ||
+                  op.p4.includes("$.lineage.workflowStep") ||
                   op.p4.includes("$.settledAt") ||
                   op.p4.includes("$.settledOverride")),
             ),

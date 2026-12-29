@@ -15,7 +15,7 @@ import type {
   ProviderInstanceId,
   ServerConfig,
 } from "@t3tools/contracts";
-import { msg, T, useMessages, Var } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import type { ComponentProps, ReactNode } from "react";
 import { View } from "react-native";
 
@@ -41,6 +41,8 @@ type SubagentRowSubagent = Pick<
   | "result"
   | "remoteChild"
   | "delegationProfileName"
+  | "fallbackAttribution"
+  | "attachedLocalDiff"
 > & {
   readonly driver?: OrchestrationV2Subagent["driver"] | undefined;
 };
@@ -53,12 +55,15 @@ export function SubagentRow(props: {
   readonly canOpenRemote?: boolean;
 }) {
   const messages = useMessages();
+  const gt = useGT();
   const presentation = resolveSubagentRowPresentation(
     props.subagent,
     props.canOpenRemote,
     messages,
   );
   const detail = presentation.detail;
+  const fallbackAttribution = props.subagent.fallbackAttribution;
+  const attachedLocalDiff = props.subagent.attachedLocalDiff;
   return (
     <View className="flex-row gap-3">
       <View className="h-5 justify-center">
@@ -104,6 +109,20 @@ export function SubagentRow(props: {
         {props.subagent.delegationProfileName === undefined ? null : (
           <Text numberOfLines={1} className="text-xs text-foreground-muted">
             {props.subagent.delegationProfileName}
+          </Text>
+        )}
+        {fallbackAttribution === undefined ? null : (
+          <Text numberOfLines={1} className="text-xs text-warning">
+            {fallbackAttribution.requestedEnvironmentLabel
+              ? gt`Fallback from ${{ model: fallbackAttribution.requestedModel ?? fallbackAttribution.requestedInstanceId ?? "" }} on ${{ machine: fallbackAttribution.requestedEnvironmentLabel }}`
+              : gt`Fallback from ${{ model: fallbackAttribution.requestedModel ?? fallbackAttribution.requestedInstanceId ?? "" }}`}
+          </Text>
+        )}
+        {attachedLocalDiff === undefined ? null : (
+          <Text numberOfLines={1} className="text-xs text-foreground-muted">
+            {attachedLocalDiff.truncated
+              ? gt`Local diff attached (${{ count: attachedLocalDiff.filesChanged }} files, truncated)`
+              : gt`Local diff attached (${{ count: attachedLocalDiff.filesChanged }} files)`}
           </Text>
         )}
         <SubagentMetadata environmentId={props.environmentId} subagent={props.subagent} />
