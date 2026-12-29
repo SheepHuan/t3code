@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildReviewSubmission,
+  openWatchFingerprintHeadSha,
   referenceSearchQuery,
   toRepositoryReferences,
   toPullRequestWatchFingerprint,
@@ -1274,11 +1275,20 @@ describe("pull request watch fingerprints", () => {
     const queued = fingerprint({ ...base, timelineItems: 4 });
     expect(queued.status).toBe(before.status);
     expect(before.coversDetail).toBe(true);
+    expect(before.mergeability).toBe("mergeable");
+    expect(openWatchFingerprintHeadSha(before)).toBe("abc123");
     expect(fingerprint({ ...base, running: 0 }).coversDetail).toBe(false);
+    const unknownMergeable = toPullRequestWatchFingerprint(
+      decodeWatched({ ...pullRequest(base), mergeable: "UNKNOWN" }),
+    );
+    expect(unknownMergeable.status).toBe(before.status);
+    expect(unknownMergeable.mergeability).toBe("unknown");
+    expect(unknownMergeable.coversDetail).toBe(true);
     expect(
-      toPullRequestWatchFingerprint(decodeWatched({ ...pullRequest(base), mergeable: "UNKNOWN" }))
-        .coversDetail,
-    ).toBe(false);
+      toPullRequestWatchFingerprint(
+        decodeWatched({ ...pullRequest(base), mergeable: "CONFLICTING" }),
+      ).mergeability,
+    ).toBe("conflicting");
   });
 });
 

@@ -1105,6 +1105,7 @@ export interface GitHubPullRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
   readonly coversDetail?: boolean;
+  readonly mergeability?: PullRequestMergeability;
 }
 
 type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
@@ -1140,16 +1141,15 @@ export function toPullRequestWatchFingerprint(
   pr: WatchedPullRequest,
 ): GitHubPullRequestWatchFingerprint {
   const contexts = pr.commits.nodes?.[0]?.commit.statusCheckRollup?.contexts;
-  // Only cover detail when rollup already tracks pending checks and mergeability is settled;
-  // workflow runs with no check runs yet still need detail reads to detect cancellation.
+  // Cover pending checks only when rollup already tracks them; workflow runs with no check runs yet
+  // still need detail reads to detect cancellation. Mergeability is tracked via `mergeability` below
+  // because GitHub GraphQL `mergeable` already triggers recomputation on each fingerprint read.
   const coversDetail =
-    pr.mergeable !== "UNKNOWN" &&
-    (hasPendingRollupState(contexts?.checkRunCountsByState ?? null) ||
-      hasPendingRollupState(contexts?.statusContextCountsByState ?? null));
+    hasPendingRollupState(contexts?.checkRunCountsByState ?? null) ||
+    hasPendingRollupState(contexts?.statusContextCountsByState ?? null);
   return {
     status: [
       pr.state,
-      pr.mergeable,
       pr.headRefOid,
       stateCounts(contexts?.checkRunCountsByState ?? null),
       stateCounts(contexts?.statusContextCountsByState ?? null),
@@ -1163,6 +1163,7 @@ export function toPullRequestWatchFingerprint(
       pr.reviewThreads.totalCount,
     ].join(" "),
     coversDetail,
+    mergeability: toMergeability(pr.mergeable),
   };
 }
 
@@ -1170,7 +1171,7 @@ export function openWatchFingerprintHeadSha(
   fingerprint: GitHubPullRequestWatchFingerprint | null,
 ): string | null {
   if (fingerprint === null) return null;
-  const [state, , headSha] = fingerprint.status.split(" ");
+  const [state, headSha] = fingerprint.status.split(" ");
   return state === "OPEN" && headSha !== undefined && headSha.length > 0 ? headSha : null;
 }
 

@@ -82,6 +82,12 @@ export interface ProviderChangeRequestWatchFingerprint {
   readonly remarks: string;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
+  /**
+   * Mergeability read directly by a fingerprint query that triggers host recomputation (e.g. GitHub
+   * GraphQL `mergeable`). When set, `status` omits mergeability so transient `unknown` recalculations
+   * after base pushes do not trigger redundant detail reads.
+   */
+  readonly mergeability?: PullRequestMergeability;
 }
 
 export interface PullRequestProviderFailure {
