@@ -28,9 +28,11 @@ import {
 } from "./workspace-tabs-state";
 
 describe("workspace root navigation", () => {
-  it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
+  it("pairs Settings, chats and pull requests with a detail column, and keeps Workbench/Bot/Usage one page", () => {
     expect(workspaceUsesColumns("bot")).toBe(false);
     expect(workspaceUsesColumns("bot", true)).toBe(true);
+    expect(workspaceUsesColumns("workbench")).toBe(false);
+    expect(workspaceUsesColumns("workbench", true)).toBe(true);
     expect(workspaceUsesColumns("usage")).toBe(false);
     expect(workspaceUsesColumns("requirements")).toBe(false);
     expect(workspaceUsesColumns("workflows")).toBe(false);
@@ -44,22 +46,25 @@ describe("workspace root navigation", () => {
     expect(workspaceTabOf("Thread")).toBe("threads");
   });
 
-  it("keeps the registered defaults while customization is unavailable", () => {
+  it("keeps the registered defaults while customization is unavailable and applies saved order with 5 tabs", () => {
     expect(resolveWorkspaceTabOrder(undefined)).toEqual([
       "threads",
       "bot",
       "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
     ]);
-    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
+    expect(resolveWorkspaceTabOrder(["home", "workbench", "issues", "threads"])).toEqual(
       resolveWorkspaceTabOrder(undefined),
     );
-    // Bot and Requirements are mutually exclusive, so customization stays unavailable even when
-    // Bot is on and the saved order is not applied.
-    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"], true)).toEqual(
-      resolveWorkspaceTabOrder(undefined),
-    );
+    // With Bot enabled, all 5 primary tabs are active so custom order applies.
+    expect(resolveWorkspaceTabOrder(["home", "workbench", "issues", "threads"], true)).toEqual([
+      "workbench",
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+    ]);
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
@@ -344,6 +349,13 @@ vi.mock("@expo/ui/jetpack-compose/modifiers", () => ({
   }),
   size: () => null,
 }));
+vi.mock("../../../components/ui/AppSymbol", () => ({
+  SymbolView: () => null,
+}));
+vi.mock("../../../components/ui/AppText", () => ({
+  AppText: ({ children }: { readonly children?: ReactNode }) =>
+    createElement("span", null, children),
+}));
 vi.mock("../../../components/ui/NativeThemeHost.android", () => ({
   NativeThemeHost: ({ children }: { readonly children?: ReactNode }) =>
     createElement("div", null, children),
@@ -371,7 +383,7 @@ vi.mock("react-native", () => ({
     });
     return createElement("button", null, props.children);
   },
-  StyleSheet: { absoluteFill: {}, create: <T>(styles: T) => styles },
+  StyleSheet: { absoluteFill: {}, hairlineWidth: 1, create: <T>(styles: T) => styles },
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
   View: (props: {
     readonly className?: string;
@@ -562,17 +574,16 @@ it("renders the Android compose FAB only on the threads workspace tab", async ()
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
-  expect(mocks.renderedFabs).toContainEqual(
-    expect.objectContaining({ contentDescription: "New thread" }),
+  expect(mocks.renderedPressables).toContainEqual(
+    expect.objectContaining({ accessibilityLabel: "New thread" }),
   );
-  expect(mocks.renderedPressables).toHaveLength(0);
 
-  mocks.renderedFabs.length = 0;
+  mocks.renderedPressables.length = 0;
   mocks.state = selected("pullRequests");
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
-  expect(mocks.renderedFabs).toHaveLength(0);
+  expect(mocks.renderedPressables).toHaveLength(0);
 
-  mocks.state = selected("usage");
+  mocks.state = selected("workbench");
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
-  expect(mocks.renderedFabs).toHaveLength(0);
+  expect(mocks.renderedPressables).toHaveLength(0);
 });

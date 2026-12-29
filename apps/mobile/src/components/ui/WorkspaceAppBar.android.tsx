@@ -1,7 +1,6 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 
-import { Box, Icon, IconButton, RNHostView } from "@expo/ui/jetpack-compose";
-import { semantics, size } from "@expo/ui/jetpack-compose/modifiers";
+import { RNHostView } from "@expo/ui/jetpack-compose";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
   createContext,
@@ -11,23 +10,16 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 
 import type { AppSymbolName } from "./AppSymbol";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import { AndroidHeaderIconButton } from "./AndroidScreenHeader.android";
+import { AndroidHeaderIconButton, FlatNativeAppBar } from "./AndroidScreenHeader.android";
 import { AppText } from "./AppText";
-import { NativeAppBar } from "./NativeAppBar.android";
-import { useAndroidControlSizing } from "./useAndroidControlSizing";
-import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
 
-const SEARCH_ICON = require("../../../assets/icons/search.xml");
-const FILTER_ICON = require("../../../assets/icons/filter.xml");
-const FILTER_FILLED_ICON = require("../../../assets/icons/filter-filled.xml");
 // Material TopAppBar: 48dp icon buttons, the last one 4dp from the end.
-const ACTION_SIZE = 48;
 const ACTION_END_INSET = 4;
 
 export interface WorkspaceAppBarAction {
@@ -150,64 +142,98 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
 
   const { search, filter } = props;
   const searching = search?.active === true;
-  const { colors } = useControlTheme();
-  const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
-  const { iconSize } = useAndroidControlSizing();
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
       onPressAction={({ nativeEvent }) => filter.onSelect(nativeEvent.event)}
     >
-      {(open) =>
-        searching ? (
+      {(open) => (
+        <View className="relative">
           <AndroidHeaderIconButton
             accessibilityLabel={filter.accessibilityLabel}
-            icon={
-              filter.customized
-                ? "line.3.horizontal.decrease.circle.fill"
-                : "line.3.horizontal.decrease.circle"
-            }
+            icon="line.3.horizontal.decrease.circle"
             onPress={open}
           />
-        ) : (
-          // The bar draws the icon; this takes the touch so the menu can anchor to the slot.
-          <Pressable
-            accessibilityLabel={filter.accessibilityLabel}
-            accessibilityRole="button"
-            android_ripple={{ borderless: true, radius: ACTION_SIZE / 2 }}
-            onPress={open}
-            style={{ width: ACTION_SIZE, height: ACTION_SIZE }}
-          />
-        )
-      }
+          {filter.customized ? (
+            <View
+              pointerEvents="none"
+              className="absolute right-2.5 top-2.5 size-2 rounded-full bg-foreground"
+            />
+          ) : null}
+        </View>
+      )}
     </AndroidAnchoredMenu>
   ) : null;
   const inlineActions = props.actions ?? [];
+  const hasSecondarySearchRow = Boolean(search?.trailing || filterMenu);
+  const hasRightControls = Boolean(
+    filterMenu || props.trailing || search || inlineActions.length > 0,
+  );
   return (
-    <View className="bg-header" style={{ paddingTop, paddingBottom }}>
+    <View
+      className="border-b border-border-subtle bg-screen"
+      style={{
+        paddingTop,
+        paddingBottom: searching && hasSecondarySearchRow ? 0 : paddingBottom,
+      }}
+    >
       {searching ? (
-        <View
-          className="flex-row items-center gap-1"
-          style={{
-            height,
-            paddingStart: ACTION_END_INSET,
-            paddingEnd: filterMenu ? ACTION_END_INSET : 16,
-          }}
-        >
-          <AndroidHeaderIconButton
-            accessibilityLabel={t("Close search")}
-            icon="arrow.left"
-            onPress={search.onClose}
-          />
-          {search.field}
-          {search.trailing}
-          {filterMenu}
+        <View>
+          <View
+            className="flex-row items-center gap-1"
+            style={{
+              height,
+              paddingStart: ACTION_END_INSET,
+              paddingEnd: 16,
+            }}
+          >
+            <AndroidHeaderIconButton
+              accessibilityLabel={t("Close search")}
+              icon="arrow.left"
+              onPress={search.onClose}
+            />
+            {search.field}
+          </View>
+          {hasSecondarySearchRow ? (
+            <View className="flex-row items-center gap-1.5 px-3 pb-2">
+              {search.trailing ? (
+                <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  {search.trailing}
+                </View>
+              ) : null}
+              {filterMenu ? <View className="shrink-0">{filterMenu}</View> : null}
+            </View>
+          ) : null}
         </View>
       ) : (
         <View>
-          <NativeAppBar
-            actions={props.trailing ? <View collapsable={false}>{props.trailing}</View> : undefined}
+          <FlatNativeAppBar
+            actions={
+              hasRightControls ? (
+                <View collapsable={false} className="flex-row items-center">
+                  {filterMenu}
+                  {props.trailing}
+                  {search ? (
+                    <AndroidHeaderIconButton
+                      accessibilityLabel={search.accessibilityLabel}
+                      icon="magnifyingglass"
+                      onPress={search.onOpen}
+                    />
+                  ) : null}
+                  {inlineActions.map((action) => (
+                    <AndroidHeaderIconButton
+                      key={action.accessibilityLabel}
+                      accessibilityLabel={action.accessibilityLabel}
+                      icon={action.icon}
+                      disabled={action.disabled}
+                      selected={action.selected}
+                      onPress={action.onPress}
+                    />
+                  ))}
+                </View>
+              ) : undefined
+            }
             title={
               <RNHostView matchContents={{ vertical: true }}>
                 <View collapsable={false} className="justify-center" style={{ height }}>
@@ -215,7 +241,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                     <AppText
                       textRole="title"
                       numberOfLines={1}
-                      className="font-t3-medium text-header-foreground"
+                      className="font-t3-semibold text-foreground"
                     >
                       {props.title}
                     </AppText>
@@ -223,64 +249,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 </View>
               </RNHostView>
             }
-            // Keep every slot's host node present: Expo UI applies child inserts/removals a frame
-            // before sibling prop updates, and rendering Box when absent avoids a disabled button node.
-            nativeActions={
-              <>
-                <Box
-                  contentAlignment="center"
-                  modifiers={[size(search ? ACTION_SIZE : 0, ACTION_SIZE)]}
-                >
-                  {search ? (
-                    <IconButton
-                      enabled
-                      onClick={search.onOpen}
-                      modifiers={[
-                        size(ACTION_SIZE, ACTION_SIZE),
-                        semantics({ contentDescription: search.accessibilityLabel }),
-                      ]}
-                    >
-                      <Icon source={SEARCH_ICON} size={iconSize} tint={tint} />
-                    </IconButton>
-                  ) : null}
-                </Box>
-                {inlineActions.length > 0 ? (
-                  <RNHostView matchContents>
-                    <View collapsable={false} className="flex-row items-center">
-                      {inlineActions.map((action) => (
-                        <AndroidHeaderIconButton
-                          key={action.accessibilityLabel}
-                          accessibilityLabel={action.accessibilityLabel}
-                          icon={action.icon}
-                          disabled={action.disabled}
-                          selected={action.selected}
-                          onPress={action.onPress}
-                        />
-                      ))}
-                    </View>
-                  </RNHostView>
-                ) : null}
-                <Box
-                  contentAlignment="center"
-                  modifiers={[size(filter ? ACTION_SIZE : 0, ACTION_SIZE)]}
-                >
-                  <Icon
-                    source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
-                    size={iconSize}
-                    tint={filter ? tint : "transparent"}
-                  />
-                </Box>
-              </>
-            }
           />
-          {filter ? (
-            <View
-              className="absolute"
-              style={{ right: ACTION_END_INSET, top: (height - ACTION_SIZE) / 2 }}
-            >
-              {filterMenu}
-            </View>
-          ) : null}
         </View>
       )}
     </View>

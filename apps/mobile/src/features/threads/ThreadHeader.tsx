@@ -41,6 +41,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
+import { AppText } from "../../components/ui/AppText";
+import { Menu } from "../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
@@ -235,6 +241,7 @@ export function ThreadHeader(props: {
       icon: "folder",
       selected: filesVisible,
       disabled: !props.gitControls.canOpenFiles,
+      primaryInCompactAndroid: !props.draft,
       separateBackground: false,
       onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
     });
@@ -300,16 +307,62 @@ export function ThreadHeader(props: {
   }
   const primaryGitMenu =
     gitMenu && !props.draft ? { ...gitMenu, primaryInCompactAndroid: true } : gitMenu;
-  const threadMenu =
+  const rawThreadMenu =
     primaryGitMenu && props.activityMenu
       ? { ...primaryGitMenu, items: [...props.activityMenu.items, ...primaryGitMenu.items] }
       : (primaryGitMenu ?? props.activityMenu ?? null);
+  const threadMenu =
+    rawThreadMenu !== null ? { ...rawThreadMenu, separateBackground: false } : null;
   const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const androidTitleMenuKey = titleMenu
+    .flatMap((item) =>
+      "items" in item ? [item.id, ...item.items.map((choice) => choice.id)] : item.id,
+    )
+    .join("/");
+  const androidTitleContent =
+    Platform.OS === "android" && titleMenu.length > 0 ? (
+      <Menu
+        key={androidTitleMenuKey}
+        accessibilityLabel={[props.title, props.subtitle].filter(Boolean).join(", ")}
+        actions={menuActionsFromAppBarItems(titleMenu)}
+        className="min-h-[44px] max-w-full self-start justify-center rounded-lg px-1.5 py-1 active:bg-subtle"
+        onPressAction={({ nativeEvent }) => {
+          const item = findAppBarMenuItem(titleMenu, nativeEvent.event);
+          if (item && !item.disabled) item.onPress();
+        }}
+      >
+        <View className="min-w-0 max-w-full gap-0.5">
+          <AppText
+            textRole="title"
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            className="font-t3-medium text-header-foreground"
+          >
+            {props.title}
+          </AppText>
+          {props.subtitle ? (
+            <AppText
+              textRole="label"
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              className={props.subtitleAccent ? "text-primary-text" : "text-foreground-muted"}
+            >
+              {props.subtitle}
+            </AppText>
+          ) : null}
+        </View>
+      </Menu>
+    ) : undefined;
 
   const bar = (
     <AppBar
       title={props.title}
-      titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
+      titleMenu={
+        Platform.OS === "android"
+          ? undefined
+          : { items: titleMenu, paneWidth: panes.contentPaneWidth }
+      }
+      titleContent={androidTitleContent}
       subtitle={props.subtitle}
       subtitleAccent={props.subtitleAccent}
       onBackToList={goBack}

@@ -5,15 +5,20 @@ import {
   IconButton as ComposeIconButton,
   Text as NativeText,
   RNHostView,
+  TopAppBar,
 } from "@expo/ui/jetpack-compose";
-import { semantics, size as composeSize } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  fillMaxWidth,
+  height as composeHeight,
+  semantics,
+  size as composeSize,
+} from "@expo/ui/jetpack-compose/modifiers";
 
-import { use, useState, type ReactNode } from "react";
+import { use, useState, type ReactElement, type ReactNode } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { AndroidSheetGrabber } from "./AndroidSheetGrabber.android";
-import { NativeAppBar } from "./NativeAppBar.android";
 import { NativeThemeHost } from "./NativeThemeHost.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
@@ -30,6 +35,43 @@ import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 // Material TopAppBar's navigation, title and actions have 4dp slot insets.
 const APP_BAR_SLOT_INSETS = 16;
 
+export function FlatNativeAppBar(props: {
+  readonly title: ReactElement;
+  readonly navigationIcon?: ReactElement;
+  readonly actions?: ReactElement;
+  readonly nativeActions?: ReactElement;
+}) {
+  const { colors } = useControlTheme();
+  const layout = useToolbarLayout();
+  return (
+    <NativeThemeHost style={{ width: "100%", height: layout.height }}>
+      <TopAppBar
+        windowInsets={{}}
+        modifiers={[fillMaxWidth(), composeHeight(layout.height)]}
+        colors={{
+          containerColor: colors["--color-screen"],
+          titleContentColor: colors["--color-foreground"],
+          navigationIconContentColor: colors["--color-foreground"],
+          actionIconContentColor: colors["--color-foreground"],
+        }}
+      >
+        <TopAppBar.Title>{props.title}</TopAppBar.Title>
+        {props.navigationIcon ? (
+          <TopAppBar.NavigationIcon>
+            <RNHostView matchContents>{props.navigationIcon}</RNHostView>
+          </TopAppBar.NavigationIcon>
+        ) : null}
+        {props.actions || props.nativeActions ? (
+          <TopAppBar.Actions>
+            {props.nativeActions}
+            {props.actions ? <RNHostView matchContents>{props.actions}</RNHostView> : null}
+          </TopAppBar.Actions>
+        ) : null}
+      </TopAppBar>
+    </NativeThemeHost>
+  );
+}
+
 export function AndroidHeaderIconButton(props: {
   readonly accessibilityLabel: string;
   readonly icon: AppSymbolName;
@@ -39,11 +81,7 @@ export function AndroidHeaderIconButton(props: {
   readonly iconScale?: number;
 }) {
   return (
-    <IconButton
-      {...props}
-      iconScale={props.iconScale}
-      tintColorClassName="accent-header-foreground"
-    />
+    <IconButton {...props} iconScale={props.iconScale} tintColorClassName="accent-foreground" />
   );
 }
 
@@ -112,13 +150,13 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
                 {menu.customIcon ? (
                   menu.customIcon({
                     size: iconSize,
-                    color: colors["--color-header-foreground"],
+                    color: colors["--color-foreground"],
                   })
                 ) : (
                   <SymbolView
                     name={menu.icon}
                     size={iconSize}
-                    tintColorClassName="accent-header-foreground"
+                    tintColorClassName="accent-foreground"
                     type="monochrome"
                   />
                 )}
@@ -133,7 +171,7 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
                       borderRadius: 4,
                       backgroundColor: dotColor,
                       borderWidth: 1.5,
-                      borderColor: colors["--color-header"],
+                      borderColor: colors["--color-screen"],
                     }}
                   />
                 ) : null}
@@ -198,12 +236,11 @@ export function AndroidScreenHeader(props: {
   return (
     <View
       onLayout={(event) => setHeaderWidth(event.nativeEvent.layout.width)}
-      // Material bars sit flush on the content; no divider below them.
-      className="bg-header"
+      className="border-b border-border-subtle bg-screen"
       style={{ paddingTop, paddingBottom }}
     >
       {inFormSheet ? <AndroidSheetGrabber /> : null}
-      <NativeAppBar
+      <FlatNativeAppBar
         navigationIcon={
           hasNavigation ? (
             <View
@@ -215,7 +252,7 @@ export function AndroidScreenHeader(props: {
                 <IconButton
                   accessibilityLabel={t("Navigate up")}
                   icon="arrow.left"
-                  tintColorClassName="accent-header-foreground"
+                  tintColorClassName="accent-foreground"
                   onPress={props.onBack}
                 />
               ) : null}
@@ -231,20 +268,20 @@ export function AndroidScreenHeader(props: {
             </RNHostView>
           ) : !props.subtitle ? (
             <NativeText
-              color={colors["--color-header-foreground"]}
+              color={colors["--color-foreground"]}
               maxLines={1}
               overflow="ellipsis"
-              style={{ ...titleTypography, fontFamily: fontFamilies.medium, fontWeight: "500" }}
+              style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
             >
               {props.title}
             </NativeText>
           ) : (
             <Column horizontalAlignment="start" verticalArrangement={{ spacedBy: 4 * scale }}>
               <NativeText
-                color={colors["--color-header-foreground"]}
+                color={colors["--color-foreground"]}
                 maxLines={1}
                 overflow="ellipsis"
-                style={{ ...titleTypography, fontFamily: fontFamilies.medium, fontWeight: "500" }}
+                style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
               >
                 {props.title}
               </NativeText>
@@ -276,7 +313,7 @@ export function AndroidScreenHeader(props: {
                     className="items-center justify-center"
                     style={{ width: buttonSize, height: buttonSize }}
                   >
-                    <AppActivityIndicator colorClassName="accent-header-foreground" />
+                    <AppActivityIndicator colorClassName="accent-foreground" />
                   </View>
                 ) : (
                   <AndroidHeaderIconButton

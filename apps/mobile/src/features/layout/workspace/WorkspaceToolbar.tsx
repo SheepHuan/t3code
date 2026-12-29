@@ -66,7 +66,8 @@ export function WorkspaceToolbar(props: {
       selectedTab === "bot" ||
       selectedTab === "usage" ||
       selectedTab === "requirements" ||
-      selectedTab === "workflows"
+      selectedTab === "workflows" ||
+      selectedTab === "workbench"
         ? "threads"
         : selectedTab
     ],

@@ -13,7 +13,13 @@ vi.mock("../../state/bot", () => ({
     harness.syncedBotEnvironments.push(environmentId);
   },
 }));
-vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult: AR, Atom: A } = await import("effect/reactivity");
+  return {
+    mobilePreferencesAtom: A.make(AR.initial()),
+    saveMobilePreferences: {},
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => async (value: unknown) => {
     harness.saved.push(value);

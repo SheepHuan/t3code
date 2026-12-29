@@ -31,7 +31,7 @@ import {
   usePreventRemove,
   useRoute,
 } from "@react-navigation/native";
-import { useEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
@@ -51,7 +51,6 @@ import { ComposerEditor, type ComposerEditorHandle } from "../../components/Comp
 import { composerContextImportsAtom } from "../../state/use-composer-drafts";
 import { abortComposerDraftOperations } from "../../state/composerDraftOperations";
 import { composerContextSendBlockReason } from "../../lib/composerContext";
-import { ComposerInlineControl } from "../../components/ComposerToolbar";
 
 import {
   composerAttachmentUploadBlockReason,
@@ -135,7 +134,6 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 // Below this (keyboard up on iPad, phone landscape) the hero cannot fit above the composer,
 // so the project and environment pickers move into the composer controls instead.
 const SHORT_DRAFT_VIEWPORT_HEIGHT = 380;
-const HEADING_PROJECT_SLOT = "\uE000";
 
 function NewTaskWorkspaceIcon(props: {
   readonly workspaceMode: "local" | "worktree";
@@ -147,7 +145,7 @@ function NewTaskWorkspaceIcon(props: {
       <SymbolView
         name="folder"
         size={props.size}
-        tintColorClassName="accent-icon-muted"
+        tintColorClassName="accent-icon"
         type="monochrome"
       />
     );
@@ -162,7 +160,7 @@ function NewTaskWorkspaceIcon(props: {
       <SymbolView
         name="folder"
         size={props.size}
-        tintColorClassName="accent-icon-muted"
+        tintColorClassName="accent-icon"
         type="monochrome"
       />
       <View
@@ -174,11 +172,86 @@ function NewTaskWorkspaceIcon(props: {
         <SymbolView
           name="arrow.triangle.branch"
           size={Math.round((9 * props.size) / 16)}
-          tintColorClassName="accent-icon-muted"
+          tintColorClassName="accent-icon"
           type="monochrome"
         />
       </View>
     </View>
+  );
+}
+
+function DraftContextChip(props: {
+  readonly accessibilityLabel: string;
+  readonly accessibilityHint?: string;
+  readonly disabled?: boolean;
+  readonly active?: boolean;
+  readonly tone?: "warning";
+  readonly icon?: ComponentProps<typeof SymbolView>["name"];
+  readonly renderIcon?: (size: number) => ReactNode;
+  readonly label: string;
+  readonly suffix?: ReactNode;
+  readonly chevronDirection?: "down" | "right";
+  readonly showChevron?: boolean;
+  readonly onPress: () => void;
+}) {
+  const iconSize = 14;
+  const iconTintClassName = props.active
+    ? "accent-screen"
+    : props.tone === "warning"
+      ? "accent-warning-foreground"
+      : "accent-icon";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityState={{ disabled: props.disabled, selected: props.active }}
+      disabled={props.disabled}
+      hitSlop={4}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-[34px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5 active:opacity-70",
+        props.active
+          ? "border-foreground bg-foreground"
+          : props.tone === "warning"
+            ? "border-warning-border bg-warning"
+            : "border-border-subtle bg-subtle",
+        props.disabled && "opacity-45",
+      )}
+    >
+      {props.renderIcon ? (
+        <View className="shrink-0 items-center justify-center">{props.renderIcon(iconSize)}</View>
+      ) : props.icon ? (
+        <SymbolView
+          name={props.icon}
+          size={iconSize}
+          tintColorClassName={iconTintClassName}
+          type="monochrome"
+        />
+      ) : null}
+      <Text
+        className={cn(
+          "min-w-0 shrink text-xs font-t3-medium",
+          props.active
+            ? "text-screen"
+            : props.tone === "warning"
+              ? "text-warning-foreground"
+              : "text-foreground",
+        )}
+        numberOfLines={1}
+      >
+        {props.label}
+      </Text>
+      {props.suffix}
+      {props.showChevron === false ? null : (
+        <SymbolView
+          name={props.chevronDirection === "down" ? "chevron.down" : "chevron.right"}
+          size={10}
+          tintColorClassName={props.active ? "accent-screen" : "accent-icon-muted"}
+          type="monochrome"
+        />
+      )}
+    </Pressable>
   );
 }
 
@@ -199,9 +272,11 @@ export function NewTaskDraftScreen(props: {
   const m = useMessages();
   const [creationMetadata] = useState(makeTurnCommandMetadata);
   const [scratchTagSheetOpen, setScratchTagSheetOpen] = useState(false);
-  const projects = useProjects();
+  const rawProjects = useProjects();
   const tagRegistry = useMergedTagRegistry();
   const flow = useNewTaskFlow();
+  const projects = flow.projects;
+  const routeDraftProjects = flow.routeDraftProjects;
   const draft = useComposerDraft(flow.draftKey);
   const navigation = useNavigation();
   const isFocused = useIsFocused();
@@ -328,7 +403,7 @@ export function NewTaskDraftScreen(props: {
   const requestedInitialProjectAvailable = Boolean(
     props.initialProjectRef?.environmentId &&
     props.initialProjectRef.projectId &&
-    projects.some(
+    routeDraftProjects.some(
       (project) =>
         project.environmentId === props.initialProjectRef?.environmentId &&
         project.id === props.initialProjectRef?.projectId,
@@ -505,9 +580,11 @@ export function NewTaskDraftScreen(props: {
     }
     const initialEnvironmentId = props.initialProjectRef?.environmentId;
     const initialProjectId = props.initialProjectRef?.projectId;
+    const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+    const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
     if (initialEnvironmentId && initialProjectId) {
       const directProject =
-        projects.find(
+        routeDraftProjects.find(
           (project) =>
             project.environmentId === initialEnvironmentId && project.id === initialProjectId,
         ) ?? null;
@@ -544,16 +621,49 @@ export function NewTaskDraftScreen(props: {
         return;
       }
 
+      // If the route targeted a filtered-out internal Bot project (e.g. from a stale
+      // lastThreadProject or opening New Task from Bot), recover onto an ordinary project.
+      const targetedFilteredBotProject = rawProjects.some(
+        (project) =>
+          project.environmentId === initialEnvironmentId && project.id === initialProjectId,
+      );
+      if (targetedFilteredBotProject && !props.incomingShareId) {
+        const directProjectKey = `${initialEnvironmentId}:${initialProjectId}`;
+        if (appliedInitialProjectKeyRef.current === directProjectKey) {
+          return;
+        }
+        const rememberedFallback =
+          saved?.useLastProjectForNewThreads === false
+            ? undefined
+            : projects.find(
+                (project) =>
+                  project.environmentId === saved?.lastThreadProject?.environmentId &&
+                  project.id === saved?.lastThreadProject?.projectId &&
+                  project.archivedAt == null,
+              );
+        const fallbackProject =
+          rememberedFallback ??
+          projects.find(
+            (project) =>
+              project.environmentId === initialEnvironmentId && project.archivedAt == null,
+          ) ??
+          projects.find((project) => project.archivedAt == null) ??
+          null;
+        if (fallbackProject) {
+          appliedInitialProjectKeyRef.current = directProjectKey;
+          setProject(flow.hasSecuredKeys ? fallbackProject : readNewThreadProject(fallbackProject));
+          return;
+        }
+      }
+
       // The route screen already waited for a share's environment, so its project is gone.
-      if (projects.length > 0 || props.incomingShareId) {
+      if (projects.length > 0 || rawProjects.length > 0 || props.incomingShareId) {
         // oxlint-disable-next-line react/set-state-in-effect -- Route-driven project resolution starts the return-to-picker flow when no project matches.
         setIsReturningToProjectPicker(true);
       }
       return;
     }
 
-    const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-    const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
     const selection = resolveDraftProjectSelection(
       selectedProjectKey,
       projects,
@@ -589,6 +699,8 @@ export function NewTaskDraftScreen(props: {
     isFocused,
     projectScopes,
     projects,
+    rawProjects,
+    routeDraftProjects,
     flow.draftKey,
     flow.hasSecuredKeys,
     props.initialProjectRef,
@@ -861,7 +973,7 @@ export function NewTaskDraftScreen(props: {
       ? []
       : getTagsForRepositoryKeys(
           tagRegistry,
-          resolveProjectRepositoryKeys(selectedProject, projects),
+          resolveProjectRepositoryKeys(selectedProject, routeDraftProjects),
         );
   const scratchOverflowCount = Math.max(0, scratchTags.length - 2);
   const scratchOverflowText = scratchOverflowCount > 0 ? `+${scratchOverflowCount}` : null;
@@ -870,7 +982,7 @@ export function NewTaskDraftScreen(props: {
     selectedEnvironmentSupportsTags &&
     tagRegistry.tags.length > 0 &&
     flow.draftKey ? (
-      <ComposerInlineControl
+      <DraftContextChip
         accessibilityHint={gt`Opens the tag picker for this thread`}
         accessibilityLabel={
           scratchTags.length > 0 ? scratchTags.map((tag) => tag.name).join(", ") : gt`Add tag`
@@ -880,11 +992,7 @@ export function NewTaskDraftScreen(props: {
         renderIcon={
           scratchTags.length > 0
             ? () => (
-                <TagGlyph
-                  icon={scratchTags[0]!.icon}
-                  size={13}
-                  tintColorClassName="accent-foreground-muted"
-                />
+                <TagGlyph icon={scratchTags[0]!.icon} size={13} tintColorClassName="accent-icon" />
               )
             : undefined
         }
@@ -896,9 +1004,6 @@ export function NewTaskDraftScreen(props: {
                 .map((tag) => tag.name)
                 .join(" · ")
             : gt`Add tag`
-        }
-        suffixWidth={
-          scratchOverflowText ? Math.max(24, scratchOverflowText.length * 10 + 4) : undefined
         }
         suffix={
           scratchOverflowText ? (
@@ -947,89 +1052,57 @@ export function NewTaskDraftScreen(props: {
       {t("The shared content is no longer in the inbox. You can continue editing this task draft.")}
     </Text>
   ) : null;
-  const headingParts = gt`What should we build in ${{ project: HEADING_PROJECT_SLOT }}?`.split(
-    HEADING_PROJECT_SLOT,
-  );
-  const headingBefore = headingParts[0] ?? "";
-  const headingAfter = headingParts[1] ?? "";
-  const headingBreak = headingBefore.trimEnd().lastIndexOf(" ");
-  const headingFirstLine = headingBreak < 0 ? headingBefore : headingBefore.slice(0, headingBreak);
-  const headingLead = headingBreak < 0 ? "" : headingBefore.slice(headingBreak + 1);
-  const hero = flow.isScratchDraft ? (
-    <View className="items-center gap-2 px-6" testID="new-task-hero">
-      <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
-        {t("What should we work on?")}
-      </Text>
-      <View className="flex-row flex-wrap items-center justify-center gap-x-1">
-        <ComposerInlineControl
-          accessibilityHint={t("Opens the project picker")}
-          accessibilityLabel={t("No project")}
-          chevronDirection="right"
-          disabled={isComposerInteractionLocked}
-          icon="folder"
-          label={t("No project")}
-          onPress={() => chooseProject()}
-        />
-        {scratchTagControl}
-        {environmentControl}
-      </View>
-      {environmentLockedNotice}
-      {shareUnavailableNotice}
-    </View>
-  ) : (
-    <View className="items-center gap-6 px-6" testID="new-task-hero">
-      <View className="w-full items-center gap-1.5">
-        <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
-          {headingFirstLine}
-        </Text>
-        <View className="max-w-full flex-row items-center justify-center">
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingLead}
-          </Text>
-          <Pressable
-            accessibilityHint={gt`Opens the project picker`}
-            accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
-            accessibilityRole="button"
-            disabled={isComposerInteractionLocked}
-            onPress={() => chooseProject()}
-            className={cn(
-              "min-h-[44px] min-w-0 max-w-[260px] justify-center active:opacity-65 android:min-h-[48px]",
-              headingLead.length > 0 && !/\s$/.test(headingLead) && "ml-1.5",
-              headingAfter.length > 0 &&
-                !/^(?:\s|[?!.,;:)\]}>"'？！。，、；：）】》」』])/.test(headingAfter) &&
-                "mr-1.5",
-            )}
+  const heroProjectName = flow.isScratchDraft
+    ? gt`No project`
+    : (selectedProjectLabel ?? selectedProject.title);
+  const hero = (
+    <View className="w-full items-center gap-3 px-6" testID="new-task-hero">
+      <Pressable
+        accessibilityHint={gt`Opens the project picker`}
+        accessibilityLabel={heroProjectName}
+        accessibilityRole="button"
+        disabled={isComposerInteractionLocked}
+        onPress={() => chooseProject()}
+        className={cn(
+          "min-h-[44px] max-w-[280px] justify-center active:opacity-70 android:min-h-[48px]",
+          isComposerInteractionLocked && "opacity-50",
+        )}
+      >
+        <View className="flex-row items-center gap-2 rounded-xl border border-input-border bg-subtle px-3.5 py-2">
+          {!flow.isScratchDraft && derivedTags[0] ? (
+            <TagGlyph icon={derivedTags[0].icon} size={16} tintColorClassName="accent-icon" />
+          ) : (
+            <SymbolView
+              name="folder"
+              size={16}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+          )}
+          <Text
+            className="min-w-0 shrink text-sm font-t3-semibold text-foreground"
+            numberOfLines={1}
           >
-            <View className="flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-3.5 py-1">
-              {derivedTags[0] ? (
-                <TagGlyph
-                  icon={derivedTags[0].icon}
-                  size={16}
-                  tintColorClassName="accent-foreground-muted"
-                />
-              ) : (
-                <SymbolView
-                  name="folder"
-                  size={16}
-                  tintColorClassName="accent-foreground-muted"
-                  type="monochrome"
-                />
-              )}
-              <Text
-                className="min-w-0 shrink text-lg font-t3-medium tracking-tight text-foreground"
-                numberOfLines={1}
-              >
-                {selectedProjectLabel ?? selectedProject.title}
-              </Text>
-            </View>
-          </Pressable>
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingAfter}
+            {heroProjectName}
           </Text>
+          <SymbolView
+            name="chevron.down"
+            size={12}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
         </View>
-      </View>
+      </Pressable>
 
-      {environmentControl}
+      <Text className="text-center text-xl font-t3-semibold tracking-tight text-foreground">
+        {flow.isScratchDraft ? gt`What should we work on?` : gt`What would you like to build?`}
+      </Text>
+
+      {scratchTagControl ? (
+        <View className="flex-row flex-wrap items-center justify-center gap-2">
+          {scratchTagControl}
+        </View>
+      ) : null}
       {environmentLockedNotice}
       {shareUnavailableNotice}
     </View>
@@ -1075,22 +1148,21 @@ export function NewTaskDraftScreen(props: {
     ? gt`No project`
     : (selectedProjectLabel ?? selectedProject.title);
   const contextControls = (
-    <View className="flex-row flex-wrap items-center gap-1 px-2">
+    <View className="flex-row flex-wrap items-center gap-2 px-1 pb-2">
       <View className="min-w-0 shrink">
-        <ComposerInlineControl
+        <DraftContextChip
           accessibilityHint={gt`Opens the project picker`}
           accessibilityLabel={gt`Project: ${{ project: contextProjectLabel }}`}
           chevronDirection="right"
           disabled={isComposerInteractionLocked}
           icon="folder"
           label={contextProjectLabel}
-          maxWidth="100%"
           onPress={() => chooseProject()}
         />
       </View>
       {scratchTagControl ? <View className="min-w-0 shrink">{scratchTagControl}</View> : null}
       <View className="min-w-0 shrink">
-        <ComposerInlineControl
+        <DraftContextChip
           accessibilityLabel={
             connectionState === "connected"
               ? gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Connected`
@@ -1102,11 +1174,10 @@ export function NewTaskDraftScreen(props: {
             <EnvironmentMachineSymbol
               kind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
               size={size}
-              tintColorClassName="accent-icon-muted"
+              tintColorClassName="accent-icon"
             />
           )}
           label={selectedEnvironmentLabel}
-          maxWidth="100%"
           onPress={() => openContextPicker("NewTaskEnvironment")}
           suffix={
             connectionState === "connected" ? null : (
@@ -1127,33 +1198,30 @@ export function NewTaskDraftScreen(props: {
           const accessibilityLabel = gt`${{ name: botName }} supervision`;
           return (
             <View className="min-w-0 shrink">
-              <ComposerInlineControl
+              <DraftContextChip
                 accessibilityHint={
                   supervised
                     ? gt`Pauses ${{ name: botName }} supervision for this new thread`
                     : gt`Enables ${{ name: botName }} supervision for this new thread`
                 }
                 accessibilityLabel={accessibilityLabel}
+                active={supervised}
                 disabled={isComposerInteractionLocked || !canUpdateBotSettings}
                 renderIcon={(size) => (
                   <BotPetIcon
                     petStyle={botPetStyle}
                     size={size}
                     color={
-                      supervised
-                        ? themeVariables["--color-icon"]
-                        : themeVariables["--color-icon-muted"]
+                      supervised ? themeVariables["--color-screen"] : themeVariables["--color-icon"]
                     }
                   />
                 )}
                 label={gt({ context: "draft thread bot supervision toggle" })`Supervise`}
-                maxWidth="100%"
-                selected={supervised}
                 showChevron={false}
                 suffix={
                   <View
                     className={cn(
-                      "-ms-0.5 size-1.5 rounded-full",
+                      "size-1.5 rounded-full",
                       supervised ? "bg-adaptive-emerald-600-400" : "bg-foreground/25",
                     )}
                   />
@@ -1172,8 +1240,8 @@ export function NewTaskDraftScreen(props: {
   const offersRepositoryChoice =
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
   const workspaceControls = (
-    <View className="flex-row flex-wrap items-center gap-x-1 px-2">
-      <ComposerInlineControl
+    <View className="flex-row flex-wrap items-center gap-2 px-1 pb-1.5">
+      <DraftContextChip
         accessibilityHint={
           flow.workspaceMode === "local"
             ? t("Switches to a new worktree")
@@ -1189,21 +1257,19 @@ export function NewTaskDraftScreen(props: {
           />
         )}
         label={workspaceLabel}
-        maxWidth="100%"
         onPress={() => flow.setWorkspaceMode(flow.workspaceMode === "local" ? "worktree" : "local")}
         showChevron={false}
       />
 
       {offersRepositoryChoice ? (
         <View className="min-w-0 shrink">
-          <ComposerInlineControl
+          <DraftContextChip
             accessibilityHint={gt`Chooses the repositories the new worktree holds`}
             accessibilityLabel={gt`Repositories in the new worktree: ${{ selection: flow.worktreeRepositorySelection.label }}`}
             chevronDirection="right"
             disabled={isComposerInteractionLocked}
             icon="folder.badge.plus"
             label={flow.worktreeRepositorySelection.label}
-            maxWidth="100%"
             onPress={() => {
               flow.refreshWorktreeRepositoryChoices();
               openContextPicker("NewTaskRepositories");
@@ -1213,14 +1279,14 @@ export function NewTaskDraftScreen(props: {
         </View>
       ) : null}
       {startsNewWorktree && !flow.isGitRepo ? (
-        <View className="min-h-8 min-w-0 shrink justify-center px-2">
-          <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+        <View className="min-h-[34px] min-w-0 shrink justify-center px-1">
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
             <T>Each repository starts from its own default branch</T>
           </Text>
         </View>
       ) : (
         <View className="min-w-0 shrink">
-          <ComposerInlineControl
+          <DraftContextChip
             accessibilityLabel={
               startsNewWorktree
                 ? gt`Base branch: ${{ branch: selectedBranchLabel }}`
@@ -1230,7 +1296,6 @@ export function NewTaskDraftScreen(props: {
             disabled={isComposerInteractionLocked || !flow.isGitRepo}
             icon="arrow.triangle.branch"
             label={showBranchLoading ? gt`Loading branches…` : selectedBranchLabel}
-            maxWidth="100%"
             onPress={() => openContextPicker("NewTaskBranch")}
           />
         </View>
@@ -1278,7 +1343,7 @@ export function NewTaskDraftScreen(props: {
       {flow.canChooseWorkspace ? (
         workspaceControls
       ) : draftBotSupervisionControl !== null ? (
-        <View className="flex-row flex-wrap items-center gap-x-1 px-2">
+        <View className="flex-row flex-wrap items-center gap-2 px-1 pb-1.5">
           {draftBotSupervisionControl}
         </View>
       ) : null}
@@ -1336,7 +1401,12 @@ export function NewTaskDraftScreen(props: {
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader
+            environmentLabel={selectedEnvironmentLabel}
+            connectionState={connectionState}
+            environmentLocked={isEnvironmentLocked}
+            onChooseEnvironment={() => openContextPicker("NewTaskEnvironment")}
+          />
         }
         draftMode={{
           content: heroViewport,

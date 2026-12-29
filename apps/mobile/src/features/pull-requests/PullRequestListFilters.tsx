@@ -433,10 +433,13 @@ export function PullRequestListFilters(props: {
   readonly savedViewsMenu: ReactNode;
 }) {
   const t = useUiTranslation();
-  const { count, more, reset, select, author, selectedLabelCount, headerMenu, refinementCount } =
-    props.filters;
+  const { count, more, reset, select, author, selectedLabelCount, headerMenu } = props.filters;
   const gt = useGT();
   const m = useMessages();
+  // On Android, ListSearchToolbar hosts the unified header filter menu so PR avoids a 2nd filter row.
+  if (Platform.OS === "android" && headerMenu) {
+    return null;
+  }
   return (
     <ScrollView
       horizontal
@@ -450,16 +453,6 @@ export function PullRequestListFilters(props: {
           : ROW_STYLE
       }
     >
-      {headerMenu ? (
-        <ListFilterMenu
-          label={refinementCount ? `${t("Filters")} · ${refinementCount}` : t("Filters")}
-          accessibilityLabel={t("Filter pull requests")}
-          icon
-          active={refinementCount > 0}
-          actions={headerMenu.actions}
-          onSelect={headerMenu.onSelect}
-        />
-      ) : null}
       {props.savedViewsMenu}
       {!headerMenu ? (
         <>

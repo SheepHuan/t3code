@@ -5,7 +5,7 @@ import {
   androidWorkspaceTabNavigationState,
 } from "./android-workspace-tabs";
 
-const PRIMARY_TABS = ["threads", "bot", "requirements", "pullRequests", "usage"] as const;
+const PRIMARY_TABS = ["threads", "bot", "requirements", "pullRequests", "workbench"] as const;
 
 describe("android workspace navigation tabs", () => {
   it("shows all five primary tabs in the Material bottom bar", () => {
@@ -29,17 +29,17 @@ describe("android workspace navigation tabs", () => {
       "bot",
       "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
       "settings",
     ]);
   });
 
-  it("leaves a disabled bot out of the Material bar and fills the slot with Usage", () => {
+  it("leaves a disabled bot out of the Material bar and fills the slot with Workbench", () => {
     expect(androidWorkspaceNavigationTabs(undefined, ["bot"], false, false)).toEqual([
       "threads",
       "requirements",
       "pullRequests",
-      "usage",
+      "workbench",
     ]);
   });
 });
@@ -55,18 +55,21 @@ describe("android workspace tab navigation", () => {
       stale: false,
     }) as NavigationState;
 
-  it("opens Bot as a full-screen page over Home", () => {
-    const next = androidWorkspaceTabNavigationState(state([{ key: "home", name: "Home" }]), "bot");
-    expect(next.routes.map((route) => route.name)).toEqual(["Home", "Bot"]);
-    expect(next.index).toBe(1);
+  it("keeps Bot and Workbench inside Home so the bottom bar stays visible", () => {
+    for (const tab of ["bot", "workbench"] as const) {
+      const next = androidWorkspaceTabNavigationState(state([{ key: "home", name: "Home" }]), tab);
+      expect(next.routes.map((route) => route.name)).toEqual(["Home"]);
+      expect(next.index).toBe(0);
+    }
   });
 
-  it("reuses the Bot screen already in the history", () => {
+  it("resets back to Home when selecting Bot from another pushed route", () => {
     const bot = { key: "bot-screen", name: "Bot" };
     const next = androidWorkspaceTabNavigationState(
       state([{ key: "home", name: "Home" }, bot]),
       "bot",
     );
-    expect(next.routes[1]).toBe(bot);
+    expect(next.routes.map((route) => route.name)).toEqual(["Home"]);
+    expect(next.index).toBe(0);
   });
 });

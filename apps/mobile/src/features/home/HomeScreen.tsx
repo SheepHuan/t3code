@@ -1,4 +1,8 @@
+import type { MenuAction } from "@react-native-menu/menu";
 import { useGT, useMessages } from "gt-react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Menu } from "../../components/ui/Menu";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -27,6 +31,7 @@ import {
 } from "react";
 import {
   Platform,
+  Pressable,
   ScrollView,
   useWindowDimensions,
   View,
@@ -75,8 +80,16 @@ import {
 import { TagEditorSheet } from "../tags/TagEditorSheet";
 import { useTagQuickStart, type TagPickerLaunchState } from "../tags/useTagQuickStart";
 import * as Dialog from "../../components/ui/Dialog";
+import type { SidebarGroupKind } from "@t3tools/client-runtime/state/sidebar-tag-projection";
 import { IsoDateTime, type TagEntity } from "@t3tools/contracts";
-import type { SidebarGroupBy, SidebarTagMembershipMode } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SIDEBAR_GROUP_BY,
+  DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE,
+  type SidebarGroupBy,
+  type SidebarTagMembershipMode,
+} from "@t3tools/contracts/settings";
+import { filterVisibleEnvironmentIds } from "../../state/global-environment-filter";
+import { TagGlyph } from "../tags/TagGlyph";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
@@ -120,7 +133,12 @@ import {
 } from "../threads/thread-list-shelf-anchor";
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
-import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
+import type {
+  HomeListFilterMenuEnvironment,
+  HomeListFilterMenuProject,
+  HomeListViewOptions,
+} from "./home-list-filter-menu";
+import { HomeFilterSheet } from "./HomeFilterSheet";
 import {
   buildHomeProjectScopes,
   createHomeProjectFilterMatcher,
@@ -166,7 +184,18 @@ interface HomeScreenProps {
   readonly environments: ReadonlyArray<
     HomeListFilterMenuEnvironment & Pick<WorkspaceEnvironment, "connectionState">
   >;
+  readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly isEnvironmentFiltered?: boolean;
+  readonly hasUnfilteredThreads?: boolean;
+  readonly projectFilterOptions?: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly selectedProjectKeys?: ReadonlyArray<string>;
+  readonly hiddenProjectKeys?: ReadonlyArray<string>;
+  readonly onProjectsChange?: (projectKeys: ReadonlyArray<string>) => void;
+  readonly onClearEnvironmentFilter?: () => void;
+  readonly onResetGrouping?: () => void;
+  readonly viewOptions?: HomeListViewOptions;
   readonly searchQuery: string;
+  readonly searchMessages?: boolean;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectScopes: ReadonlyArray<HomeProjectScope>;
   readonly projectSortOrder: HomeProjectSortOrder;
@@ -250,6 +279,142 @@ function HomeTopContentSpacer() {
   return <View style={{ height: ANDROID_LIST_TOP_SPACER_HEIGHT }} />;
 }
 
+function EmptyShelfHeader(props: { readonly label: string; readonly sidebarPane: boolean }) {
+  const textToneClassName = props.sidebarPane
+    ? "text-drawer-foreground-muted"
+    : "text-foreground-muted";
+  return (
+    <View
+      className={cn("min-h-8 flex-row items-center gap-2", props.sidebarPane ? "px-3" : "px-5")}
+    >
+      <Text
+        className={cn("min-w-0 flex-1 text-xs font-t3-medium", textToneClassName)}
+        numberOfLines={1}
+      >
+        {props.label}
+      </Text>
+      <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>0</Text>
+    </View>
+  );
+}
+
+function EmptyTagGroupHeader(props: {
+  readonly kind: SidebarGroupKind;
+  readonly tag: TagEntity | null;
+  readonly tagId: TagEntity["id"] | null;
+  readonly label: string;
+  readonly pinned: boolean;
+  readonly sidebarPane: boolean;
+  readonly onNewThreadForTag?: (tagId: TagEntity["id"]) => void;
+  readonly onChooseRepositoriesForTag?: (tagId: TagEntity["id"]) => void;
+  readonly onTogglePinTag?: (tag: TagEntity) => void;
+  readonly onEditTag?: (tag: TagEntity) => void;
+  readonly onDeleteTag?: (tag: TagEntity) => void;
+}) {
+  const gt = useGT();
+  const mutedText = props.sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const mutedTint = props.sidebarPane
+    ? "accent-drawer-foreground-muted"
+    : "accent-foreground-muted";
+  const tag = props.kind === "tag" ? props.tag : null;
+  const menuActions: MenuAction[] =
+    tag === null
+      ? []
+      : [
+          ...(props.onChooseRepositoriesForTag
+            ? [
+                {
+                  id: "choose-repositories",
+                  title: gt`Choose repositories…`,
+                  image: "folder.badge.plus",
+                },
+              ]
+            : []),
+          ...(props.onTogglePinTag
+            ? [
+                {
+                  id: "pin-toggle",
+                  title: props.pinned ? gt`Unpin tag` : gt`Pin tag`,
+                  image: props.pinned ? "pin.slash" : "pin",
+                },
+              ]
+            : []),
+          ...(props.onEditTag ? [{ id: "edit", title: gt`Edit tag`, image: "pencil" }] : []),
+          ...(props.onDeleteTag
+            ? [
+                {
+                  id: "delete",
+                  title: gt`Delete tag`,
+                  image: "trash",
+                  attributes: { destructive: true },
+                },
+              ]
+            : []),
+        ];
+  const rowContent = (
+    <View className="min-h-10 flex-1 flex-row items-center gap-2 pr-2 android:min-h-[48px]">
+      {tag !== null ? (
+        <TagGlyph icon={tag.icon} size={14} tintColorClassName={mutedTint} />
+      ) : props.kind === "scratch" ? (
+        <SymbolView name="text.bubble" size={14} tintColorClassName={mutedTint} type="monochrome" />
+      ) : (
+        <SymbolView name="folder" size={14} tintColorClassName={mutedTint} type="monochrome" />
+      )}
+      <Text
+        className={cn(
+          "min-w-0 flex-1 text-base font-t3-medium",
+          props.sidebarPane ? "text-drawer-foreground" : "text-foreground",
+        )}
+        numberOfLines={1}
+      >
+        {props.label}
+      </Text>
+      {props.pinned ? (
+        <SymbolView name="pin" size={11} tintColorClassName={mutedTint} type="monochrome" />
+      ) : null}
+      <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>0</Text>
+    </View>
+  );
+
+  return (
+    <View
+      className={cn("mt-2 flex-row items-center", props.sidebarPane ? "pl-3 pr-2" : "pl-5 pr-4")}
+    >
+      {menuActions.length > 0 && tag !== null ? (
+        <Menu
+          accessibilityLabel={gt`Tag actions for ${{ tag: props.label }}`}
+          actions={menuActions}
+          longPressAccessibilityLabel={gt`More actions`}
+          onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === "choose-repositories")
+              props.onChooseRepositoriesForTag?.(tag.id);
+            else if (nativeEvent.event === "pin-toggle") props.onTogglePinTag?.(tag);
+            else if (nativeEvent.event === "edit") props.onEditTag?.(tag);
+            else if (nativeEvent.event === "delete") props.onDeleteTag?.(tag);
+          }}
+          shouldOpenOnLongPress
+          className="flex-1"
+        >
+          {rowContent}
+        </Menu>
+      ) : (
+        rowContent
+      )}
+      {props.kind === "tag" && props.tagId !== null && props.onNewThreadForTag ? (
+        <Pressable
+          accessibilityLabel={gt`New thread in ${{ tag: props.label }}`}
+          accessibilityRole="button"
+          className="h-10 w-8 items-center justify-center android:h-[48px] android:w-[48px]"
+          onPress={() => props.onNewThreadForTag?.(props.tagId!)}
+          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+        >
+          <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 function HomeScrollView(props: ComponentProps<typeof ScrollView>) {
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
@@ -286,10 +451,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
   const contentBackground = sidebarSurface ? "bg-drawer" : "bg-screen";
-  const containerClassName = cn(
-    "flex-1",
-    Platform.OS === "android" ? "bg-header" : contentBackground,
-  );
+  const containerClassName = cn("flex-1", contentBackground);
+  const [scopeFilterSheetOpen, setScopeFilterSheetOpen] = useState(false);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const activeNewTask = useActiveNewTask();
   const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
@@ -477,7 +640,7 @@ export function HomeScreen(props: HomeScreenProps) {
     projects: props.projects,
     projectDisplayNameByKey,
     environmentLabelsById,
-    environmentIds: searchEnvironmentIds,
+    environmentIds: props.searchMessages === false ? [] : searchEnvironmentIds,
     projectRefs,
     query: props.searchQuery,
   });
@@ -598,6 +761,18 @@ export function HomeScreen(props: HomeScreenProps) {
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const effectiveSettlementEnvironmentIds = useMemo(
+    () =>
+      props.excludedEnvironmentIds && props.excludedEnvironmentIds.size > 0
+        ? new Set(
+            filterVisibleEnvironmentIds(
+              [...settlementEnvironmentIds],
+              props.excludedEnvironmentIds,
+            ),
+          )
+        : settlementEnvironmentIds,
+    [props.excludedEnvironmentIds, settlementEnvironmentIds],
+  );
   const {
     layout: threadListLayout,
     items: threadListItems,
@@ -616,7 +791,7 @@ export function HomeScreen(props: HomeScreenProps) {
     ...(searchEnvironmentLabelById === undefined
       ? {}
       : { environmentLabelById: searchEnvironmentLabelById }),
-    settlementEnvironmentIds,
+    settlementEnvironmentIds: effectiveSettlementEnvironmentIds,
     snoozeEnvironmentIds,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
@@ -675,6 +850,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const hasPinnedEmptyTag =
     sidebarGroupBy === "tag" && tagRegistry.tags.some((tag) => tag.pinnedAt !== null);
   const hasAnyThreads =
+    props.hasUnfilteredThreads === true ||
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
@@ -799,6 +975,45 @@ export function HomeScreen(props: HomeScreenProps) {
       );
     }
     if (item.type === "list-tag-group" || item.type === "list-tag-group-more") {
+      if (item.type === "list-tag-group" && item.totalCount === 0) {
+        return (
+          <EmptyTagGroupHeader
+            kind={item.kind}
+            tag={item.tag}
+            tagId={item.tagId}
+            label={item.label}
+            pinned={item.pinned}
+            sidebarPane={sidebarSurface}
+            onNewThreadForTag={(tagId) => startTagQuickThread(tagId)}
+            onChooseRepositoriesForTag={(tagId) =>
+              startTagQuickThread(tagId, { forcePicker: true })
+            }
+            onTogglePinTag={(tag) => {
+              void updateTag({
+                id: tag.id,
+                pinnedAt: tag.pinnedAt === null ? IsoDateTime.make(new Date().toISOString()) : null,
+              });
+            }}
+            onEditTag={(tag) => setEditingTag(tag)}
+            onDeleteTag={(tag) => {
+              const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+              Dialog.confirm({
+                title: gt`Delete tag “${{ name: tag.name }}”?`,
+                message:
+                  boundRepoCount > 0
+                    ? gt`This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+                    : gt`Threads and code will not be deleted.`,
+                confirmText: gt`Delete`,
+                cancelText: gt`Cancel`,
+                destructive: true,
+                onConfirm: () => {
+                  void deleteTag({ id: tag.id });
+                },
+              });
+            }}
+          />
+        );
+      }
       return renderThreadListTagGroupRow({
         item,
         onToggle: toggleTagGroup,
@@ -847,6 +1062,9 @@ export function HomeScreen(props: HomeScreenProps) {
       });
     }
     if (item.type === "list-working-shelf") {
+      if (item.count === 0) {
+        return <EmptyShelfHeader label={gt`Working`} sidebarPane={sidebarSurface} />;
+      }
       return (
         <ThreadListWorkingShelfHeader
           count={item.count}
@@ -858,6 +1076,9 @@ export function HomeScreen(props: HomeScreenProps) {
       );
     }
     if (item.type === "list-snoozed-shelf") {
+      if (item.count === 0) {
+        return <EmptyShelfHeader label={gt`Snoozed`} sidebarPane={sidebarSurface} />;
+      }
       return (
         <ThreadListSnoozedShelfHeader
           count={item.count}
@@ -869,6 +1090,9 @@ export function HomeScreen(props: HomeScreenProps) {
       );
     }
     if (item.type === "list-settled-shelf") {
+      if (item.count === 0) {
+        return <EmptyShelfHeader label={gt`Settled`} sidebarPane={sidebarSurface} />;
+      }
       return (
         <ThreadListSettledShelfHeader
           count={item.count}
@@ -1039,6 +1263,102 @@ export function HomeScreen(props: HomeScreenProps) {
     props.selectedEnvironmentId === null
       ? null
       : (environmentLabelsById.get(props.selectedEnvironmentId) ?? gt`this environment`);
+  const hasActiveProjectScope = selectedProjectScopes.length > 0;
+  const hasActiveEnvironmentScope = props.isEnvironmentFiltered === true;
+  const hasEmptyEnvironmentSelection = hasActiveEnvironmentScope && props.environments.length === 0;
+  const hasActiveGroupingScope =
+    sidebarGroupBy !== DEFAULT_SIDEBAR_GROUP_BY ||
+    (sidebarGroupBy !== "none" && sidebarTagMembershipMode !== DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE);
+  // GlobalEnvironmentPill already shows the selected environment in the header, so only surface
+  // the scope bar for local project/grouping filters or when every environment is excluded.
+  const showActiveScopeBar =
+    hasActiveProjectScope || hasActiveGroupingScope || hasEmptyEnvironmentSelection;
+  const activeScopeParts: string[] = [];
+  if (hasEmptyEnvironmentSelection) {
+    activeScopeParts.push(gt`No environments`);
+  }
+  if (hasActiveProjectScope) {
+    activeScopeParts.push(
+      selectedProjectScopes.length === 1
+        ? selectedProjectScopes[0]!.title
+        : gt`${{ count: selectedProjectScopes.length }} projects`,
+    );
+  }
+  if (hasActiveGroupingScope) {
+    activeScopeParts.push(
+      sidebarGroupBy === "repository"
+        ? gt`Repos`
+        : sidebarGroupBy === "none"
+          ? gt`Flat`
+          : gt`Single-home`,
+    );
+  }
+  const activeScopeSummary = activeScopeParts.join(" · ");
+  const clearAllActiveScopes = () => {
+    if (hasActiveProjectScope) {
+      props.onProjectsChange?.([...(props.hiddenProjectKeys ?? [])]);
+    }
+    if (hasEmptyEnvironmentSelection) {
+      props.onClearEnvironmentFilter?.();
+    }
+    if (hasActiveGroupingScope) {
+      props.onResetGrouping?.();
+    }
+  };
+  const canAdjustFilters =
+    props.projectFilterOptions !== undefined && props.onProjectsChange !== undefined;
+  const activeScopeBar = showActiveScopeBar ? (
+    <View className="min-h-10 flex-row items-center gap-2 border-b border-border-subtle bg-screen px-4 py-1.5">
+      <SymbolView
+        name="slider.horizontal.3"
+        size={13}
+        tintColorClassName="accent-foreground-muted"
+        type="monochrome"
+      />
+      <Text
+        numberOfLines={1}
+        className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-muted"
+      >
+        {activeScopeSummary}
+      </Text>
+      {canAdjustFilters ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Adjust`}
+          hitSlop={8}
+          onPress={() => setScopeFilterSheetOpen(true)}
+          className="rounded-md px-2 py-1 active:bg-subtle"
+        >
+          <Text className="text-xs font-t3-semibold text-foreground">{gt`Adjust`}</Text>
+        </Pressable>
+      ) : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Clear`}
+        hitSlop={8}
+        onPress={clearAllActiveScopes}
+        className="rounded-md px-2 py-1 active:bg-subtle"
+      >
+        <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Clear`}</Text>
+      </Pressable>
+    </View>
+  ) : null;
+  const scopeFilterSheet = canAdjustFilters ? (
+    <HomeFilterSheet
+      open={scopeFilterSheetOpen}
+      onClose={() => setScopeFilterSheetOpen(false)}
+      projects={props.projectFilterOptions!}
+      selectedProjectKeys={props.selectedProjectKeys ?? []}
+      hiddenProjectKeys={props.hiddenProjectKeys}
+      onProjectsChange={props.onProjectsChange!}
+      viewOptions={props.viewOptions}
+      shelfCounts={{
+        working: threadListLayout.workingCount,
+        snoozed: threadListLayout.snoozedCount,
+        settled: threadListLayout.settledCount,
+      }}
+    />
+  ) : null;
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
   const bottomNotice = (
     <ThreadUndoNotice
@@ -1105,7 +1425,14 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const listHeader =
+    Platform.OS === "ios" ? (
+      activeScopeBar
+    ) : showActiveScopeBar ? (
+      <View style={{ height: 8 }} />
+    ) : (
+      <HomeTopContentSpacer />
+    );
 
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -1140,11 +1467,25 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={t("Choose another project or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : hasActiveEnvironmentScope && props.environments.length === 0 ? (
+      <EmptyState
+        icon="server.rack"
+        title={gt`No environments selected`}
+        detail={gt`Select an environment or clear filters to view threads.`}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
     ) : selectedEnvironmentLabel ? (
       <EmptyState
         icon="bubble.left.and.bubble.right"
         title={t("No threads in {name}", { name: selectedEnvironmentLabel })}
         detail={t("Choose another environment or create a new task.")}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
+    ) : hasActiveEnvironmentScope ? (
+      <EmptyState
+        icon="bubble.left.and.bubble.right"
+        title={gt`No threads in selected environments`}
+        detail={gt`Choose another environment or clear filters.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : (
@@ -1159,6 +1500,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
+          {activeScopeBar}
           <View
             className="flex-1 items-center justify-center px-4"
             style={{ paddingBottom: insets.bottom }}
@@ -1167,6 +1509,7 @@ export function HomeScreen(props: HomeScreenProps) {
           </View>
         </ScreenContent>
         {bottomNotice}
+        {scopeFilterSheet}
       </View>
     );
   }
@@ -1174,6 +1517,7 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <View className={containerClassName}>
       <ScreenContent surface="screen">
+        {Platform.OS === "android" ? activeScopeBar : null}
         <View
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
@@ -1255,6 +1599,7 @@ export function HomeScreen(props: HomeScreenProps) {
         </View>
       </ScreenContent>
       {bottomNotice}
+      {scopeFilterSheet}
       {pickerLaunch !== null ? (
         <RepositoryScopePickerSheet
           projects={props.projects}
