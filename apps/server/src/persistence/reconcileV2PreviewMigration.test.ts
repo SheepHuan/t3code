@@ -133,6 +133,7 @@ describe("V2 preview upgrade", () => {
           [224, "EventPromptSequenceIndexJsonValid"],
           [225, "NonIdleCompactionMessageIndexes"],
           [226, "TagIcon"],
+          [227, "PeerRouteDecisions"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -237,6 +238,7 @@ describe("V2 preview upgrade", () => {
             { name: "EventPromptSequenceIndexJsonValid" },
             { name: "NonIdleCompactionMessageIndexes" },
             { name: "TagIcon" },
+            { name: "PeerRouteDecisions" },
           ],
         );
         assert.deepStrictEqual(
@@ -357,6 +359,7 @@ describe("V2 preview upgrade", () => {
                 [224, "EventPromptSequenceIndexJsonValid"],
                 [225, "NonIdleCompactionMessageIndexes"],
                 [226, "TagIcon"],
+                [227, "PeerRouteDecisions"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -445,6 +448,7 @@ describe("V2 preview upgrade", () => {
                 [224, "EventPromptSequenceIndexJsonValid"],
                 [225, "NonIdleCompactionMessageIndexes"],
                 [226, "TagIcon"],
+                [227, "PeerRouteDecisions"],
               ],
         );
         assert.deepStrictEqual(
@@ -537,6 +541,7 @@ describe("V2 preview upgrade", () => {
             { name: "EventPromptSequenceIndexJsonValid" },
             { name: "NonIdleCompactionMessageIndexes" },
             { name: "TagIcon" },
+            { name: "PeerRouteDecisions" },
           ],
         );
         assert.deepStrictEqual(
@@ -730,6 +735,7 @@ describe("V2 preview upgrade", () => {
         [224, "EventPromptSequenceIndexJsonValid"],
         [225, "NonIdleCompactionMessageIndexes"],
         [226, "TagIcon"],
+        [227, "PeerRouteDecisions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -984,6 +990,7 @@ describe("V2 preview upgrade", () => {
         [224, "EventPromptSequenceIndexJsonValid"],
         [225, "NonIdleCompactionMessageIndexes"],
         [226, "TagIcon"],
+        [227, "PeerRouteDecisions"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

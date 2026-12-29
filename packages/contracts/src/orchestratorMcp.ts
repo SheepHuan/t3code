@@ -234,10 +234,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
   workspaceContextMode: Schema.optional(
-    Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]).annotate({
-      description:
-        "Cross-env dirty checkout mode: 'auto' asks first, 'attach-local-diff' attaches a read-only diff, 'remote-repo-only' skips local edits.",
-    }),
+    Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
   ),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
@@ -832,11 +829,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
       description: "Re-probe provider model catalogs.",
     }),
   ),
-  includeLinkedEnvironments: Schema.optional(
-    Schema.Boolean.annotate({
-      description: "Include linked environments' models (defaults true with `search`).",
-    }),
-  ),
+  includeLinkedEnvironments: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
 
