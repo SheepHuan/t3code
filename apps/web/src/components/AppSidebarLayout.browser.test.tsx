@@ -149,13 +149,18 @@ describe("sidebar toggle shortcut", () => {
 
     await act(() => setFullscreen(true));
     expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(false);
-    expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
-    expect(getComputedStyle(container, "::after").opacity).toBe("0");
-    expect(getComputedStyle(rail).top).toBe("0px");
+    await vi.waitFor(() => {
+      expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container, "::after").opacity).toBe("0");
+      expect(getComputedStyle(rail).top).toBe("0px");
+    });
 
     await act(() => setFullscreen(false));
     expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(true);
-    expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+    await vi.waitFor(() => {
+      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(rail).top).toBe("52px");
+    });
 
     const floatingTrigger = screen.container.querySelector<HTMLButtonElement>(
       '[data-sidebar-control] [data-sidebar="trigger"]',
