@@ -24,6 +24,8 @@ function makeCacheLayer() {
     removeThread: () => Effect.void,
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
+    loadTags: () => Effect.succeedNone,
+    saveTags: () => Effect.void,
     loadVcsRefs: () => Effect.succeedNone,
     saveVcsRefs: () => Effect.void,
     removeVcsRefs: (environmentId, cwd) =>

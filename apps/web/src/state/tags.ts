@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { createEnabledEnvironmentIdsAtom } from "@t3tools/client-runtime/state/connections";
 import { createTagAtoms, type MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
   resolveRepositoryKey,
@@ -8,11 +9,18 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { Atom } from "effect/reactivity";
 
+import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentSummaries } from "./presentation";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
+
+/** All enabled environments whose cached/retained tags stay visible while offline or connecting. */
+const enabledTagEnvironmentIdsAtom = createEnabledEnvironmentIdsAtom(
+  environmentCatalog.catalogValueAtom,
+  "web-enabled-tag-environment-ids",
+);
 
 /** Only subscribe/write tags against servers advertising `capabilities.repositoryTags`. */
 const tagCapableEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
@@ -25,6 +33,7 @@ const tagCapableEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentI
 
 export const tagAtoms = createTagAtoms(connectionAtomRuntime, {
   connectedEnvironmentIdsAtom: tagCapableEnvironmentIdsAtom,
+  cachedEnvironmentIdsAtom: enabledTagEnvironmentIdsAtom,
   primaryEnvironmentIdAtom,
 });
 

@@ -61,15 +61,19 @@ export function useLaunchSplashHomeRowsPending(): boolean {
 }
 
 /**
- * Whether the native splash can hide: after the cached shells are read and Home's list has
- * laid out their rows. One limit ends both waits.
+ * Whether the native splash can hide: after the cached shells and tags are read and Home's list
+ * has laid out their rows. One limit ends both waits.
  */
 export function splashCanHide(input: {
   readonly preferencesReady: boolean;
   readonly shellCachesRead: boolean;
+  readonly tagCachesRead?: boolean;
   readonly homeRowsPending: boolean;
   readonly waitEnded: boolean;
 }): boolean {
   if (!input.preferencesReady) return false;
-  return input.waitEnded || (input.shellCachesRead && !input.homeRowsPending);
+  return (
+    input.waitEnded ||
+    (input.shellCachesRead && input.tagCachesRead !== false && !input.homeRowsPending)
+  );
 }

@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
   type ServerConfig,
+  type TagRegistrySnapshot,
   type ThreadId,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
@@ -64,12 +65,14 @@ export interface InMemoryStorage {
   readonly shellCache: Map<EnvironmentId, Persistence.CachedShellSnapshot>;
   readonly threadCache: Map<string, OrchestrationV2ThreadDetailSnapshot>;
   readonly serverConfigCache: Map<EnvironmentId, ServerConfig>;
+  readonly tagsCache: Map<EnvironmentId, TagRegistrySnapshot>;
   readonly vcsRefsCache: Map<string, VcsListRefsResult>;
   readonly queryCache: Map<string, string>;
   readonly ownedDataCleared: Array<EnvironmentId>;
   readonly counters: {
     shellSaves: number;
     serverConfigSaves: number;
+    tagSaves: number;
     threadLoads: number;
     threadSaves: number;
     threadRemoves: number;
@@ -145,12 +148,14 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const shellCache = new Map<EnvironmentId, Persistence.CachedShellSnapshot>();
   const threadCache = new Map<string, OrchestrationV2ThreadDetailSnapshot>();
   const serverConfigCache = new Map<EnvironmentId, ServerConfig>();
+  const tagsCache = new Map<EnvironmentId, TagRegistrySnapshot>();
   const vcsRefsCache = new Map<string, VcsListRefsResult>();
   const queryCache = new Map<string, string>();
   const ownedDataCleared: Array<EnvironmentId> = [];
   const counters = {
     shellSaves: 0,
     serverConfigSaves: 0,
+    tagSaves: 0,
     threadLoads: 0,
     threadSaves: 0,
     threadRemoves: 0,
@@ -168,6 +173,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     shellCache,
     threadCache,
     serverConfigCache,
+    tagsCache,
     vcsRefsCache,
     queryCache,
     ownedDataCleared,
@@ -427,6 +433,13 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               counters.serverConfigSaves += 1;
               serverConfigCache.set(environmentId, config);
             }),
+          loadTags: (environmentId) =>
+            Effect.sync(() => Option.fromNullishOr(tagsCache.get(environmentId))),
+          saveTags: (environmentId, snapshot) =>
+            Effect.sync(() => {
+              counters.tagSaves += 1;
+              tagsCache.set(environmentId, snapshot);
+            }),
           loadVcsRefs: (environmentId, cwd) =>
             Effect.sync(() => Option.fromNullishOr(vcsRefsCache.get(vcsKey(environmentId, cwd)))),
           saveVcsRefs: (environmentId, cwd, refs) =>
@@ -449,6 +462,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             Effect.sync(() => {
               shellCache.delete(environmentId);
               serverConfigCache.delete(environmentId);
+              tagsCache.delete(environmentId);
               const prefix = `${environmentId}::`;
               for (const key of Array.from(threadCache.keys())) {
                 if (key.startsWith(prefix)) threadCache.delete(key);
