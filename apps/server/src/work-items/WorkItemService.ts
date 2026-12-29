@@ -1,8 +1,11 @@
 import {
+  type ChatAttachment,
+  ChatImageAttachment,
   CommandId,
   RuntimeMode,
   ProviderInteractionMode,
   NonNegativeInt,
+  isProviderSendTurnSupportedImageMimeType,
   isRuntimeModeAbove,
   MessageId,
   type ModelSelection,
@@ -36,10 +39,12 @@ import {
   orchestrationV2WorktreePending,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { routineSpan } from "@t3tools/shared/observability";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -49,6 +54,10 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import { parseAttachmentFileExtension, resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -165,6 +174,7 @@ const normalizeIssue = (issue: BranchIssueRef) => {
 };
 
 const isWorkItemError = Schema.is(WorkItemError);
+const isImage = Schema.is(ChatImageAttachment);
 const persistenceError = (cause: unknown) =>
   isWorkItemError(cause)
     ? cause
@@ -253,6 +263,9 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const documents = yield* DocumentText.DocumentText;
   const scope = yield* Effect.scope;
   const writes = yield* Semaphore.make(1);
   const effects = yield* Semaphore.make(1);
@@ -335,6 +348,7 @@ const make = Effect.gen(function* () {
         updatedAt: item.updatedAt,
         executionCount: item.executions.length,
         activeExecutionCount: item.executions.filter(executionIsActive).length,
+        ...(item.images?.length ? { imageCount: item.images.length } : {}),
         ...(item.delivery === undefined
           ? {}
           : {
@@ -1175,39 +1189,59 @@ const make = Effect.gen(function* () {
     } satisfies WorkItem;
   });
 
+  const verifyImage = Effect.fn("WorkItemService.verifyImage")(function* (
+    attachment: ChatAttachment,
+  ) {
+    const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
+    const invalid = new WorkItemError({
+      code: "invalid_request",
+      message: "The uploaded image does not match its type.",
+    });
+    if (!isImage(attachment) || path === null) return yield* invalid;
+    const header = yield* fileSystem.open(path).pipe(
+      Effect.flatMap((file) => file.readAlloc(12)),
+      Effect.scoped,
+      Effect.mapError(persistenceError),
+    );
+    if (Option.isNone(header) || imageMimeTypeFromBytes(header.value) !== attachment.mimeType)
+      return yield* invalid;
+    return attachment;
+  });
+
   const mutate = Effect.fn("WorkItemService.mutate")(function* (
     input: WorkItemCommandInput,
     callerThreadId?: ThreadId,
     callerLimits?: typeof SavedCallerLimits.Type,
   ) {
-    const operation = writes
-      .withPermits(1)(
+    const operation = Effect.gen(function* () {
+      // Check the receipt under the write lock before touching uploads, which can expire after commit.
+      const inputJson = yield* encodeJson({ input, callerThreadId, callerLimits });
+      const [prior] = yield* sql<{
+        input_json: string;
+        result_json: string;
+      }>`SELECT input_json, result_json FROM work_item_commands WHERE command_id = ${input.commandId}`;
+      if (prior) {
+        if (prior.input_json !== inputJson)
+          return yield* new WorkItemError({
+            code: "conflict",
+            message: "This command identifier was already used for another request.",
+          });
+        const item = yield* decodeItem(prior.result_json);
+        const pendingOutbox = yield* sql<{
+          found: number;
+        }>`SELECT 1 AS found FROM work_item_outbox WHERE work_item_id = ${item.id} LIMIT 1`;
+        return {
+          result: { item },
+          mutated: false,
+          hasPendingOutbox: pendingOutbox.length > 0,
+          previousItem: undefined,
+        };
+      }
+      const commit = (created?: Pick<WorkItem, "id" | "images">) =>
         sql.withTransaction(
           Effect.gen(function* () {
-            const inputJson = yield* encodeJson({ input, callerThreadId, callerLimits });
             const savedLimitsJson =
               callerLimits === undefined ? null : yield* encodeJson(callerLimits);
-            const prior = yield* sql<{
-              input_json: string;
-              result_json: string;
-            }>`SELECT input_json, result_json FROM work_item_commands WHERE command_id = ${input.commandId}`;
-            if (prior[0]) {
-              if (prior[0].input_json !== inputJson)
-                return yield* new WorkItemError({
-                  code: "conflict",
-                  message: "This command identifier was already used for another request.",
-                });
-              const item = yield* decodeItem(prior[0].result_json);
-              const pendingOutbox = yield* sql<{
-                found: number;
-              }>`SELECT 1 AS found FROM work_item_outbox WHERE work_item_id = ${item.id} LIMIT 1`;
-              return {
-                result: { item },
-                mutated: false,
-                hasPendingOutbox: pendingOutbox.length > 0,
-                previousItem: undefined,
-              };
-            }
             if (
               callerThreadId !== undefined &&
               [
@@ -1255,7 +1289,7 @@ const make = Effect.gen(function* () {
             } else if (input.type === "create") {
               yield* requireProject(input.projectId);
               next = {
-                id: WorkItemId.make(yield* randomUuidV4),
+                ...(created ?? { id: WorkItemId.make(yield* randomUuidV4) }),
                 projectId: input.projectId,
                 title: input.title,
                 description: input.description,
@@ -1447,9 +1481,55 @@ const make = Effect.gen(function* () {
             yield* sql`DELETE FROM work_item_commands WHERE command_id NOT LIKE 'delivery:issue:%' AND rowid NOT IN (SELECT rowid FROM work_item_commands WHERE command_id NOT LIKE 'delivery:issue:%' ORDER BY rowid DESC LIMIT 500)`;
             return { result: { item: next }, mutated, hasPendingOutbox: false, previousItem };
           }),
-        ),
+        );
+      if (input.type !== "create" || !input.images?.length) return yield* commit();
+      const images = input.images;
+      // File uploads carry an extension in their id, even when named like an image.
+      if (
+        images.some(
+          (image) =>
+            !AttachmentClaims.attachmentIsPendingUpload(image) ||
+            parseAttachmentFileExtension(image.id) !== null ||
+            !isProviderSendTurnSupportedImageMimeType(image.mimeType),
+        )
       )
-      .pipe(Effect.mapError(persistenceError));
+        return yield* new WorkItemError({
+          code: "invalid_request",
+          message: "Only pending image uploads can be attached to a task.",
+        });
+      const id = WorkItemId.make(yield* randomUuidV4);
+      // Keep file I/O outside SQLite. Once commit starts, cancellation must not roll back its files.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const claimed = yield* restore(
+            AttachmentClaims.claimPendingAttachments({
+              threadId: `work-item-${id}`,
+              attachments: images,
+            }).pipe(
+              Effect.provideService(ServerConfig.ServerConfig, config),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(DocumentText.DocumentText, documents),
+              Effect.mapError(
+                (cause) =>
+                  new WorkItemError({
+                    code: "invalid_request",
+                    message: "Could not attach the uploaded images to the task.",
+                    cause,
+                  }),
+              ),
+            ),
+          );
+          return yield* restore(Effect.forEach(claimed.attachments, verifyImage)).pipe(
+            Effect.flatMap((verified) => commit({ id, images: verified })),
+            Effect.onError(() =>
+              AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+              ),
+            ),
+          );
+        }),
+      );
+    }).pipe(writes.withPermits(1), Effect.mapError(persistenceError));
     // Resuming a command must not reassign a stop already claimed by the worker.
     const { result, mutated, hasPendingOutbox, previousItem } = yield* input.type === "report" ||
     input.type === "stop" ||

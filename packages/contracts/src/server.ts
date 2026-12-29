@@ -1782,6 +1782,7 @@ export const ServerConfig = Schema.Struct({
   threadSnapshotPagination: Schema.optionalKey(Schema.Boolean),
   threadFind: Schema.optionalKey(Schema.Boolean),
   workItems: Schema.optionalKey(Schema.Boolean),
+  workItemImages: Schema.optionalKey(Schema.Literal(true)),
   requirementIssueTrackers: Schema.optionalKey(Schema.Boolean),
   workItemDelivery: Schema.optionalKey(Schema.Boolean),
   workItemLedgerActions: Schema.optionalKey(Schema.Boolean),

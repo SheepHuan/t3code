@@ -72,9 +72,13 @@ export function buildLedgerColumns(input: {
     if (source !== "all" && source !== provider) return false;
     return (
       !query ||
-      [item.title, projectNames.get(item.projectId), id && `#${id}`, item.issue?.url].some(
-        (value) => value && value.toLowerCase().includes(query),
-      )
+      [
+        item.title,
+        "description" in item && item.description,
+        projectNames.get(item.projectId),
+        id && `#${id}`,
+        item.issue?.url,
+      ].some((value) => value && value.toLowerCase().includes(query))
     );
   };
   const visible = items.filter((item) => {

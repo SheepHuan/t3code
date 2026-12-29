@@ -27,6 +27,7 @@ import {
   EllipsisIcon,
   ExternalLinkIcon,
   FolderIcon,
+  ImageIcon,
   ListTodoIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -42,7 +43,9 @@ import { issueTrackerPresentation } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
+import { BotHandoffImageStrip, type BotHandoffImagesController } from "./BotHandoffImages";
+import { toastManager } from "../ui/toast";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 import { Select, SelectTrigger, SelectValue, SelectItem, SelectPopup } from "../ui/select";
 import { Spinner } from "../ui/spinner";
@@ -74,11 +77,13 @@ type Props = {
   busyId: string | null;
   botName: string;
   projects: ReadonlyArray<{ id: ProjectId; title: string }>;
-  todoTitle: string;
+  todoText: string;
+  todoImages: BotHandoffImagesController;
+  supportsImages: boolean;
   effectiveProjectId: ProjectId | null;
   showComposer: boolean;
   onSelectProject: (id: ProjectId) => void;
-  onTodoTitle: (text: string) => void;
+  onTodoText: (text: string) => void;
   onCreateTodo: () => void;
   onChangeTodo: (item: WorkItemSummary, action: "complete" | "reopen" | "archive") => void;
   onOpen: (item: WorkItemSummary) => void;
@@ -89,7 +94,7 @@ type Props = {
   onStart: (issue: LedgerIssue) => void;
   onMove: (item: WorkItemSummary, status: "todo" | "in_progress") => void;
   searching: boolean;
-  todoInput: React.RefObject<HTMLInputElement | null>;
+  todoInput: React.RefObject<HTMLTextAreaElement | null>;
   onConfirmScope: (delivery: BotLedgerDelivery) => void;
   onRefresh: (item: WorkItemSummary) => void;
   onCreateMcm: (delivery: BotLedgerDelivery) => void;
@@ -117,10 +122,12 @@ function TodoComposer({
   effectiveProjectId,
   onCreateTodo,
   onSelectProject,
-  onTodoTitle,
+  onTodoText,
   projects,
   todoInput,
-  todoTitle,
+  todoText,
+  todoImages,
+  supportsImages,
 }: Props) {
   const gt = useGT();
   const disabled = !canCreate || effectiveProjectId === null;
@@ -133,23 +140,51 @@ function TodoComposer({
           : "border-b border-border/70 bg-muted/25 p-3",
       )}
     >
-      <Input
-        ref={todoInput}
-        aria-label={gt`Add a personal todo`}
-        placeholder={
-          effectiveProjectId === null ? gt`Add a project to create a todo` : gt`Add a personal todo`
-        }
-        disabled={disabled || busyId === "new-todo"}
-        maxLength={300}
-        value={todoTitle}
-        onChange={(event) => onTodoTitle(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          onCreateTodo();
-        }}
-        className={board ? "basis-full" : "min-w-32 flex-1"}
-      />
+      <div className={cn("min-w-0 space-y-2", board ? "basis-full" : "min-w-36 flex-1")}>
+        <Textarea
+          ref={todoInput}
+          size="sm"
+          rows={2}
+          aria-label={gt`Add a personal todo`}
+          placeholder={
+            effectiveProjectId === null
+              ? gt`Add a project to create a todo`
+              : supportsImages
+                ? gt`Add a todo or paste an image`
+                : gt`Add a personal todo`
+          }
+          disabled={disabled || busyId === "new-todo"}
+          maxLength={16000}
+          value={todoText}
+          onPaste={(event) => {
+            if (supportsImages) todoImages.handlePaste(event);
+            else if (
+              Array.from(event.clipboardData.files).some((file) => file.type.startsWith("image/"))
+            )
+              toastManager.add({
+                type: "error",
+                title: gt`This environment does not support todo images.`,
+              });
+          }}
+          onChange={(event) => onTodoText(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Enter" ||
+              event.nativeEvent.isComposing ||
+              !(event.ctrlKey || event.metaKey)
+            )
+              return;
+            event.preventDefault();
+            if (!event.repeat) onCreateTodo();
+          }}
+        />
+        <BotHandoffImageStrip
+          images={todoImages.images}
+          preparingCount={todoImages.preparingCount}
+          onRemove={todoImages.removeImage}
+          disabled={busyId === "new-todo"}
+        />
+      </div>
       {projects.length > 1 ? (
         <div className={board ? "min-w-0 flex-1" : "w-40 max-w-full"}>
           <Select
@@ -176,7 +211,13 @@ function TodoComposer({
         variant="outline"
         aria-label={gt`Add`}
         size={board ? "icon-sm" : "sm"}
-        disabled={disabled || busyId !== null || !todoTitle.trim()}
+        disabled={
+          disabled ||
+          busyId !== null ||
+          todoImages.preparingCount > 0 ||
+          (!todoText.trim() && !todoImages.images.length)
+        }
+        title={gt`Add todo (Ctrl or ⌘ + Enter)`}
         onClick={onCreateTodo}
       >
         {busyId === "new-todo" ? <Spinner size="xs" /> : <PlusIcon aria-hidden />}
@@ -407,6 +448,21 @@ function TaskRow({
         ) : (
           title
         )}
+        {!item.issue && item.description ? (
+          <p data-privacy="message" className="line-clamp-2 whitespace-pre-wrap wrap-anywhere">
+            {item.description}
+          </p>
+        ) : null}
+        {item.imageCount ? (
+          <button
+            type="button"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            onClick={() => p.onOpen(item)}
+          >
+            <ImageIcon aria-hidden className="size-3.5" />
+            {gt`Images (${{ count: item.imageCount }})`}
+          </button>
+        ) : null}
       </div>
       <div
         className={cn(

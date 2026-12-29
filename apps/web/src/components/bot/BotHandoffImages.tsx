@@ -371,11 +371,13 @@ export function BotHandoffImageStrip({
   images,
   preparingCount,
   onRemove,
+  disabled = false,
   className,
 }: {
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   readonly preparingCount: number;
   readonly onRemove: (id: string) => void;
+  readonly disabled?: boolean;
   readonly className?: string;
 }) {
   const gt = useGT();
@@ -392,6 +394,7 @@ export function BotHandoffImageStrip({
           <button
             type="button"
             aria-label={gt`Remove ${{ name: image.name }}`}
+            disabled={disabled}
             onClick={() => onRemove(image.id)}
             className="absolute top-0.5 right-0.5 inline-flex size-4 cursor-pointer items-center justify-center rounded-full bg-background/85 text-foreground opacity-0 shadow-2xs ring-1 ring-inset ring-border/70 transition-opacity outline-none hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-hover/bot-image:opacity-100 pointer-coarse:opacity-100"
           >

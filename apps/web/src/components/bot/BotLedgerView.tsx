@@ -1,5 +1,13 @@
+import { isImageAttachment } from "../../types";
 import { useAtomValue } from "@effect/atom-react";
 import type { BotLedgerDelivery } from "@t3tools/client-runtime/bot-ledger";
+import { useBotHandoffImages } from "./BotHandoffImages";
+import {
+  awaitAttachmentUploads,
+  getUploadedAttachments,
+  releaseDraftAttachments,
+  startAttachmentUpload,
+} from "../../lib/attachmentUploadQueue";
 import { BotLedgerContent } from "./BotLedgerContent";
 import { useBotLedger } from "./useBotLedger";
 import type { LedgerIssue } from "./botLedgerEntries";
@@ -187,7 +195,7 @@ export function BotLedgerView({
   const [assigned, setAssigned] = useState(search.assignee === "me");
   const [oldestFirst, setOldestFirst] = useState(false);
   const [todoFolded, setTodoFolded] = useState(false);
-  const todoInput = useRef<HTMLInputElement>(null);
+  const todoInput = useRef<HTMLTextAreaElement>(null);
   const source = search.source ?? "all";
   const canCreate = useAtomValue(serverEnvironment.mutateWorkItem.permissionAtom(environmentId));
   const canConfirmScope = useAtomValue(
@@ -213,7 +221,8 @@ export function BotLedgerView({
     reportFailure: false,
   });
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [todoTitle, setTodoTitle] = useState("");
+  const todoImages = useBotHandoffImages();
+  const [todoText, setTodoText] = useState("");
   const [todoProjectId, setTodoProjectId] = useState<ProjectId | null>(null);
 
   const [creatingIssue, setCreatingIssue] = useState<IssueProvider | null>(null);
@@ -625,34 +634,74 @@ export function BotLedgerView({
   };
 
   const createTodo = async () => {
-    const title = todoTitle.trim();
-    if (!title || effectiveProjectId === null || !canCreate || busyId !== null) return;
-    setBusyId("new-todo");
-    const result = await mutateWorkItem({
-      environmentId,
-      input: {
-        type: "create",
-        commandId: CommandId.make(randomUUID()),
-        projectId: effectiveProjectId,
-        title: title.slice(0, 300),
-        description: "",
-        constraints: [],
-        acceptanceCriteria: [],
-        priority: "P2",
-        sources: [],
-      },
-    });
-    setBusyId(null);
-    if (result._tag === "Success") {
-      setTodoTitle("");
-      workItemsQuery.refresh();
+    const text = todoText.trim();
+    const images = todoImages.images;
+    if (
+      (!text && !images.length) ||
+      effectiveProjectId === null ||
+      !canCreate ||
+      busyId !== null ||
+      todoImages.preparingCount
+    )
       return;
-    }
-    if (!isAtomCommandInterrupted(result))
+    if (images.length && config?.workItemImages !== true) {
       toastManager.add({
         type: "error",
-        title: gt`Could not create the todo`,
-        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        title: gt`This environment does not support todo images.`,
+      });
+      return;
+    }
+    const [firstLine = "", ...body] = text.split("\n");
+    const title = firstLine.trim() || gt`Image todo`;
+    const longTitle = title.length > 300;
+    setBusyId("new-todo");
+    const save = async () => {
+      for (const image of images) startAttachmentUpload({ environmentId, image });
+      if (images.length) await awaitAttachmentUploads(images.map((image) => image.id));
+      const uploaded = getUploadedAttachments({ environmentId, images });
+      if (!uploaded || !uploaded.every(isImageAttachment)) {
+        toastManager.add({ type: "error", title: gt`Could not upload the images. Try again.` });
+        return;
+      }
+      const result = await mutateWorkItem({
+        environmentId,
+        input: {
+          type: "create",
+          commandId: CommandId.make(randomUUID()),
+          projectId: effectiveProjectId,
+          title: longTitle ? title.slice(0, 299).replace(/[\uD800-\uDBFF]$/u, "") + "…" : title,
+          description: longTitle ? text : body.join("\n"),
+          ...(uploaded.length ? { images: uploaded } : {}),
+          constraints: [],
+          acceptanceCriteria: [],
+          priority: "P2",
+          sources: [],
+        },
+      });
+      if (result._tag === "Success") {
+        setTodoText("");
+        for (const image of images) todoImages.removeImage(image.id);
+        workItemsQuery.refresh();
+        return;
+      }
+      if (!isAtomCommandInterrupted(result))
+        toastManager.add({
+          type: "error",
+          title: gt`Could not create the todo`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        });
+    };
+    await save()
+      .catch((error: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not create the todo`,
+          description: thrownErrorMessage(error, m) ?? gt`Try again.`,
+        });
+      })
+      .finally(() => {
+        releaseDraftAttachments(images);
+        setBusyId(null);
       });
   };
 
@@ -1038,8 +1087,10 @@ export function BotLedgerView({
                 searching={!!query.trim()}
                 showComposer={!query.trim() && (source === "all" || source === "local")}
                 todoInput={todoInput}
+                todoImages={todoImages}
+                supportsImages={config?.workItemImages === true}
                 effectiveProjectId={effectiveProjectId}
-                todoTitle={todoTitle}
+                todoText={todoText}
                 canCreate={canCreate}
                 busyId={busyId}
                 canConfirmScope={canConfirmScope}
@@ -1048,7 +1099,7 @@ export function BotLedgerView({
                 canSkipRelease={canSkipRelease}
                 meituanEnabled={meituanEnabled}
                 onSelectProject={setTodoProjectId}
-                onTodoTitle={setTodoTitle}
+                onTodoText={setTodoText}
                 onCreateTodo={() => void createTodo()}
                 onChangeTodo={(item, action) => void changeTodo(item, action)}
                 onViewIssue={openIssue}

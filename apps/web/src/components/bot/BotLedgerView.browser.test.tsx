@@ -46,6 +46,7 @@ vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
 vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
   ...(await importOriginal()),
   useAtomValue: ((atom: { readonly kind?: string } | null | undefined) => {
+    if (atom?.kind === "keybindings") return [];
     if (atom?.kind === "createMcm") return queryState.permissions.canCreateMcm;
     if (atom?.kind === "skipRelease") return queryState.permissions.canSkipRelease;
     if (atom?.kind === "refreshDelivery") return queryState.permissions.canRefreshDelivery;
@@ -66,12 +67,22 @@ vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
 }));
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useProjects: (() => []) as never,
+  useProjects: (() => [
+    { id: PROJECT, environmentId: ENV, title: "App", archivedAt: null, isScratch: false },
+  ]) as never,
   useQuietThreadShells: (() => []) as never,
   useServerConfigs: (() =>
     queryState.issues
       ? new Map([
-          [ENV, { settings: {}, requirementIssueTrackers: true, workItemLedgerActions: true }],
+          [
+            ENV,
+            {
+              settings: {},
+              requirementIssueTrackers: true,
+              workItemLedgerActions: true,
+              workItemImages: true,
+            },
+          ],
         ])
       : new Map()) as never,
 }));
@@ -110,7 +121,7 @@ vi.mock(import("../../state/issues"), async (importOriginal) => ({
 }));
 vi.mock(import("../../state/server"), async (importOriginal) => ({
   ...(await importOriginal()),
-  primaryServerKeybindingsAtom: {} as never,
+  primaryServerKeybindingsAtom: { kind: "keybindings" } as never,
   serverEnvironment: {
     issueWorkItems: () => Atom.make(new Map()),
     workItemsLive: () => ({ kind: "workItems" }),
@@ -695,4 +706,49 @@ it("keeps a tracked GitHub issue in one column and registers only an untracked i
       },
     },
   });
+});
+
+it("keeps newlines until explicit submission and lets the user discard a pasted image", async () => {
+  resetLedgerState([]);
+  queryState.issues = [];
+  queryState.permissions.canCreate = true;
+  const mutate = vi.fn(success);
+  queryState.commands.mutateWorkItem = mutate;
+  await using _screen = await renderLedger({ ledgerLayout: "board" });
+  await page.viewport(390, 844);
+  const input = page.getByRole("textbox", { name: "Add a personal todo" });
+  await userEvent.click(input);
+  const clipboardData = new DataTransfer();
+  const png = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    ),
+    (c) => c.charCodeAt(0),
+  );
+  clipboardData.items.add(new File([png], "shot.png", { type: "image/png" }));
+  input
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  const remove = page.getByRole("button", { name: "Remove shot.png" });
+  await expect.element(remove).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
+  for (const control of [input, remove, page.getByRole("button", { name: "Add", exact: true })]) {
+    const bounds = control.element().getBoundingClientRect();
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
+  }
+  await userEvent.click(remove);
+  await userEvent.click(input);
+  await userEvent.keyboard("First line{Enter}Step one{Enter}Step two");
+  expect(mutate).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(mutate).toHaveBeenCalledWith({
+    environmentId: ENV,
+    input: expect.objectContaining({
+      type: "create",
+      title: "First line",
+      description: "Step one\nStep two",
+    }),
+  });
+  await expect.element(input).toHaveValue("");
 });

@@ -6757,6 +6757,7 @@
   "5654e658c8e6145e": "Important",
   "565e362437d7ca22": "Link an issue",
   "5664e5b41918f53b": "In review",
+  "374160429c051199": ["Images (", ["count"], ")"],
   "568aae4a722512f5": "Granted scopes",
   "569646fa8c570d95": "stacked split side by side unified inline view",
   "56a3cb02e961194c": "No subagents yet",
@@ -8656,6 +8657,8 @@
     ]
   ],
   "6eb24a412551c330": "Add a project to create a todo",
+  "d602a9c99a99e25e": "Add a todo or paste an image",
+  "182534a3db8e7fda": "This environment does not support todo images.",
   "6ebc59f64c761a49": "Nothing yet.",
   "6ec109003b7d9e99": "Loading decisions…",
   "6ec7184b4b2bd0a8": "Enable WeChat connection",
@@ -10020,6 +10023,7 @@
   "7f5a37821edc1814": "Allowed",
   "7f5db54c4b687546": "That extension does not contain color themes.",
   "7f5e0e80b1ff3485": "Todo project",
+  "177c6502c9d19566": "Add todo (Ctrl or ⌘ + Enter)",
   "0e8c0479523b7fb2": "View issue",
   "f63e7d5d034b39cc": "Start delivery",
   "d94b6643b19808ad": "View details",
@@ -12542,6 +12546,8 @@
   "a13bf104e9658b64": "Connect the selected checkouts, or update their environments, to reset this override.",
   "a13c935d29f2427f": "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
   "a13e1625ea3f1e9e": "Release was skipped. Select a completed state to finish this delivery.",
+  "2e45f8a4e0cec94a": "Image todo",
+  "7fa909a05255d269": "Could not upload the images. Try again.",
   "a13e24621d73dee1": [
     "This device's sign-in to ",
     ["host"],

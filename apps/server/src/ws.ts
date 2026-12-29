@@ -2565,6 +2565,7 @@ export const layerServerConfigWsRpc = (options: {
           threadSnapshotPagination: true,
           threadFind: true,
           workItems: true,
+          workItemImages: true as const,
           requirementIssueTrackers: true,
           workItemDelivery: true,
           workItemLedgerActions: true,
