@@ -113,6 +113,7 @@ const MAX_LANE_ESCALATION_TOKENS = 500;
 const MAX_PERSISTED_MILESTONE_TOKENS = 500;
 const MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS = 500;
 const MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS = 500;
+const MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS = 500;
 const INBOX_STATE_VERSION = 1;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
@@ -146,6 +147,7 @@ const InboxState = Schema.Struct({
   notifiedMilestoneTokens: Schema.optional(Schema.Array(PersistedMilestoneToken)),
   botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
   suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
+  deferredLocalThreadIds: Schema.optional(Schema.Array(ThreadId)),
 });
 type InboxState = typeof InboxState.Type;
 
@@ -216,6 +218,7 @@ export interface BotSupervisionLaneDispatchInput {
   /** Effective auto-remediation requires `settings.botAutoRemediate` and this explicit allow. */
   readonly autoRemediate?: boolean | undefined;
   readonly requiresAutoRemediate?: boolean | undefined;
+  readonly requiresGlobalSupervision?: boolean | undefined;
   readonly completedRun?: { readonly threadId: ThreadId; readonly runId: RunId } | undefined;
   readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
   readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
@@ -248,7 +251,7 @@ export interface BotSupervisionResolveInboxInput {
 
 export interface BotLaneEscalateInput {
   readonly laneThreadId: ThreadId;
-  readonly kind: "milestone_ready" | "blocker";
+  readonly kind: "milestone_ready" | "blocker" | "defer_local";
   readonly summary: string;
   readonly detail?: string | undefined;
   readonly sourceRunId?: RunId | undefined;
@@ -368,6 +371,10 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly notifyBotLaunchedMilestone: (
       input: BotNotifyBotLaunchedMilestoneInput,
     ) => Effect.Effect<boolean>;
+    /** Returns whether the supervision lane recorded a local-only hold for this target thread. */
+    readonly isLocalDeliveryDeferred: (targetThreadId: ThreadId) => Effect.Effect<boolean>;
+    /** Clears any recorded local-only hold once new user input or thread lifecycle supersedes it. Returns whether a hold existed. */
+    readonly clearLocalDeliveryDeferral: (targetThreadId: ThreadId) => Effect.Effect<boolean>;
     readonly notifyOverviewChanged: () => Effect.Effect<void>;
     readonly subscribeOverviewRefreshes: Stream.Stream<typeof NonNegativeInt.Type>;
   }
@@ -484,6 +491,7 @@ const make = Effect.gen(function* () {
   const lastNotifiedMilestoneByKey = new Map<string, string>();
   const botLaunchedThreadIds = new Set<ThreadId>();
   const suppressedCompletionWakeThreadIds = new Set<ThreadId>();
+  const deferredLocalThreadIds = new Set<ThreadId>();
   const notifiedLaunchRunIds = new Map<ThreadId, RunId>();
   const milestoneWakeInFlight = new Set<string>();
   const prHandoffInFlight = new Set<string>();
@@ -604,6 +612,13 @@ const make = Effect.gen(function* () {
             MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
           );
         }
+        for (const threadId of decoded.deferredLocalThreadIds ?? []) {
+          rememberBoundedSetValue(
+            deferredLocalThreadIds,
+            threadId,
+            MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+          );
+        }
         inboxPersistedSeq = inboxMutationSeq;
         inboxLoaded = true;
       }),
@@ -648,6 +663,9 @@ const make = Effect.gen(function* () {
         const suppressedIds = [...suppressedCompletionWakeThreadIds].slice(
           -MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
         );
+        const deferredLocalIds = [...deferredLocalThreadIds].slice(
+          -MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+        );
         const written = yield* writeFileStringAtomically({
           filePath,
           contents: `${encodeInboxState({
@@ -658,6 +676,7 @@ const make = Effect.gen(function* () {
             ...(suppressedIds.length === 0
               ? {}
               : { suppressedCompletionWakeThreadIds: suppressedIds }),
+            ...(deferredLocalIds.length === 0 ? {} : { deferredLocalThreadIds: deferredLocalIds }),
           })}\n`,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1161,9 +1180,9 @@ const make = Effect.gen(function* () {
       "- Scope: only diagnose, repair, and report on this thread and its linked pull requests. Never supervise or message any other thread from this lane.",
       "- You own this single thread's completion gate checks, failure remediation, and watched-PR follow-up.",
       "- Stay silent during intermediate work: do not report progress or routine outcomes to the main Router.",
-      '- Report to the main Router only through `t3_bot_lane_escalate` when the delivery gates are verified (`kind: "milestone_ready"`) or when a blocker needs a human decision (`kind: "blocker"`). Never message the main Router directly with `t3_thread_send`.',
+      '- Report to the main Router only through `t3_bot_lane_escalate` when the delivery gates are verified (`kind: "milestone_ready"`), when a blocker needs a human decision (`kind: "blocker"`), or to record a silent local-only hold (`kind: "defer_local"`) when the coding thread is explicitly waiting for user plan/design confirmation or the user asked not to push yet. Never message the main Router directly with `t3_thread_send`.',
       input.autoRemediate
-        ? "- Remediation is enabled: verify delivery gates with `t3_thread_read` (tests/checks, code review, PR creation, and `watch_pull_request` coverage), diagnose with `pull_request_read`, then drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to fix and push. Never edit application code directly in this coordination workspace."
+        ? '- Remediation is enabled: verify delivery gates with `t3_thread_read` and relevant repository conventions/memories (`t3_bot_memory`, `action: "search"`), checking review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and `watch_pull_request` coverage; diagnose PRs with `pull_request_read`, and drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to finish missing gates or fix issues. Never edit application code directly in this coordination workspace, never auto-merge pull requests, and never force-push without explicit user authorization.'
         : "- Remediation is disabled: verify and summarize outcomes only. Wait for the user's confirmation before changing code, pushing, or driving any remediation.",
       "- Read the lane state below before repeating any action with side effects.",
       "",
@@ -1187,8 +1206,8 @@ const make = Effect.gen(function* () {
       input.text,
       "",
       input.autoRemediate
-        ? "Verify this one thread's delivery gates and drive remediation or follow-up as the outcome requires. Stay silent on intermediate progress; use `t3_bot_lane_escalate` once only for a verified `milestone_ready` or a `blocker` needing human confirmation. Do not supervise any other thread."
-        : "Verify this one thread's outcome and summarize it only. Wait for the user's confirmation before any remediation; use `t3_bot_lane_escalate` once only for a verified `milestone_ready` or a `blocker` needing user confirmation. Do not supervise any other thread.",
+        ? "Verify this one thread's delivery gates (consulting `t3_bot_memory` / repo rules as needed) and drive remediation or follow-up as the outcome requires. Stay silent on intermediate progress; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`) when waiting on user confirmation or requested to stay local, or a `blocker` needing human confirmation. Do not supervise any other thread."
+        : "Verify this one thread's outcome and summarize it only. Wait for the user's confirmation before any remediation; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`), or a `blocker` needing user confirmation. Do not supervise any other thread.",
     ].join("\n");
 
   const dispatchText = (input: {
@@ -1258,6 +1277,7 @@ const make = Effect.gen(function* () {
   const assertLaneEligible = Effect.fnUntraced(function* (input: {
     readonly targetThreadId: ThreadId;
     readonly requiresAutoRemediate?: boolean | undefined;
+    readonly requiresGlobalSupervision?: boolean | undefined;
     readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
     readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
   }) {
@@ -1284,6 +1304,9 @@ const make = Effect.gen(function* () {
       return yield* new BotLaneEnsureError({ reason: "not_supervised" });
     }
     if (input.requiresAutoRemediate === true && !latestSettings.botAutoRemediate) {
+      return yield* new BotLaneEnsureError({ reason: "disabled" });
+    }
+    if (input.requiresGlobalSupervision === true && !latestSettings.botGlobalSupervision) {
       return yield* new BotLaneEnsureError({ reason: "disabled" });
     }
     if (input.isStillValid !== undefined && !input.isStillValid(freshTarget)) {
@@ -1435,6 +1458,7 @@ const make = Effect.gen(function* () {
       readonly sendPromptIfExisting?: boolean | undefined;
       readonly autoRemediate?: boolean | undefined;
       readonly requiresAutoRemediate?: boolean | undefined;
+      readonly requiresGlobalSupervision?: boolean | undefined;
       readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
       readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
       readonly buildPrompt?: ((autoRemediate: boolean, targetTitle: string) => string) | undefined;
@@ -1445,6 +1469,7 @@ const make = Effect.gen(function* () {
         const initialEligible = yield* assertLaneEligible({
           targetThreadId: input.targetThreadId,
           requiresAutoRemediate: input.requiresAutoRemediate,
+          requiresGlobalSupervision: input.requiresGlobalSupervision,
           isStillValid: input.isStillValid,
           ...(input.verifyBeforeSend === undefined
             ? {}
@@ -1503,6 +1528,7 @@ const make = Effect.gen(function* () {
           const finalEligible = yield* assertLaneEligible({
             targetThreadId: input.targetThreadId,
             requiresAutoRemediate: input.requiresAutoRemediate,
+            requiresGlobalSupervision: input.requiresGlobalSupervision,
             isStillValid: input.isStillValid,
             ...(input.verifyBeforeSend === undefined
               ? {}
@@ -1592,6 +1618,7 @@ const make = Effect.gen(function* () {
           assertLaneEligible({
             targetThreadId: input.targetThreadId,
             requiresAutoRemediate: input.requiresAutoRemediate,
+            requiresGlobalSupervision: input.requiresGlobalSupervision,
             isStillValid: input.isStillValid,
             ...(input.verifyBeforeSend === undefined
               ? {}
@@ -1937,6 +1964,7 @@ const make = Effect.gen(function* () {
       sendPromptIfExisting: false,
       autoRemediate: input.autoRemediate,
       requiresAutoRemediate: input.requiresAutoRemediate,
+      requiresGlobalSupervision: input.requiresGlobalSupervision,
       isStillValid: input.isStillValid,
       ...(input.verifyBeforeSend === undefined ? {} : { verifyBeforeSend: input.verifyBeforeSend }),
     }).pipe(
@@ -1969,6 +1997,7 @@ const make = Effect.gen(function* () {
     const finalEligible = yield* assertLaneEligible({
       targetThreadId,
       requiresAutoRemediate: input.requiresAutoRemediate,
+      requiresGlobalSupervision: input.requiresGlobalSupervision,
       isStillValid: input.isStillValid,
       ...(input.verifyBeforeSend === undefined ? {} : { verifyBeforeSend: input.verifyBeforeSend }),
     }).pipe(Effect.orElseSucceed(() => null));
@@ -2710,6 +2739,28 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const isLocalDeliveryDeferred: BotSupervisionLaneService["Service"]["isLocalDeliveryDeferred"] =
+    Effect.fn("BotSupervisionLaneService.isLocalDeliveryDeferred")(function* (targetThreadId) {
+      yield* loadInbox();
+      return deferredLocalThreadIds.has(targetThreadIdOf(targetThreadId));
+    });
+
+  const clearLocalDeliveryDeferral: BotSupervisionLaneService["Service"]["clearLocalDeliveryDeferral"] =
+    Effect.fn("BotSupervisionLaneService.clearLocalDeliveryDeferral")(function* (targetThreadId) {
+      yield* loadInbox();
+      const normalized = targetThreadIdOf(targetThreadId);
+      const removed = yield* Effect.sync(() => {
+        lastEscalatedByKey.delete(`${String(normalized)}\0defer_local`);
+        if (!deferredLocalThreadIds.delete(normalized)) return false;
+        inboxMutationSeq += 1;
+        return true;
+      });
+      if (removed) {
+        yield* persistInboxNow();
+      }
+      return removed;
+    });
+
   const escalateFromLane: BotSupervisionLaneService["Service"]["escalateFromLane"] = Effect.fn(
     "BotSupervisionLaneService.escalateFromLane",
   )(function* (input) {
@@ -2782,7 +2833,7 @@ const make = Effect.gen(function* () {
     }
 
     const effectiveRunId = input.sourceRunId ?? targetShell.activeRunId ?? targetShell.latestRunId;
-    if (input.kind === "milestone_ready") {
+    if (input.kind === "milestone_ready" || input.kind === "defer_local") {
       const superseded =
         targetShell.activeRunId !== null ||
         (effectiveRunId !== null &&
@@ -2825,9 +2876,64 @@ const make = Effect.gen(function* () {
       } satisfies BotLaneEscalateResult;
     }
 
+    if (input.kind === "defer_local") {
+      return yield* Effect.gen(function* () {
+        yield* loadInbox();
+        rememberLaneEscalation(dedupeBase, token);
+        yield* Effect.sync(() => {
+          rememberBoundedSetValue(
+            deferredLocalThreadIds,
+            targetThreadId,
+            MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+          );
+          inboxMutationSeq += 1;
+        });
+        yield* resolveInboxItems({
+          targetThreadId,
+          kinds: ["lane_attention"],
+          excludeDedupeKeyPrefixes: prFaultCardDedupeKeyPrefixes(targetThreadId),
+        });
+        yield* recordEscalationDurable({
+          kind: "milestone_ready",
+          targetThreadId,
+          targetTitle: targetShell.title,
+          summary: summaryText,
+          detail:
+            effectiveRunId !== null
+              ? String(effectiveRunId)
+              : input.detail
+                ? truncate(input.detail, 600)
+                : null,
+          dedupeKey: `${String(targetThreadId)}\0milestone_ready`,
+        }).pipe(Effect.ignore);
+        if (inboxPersistedSeq < inboxMutationSeq) {
+          yield* persistInboxNow();
+        }
+        return {
+          escalated: true,
+          reason: "escalated",
+          targetThreadId,
+          message: "Recorded local-only hold silently in the Bot router inbox.",
+        } satisfies BotLaneEscalateResult;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            laneEscalationsInFlight.delete(inFlightKey);
+          }),
+        ),
+      );
+    }
+
     if (input.kind === "milestone_ready") {
       return yield* Effect.gen(function* () {
+        yield* loadInbox();
         rememberLaneEscalation(dedupeBase, token);
+        const clearedDeferral = yield* Effect.sync(() => {
+          lastEscalatedByKey.delete(`${String(targetThreadId)}\0defer_local`);
+          if (!deferredLocalThreadIds.delete(targetThreadId)) return false;
+          inboxMutationSeq += 1;
+          return true;
+        });
         yield* handoffOpenPullRequestsToBot({
           sourceThreadId: targetThreadId,
           reason: "milestone_ready",
@@ -2851,6 +2957,9 @@ const make = Effect.gen(function* () {
                 : null,
           dedupeKey: `${String(targetThreadId)}\0milestone_ready`,
         }).pipe(Effect.ignore);
+        if (clearedDeferral && inboxPersistedSeq < inboxMutationSeq) {
+          yield* persistInboxNow();
+        }
         const freshSettings = yield* serverSettings.getSettings.pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -3751,6 +3860,8 @@ const make = Effect.gen(function* () {
     handoffOpenPullRequestsToBot,
     recordBotLaunchedThread,
     notifyBotLaunchedMilestone,
+    isLocalDeliveryDeferred,
+    clearLocalDeliveryDeferral,
     notifyOverviewChanged: Effect.fn("BotSupervisionLaneService.notifyOverviewChanged")(
       function* () {
         yield* notifyOverviewChanged;

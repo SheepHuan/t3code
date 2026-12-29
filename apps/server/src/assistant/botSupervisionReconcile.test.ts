@@ -19,15 +19,18 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  MAX_PERSISTED_COMPLETED_DELIVERY_WAKES,
   MAX_PERSISTED_FAILED_RUN_WAKE_KEYS,
   PR_FAULT_MAX_ESCALATIONS,
   backgroundWorkHoldsMilestoneCompletion,
   decodeSupervisionReconcileState,
   encodeSupervisionReconcileState,
+  evaluateLocalGitDeliveryState,
   evaluatePrFaultAction,
   extractOpenPullRequestFaults,
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
+  isCompletedThreadShellDeliveryEligible,
   isExplicitlyUnwatchedPullRequest,
   isHandedBackOpenPullRequest,
   isPostUnwatchConflictCandidate,
@@ -38,6 +41,8 @@ import {
   mergeUnresolvedFaultDimensions,
   openNonDraftPullRequests,
   pullRequestFaultFingerprint,
+  shouldSkipCompletedDeliveryWake,
+  type LocalDeliveryCheckoutStatus,
   type PersistedPrFaultEntry,
 } from "./botSupervisionReconcile.ts";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
@@ -1244,6 +1249,204 @@ describe("isPostUnwatchConflictCandidate", () => {
       },
     ]) {
       assert.isFalse(isPostUnwatchConflictCandidate(input));
+    }
+  });
+});
+
+describe("completed-run local delivery gate helpers", () => {
+  const makeCheckout = (
+    overrides: Partial<LocalDeliveryCheckoutStatus> = {},
+  ): LocalDeliveryCheckoutStatus => ({
+    cwd: "/repo/worktree",
+    isIsolatedWorktree: true,
+    isRepo: true,
+    hasOriginRemote: true,
+    isDefaultBranch: false,
+    branch: "lg/feature",
+    headSha: "sha-1",
+    hasWorkingTreeChanges: false,
+    workingTreeFiles: [],
+    hasUpstream: false,
+    aheadCount: 0,
+    aheadOfDefaultCount: 0,
+    ...overrides,
+  });
+
+  it("filters out plan mode, pending plans/requests, stopped, quiet, and background wake shells", () => {
+    const base = {
+      interactionMode: "default" as const,
+      hasActionableProposedPlan: false,
+      pendingRuntimeRequest: null,
+      latestRunStopRequested: false,
+      latestRunQuiet: false,
+      latestRunBackgroundWake: false,
+    };
+    assert.isTrue(isCompletedThreadShellDeliveryEligible(base));
+    assert.isFalse(
+      isCompletedThreadShellDeliveryEligible({ ...base, interactionMode: "plan" as const }),
+    );
+    assert.isFalse(
+      isCompletedThreadShellDeliveryEligible({ ...base, hasActionableProposedPlan: true }),
+    );
+    assert.isFalse(
+      isCompletedThreadShellDeliveryEligible({
+        ...base,
+        pendingRuntimeRequest: { requestId: "req:1" } as never,
+      }),
+    );
+    assert.isFalse(
+      isCompletedThreadShellDeliveryEligible({ ...base, latestRunStopRequested: true }),
+    );
+    assert.isFalse(isCompletedThreadShellDeliveryEligible({ ...base, latestRunQuiet: true }));
+    assert.isFalse(
+      isCompletedThreadShellDeliveryEligible({ ...base, latestRunBackgroundWake: true }),
+    );
+  });
+
+  it("detects dirty checkouts, unpushed commits, and isolated or previously woken pushed branches without PRs while skipping clean or non-remote workspaces", () => {
+    assert.isNull(
+      evaluateLocalGitDeliveryState({
+        checkouts: [makeCheckout()],
+        hasAnyLinkedPr: false,
+      }),
+    );
+    assert.isNull(
+      evaluateLocalGitDeliveryState({
+        checkouts: [makeCheckout({ isRepo: false, hasWorkingTreeChanges: true })],
+        hasAnyLinkedPr: false,
+      }),
+    );
+    assert.isNull(
+      evaluateLocalGitDeliveryState({
+        checkouts: [makeCheckout({ hasOriginRemote: false, hasWorkingTreeChanges: true })],
+        hasAnyLinkedPr: false,
+      }),
+    );
+    // Clean pushed branch on shared/borrowed checkout or with a prior terminal PR must not false-trigger.
+    assert.isNull(
+      evaluateLocalGitDeliveryState({
+        checkouts: [
+          makeCheckout({
+            isIsolatedWorktree: false,
+            hasUpstream: true,
+            aheadCount: 0,
+            aheadOfDefaultCount: 2,
+          }),
+        ],
+        hasAnyLinkedPr: false,
+      }),
+    );
+    assert.isNull(
+      evaluateLocalGitDeliveryState({
+        checkouts: [makeCheckout({ hasUpstream: true, aheadCount: 0, aheadOfDefaultCount: 2 })],
+        hasAnyLinkedPr: true,
+      }),
+    );
+
+    const dirty = evaluateLocalGitDeliveryState({
+      checkouts: [
+        makeCheckout({
+          isIsolatedWorktree: false,
+          hasWorkingTreeChanges: true,
+          workingTreeFiles: [{ path: "src/app.ts", insertions: 3, deletions: 1 }],
+        }),
+      ],
+      hasAnyLinkedPr: false,
+    });
+    assert.isNotNull(dirty);
+    assert.include(dirty?.summary ?? "", "1 uncommitted file");
+
+    const unpushed = evaluateLocalGitDeliveryState({
+      checkouts: [makeCheckout({ isIsolatedWorktree: false, aheadCount: 2, headSha: "sha-2" })],
+      hasAnyLinkedPr: false,
+    });
+    assert.isNotNull(unpushed);
+    assert.include(unpushed?.summary ?? "", "2 unpushed commits");
+    assert.notEqual(unpushed?.branchFingerprint, dirty?.branchFingerprint);
+
+    const pushedIsolated = evaluateLocalGitDeliveryState({
+      checkouts: [makeCheckout({ hasUpstream: true, aheadCount: 0, aheadOfDefaultCount: 1 })],
+      hasAnyLinkedPr: false,
+    });
+    assert.isNotNull(pushedIsolated);
+    assert.include(pushedIsolated?.summary ?? "", "ahead of default branch with no open PR");
+
+    // A non-isolated checkout already woken for local delivery still wakes once if pushed without a PR.
+    const pushedSharedAfterPriorWake = evaluateLocalGitDeliveryState({
+      checkouts: [
+        makeCheckout({
+          isIsolatedWorktree: false,
+          hasUpstream: true,
+          aheadCount: 0,
+          aheadOfDefaultCount: 1,
+        }),
+      ],
+      hasAnyLinkedPr: false,
+      hasPriorDeliveryWake: true,
+    });
+    assert.isNotNull(pushedSharedAfterPriorWake);
+    assert.include(
+      pushedSharedAfterPriorWake?.summary ?? "",
+      "ahead of default branch with no open PR",
+    );
+  });
+
+  it("skips repeated wakes on deferral, same runId, or identical branch fingerprint and persists bounded entries", () => {
+    const existing = {
+      threadId: THREAD_ID,
+      lastRunId: "run:1",
+      branchFingerprint: "fp-1",
+    };
+    assert.isTrue(
+      shouldSkipCompletedDeliveryWake(undefined, {
+        runId: RunId.make("run:2"),
+        branchFingerprint: "fp-2",
+        deferredLocal: true,
+      }),
+    );
+    assert.isTrue(
+      shouldSkipCompletedDeliveryWake(existing, {
+        runId: RunId.make("run:1"),
+        branchFingerprint: "fp-2",
+        deferredLocal: false,
+      }),
+    );
+    assert.isTrue(
+      shouldSkipCompletedDeliveryWake(existing, {
+        runId: RunId.make("run:2"),
+        branchFingerprint: "fp-1",
+        deferredLocal: false,
+      }),
+    );
+    assert.isFalse(
+      shouldSkipCompletedDeliveryWake(existing, {
+        runId: RunId.make("run:2"),
+        branchFingerprint: "fp-2",
+        deferredLocal: false,
+      }),
+    );
+
+    const many = Array.from(
+      { length: MAX_PERSISTED_COMPLETED_DELIVERY_WAKES + 10 },
+      (_, index) => ({
+        threadId: ThreadId.make(`thread:delivery-${index + 1}`),
+        lastRunId: `run:${index + 1}`,
+        branchFingerprint: `fp:${index + 1}`,
+      }),
+    );
+    const encoded = encodeSupervisionReconcileState({
+      version: 1,
+      prFaults: [],
+      failedRunWakeKeys: [],
+      completedDeliveryWakes: many,
+    });
+    const decoded = decodeSupervisionReconcileState(encoded);
+    assert.isTrue(decoded._tag === "Some");
+    if (decoded._tag === "Some") {
+      assert.deepEqual(
+        decoded.value.completedDeliveryWakes,
+        many.slice(-MAX_PERSISTED_COMPLETED_DELIVERY_WAKES),
+      );
     }
   });
 });
