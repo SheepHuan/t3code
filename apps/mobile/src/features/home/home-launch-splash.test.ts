@@ -5,15 +5,21 @@ import { splashCanHide } from "./home-launch-splash";
 const launched = {
   preferencesReady: true,
   shellCachesRead: true,
+  tagCachesRead: true,
   homeRowsPending: false,
   waitEnded: false,
 };
 
 it.each([
   {
-    name: "hides when the cached shells are read and no rows wait for layout",
+    name: "hides when the cached shells and tags are read and no rows wait for layout",
     input: launched,
     hides: true,
+  },
+  {
+    name: "waits until cached tags have been read",
+    input: { ...launched, tagCachesRead: false },
+    hides: false,
   },
   {
     name: "stops waiting for rows at the limit",

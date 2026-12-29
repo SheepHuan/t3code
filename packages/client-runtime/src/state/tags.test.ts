@@ -28,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -41,6 +42,7 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as Persistence from "../platform/persistence.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { runAtomCommand } from "./runtime.ts";
 import {
@@ -1316,5 +1318,315 @@ describe("reconcileConnectedTags", () => {
       assert.equal(rpcCalls.length, 1);
       assert.equal(rpcCalls[0]?.env, envRemoteA);
     }),
+  );
+});
+
+describe("createTagAtoms offline cache hydration and retention", () => {
+  it.effect(
+    "hydrates cached tags before connecting, preserves identity on unchanged reconnect, retains updates across disconnect, and skips saving removed environments",
+    () =>
+      Effect.gen(function* () {
+        const tagBeidou = makeTag({
+          id: "tag-beidou",
+          name: "北斗",
+          updatedByEnvironmentId: envLocal,
+        });
+        const tagT3 = makeTag({
+          id: "tag-t3",
+          name: "T3code",
+          sortOrder: 1,
+          updatedAt: IsoDateTime.make("2026-12-02T00:00:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+        });
+        const cachedSnapshot: TagRegistrySnapshot = {
+          tags: [tagBeidou],
+          repositoryTags: [
+            {
+              repositoryKey: "github.com/org/beidou",
+              tagId: tagBeidou.id,
+              updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+              updatedByEnvironmentId: envLocal,
+              deletedAt: null,
+            },
+          ],
+        };
+        const updatedSnapshot: TagRegistrySnapshot = {
+          tags: [tagBeidou, tagT3],
+          repositoryTags: [
+            ...cachedSnapshot.repositoryTags,
+            {
+              repositoryKey: "github.com/org/t3code",
+              tagId: tagT3.id,
+              updatedAt: IsoDateTime.make("2026-12-02T00:00:00.000Z"),
+              updatedByEnvironmentId: envLocal,
+              deletedAt: null,
+            },
+          ],
+        };
+        const emptySnapshot: TagRegistrySnapshot = { tags: [], repositoryTags: [] };
+
+        const storedTags = new Map<EnvironmentId, TagRegistrySnapshot>([
+          [envLocal, cachedSnapshot],
+        ]);
+        const loadTagCounts = new Map<EnvironmentId, number>();
+        const savedHistory: Array<{
+          readonly environmentId: EnvironmentId;
+          readonly snapshot: TagRegistrySnapshot;
+        }> = [];
+        let onSaveTag:
+          | ((environmentId: EnvironmentId, snapshot: TagRegistrySnapshot) => void)
+          | undefined;
+
+        const cacheStore = Persistence.EnvironmentCacheStore.of({
+          loadShell: () => Effect.succeedNone,
+          saveShell: () => Effect.void,
+          loadThread: () => Effect.succeedNone,
+          saveThread: () => Effect.void,
+          removeThread: () => Effect.void,
+          loadServerConfig: () => Effect.succeedNone,
+          saveServerConfig: () => Effect.void,
+          loadTags: (environmentId) =>
+            Effect.sync(() => {
+              loadTagCounts.set(environmentId, (loadTagCounts.get(environmentId) ?? 0) + 1);
+              return Option.fromNullishOr(storedTags.get(environmentId));
+            }),
+          saveTags: (environmentId, snapshot) =>
+            Effect.sync(() => {
+              storedTags.set(environmentId, snapshot);
+              savedHistory.push({ environmentId, snapshot });
+              onSaveTag?.(environmentId, snapshot);
+            }),
+          loadVcsRefs: () => Effect.succeedNone,
+          saveVcsRefs: () => Effect.void,
+          removeVcsRefs: () => Effect.void,
+          clearVcsRefs: () => Effect.void,
+          clear: (environmentId) =>
+            Effect.sync(() => {
+              storedTags.delete(environmentId);
+            }),
+        });
+
+        let liveQueue = yield* Queue.unbounded<TagRegistrySnapshot>();
+        let liveSubscribed = yield* Deferred.make<void>();
+        const makeSupervisor = (environmentId: EnvironmentId) =>
+          Effect.gen(function* () {
+            const session = yield* SubscriptionRef.make(
+              Option.some({
+                transport: "noise",
+                authSessionState: {
+                  authenticated: true,
+                  permissions: [AuthOrchestrationOperateScope],
+                },
+                client: {
+                  [WS_METHODS.tagsSubscribe]: () =>
+                    Stream.unwrap(
+                      Deferred.succeed(liveSubscribed, undefined).pipe(
+                        Effect.as(Stream.fromQueue(liveQueue)),
+                      ),
+                    ),
+                },
+              } as unknown as RpcSession.RpcSession),
+            );
+            return EnvironmentSupervisor.EnvironmentSupervisor.of({
+              target: new PrimaryConnectionTarget({
+                environmentId,
+                label: environmentId,
+                httpBaseUrl: "https://tags.example.test",
+                wsBaseUrl: "wss://tags.example.test",
+              }),
+              state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+                ...AVAILABLE_CONNECTION_STATE,
+                desired: true,
+                network: "online",
+                phase: "connected",
+                attempt: 1,
+                generation: 1,
+              }),
+              session,
+              prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+                Option.some({ transport: "noise" } as unknown as PreparedConnection),
+              ),
+              connect: Effect.void,
+              disconnect: Effect.void,
+              retryNow: Effect.void,
+            } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+          });
+
+        const supervisors = new Map([
+          [envLocal, yield* makeSupervisor(envLocal)],
+          [envRemoteA, yield* makeSupervisor(envRemoteA)],
+        ]);
+        const entries = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, unknown>>(
+          new Map([
+            [envLocal, { enabled: true }],
+            [envRemoteA, { enabled: true }],
+          ]),
+        );
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          environmentId,
+          effect,
+        ) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          environmentId,
+          stream,
+        ) =>
+          Stream.provideService(
+            stream,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run,
+          followStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const atomRegistry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => atomRegistry.dispose()));
+
+        const connectedIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
+        const cachedIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envLocal, envRemoteA]);
+        const runtime = Atom.runtime(
+          Layer.merge(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheStore),
+          ),
+        );
+        const tagAtoms = createTagAtoms(runtime, {
+          connectedEnvironmentIdsAtom: connectedIdsAtom,
+          cachedEnvironmentIdsAtom: cachedIdsAtom,
+        });
+
+        const awaitAtomPredicate = <A>(
+          atom: Atom.Atom<A>,
+          predicate: (value: A) => boolean,
+        ): Effect.Effect<A> =>
+          Effect.callback<A>((resume) => {
+            const current = atomRegistry.get(atom);
+            if (predicate(current)) {
+              resume(Effect.succeed(current));
+              return;
+            }
+            const unsubscribe = atomRegistry.subscribe(atom, (next) => {
+              if (predicate(next)) {
+                unsubscribe();
+                resume(Effect.succeed(next));
+              }
+            });
+            return Effect.sync(unsubscribe);
+          });
+
+        const mergedAtom = tagAtoms.mergedRegistryAtom as ReturnType<
+          typeof tagAtoms.makeMergedRegistryAtom
+        >;
+        let unmountMerged = atomRegistry.mount(mergedAtom);
+        yield* Effect.addFinalizer(() => Effect.sync(() => unmountMerged()));
+        yield* AtomRegistry.mount(atomRegistry, tagAtoms.cacheReadAtom(envLocal));
+        yield* AtomRegistry.mount(atomRegistry, tagAtoms.cacheReadAtom(envRemoteA));
+
+        // 1. Cold start while disconnected: cache reads complete for both envs and cached tags hydrate immediately.
+        yield* awaitAtomPredicate(tagAtoms.cacheReadAtom(envLocal), Boolean);
+        yield* awaitAtomPredicate(tagAtoms.cacheReadAtom(envRemoteA), Boolean);
+        const hydrated = yield* awaitAtomPredicate(mergedAtom, (reg) => reg.tags.length === 1);
+        assert.deepEqual(
+          hydrated.tags.map((tag) => tag.id),
+          [tagBeidou.id],
+        );
+        assert.deepEqual(
+          getTagsForRepositoryKey(hydrated, "github.com/org/beidou").map((tag) => tag.id),
+          [tagBeidou.id],
+        );
+
+        // 2. Connect: while waiting for the first live frame, cached tags stay visible without flickering.
+        atomRegistry.set(connectedIdsAtom, [envLocal]);
+        yield* Deferred.await(liveSubscribed);
+        assert.equal(atomRegistry.get(mergedAtom), hydrated);
+
+        // First live frame identical to cache keeps the exact same MergedTagRegistry reference.
+        const clonedCachedSnapshot: TagRegistrySnapshot = {
+          tags: cachedSnapshot.tags.map((tag) => ({ ...tag })),
+          repositoryTags: cachedSnapshot.repositoryTags.map((binding) => ({ ...binding })),
+        };
+        yield* Queue.offer(liveQueue, clonedCachedSnapshot);
+        yield* Effect.yieldNow;
+        assert.equal(atomRegistry.get(mergedAtom), hydrated);
+
+        // 3. Live tag update appears immediately; disconnecting retains it and flushes it to cache.
+        const savedUpdated = yield* Deferred.make<void>();
+        onSaveTag = (env, snapshot) => {
+          if (env === envLocal && snapshot.tags.length === 2) {
+            Deferred.doneUnsafe(savedUpdated, Exit.void);
+          }
+        };
+        yield* Queue.offer(liveQueue, updatedSnapshot);
+        const afterLiveUpdate = yield* awaitAtomPredicate(
+          mergedAtom,
+          (reg) => reg.tags.length === 2,
+        );
+        assert.deepEqual(
+          afterLiveUpdate.tags.map((tag) => tag.id),
+          [tagBeidou.id, tagT3.id],
+        );
+
+        atomRegistry.set(connectedIdsAtom, []);
+        yield* Deferred.await(savedUpdated);
+        assert.equal(atomRegistry.get(mergedAtom), afterLiveUpdate);
+        assert.equal(storedTags.get(envLocal)?.tags.length, 2);
+        // Unchanged first frame did not write a redundant cache entry, and connect reused the startup disk read.
+        assert.equal(savedHistory.length, 1);
+        assert.equal(loadTagCounts.get(envLocal), 1);
+
+        // 3b. Unmounting and remounting mergedRegistryAtom (e.g. iPhone tab switch) while cacheReadAtom
+        // stays mounted keeps the latest live snapshot instead of reverting to the launch-time disk read.
+        unmountMerged();
+        unmountMerged = atomRegistry.mount(mergedAtom);
+        const remountedOffline = atomRegistry.get(mergedAtom);
+        assert.deepEqual(
+          remountedOffline.tags.map((tag) => tag.id),
+          [tagBeidou.id, tagT3.id],
+        );
+
+        // 4. Reconnect with an empty snapshot (all tags deleted) and disconnect: old tags must not resurrect.
+        liveQueue = yield* Queue.unbounded<TagRegistrySnapshot>();
+        liveSubscribed = yield* Deferred.make<void>();
+        const savedEmpty = yield* Deferred.make<void>();
+        onSaveTag = (env, snapshot) => {
+          if (env === envLocal && snapshot.tags.length === 0) {
+            Deferred.doneUnsafe(savedEmpty, Exit.void);
+          }
+        };
+        atomRegistry.set(connectedIdsAtom, [envLocal]);
+        yield* Deferred.await(liveSubscribed);
+        assert.equal(atomRegistry.get(mergedAtom), remountedOffline);
+        yield* Queue.offer(liveQueue, emptySnapshot);
+        yield* awaitAtomPredicate(mergedAtom, (reg) => reg.tags.length === 0);
+
+        atomRegistry.set(connectedIdsAtom, []);
+        yield* Deferred.await(savedEmpty);
+        assert.deepEqual(atomRegistry.get(mergedAtom).tags, []);
+        assert.deepEqual(storedTags.get(envLocal), emptySnapshot);
+        assert.equal(loadTagCounts.get(envLocal), 1);
+
+        // 5. Removing an environment before scope close suppresses finalizer cache writes.
+        liveQueue = yield* Queue.unbounded<TagRegistrySnapshot>();
+        liveSubscribed = yield* Deferred.make<void>();
+        onSaveTag = undefined;
+        atomRegistry.set(connectedIdsAtom, [envLocal]);
+        yield* Deferred.await(liveSubscribed);
+        yield* Queue.offer(liveQueue, cachedSnapshot);
+        yield* awaitAtomPredicate(mergedAtom, (reg) => reg.tags.length === 1);
+
+        yield* SubscriptionRef.set(entries, new Map([[envRemoteA, { enabled: true }]]));
+        storedTags.delete(envLocal);
+        atomRegistry.set(connectedIdsAtom, []);
+        atomRegistry.set(cachedIdsAtom, [envRemoteA]);
+        yield* awaitAtomPredicate(mergedAtom, (reg) => reg.tags.length === 0);
+        assert.isFalse(storedTags.has(envLocal));
+      }),
   );
 });

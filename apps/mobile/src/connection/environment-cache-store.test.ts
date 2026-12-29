@@ -7,13 +7,19 @@ import {
 import {
   CommandId,
   EnvironmentId,
+  IsoDateTime,
+  ProjectIconColor,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  TagId,
+  TagName,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
+  type TagRegistrySnapshot,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "@effect/vitest";
@@ -656,5 +662,57 @@ describe("mobile SQLite environment cache store", () => {
         setListScrolling(false, scrollOwner);
       }
     }),
+  );
+
+  it.effect(
+    "round-trips cached tag snapshots, discards corrupt records, and clears on environment removal",
+    () =>
+      Effect.gen(function* () {
+        const memory = makeDatabase();
+        const store = yield* make().pipe(
+          Effect.provideService(MobileDatabase.MobileDatabase, memory.database),
+        );
+        const tagId = TagId.make("11111111-1111-4111-8111-111111111111");
+        const timestamp = IsoDateTime.make("2026-12-24T00:00:00.000Z");
+        const snapshot: TagRegistrySnapshot = {
+          tags: [
+            {
+              id: tagId,
+              name: TagName.make("T3code"),
+              normalizedName: "t3code",
+              color: ProjectIconColor.make("blue"),
+              sortOrder: 0,
+              pinnedAt: null,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              updatedByEnvironmentId: ENVIRONMENT_ID,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [
+            {
+              repositoryKey: TrimmedNonEmptyString.make("github.com/org/t3code"),
+              tagId,
+              updatedAt: timestamp,
+              updatedByEnvironmentId: ENVIRONMENT_ID,
+              deletedAt: null,
+            },
+          ],
+        };
+
+        expect(yield* store.loadTags(ENVIRONMENT_ID)).toEqual(Option.none());
+        yield* store.saveTags(ENVIRONMENT_ID, snapshot);
+        expect(Option.getOrThrow(yield* store.loadTags(ENVIRONMENT_ID))).toEqual(snapshot);
+
+        const id = cacheId(ENVIRONMENT_ID, "tags", "snapshot");
+        memory.values.set(id, "{not valid json");
+        expect(yield* store.loadTags(ENVIRONMENT_ID)).toEqual(Option.none());
+        expect(memory.removed).toContain(id);
+
+        yield* store.saveTags(ENVIRONMENT_ID, snapshot);
+        yield* store.clear(ENVIRONMENT_ID);
+        expect(yield* store.loadTags(ENVIRONMENT_ID)).toEqual(Option.none());
+      }),
   );
 });

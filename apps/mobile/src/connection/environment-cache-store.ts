@@ -13,6 +13,7 @@ import {
   type EnvironmentId,
   ServerConfig,
   ServerProviders,
+  TagRegistrySnapshot,
   VcsListRefsResult,
 } from "@t3tools/contracts";
 import { routineSpan } from "@t3tools/shared/routineSpan";
@@ -31,6 +32,7 @@ import {
 const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollIdle));
 
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
+const TAGS_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
 const MAX_RETAINED_SERVER_CONFIGS = 8;
 
@@ -69,6 +71,11 @@ const StoredServerConfig = Schema.Struct({
   environmentId: Schema.String,
   config: ServerConfig,
 });
+const StoredTagRegistrySnapshot = Schema.Struct({
+  schemaVersion: Schema.Literal(TAGS_CACHE_SCHEMA_VERSION),
+  environmentId: Schema.String,
+  snapshot: TagRegistrySnapshot,
+});
 const StoredVcsRefs = Schema.Struct({
   schemaVersion: Schema.Literal(VCS_REFS_CACHE_SCHEMA_VERSION),
   environmentId: Schema.String,
@@ -91,6 +98,12 @@ const encodeServerConfigEnvelope = Schema.encodeEffect(
       })),
     })),
   ),
+);
+const decodeStoredTagRegistrySnapshot = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(StoredTagRegistrySnapshot),
+);
+const encodeStoredTagRegistrySnapshot = Schema.encodeEffect(
+  Schema.fromJsonString(StoredTagRegistrySnapshot),
 );
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredVcsRefs));
 const encodeStoredVcsRefs = Schema.encodeEffect(Schema.fromJsonString(StoredVcsRefs));
@@ -315,6 +328,30 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         serverConfigReuse.forget(environmentId);
       },
     ),
+    loadTags: Effect.fn("MobileEnvironmentCache.loadTags")((environmentId) =>
+      loadDecodedCache({
+        database,
+        environmentId,
+        kind: "tags",
+        cacheKey: "snapshot",
+        operation: "load-tags",
+        decode: decodeStoredTagRegistrySnapshot,
+        select: (stored) =>
+          stored.environmentId === environmentId ? Option.some(stored.snapshot) : Option.none(),
+      }),
+    ),
+    saveTags: Effect.fn("MobileEnvironmentCache.saveTags")(function* (environmentId, snapshot) {
+      yield* waitUntilScrollIdle;
+      const payload = yield* encodeStoredTagRegistrySnapshot({
+        schemaVersion: TAGS_CACHE_SCHEMA_VERSION,
+        environmentId,
+        snapshot,
+      }).pipe(Effect.mapError((cause) => persistenceError("save-tags", cause)));
+      yield* waitUntilScrollIdle;
+      yield* database
+        .saveCache(environmentId, "tags", "snapshot", TAGS_CACHE_SCHEMA_VERSION, payload)
+        .pipe(Effect.mapError(mapDatabaseError("save-tags")));
+    }),
     loadVcsRefs: Effect.fn("MobileEnvironmentCache.loadVcsRefs")((environmentId, cwd) =>
       loadDecodedCache({
         database,

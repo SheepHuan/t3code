@@ -36,7 +36,13 @@ import {
   pullRequestRoutingPermissionFor,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
-import { EnvironmentId, ServerConfig, ThreadId, VcsListRefsResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ServerConfig,
+  TagRegistrySnapshot,
+  ThreadId,
+  VcsListRefsResult,
+} from "@t3tools/contracts";
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -51,11 +57,12 @@ import { projectFaviconCache } from "../assets/projectFaviconCache";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 
 const DATABASE_NAME = "t3code:connection-runtime";
-const DATABASE_VERSION = 5;
+const DATABASE_VERSION = 6;
 const CATALOG_STORE_NAME = "catalog";
 const SHELL_STORE_NAME = "shell";
 const THREAD_STORE_NAME = "thread";
 const SERVER_CONFIG_STORE_NAME = "server-config";
+const TAGS_STORE_NAME = "tags";
 const VCS_REFS_STORE_NAME = "vcs-refs";
 const QUERY_STORE_NAME = "query";
 const QUERY_UPDATED_INDEX_NAME = "environment-updated";
@@ -77,6 +84,12 @@ const StoredServerConfig = Schema.Struct({
   config: ServerConfig,
 });
 const StoredServerConfigJson = Schema.fromJsonString(StoredServerConfig);
+const StoredTagRegistrySnapshot = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  environmentId: EnvironmentId,
+  snapshot: TagRegistrySnapshot,
+});
+const StoredTagRegistrySnapshotJson = Schema.fromJsonString(StoredTagRegistrySnapshot);
 const StoredVcsRefs = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   environmentId: EnvironmentId,
@@ -101,6 +114,8 @@ const decodeStoredShellSnapshot = (raw: string) =>
 const decodeStoredThreadSnapshot = Schema.decodeUnknownEffect(StoredThreadSnapshotJson);
 const decodeStoredServerConfig = Schema.decodeUnknownEffect(StoredServerConfigJson);
 const encodeStoredServerConfig = Schema.encodeEffect(StoredServerConfigJson);
+const decodeStoredTagRegistrySnapshot = Schema.decodeUnknownEffect(StoredTagRegistrySnapshotJson);
+const encodeStoredTagRegistrySnapshot = Schema.encodeEffect(StoredTagRegistrySnapshotJson);
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(StoredVcsRefsJson);
 const encodeStoredVcsRefs = Schema.encodeEffect(StoredVcsRefsJson);
 
@@ -169,6 +184,8 @@ const PERSISTENCE_FAILURE = {
     msg`Could not load server config: ${{ cause }}`,
   "save-server-config": ({ cause }: { cause: string }) =>
     msg`Could not save server config: ${{ cause }}`,
+  "load-tags": ({ cause }: { cause: string }) => msg`Could not load tags: ${{ cause }}`,
+  "save-tags": ({ cause }: { cause: string }) => msg`Could not save tags: ${{ cause }}`,
   "load-vcs-refs": ({ cause }: { cause: string }) => msg`Could not load vcs refs: ${{ cause }}`,
   "save-vcs-refs": ({ cause }: { cause: string }) => msg`Could not save vcs refs: ${{ cause }}`,
   "remove-vcs-refs": ({ cause }: { cause: string }) => msg`Could not remove vcs refs: ${{ cause }}`,
@@ -206,6 +223,9 @@ const openDatabase = Effect.fn("web.connectionStorage.openDatabase")(function* (
         }
         if (!request.result.objectStoreNames.contains(SERVER_CONFIG_STORE_NAME)) {
           request.result.createObjectStore(SERVER_CONFIG_STORE_NAME);
+        }
+        if (!request.result.objectStoreNames.contains(TAGS_STORE_NAME)) {
+          request.result.createObjectStore(TAGS_STORE_NAME);
         }
         if (!request.result.objectStoreNames.contains(VCS_REFS_STORE_NAME)) {
           request.result.createObjectStore(VCS_REFS_STORE_NAME);
@@ -1064,6 +1084,42 @@ export const layer = Layer.effectContext(
             : persistenceError("save-server-config", cause),
         ),
       ),
+      loadTags: Effect.fn("Persistence.EnvironmentCacheStore.loadTags")(function (environmentId) {
+        return readDatabaseValue(database, TAGS_STORE_NAME, environmentId).pipe(
+          Effect.flatMap((raw) => {
+            if (typeof raw !== "string") {
+              return Effect.succeedNone;
+            }
+            return decodeOrDiscardOrchestrationCache(
+              decodeStoredTagRegistrySnapshot(raw).pipe(
+                Effect.mapError((cause) => persistenceError("load-tags", cause)),
+                Effect.map((stored) =>
+                  stored.environmentId === environmentId
+                    ? Option.some(stored.snapshot)
+                    : Option.none(),
+                ),
+              ),
+              removeDatabaseValue(database, TAGS_STORE_NAME, environmentId),
+            );
+          }),
+          Effect.mapError((cause) => persistenceError("load-tags", cause)),
+        );
+      }),
+      saveTags: Effect.fn("storage.saveTags")(
+        function* (environmentId, snapshot) {
+          const encoded = yield* encodeStoredTagRegistrySnapshot({
+            schemaVersion: 1,
+            environmentId,
+            snapshot,
+          }).pipe(Effect.mapError((cause) => persistenceError("save-tags", cause)));
+          yield* writeDatabaseValue(database, TAGS_STORE_NAME, environmentId, encoded);
+        },
+        Effect.mapError((cause) =>
+          cause._tag === "ConnectionPersistenceError"
+            ? cause
+            : persistenceError("save-tags", cause),
+        ),
+      ),
       loadThread: Effect.fn("Persistence.EnvironmentCacheStore.loadThread")(
         function (environmentId, threadId) {
           return readDatabaseValue(
@@ -1211,6 +1267,7 @@ export const layer = Layer.effectContext(
               IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`),
             ),
             removeDatabaseValue(database, SERVER_CONFIG_STORE_NAME, environmentId),
+            removeDatabaseValue(database, TAGS_STORE_NAME, environmentId),
             removeDatabaseValuesInRange(
               database,
               VCS_REFS_STORE_NAME,

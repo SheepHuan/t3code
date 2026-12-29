@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
   type ServerConfig,
+  type TagRegistrySnapshot,
   type ThreadId,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
@@ -43,6 +44,8 @@ export class ConnectionPersistenceError extends Schema.TaggedError<
     "remove-thread",
     "load-server-config",
     "save-server-config",
+    "load-tags",
+    "save-tags",
     "load-vcs-refs",
     "save-vcs-refs",
     "remove-vcs-refs",
@@ -131,6 +134,13 @@ export class EnvironmentCacheStore extends Context.Service<
     readonly saveServerConfig: (
       environmentId: EnvironmentId,
       config: ServerConfig,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly loadTags: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<TagRegistrySnapshot>, ConnectionPersistenceError>;
+    readonly saveTags: (
+      environmentId: EnvironmentId,
+      snapshot: TagRegistrySnapshot,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * Query-specific lists are not cached because they are incomplete and unsafe

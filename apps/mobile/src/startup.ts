@@ -12,6 +12,7 @@ import {
 import { appAtomRegistry } from "./state/atom-registry";
 import { mobilePreferencesAtom } from "./state/preferences";
 import { shellCachesReadAtom } from "./state/shell";
+import { tagCachesReadAtom } from "./state/tags";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
@@ -77,8 +78,9 @@ function startRememberedThreadPreopen(): () => void {
 }
 
 const startupDisposers = [
-  // Mounts the connection catalog and fans out to each enabled environment's cached shell
-  // and opening-session sync before App's UI module graph evaluates.
+  // Mounts the connection catalog and fans out to each enabled environment's cached tags,
+  // cached shell, and opening-session sync before App's UI module graph evaluates.
+  appAtomRegistry.mount(tagCachesReadAtom),
   appAtomRegistry.mount(shellCachesReadAtom),
   appAtomRegistry.mount(mobilePreferencesAtom),
   startRememberedThreadPreopen(),

@@ -28,17 +28,27 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as Persistence from "../platform/persistence.ts";
 import { type EnvironmentRpcInput, requestGuarded } from "../rpc/client.ts";
+import { runCachePersistence } from "./cachePersistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
   createRuntimeCommand,
+  followStreamInEnvironment,
   withEnvironmentRpcPermissions,
 } from "./runtime.ts";
+import { sameData } from "./sameData.ts";
 
 const EMPTY_TAG_REGISTRY_SNAPSHOT: TagRegistrySnapshot = Object.freeze({
   tags: [],
@@ -1071,6 +1081,187 @@ export interface ReconcileTagsCommandInput {
 }
 
 const DEFAULT_TAG_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS = 5_000;
+const TAG_CACHE_PERSIST_INTERVAL = "2 seconds";
+
+export interface EnvironmentTagCacheState {
+  readonly cacheRead: boolean;
+  readonly snapshot: TagRegistrySnapshot | null;
+}
+
+const EMPTY_ENVIRONMENT_TAG_CACHE_STATE: EnvironmentTagCacheState = Object.freeze({
+  cacheRead: false,
+  snapshot: null,
+});
+
+interface SharedTagCacheEntry {
+  readonly state: SubscriptionRef.SubscriptionRef<EnvironmentTagCacheState>;
+  readonly persistenceLock: Semaphore.Semaphore;
+  lastPersisted: TagRegistrySnapshot | undefined;
+  lastPersistedLoaded: boolean;
+  readers: number;
+}
+
+function createSharedTagCacheRegistry() {
+  const entries = new Map<EnvironmentId, SharedTagCacheEntry>();
+  const acquire = (environmentId: EnvironmentId) =>
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        let entry = entries.get(environmentId);
+        if (entry === undefined) {
+          const state = yield* SubscriptionRef.make<EnvironmentTagCacheState>(
+            EMPTY_ENVIRONMENT_TAG_CACHE_STATE,
+          );
+          entry = entries.get(environmentId);
+          if (entry === undefined) {
+            entry = {
+              state,
+              persistenceLock: Semaphore.makeUnsafe(1),
+              lastPersisted: undefined,
+              lastPersistedLoaded: false,
+              readers: 0,
+            };
+            entries.set(environmentId, entry);
+          }
+        }
+        entry.readers += 1;
+        return entry;
+      }),
+      (entry) =>
+        Effect.sync(() => {
+          entry.readers -= 1;
+          if (entry.readers === 0 && entries.get(environmentId) === entry) {
+            entries.delete(environmentId);
+          }
+        }),
+    );
+
+  const loadPersistedOnce = (
+    entry: SharedTagCacheEntry,
+    environmentId: EnvironmentId,
+    cache: Persistence.EnvironmentCacheStore["Service"],
+  ) =>
+    entry.persistenceLock.withPermit(
+      Effect.gen(function* () {
+        if (entry.lastPersistedLoaded) return;
+        const cached = yield* cache.loadTags(environmentId).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not load cached environment tags.", {
+              environmentId,
+              error: String(error),
+            }).pipe(Effect.as(Option.none<TagRegistrySnapshot>())),
+          ),
+        );
+        entry.lastPersistedLoaded = true;
+        entry.lastPersisted = Option.getOrUndefined(cached);
+      }),
+    );
+
+  return { acquire, loadPersistedOnce };
+}
+
+const makePersistLiveTagStream =
+  (sharedCache: ReturnType<typeof createSharedTagCacheRegistry>) =>
+  <E, R>(
+    stream: Stream.Stream<TagRegistrySnapshot, E, R>,
+  ): Stream.Stream<TagRegistrySnapshot, E, R | EnvironmentSupervisor.EnvironmentSupervisor> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+        const environmentId = supervisor.target.environmentId;
+        const entry = yield* sharedCache.acquire(environmentId);
+        const publishInMemory = (snapshot: TagRegistrySnapshot) =>
+          SubscriptionRef.update(entry.state, (current) =>
+            current.snapshot !== null && sameData(current.snapshot, snapshot)
+              ? current.cacheRead
+                ? current
+                : { cacheRead: true, snapshot: current.snapshot }
+              : { cacheRead: true, snapshot },
+          );
+
+        const cache = yield* Effect.serviceOption(Persistence.EnvironmentCacheStore);
+        if (Option.isNone(cache)) {
+          return stream.pipe(Stream.tap(publishInMemory));
+        }
+
+        const registry = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRegistry);
+        const checkRegistered = Option.match(registry, {
+          onNone: () => Effect.succeed(true),
+          onSome: (service) =>
+            service.entries === undefined
+              ? Effect.succeed(true)
+              : SubscriptionRef.get(service.entries).pipe(
+                  Effect.map((registered) => registered.has(environmentId)),
+                ),
+        });
+        // Only a removal counts: an environment the registry never listed still saves its cache.
+        const isEnvironmentRegistered = (yield* checkRegistered)
+          ? checkRegistered
+          : Effect.succeed(true);
+        const persistence = yield* Queue.sliding<TagRegistrySnapshot>(1);
+        const pendingPersistence = yield* Ref.make<Option.Option<TagRegistrySnapshot>>(
+          Option.none(),
+        );
+
+        const persist = Effect.fnUntraced(function* (snapshot: TagRegistrySnapshot) {
+          if (!(yield* isEnvironmentRegistered)) return true;
+          if (!entry.lastPersistedLoaded) {
+            const cached = yield* cache.value
+              .loadTags(environmentId)
+              .pipe(Effect.orElseSucceed(() => Option.none<TagRegistrySnapshot>()));
+            entry.lastPersistedLoaded = true;
+            entry.lastPersisted = Option.getOrUndefined(cached);
+          }
+          if (entry.lastPersisted !== undefined && sameData(entry.lastPersisted, snapshot)) {
+            return true;
+          }
+          const saved = yield* cache.value.saveTags(environmentId, snapshot).pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              Effect.logWarning("Could not persist cached environment tags.", {
+                environmentId,
+                error: String(error),
+              }).pipe(Effect.as(false)),
+            ),
+          );
+          if (saved) {
+            entry.lastPersisted = snapshot;
+          }
+          return saved;
+        }, entry.persistenceLock.withPermit);
+
+        const persistPending = Effect.fnUntraced(function* (snapshot: TagRegistrySnapshot) {
+          if (!(yield* persist(snapshot))) return;
+          yield* Ref.update(pendingPersistence, (pending) =>
+            Option.isSome(pending) && pending.value === snapshot ? Option.none() : pending,
+          );
+        });
+
+        yield* Effect.addFinalizer(() =>
+          Ref.get(pendingPersistence).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: (snapshot) => persist(snapshot).pipe(Effect.asVoid),
+              }),
+            ),
+          ),
+        );
+
+        yield* runCachePersistence(persistence, persistPending, TAG_CACHE_PERSIST_INTERVAL).pipe(
+          Effect.forkScoped,
+        );
+
+        return stream.pipe(
+          Stream.tap((snapshot) =>
+            publishInMemory(snapshot).pipe(
+              Effect.andThen(Ref.set(pendingPersistence, Option.some(snapshot))),
+              Effect.andThen(Queue.offer(persistence, snapshot)),
+              Effect.asVoid,
+            ),
+          ),
+        );
+      }),
+    );
 
 const awaitSubscriptionAtomValue = <A, E>(
   atomRegistry: AtomRegistry.AtomRegistry,
@@ -1114,6 +1305,11 @@ const awaitSubscriptionAtomValue = <A, E>(
 
 export interface CreateTagAtomsOptions {
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  /**
+   * Environments whose persisted/retained tag snapshots stay merged while offline or connecting
+   * (typically every enabled environment from the catalog). Defaults to `connectedEnvironmentIdsAtom`.
+   */
+  readonly cachedEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly primaryEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
   readonly getEnvironmentCapabilities?: (
     atomRegistry: AtomRegistry.AtomRegistry,
@@ -1127,11 +1323,58 @@ export function createTagAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
   options?: CreateTagAtomsOptions,
 ) {
+  const sharedCache = createSharedTagCacheRegistry();
   const environmentTagsAtom = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:tags",
     tag: WS_METHODS.tagsSubscribe,
     idleTtlMs: 0,
+    transform: makePersistLiveTagStream(sharedCache),
   });
+
+  const cachedEnvironmentTagsAtom = Atom.family((environmentId: EnvironmentId) =>
+    runtime
+      .atom(
+        followStreamInEnvironment(
+          environmentId,
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const entry = yield* sharedCache.acquire(environmentId);
+              const cache = yield* Effect.serviceOption(Persistence.EnvironmentCacheStore);
+              if (Option.isSome(cache)) {
+                yield* sharedCache.loadPersistedOnce(entry, environmentId, cache.value);
+              } else {
+                entry.lastPersistedLoaded = true;
+              }
+              yield* SubscriptionRef.update(entry.state, (current) =>
+                current.snapshot !== null
+                  ? current.cacheRead
+                    ? current
+                    : { cacheRead: true, snapshot: current.snapshot }
+                  : { cacheRead: true, snapshot: entry.lastPersisted ?? null },
+              );
+              return SubscriptionRef.changes(entry.state);
+            }),
+          ),
+        ),
+        { initialValue: EMPTY_ENVIRONMENT_TAG_CACHE_STATE },
+      )
+      .pipe(Atom.withLabel(`environment-data:tags:cache:${environmentId}`)),
+  );
+
+  const cachedEnvironmentTagsValueAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      AsyncResult.getOrElse(
+        get(cachedEnvironmentTagsAtom(environmentId)),
+        () => EMPTY_ENVIRONMENT_TAG_CACHE_STATE,
+      ),
+    ).pipe(Atom.withLabel(`environment-data:tags:cache-value:${environmentId}`)),
+  );
+
+  const cacheReadAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(cachedEnvironmentTagsValueAtom(environmentId)).cacheRead).pipe(
+      Atom.withLabel(`environment-data:tags:cache-read:${environmentId}`),
+    ),
+  );
 
   const syncApply = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:tags:sync-apply",
@@ -1143,19 +1386,90 @@ export function createTagAtoms<R, E>(
 
   const makeMergedRegistryAtom = (
     connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>,
-  ): Atom.Atom<MergedTagRegistry> =>
-    Atom.make((get) => {
-      const envIds = get(connectedEnvironmentIdsAtom);
-      if (envIds.length === 0) return EMPTY_MERGED_TAG_REGISTRY;
-      const snapshots: Array<TagRegistrySnapshot> = [];
-      for (const environmentId of envIds) {
-        const result = get(environmentTagsAtom({ environmentId, input: {} }));
-        if (AsyncResult.isSuccess(result)) {
-          snapshots.push(result.value);
-        }
+    cachedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>> = connectedEnvironmentIdsAtom,
+  ): Atom.Atom<MergedTagRegistry> => {
+    const connectedSetAtom = Atom.make((get): ReadonlySet<EnvironmentId> => {
+      const ids = get(connectedEnvironmentIdsAtom);
+      const previous = Option.getOrNull(get.self<ReadonlySet<EnvironmentId>>());
+      if (
+        previous !== null &&
+        previous.size === ids.length &&
+        ids.every((id) => previous.has(id))
+      ) {
+        return previous;
       }
-      return deriveMergedTagRegistry(snapshots);
-    }).pipe(Atom.withLabel("merged-tag-registry"));
+      return new Set(ids);
+    }).pipe(Atom.withLabel("tag-connected-environment-id-set"));
+
+    const isConnectedAtom = Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => get(connectedSetAtom).has(environmentId)).pipe(
+        Atom.withLabel(`environment-data:tags:connected:${environmentId}`),
+      ),
+    );
+
+    const effectiveSnapshotAtom = Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get): TagRegistrySnapshot | null => {
+        const previous = Option.getOrNull(get.self<TagRegistrySnapshot | null>());
+        const cached = get(cachedEnvironmentTagsValueAtom(environmentId));
+        if (get(isConnectedAtom(environmentId))) {
+          const live = get(environmentTagsAtom({ environmentId, input: {} }));
+          if (AsyncResult.isSuccess(live)) {
+            return previous !== null && sameData(previous, live.value) ? previous : live.value;
+          }
+        }
+        return previous ?? cached.snapshot;
+      }).pipe(Atom.withLabel(`environment-data:tags:effective:${environmentId}`)),
+    );
+
+    const stateAtom = Atom.make(
+      (
+        get,
+      ): {
+        readonly snapshots: ReadonlyArray<TagRegistrySnapshot>;
+        readonly merged: MergedTagRegistry;
+      } => {
+        const cachedIds = get(cachedEnvironmentIdsAtom);
+        const connectedIds =
+          cachedEnvironmentIdsAtom === connectedEnvironmentIdsAtom
+            ? cachedIds
+            : get(connectedEnvironmentIdsAtom);
+        const seen = new Set<EnvironmentId>();
+        const snapshots: Array<TagRegistrySnapshot> = [];
+        const visit = (environmentId: EnvironmentId) => {
+          if (seen.has(environmentId)) return;
+          seen.add(environmentId);
+          const snapshot = get(effectiveSnapshotAtom(environmentId));
+          if (snapshot !== null) {
+            snapshots.push(snapshot);
+          }
+        };
+        for (const environmentId of cachedIds) visit(environmentId);
+        if (connectedIds !== cachedIds) {
+          for (const environmentId of connectedIds) visit(environmentId);
+        }
+        const previous = Option.getOrNull(
+          get.self<{
+            readonly snapshots: ReadonlyArray<TagRegistrySnapshot>;
+            readonly merged: MergedTagRegistry;
+          }>(),
+        );
+        if (
+          previous !== null &&
+          previous.snapshots.length === snapshots.length &&
+          snapshots.every((snapshot, index) => snapshot === previous.snapshots[index])
+        ) {
+          return previous;
+        }
+        return {
+          snapshots,
+          merged:
+            snapshots.length === 0 ? EMPTY_MERGED_TAG_REGISTRY : deriveMergedTagRegistry(snapshots),
+        };
+      },
+    ).pipe(Atom.withLabel("merged-tag-registry-state"));
+
+    return Atom.make((get) => get(stateAtom).merged).pipe(Atom.withLabel("merged-tag-registry"));
+  };
 
   const readEnvironmentSnapshot = (
     atomRegistry: Parameters<typeof withEnvironmentRpcPermissions>[1],
@@ -1294,10 +1608,15 @@ export function createTagAtoms<R, E>(
 
   return {
     environmentTagsAtom,
+    cachedEnvironmentTagsAtom,
+    cacheReadAtom,
     mergedRegistryAtom:
       options === undefined
         ? makeMergedRegistryAtom
-        : makeMergedRegistryAtom(options.connectedEnvironmentIdsAtom),
+        : makeMergedRegistryAtom(
+            options.connectedEnvironmentIdsAtom,
+            options.cachedEnvironmentIdsAtom ?? options.connectedEnvironmentIdsAtom,
+          ),
     makeMergedRegistryAtom,
     create: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:tags:create",
