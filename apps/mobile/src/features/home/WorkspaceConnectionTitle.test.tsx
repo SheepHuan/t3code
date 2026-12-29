@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({ disconnected: false }));
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
@@ -20,6 +21,7 @@ vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: st
 vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => true }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ state: {} }) }));
 vi.mock("../../state/threads", () => ({
+  quietThreadSyncAtom: Atom.make(false),
   syncingThreadsEnvironmentIdsAtom: Atom.make(new Set<string>()),
 }));
 vi.mock("./workspace-connection-status", () => ({

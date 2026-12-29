@@ -229,6 +229,7 @@
     ["provider"],
     " is not authenticated. Open Source Control settings for setup guidance."
   ],
+  "49bebc42afdc9546": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "0513507264b264c3": "Require approval",
   "0515115a707117e7": "Clone into host folders",
   "051ac11e2729216e": [
@@ -584,6 +585,7 @@
   ],
   "0cfebee8b40cdf6e": "Archived thread",
   "0d152217ba893473": "Stopped by the provider",
+  "f8f6f073d678ce29": "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
   "0d15945149507ad6": [
     [
       "count",
@@ -1291,6 +1293,7 @@
   "1c0b60942485e277": [["organization"], " manages T3 Code updates."],
   "1c1afe1e73f2f505": ["Could not mint a pairing code via ", ["host"], " (", ["cause"], ")."],
   "1c4e7e2f24933ff0": ["T3 Code on ", ["host"], " returned an error"],
+  "b55a208cde6310e5": [["host"], " did not answer in time"],
   "1c536540feb64924": "Update queued message",
   "1c58480c6ab4f8f5": [
     [
@@ -2600,6 +2603,7 @@
   "34eb59d0956c8bd9": "On webhook",
   "34edf13e0fbde802": "Enter a project path.",
   "3506f333d9e42368": "This connection does not have permission to manage the environment.",
+  "75b83f2e72610e07": ["Last known host version ", ["version"]],
   "350a8c37a8518226": "Repeat",
   "350ec8605ea56527": "On-device voice transcription is not available for this device language.",
   "3511278d5dd9baa7": "ahead of pace",
@@ -4158,6 +4162,7 @@
   "53448af1cb6be211": "Use a trusted pairing link",
   "534ca1f3a56c84db": "Open settings",
   "5363258747067212": "Relay returned a descriptor for a different environment.",
+  "1ffd2114f5398807": "The T3 Connect session is unavailable.",
   "53662b2b0650e791": "Select more surrounding text to cite its source accurately.",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "537331f98ad3f311": "Could not start a thread without a project.",
@@ -4255,6 +4260,9 @@
     ["host"],
     " for the trace ID."
   ],
+  "da20a85d67fc4a71": "Wait a few minutes. T3 Code retries on its own.",
+  "886730f4461ac81a": "A VPN, firewall, or ad blocker on this device can block T3 Connect.",
+  "1a91e028fcc66d25": "Try another network, or add a direct route such as a Tailscale address.",
   "55b3d573e44ed675": "Tried to link pull requests",
   "55b4658514f95743": ["Details for ", ["setting"]],
   "55b84e11252e3862": "Agent activity updates are enabled. Add an environment to start receiving updates.",
@@ -5754,6 +5762,13 @@
   "747726b231f0889c": [["label"], ", selected"],
   "747a2a601e144c99": "Text generation model",
   "7489306a36fff015": "Connect this environment to manage it.",
+  "3acb3ded546dd009": [
+    "Version ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "749971a0806cfceb": "No reset credits banked",
   "74af4f04a85b01e1": [
     [
@@ -6452,6 +6467,36 @@
   "82d9625338708d43": "Open Settings",
   "82da957e7e4f0b27": "Could not stop workflow",
   "82e06f1c9780e8ed": [["days"], "d"],
+  "e48dba0e71d104c4": [
+    "Snoozed, ",
+    [
+      "minutes",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "1b43172eb12c288d": [
+    "Snoozed, ",
+    [
+      "hours",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "fcc134741bd4606a": [
+    "Snoozed, ",
+    [
+      "days",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
   "8307e928c5f662f2": "Disconnected · showing saved usage",
   "830ed4961b01d18e": "Could not change limit recovery.",
   "8312a274eac915b3": ["Environment returned HTTP ", ["status"], "."],
@@ -7472,6 +7517,7 @@
   "92d06a062c5b5236": "Add Environment",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "92ec6fee3f2afee1": "Sign in to T3 Connect before adding or rejecting a machine.",
+  "b63d4751811bce1d": "It was already removed or linked again. Check the updated list and try again.",
   "92ed539faf354b73": "mcp gateway",
   "92edc0b5b449b42c": "No tags",
   "930f844df88f813a": "long press",
@@ -10443,7 +10489,6 @@
   "c90db88f9421b5ae": ["Open ", ["account"]],
   "c91c01fe3601b4bb": "Write guide",
   "c91d9833437dbf90": "The reset time has passed. Retry the thread manually.",
-  "c92b6506debbe40f": ["Snoozed, ", ["time"], " left"],
   "c935146ed628e321": "This preview exceeds the size limit. Changes shown are incomplete.",
   "c9399e30edaa8c40": "Hidden",
   "c944c3df7077dad9": "Diagnosis",
@@ -10530,6 +10575,8 @@
   "cbd275d81dc7eb35": "The guest loses access and the link stops working.",
   "cbd3ec6cecae9059": "Already synced on another environment.",
   "cbd76164d9b3af6b": "Update for full support.",
+  "3ef224a6d1edb064": "Could not check for updates",
+  "0408f69f10dfe816": "This machine could not look up the latest version. A newer one may be out.",
   "cbdb7eeda277d715": [
     "Provider management permission is required on ",
     ["environment"],
@@ -10639,6 +10686,7 @@
   "cdb305d7c5065a39": "Thread",
   "cdba86ce40c29852": "Hand off",
   "cddefc89c74b753c": "Provider updates failed",
+  "b69a52f49e86a2bd": ["Could not check for provider updates: ", ["machines"]],
   "ce06f2664d54ec51": ["Model slugs must be ", ["max"], " characters or less."],
   "ce08b7729a29377b": "Monitoring disabled",
   "ce1b5bbd4fb7b003": "Reviews",
@@ -10955,6 +11003,7 @@
     ]
   ],
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
+  "3945bcdfea44d57c": "T3 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
   "d3262164682ff1f5": ["Edit ", ["server"]],
   "d34728de093178e2": "The server did not report whether this project is at the repository root, so this worktree cannot be reused safely. Update the server or choose another branch.",
   "d35062d3bf8aee3b": "provider updates",
@@ -11636,6 +11685,7 @@
     ]
   ],
   "de8c535b20542f32": "Forget",
+  "7e11663d5385e332": "Shared threads",
   "de9f2cc636afcbcc": [
     "Segment ",
     ["index"],
@@ -12019,6 +12069,26 @@
     ]
   ],
   "e33b2780c2056117": ["Edited ", ["label"]],
+  "5c77c39ac18de9b7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change ", ["count"], " file"],
+        "other": ["Tried to change ", ["count"], " files"]
+      }
+    ]
+  ],
+  "8d57cc63381c466a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to run ", ["count"], " command"],
+        "other": ["Tried to run ", ["count"], " commands"]
+      }
+    ]
+  ],
   "e33dc050b7a0a7f9": ["Rolled back to ", ["digest"]],
   "e350a6fa48c9b2f8": "Drag an item here.",
   "e35363e1e444e3b5": [

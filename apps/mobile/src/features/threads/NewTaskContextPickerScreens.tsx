@@ -235,7 +235,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
             if (flow.hasSecuredKeys) return;
             void Haptics.selectionAsync();
             void flow.switchEnvironment(environment.environmentId).then((switched) => {
-              if (switched) navigation.goBack();
+              if (switched && navigation.isFocused()) navigation.goBack();
             });
           }}
           onTogglePinned={() => {
