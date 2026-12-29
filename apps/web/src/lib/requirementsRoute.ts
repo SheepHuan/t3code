@@ -12,6 +12,10 @@ import {
 import { environmentSummaries } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { resolveBotTarget } from "./bot";
+import {
+  filterVisibleEnvironmentIds,
+  readGlobalExcludedEnvironmentIds,
+} from "./globalEnvironmentFilter";
 
 export interface RequirementsServerConfig {
   readonly settings: ServerSettings;
@@ -59,19 +63,11 @@ export function resolveRequirementsDestination(
     input.visibleEnvironmentIds != null
       ? input.connectedEnvironmentIds.filter((id) => input.visibleEnvironmentIds!.includes(id))
       : input.connectedEnvironmentIds;
-  const botTarget =
-    resolveBotTarget({
-      connectedEnvironmentIds: visibleConnectedEnvironmentIds,
-      serverConfigs: input.serverConfigs,
-      preferredEnvironmentId: input.preferredEnvironmentId,
-    }) ??
-    (input.visibleEnvironmentIds != null
-      ? resolveBotTarget({
-          connectedEnvironmentIds: input.connectedEnvironmentIds,
-          serverConfigs: input.serverConfigs,
-          preferredEnvironmentId: input.preferredEnvironmentId,
-        })
-      : null);
+  const botTarget = resolveBotTarget({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+    serverConfigs: input.serverConfigs,
+    preferredEnvironmentId: input.preferredEnvironmentId,
+  });
   if (botTarget !== null) {
     return {
       to: "/bot",
@@ -86,10 +82,19 @@ export function resolveRequirementsDestinationNow(
   search: RequirementsSearch,
   preferredEnvironmentId: EnvironmentId | null = readPrimaryEnvironmentId(),
 ): RequirementsDestination {
+  const connectedEnvironmentIds = appAtomRegistry.get(
+    environmentSummaries.connectedEnvironmentIdsAtom,
+  );
+  const excludedIds = readGlobalExcludedEnvironmentIds(connectedEnvironmentIds);
+  const visibleEnvironmentIds =
+    excludedIds.size > 0
+      ? filterVisibleEnvironmentIds(connectedEnvironmentIds, excludedIds)
+      : undefined;
   return resolveRequirementsDestination({
-    connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+    connectedEnvironmentIds,
     serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
     preferredEnvironmentId,
+    visibleEnvironmentIds,
     search,
   });
 }

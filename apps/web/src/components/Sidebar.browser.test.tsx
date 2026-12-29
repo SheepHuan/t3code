@@ -158,29 +158,27 @@ it("uses the header project picker when searching threads", async () => {
     </SidebarProvider>,
   );
 
-  const allProjects = screen.getByRole("combobox", { name: "All projects", exact: true });
-  await expect.element(allProjects).toHaveTextContent("All projects");
-  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+  const filterButton = screen.getByRole("combobox", { name: "Filter threads", exact: true });
+  await expect.element(filterButton).toBeVisible();
   const threadSearch = screen.getByRole("combobox", { name: "Search threads" });
+  await expect.element(threadSearch).toBeVisible();
+  await threadSearch.click();
   await expect.element(threadSearch).toHaveFocus();
   await userEvent.keyboard("{Escape}");
-  await allProjects.click();
+  await filterButton.click();
   await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
   await page.getByRole("option", { name: /^active$/i }).click();
-  const selected = screen.getByRole("combobox", { name: /^Projects: active$/i });
-  await expect.element(selected.getByText(/^active$/i)).toBeVisible();
-  await expect.element(threadSearch).not.toBeInTheDocument();
+  const selected = screen.getByRole("combobox", { name: /^Filter threads · active$/i });
+  await expect.element(selected).toBeVisible();
+  await expect.element(screen.getByText(/^active$/i).first()).toBeVisible();
   await selected.click();
   await page.getByRole("option", { name: "All projects", exact: true }).click();
-  await expect.element(allProjects).toBeVisible();
+  await expect.element(filterButton).toBeVisible();
 });
 
-it.each([
-  { uiLanguage: "zh-CN" as const, expected: "T3code 等3个" },
-  { uiLanguage: "en" as const, expected: "T3code (3)" },
-])(
-  "shows the first project and total selected count when multiple projects are scoped ($uiLanguage)",
-  async ({ uiLanguage, expected }) => {
+it.each([{ uiLanguage: "zh-CN" as const }, { uiLanguage: "en" as const }])(
+  "shows the selected projects summary when multiple projects are scoped ($uiLanguage)",
+  async ({ uiLanguage }) => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     const ui = useUiStateStore.getState();
@@ -207,7 +205,9 @@ it.each([
     );
 
     const scopeTrigger = screen.getByRole("combobox", { name: /T3code, Backend, Mobile/ });
-    await expect.element(scopeTrigger).toHaveTextContent(expected);
+    await expect.element(scopeTrigger).toBeVisible();
+    expect(scopeTrigger.element().querySelector("[data-filter-active]")).not.toBeNull();
+    await expect.element(screen.getByText("T3code, Backend, Mobile")).toBeVisible();
   },
 );
 
@@ -248,8 +248,7 @@ describe("sidebar header new thread", () => {
       </SidebarProvider>,
     );
 
-    await screen.getByRole("button", { name: "New thread or project", exact: true }).click();
-    const trigger = screen.getByRole("menuitem", { name: /^New thread/ });
+    const trigger = screen.getByRole("button", { name: "New thread", exact: true });
     if (scenario.shift) {
       await userEvent.click(trigger, { modifiers: ["Shift"] });
     } else {
@@ -534,11 +533,13 @@ describe("sidebar environment filter", () => {
     document.head.append(style);
     stack.defer(() => style.remove());
     chromeMock.renderHeader = true;
+    chromeMock.renderFooter = true;
     stack.defer(() => {
       chromeMock.renderHeader = false;
+      chromeMock.renderFooter = false;
     });
-    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
-    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+    const previousUiState = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousUiState, true));
 
     const repositoryIdentity = {
       canonicalKey: "github.com/acme/shared-repo",
@@ -602,7 +603,10 @@ describe("sidebar environment filter", () => {
     // Initial mount must not wipe the persisted project filter even though the open Remote thread
     // is in other-remote and hidden solely by the project scope.
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: shared-remote · Remote" }))
+      .element(screen.getByRole("combobox", { name: "Filter threads · shared-remote" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Environments · Remote", exact: true }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
@@ -611,25 +615,30 @@ describe("sidebar environment filter", () => {
     // Switching to an environment with no loaded projects (via empty selection) reads as All
     // projects without wiping the persisted scope, so returning to All environments restores it.
     await userEvent.click(
-      screen.getByRole("combobox", { name: "Projects: shared-remote · Remote" }),
+      screen.getByRole("button", { name: "Environments · Remote", exact: true }),
     );
     await userEvent.click(page.getByRole("checkbox", { name: "Remote" }));
     await userEvent.click(page.getByRole("checkbox", { name: "OfflineBox" }));
     await userEvent.keyboard("{Escape}");
     await expect
-      .element(screen.getByRole("combobox", { name: "All projects · OfflineBox", exact: true }))
+      .element(screen.getByRole("combobox", { name: "Filter threads", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Environments · OfflineBox", exact: true }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
     ]);
 
     await userEvent.click(
-      screen.getByRole("combobox", { name: "All projects · OfflineBox", exact: true }),
+      screen.getByRole("button", { name: "Environments · OfflineBox", exact: true }),
     );
     await userEvent.click(page.getByRole("checkbox", { name: "All environments" }));
     await userEvent.keyboard("{Escape}");
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: acme/shared-repo", exact: true }))
+      .element(
+        screen.getByRole("combobox", { name: "Filter threads · acme/shared-repo", exact: true }),
+      )
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
@@ -637,20 +646,22 @@ describe("sidebar environment filter", () => {
 
     // A stale pending reveal for other-remote must not revert manually picking acme/shared-repo
     // back to All projects.
-    await userEvent.click(screen.getByRole("combobox", { name: "Projects: acme/shared-repo" }));
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Filter threads · acme/shared-repo" }),
+    );
     await userEvent.click(page.getByRole("option", { name: /other-remote/ }));
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: other-remote" }))
+      .element(screen.getByRole("combobox", { name: "Filter threads · other-remote" }))
       .toBeVisible();
 
     const otherKey = scopedThreadKey(otherRemoteRouteRef);
     routeReveal.observedKey = otherKey;
     routeReveal.pendingKey = otherKey;
     routeReveal.pendingWidensScope = true;
-    await userEvent.click(screen.getByRole("combobox", { name: "Projects: other-remote" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Filter threads · other-remote" }));
     await userEvent.click(page.getByRole("option", { name: /acme\/shared-repo/ }));
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: acme/shared-repo" }))
+      .element(screen.getByRole("combobox", { name: "Filter threads · acme/shared-repo" }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
@@ -664,6 +675,10 @@ it("hides and restores an environment's threads and drafts from the project pick
   style.textContent = appCss;
   document.head.append(style);
   stack.defer(() => style.remove());
+  chromeMock.renderFooter = true;
+  stack.defer(() => {
+    chromeMock.renderFooter = false;
+  });
   const ui = useUiStateStore.getState();
   const drafts = useComposerDraftStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
@@ -698,8 +713,7 @@ it("hides and restores an environment's threads and drafts from the project pick
   const remoteThread = screen.getByText("Thread 1").first();
   await expect.element(draft).toBeInTheDocument();
   await expect.element(remoteThread).toBeInTheDocument();
-  await screen.getByRole("combobox", { name: "All projects", exact: true }).click();
-  await page.getByRole("button", { name: "All environments" }).click();
+  await screen.getByRole("button", { name: "Environments", exact: true }).click();
   await page.getByRole("checkbox", { name: "Studio" }).click();
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   await expect.element(remoteThread).not.toBeInTheDocument();
@@ -746,7 +760,7 @@ it("offers a way back when the environment filter hides every thread", async () 
   await expect
     .element(screen.getByText("No threads in the selected environments"))
     .toBeInTheDocument();
-  await screen.getByRole("button", { name: "Show all environments" }).click();
+  await screen.getByText("Show all environments", { exact: true }).click();
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
   expect(JSON.parse(localStorage.getItem(SIDEBAR_PREFERENCES_KEY) ?? "{}").environmentId).toBe(
@@ -807,6 +821,10 @@ it("ignores removed environments in the persisted exclusion filter", async () =>
   style.textContent = appCss;
   document.head.append(style);
   stack.defer(() => style.remove());
+  chromeMock.renderFooter = true;
+  stack.defer(() => {
+    chromeMock.renderFooter = false;
+  });
   const ui = useUiStateStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
   const local = project("web");
@@ -839,13 +857,14 @@ it("ignores removed environments in the persisted exclusion filter", async () =>
   await expect
     .element(screen.getByText("No threads in the selected environments"))
     .not.toBeInTheDocument();
-  // No ghost filter indicator dot on the project scope trigger.
-  const projectScopeTrigger = screen.getByRole("combobox", { name: "All projects", exact: true });
-  await expect.element(projectScopeTrigger).toBeInTheDocument();
-  expect(projectScopeTrigger.element().querySelector(".bg-warning")).toBeNull();
+  // No ghost filter indicator dot on the rail environments trigger.
+  const environmentsTrigger = screen.getByRole("button", { name: "Environments", exact: true });
+  await expect.element(environmentsTrigger).toBeInTheDocument();
+  const environmentsItem = screen.container.querySelector('[data-shortcut="environments"]');
+  expect(environmentsItem?.querySelector("[data-filter-active]")).toBeNull();
+  expect(environmentsItem?.querySelector(".bg-warning")).toBeNull();
   // Toggling a live environment strips the stale removed id instead of persisting it again.
-  await projectScopeTrigger.click();
-  await page.getByRole("button", { name: "All environments" }).click();
+  await environmentsTrigger.click();
   await page.getByRole("checkbox", { name: "Studio" }).click();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([remote.environmentId]);
 });
@@ -856,6 +875,10 @@ it("clears a stale legacy environment preference when changing the environment f
   style.textContent = appCss;
   document.head.append(style);
   stack.defer(() => style.remove());
+  chromeMock.renderFooter = true;
+  stack.defer(() => {
+    chromeMock.renderFooter = false;
+  });
   const previousPrefs = localStorage.getItem(SIDEBAR_PREFERENCES_KEY);
   const ui = useUiStateStore.getState();
   stack.defer(() => {
@@ -889,8 +912,7 @@ it("clears a stale legacy environment preference when changing the environment f
       <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
     </SidebarProvider>,
   );
-  await screen.getByRole("combobox", { name: "All projects", exact: true }).click();
-  await page.getByRole("button", { name: "All environments" }).click();
+  await screen.getByRole("button", { name: "Environments", exact: true }).click();
   await page.getByRole("checkbox", { name: "Laptop" }).click();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([local.environmentId]);
   expect(JSON.parse(localStorage.getItem(SIDEBAR_PREFERENCES_KEY) ?? "{}").environmentId).toBe(
@@ -898,7 +920,7 @@ it("clears a stale legacy environment preference when changing the environment f
   );
 });
 
-it("omits any sidebar Bot entry while routing the requirements shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
+it("routes both the upper-rail Bot entry and the requirements shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
   using stack = new DisposableStack();
   chromeMock.renderFooter = true;
   stack.defer(() => {
@@ -995,10 +1017,10 @@ it("omits any sidebar Bot entry while routing the requirements shortcut to a sel
   await router.load();
 
   await using screen = await render(<RouterProvider router={router} />);
-  expect(screen.container.querySelector("[data-sidebar-bot-top-entry]")).toBeNull();
-  await expect
-    .element(screen.getByRole("button", { name: /^StudioBot\b/ }))
-    .not.toBeInTheDocument();
+  const botButton = screen.getByRole("button", { name: "StudioBot", exact: true });
+  await expect.element(botButton).toBeVisible();
+  await botButton.click();
+  await vi.waitFor(() => expect(navigatedLocation).toBe("/bot?env=remote"));
 
   const requirementsButton = screen.getByRole("button", { name: "Requirements & deliveries" });
   await expect.element(requirementsButton).toBeVisible();
@@ -1008,6 +1030,10 @@ it("omits any sidebar Bot entry while routing the requirements shortcut to a sel
 
 it("clears both project and environment scopes from the archived empty state without restoring the project scope", async () => {
   using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
   chromeMock.renderFooter = true;
   stack.defer(() => {
     chromeMock.renderFooter = false;
@@ -1054,11 +1080,13 @@ it("clears both project and environment scopes from the archived empty state wit
       <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
     </SidebarProvider>,
   );
-  // Archived is hidden by default until enabled through the sidebar filter menu.
+  // Only Snoozed is enabled by default; Settled and Archived stay hidden until enabled in Filter.
   expect(screen.container.querySelector('[data-testid="sidebar-archived-header"]')).toBeNull();
-  await screen.getByRole("button", { name: "Sidebar view options" }).click();
+  await screen.getByRole("combobox", { name: /Filter threads/ }).click();
   await expect.element(page.getByText("Multiple labels")).not.toBeInTheDocument();
-  const archivedFilter = page.getByRole("menuitemcheckbox", { name: /Archived/ });
+  await expect.element(page.getByRole("checkbox", { name: /Snoozed/ })).toBeChecked();
+  await expect.element(page.getByRole("checkbox", { name: /Settled/ })).not.toBeChecked();
+  const archivedFilter = page.getByRole("checkbox", { name: /Archived/ });
   await expect.element(archivedFilter).not.toBeChecked();
   await archivedFilter.click();
   await userEvent.keyboard("{Escape}");
@@ -1174,7 +1202,6 @@ it("navigates archived search results with keyboard and shows archived errors du
   await router.load();
 
   await using screen = await render(<RouterProvider router={router} />);
-  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
   const searchInput = screen.getByRole("combobox", { name: "Search threads" });
   await searchInput.fill("Alpha");
 
@@ -1395,7 +1422,7 @@ describe("sidebar render isolation", () => {
 
     const rowRenders = () => vi.mocked(SortableThreadRow).mock.calls.length;
     const beforeOpen = rowRenders();
-    await userEvent.click(screen.getByRole("combobox", { name: "All projects", exact: true }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Filter threads", exact: true }));
     const searchInput = page.getByPlaceholder("Search projects...");
     await expect.element(searchInput).toBeVisible();
 
@@ -1467,7 +1494,7 @@ describe("sidebar render isolation", () => {
     ]);
 
     vi.mocked(projectFaviconUrlAtom).mockClear();
-    await userEvent.click(screen.getByRole("combobox", { name: "Projects: project-095" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Filter threads · project-095" }));
     const reopenedSearch = page.getByPlaceholder("Search projects...");
     await expect.element(page.getByRole("option", { name: "project-095" })).toBeVisible();
     await vi.waitFor(() => expect(requestedMenuProjectCwds().size).toBeGreaterThan(0));
@@ -1735,6 +1762,12 @@ describe("sidebar thread click", () => {
 
 describe("sidebar settled pagination", () => {
   it("retries a failed page without revealing another one", async () => {
+    using stack = new DisposableStack();
+    localStorage.setItem(
+      SIDEBAR_SHELF_VISIBILITY_KEY,
+      JSON.stringify({ snoozed: true, settled: true, archived: false }),
+    );
+    stack.defer(() => localStorage.removeItem(SIDEBAR_SHELF_VISIBILITY_KEY));
     // Threads below `loaded` are listed; a page past them fails while `failing` is set.
     let loaded = 0;
     let failing = false;
@@ -1810,6 +1843,12 @@ describe("sidebar settled pagination", () => {
 
   // regression: #55393 one offline environment's failed page blocked revealing rows other environments already loaded
   it("reveals loaded rows while another environment's page has failed", async () => {
+    using stack = new DisposableStack();
+    localStorage.setItem(
+      SIDEBAR_SHELF_VISIBILITY_KEY,
+      JSON.stringify({ snoozed: true, settled: true, archived: false }),
+    );
+    stack.defer(() => localStorage.removeItem(SIDEBAR_SHELF_VISIBILITY_KEY));
     const originalShelf = vi.mocked(shelfHooks.useOlderSettledShelf).getMockImplementation()!;
     using _shelf = vi.spyOn(shelfHooks, "useOlderSettledShelf").mockImplementation((input) => ({
       ...originalShelf(input),
@@ -1868,6 +1907,12 @@ describe("sidebar settled pagination", () => {
 describe("sidebar settled placement", () => {
   // regression: #57384 a settled thread showed in Active while its environment's config was missing
   it("keeps a settled thread in Settled while its environment's config has not loaded", async () => {
+    using stack = new DisposableStack();
+    localStorage.setItem(
+      SIDEBAR_SHELF_VISIBILITY_KEY,
+      JSON.stringify({ snoozed: true, settled: true, archived: false }),
+    );
+    stack.defer(() => localStorage.removeItem(SIDEBAR_SHELF_VISIBILITY_KEY));
     const activeProject = project("active");
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue([

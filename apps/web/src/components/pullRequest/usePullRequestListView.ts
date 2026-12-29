@@ -20,6 +20,10 @@ import { useEffect, useState } from "react";
 import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "~/lib/globalEnvironmentFilter";
+import {
   applyPullRequestOverrides,
   findProjectForRepository,
   findScopedProject,
@@ -81,9 +85,20 @@ export function usePullRequestScope(
   const { environments } = useEnvironments();
   const allProjects = useProjects();
   const projectsKnown = useAllEnvironmentShellsBootstrapped();
-  const capableEnvironments = environments
+  const {
+    excludedEnvironmentIds,
+    hasActiveFilter: hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter,
+  } = useGlobalEnvironmentFilter(environments.map((environment) => environment.environmentId));
+  const allCapableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
+  const capableEnvironments = filterVisibleEnvironments(
+    allCapableEnvironments,
+    excludedEnvironmentIds,
+  );
+  const filteredOutByEnvironment =
+    allCapableEnvironments.length > 0 && capableEnvironments.length === 0;
   const scopedEnvironmentId =
     capableEnvironments.find((environment) => environment.environmentId === search.environmentId)
       ?.environmentId ?? null;
@@ -217,6 +232,9 @@ export function usePullRequestScope(
   return {
     capableEnvironments,
     capableProjects,
+    filteredOutByEnvironment,
+    hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter,
     scopedEnvironmentId,
     environmentKey,
     capabilityKnown,

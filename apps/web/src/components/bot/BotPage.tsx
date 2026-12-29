@@ -42,6 +42,10 @@ import {
 import { prepareBotLedgerSearchPatch } from "../../lib/botLedgerRoute";
 import { resolveBotRouteLaneTarget } from "../../lib/botThreadRoute";
 import { listBotTargets, resolveBotTarget } from "../../lib/bot";
+import {
+  filterVisibleEnvironmentIds,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
 import type { BotSearchPatch } from "../../routes/_chat.bot";
@@ -113,15 +117,54 @@ export function BotPage() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const serverConfigs = useServerConfigs();
-
-  const botTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
-  const resolvedTarget = resolveBotTarget({
+  const knownEnvironmentIds = [
+    ...new Set([
+      ...environments.map((environment) => environment.environmentId),
+      ...connectedEnvironmentIds,
+    ]),
+  ];
+  const { excludedEnvironmentIds, clearEnvironmentFilter } =
+    useGlobalEnvironmentFilter(knownEnvironmentIds);
+  const visibleConnectedEnvironmentIds = filterVisibleEnvironmentIds(
     connectedEnvironmentIds,
+    excludedEnvironmentIds,
+  );
+
+  const allBotTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
+  const botTargets = listBotTargets({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+    serverConfigs,
+  });
+  const resolvedTarget = resolveBotTarget({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
     serverConfigs,
     preferredEnvironmentId: routeEnvironmentId ?? primaryEnvironmentId,
   });
 
   if (resolvedTarget === null) {
+    if (allBotTargets.length > 0) {
+      return (
+        <SidebarInset className="h-[min(100svh,var(--app-viewport-height))] min-h-0 overflow-hidden overscroll-y-none md:h-(--app-viewport-height)">
+          {isElectron ? <WorkspacePageHeader electron /> : null}
+          <Empty className="flex-1">
+            <EmptyHeader className="max-w-md">
+              <div className="mb-2 flex justify-center text-muted-foreground">
+                <BotPetIcon iconClassName="size-8" />
+              </div>
+              <EmptyTitle>{gt`No Bot-enabled environments selected`}</EmptyTitle>
+              <EmptyDescription>
+                {gt`Clear the environment filter to view Bot across all connected environments.`}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button size="sm" variant="outline" onClick={clearEnvironmentFilter}>
+                {gt`Show all environments`}
+              </Button>
+            </EmptyContent>
+          </Empty>
+        </SidebarInset>
+      );
+    }
     return (
       <SidebarInset className="h-[min(100svh,var(--app-viewport-height))] min-h-0 overflow-hidden overscroll-y-none md:h-(--app-viewport-height)">
         {isElectron ? <WorkspacePageHeader electron /> : null}
@@ -673,8 +716,16 @@ function BotRouterView({
     if (pending === null) return;
     const store = useComposerDraftStore.getState();
     const target = scopeThreadRef(environmentId, readyThreadId);
-    // Never clobber something the reader was already composing: append the hand-off instead.
-    store.setPrompt(target, mergeBotHandoffPrompt(store.getComposerDraft(target)?.prompt, pending));
+    if (pending.prompt.trim() !== "") {
+      // Never clobber something the reader was already composing: append the hand-off instead.
+      store.setPrompt(
+        target,
+        mergeBotHandoffPrompt(store.getComposerDraft(target)?.prompt, pending.prompt),
+      );
+    }
+    if (pending.images.length > 0) {
+      store.addImages(target, [...pending.images]);
+    }
   }, [environmentId, handoffVersion, readyThreadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the environment's Bot thread exists on mount or retry when none is active

@@ -9,6 +9,8 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { environmentSummaries } from "../../state/presentation";
+import { SidebarMenu, SidebarProvider } from "../ui/sidebar";
+import { SidebarEnvironmentRailSwitcher } from "./SidebarEnvironmentFilter";
 import { SidebarProjectScopeMenu } from "./SidebarProjectScopeMenu";
 
 const laptop = EnvironmentId.make("laptop");
@@ -29,108 +31,171 @@ function createConnectedRegistry(stack: DisposableStack, connectedIds: readonly 
   return registry;
 }
 
-function renderScopeMenu(
-  registry: AtomRegistry.AtomRegistry,
-  excludedEnvironmentIds: ReadonlySet<EnvironmentId>,
-  onChange = vi.fn(),
-  sidebarWidth = 256,
-) {
+function renderScopeMenu(registry: AtomRegistry.AtomRegistry, sidebarWidth = 256) {
   return (
     <RegistryContext value={registry}>
-      <div data-slot="sidebar-inner" style={{ width: `${sidebarWidth}px`, paddingInline: "8px" }}>
-        <SidebarProjectScopeMenu
-          environments={environments}
-          excludedEnvironmentIds={excludedEnvironmentIds}
-          onChangeEnvironmentFilter={onChange}
-          scopeGroups={[]}
-          scopedProjectGroups={[]}
-          projectScopeKeys={[]}
-          showProjectEnvironments={false}
-          primaryEnvironmentId={laptop}
-          environmentMachineById={new Map()}
-          keybindings={[]}
-          canPinProjectGroup={() => false}
-          onToggleProjectGroupPin={() => {}}
-          onSetProjectScopeKeys={() => {}}
-          onToggleProjectScopeKey={() => {}}
-          onOpenProjectSettings={() => {}}
-        />
-      </div>
+      <SidebarProvider>
+        <div data-slot="sidebar-inner" style={{ width: `${sidebarWidth}px`, paddingInline: "8px" }}>
+          <SidebarProjectScopeMenu
+            scopeGroups={[]}
+            scopedProjectGroups={[]}
+            projectScopeKeys={[]}
+            showProjectEnvironments={false}
+            primaryEnvironmentId={laptop}
+            environmentMachineById={new Map()}
+            keybindings={[]}
+            canPinProjectGroup={() => false}
+            onToggleProjectGroupPin={() => {}}
+            onSetProjectScopeKeys={() => {}}
+            onToggleProjectScopeKey={() => {}}
+            onOpenProjectSettings={() => {}}
+          />
+        </div>
+      </SidebarProvider>
     </RegistryContext>
   );
 }
 
-it("reflects live environment online state with accessible descriptions on trigger and dropdown", async () => {
-  using stack = new DisposableStack();
+function renderRailSwitcher(input: {
+  readonly environments: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }[];
+  readonly connectedIds: readonly EnvironmentId[];
+  readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly onChange?: (next: ReadonlySet<EnvironmentId>) => void;
+}) {
+  return (
+    <SidebarProvider>
+      <SidebarMenu className="w-auto items-center">
+        <SidebarEnvironmentRailSwitcher
+          environments={input.environments}
+          connectedEnvironmentIds={new Set(input.connectedIds)}
+          excludedEnvironmentIds={input.excludedEnvironmentIds}
+          machineByEnvironmentId={new Map()}
+          primaryEnvironmentId={laptop}
+          onChange={input.onChange ?? vi.fn()}
+        />
+      </SidebarMenu>
+    </SidebarProvider>
+  );
+}
+
+it("auto-hides the rail environment switcher when only a single environment is configured", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+
+  await using screen = await render(
+    renderRailSwitcher({
+      environments: [environments[0]!],
+      connectedIds: [laptop],
+      excludedEnvironmentIds: new Set(),
+    }),
+  );
+  expect(screen.container.querySelector('[data-shortcut="environments"]')).toBeNull();
+});
+
+it("reflects live environment online state, solo actions, and privacy tagging in the rail switcher", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   const onChange = vi.fn();
 
   await using screen = await render(
-    renderScopeMenu(createConnectedRegistry(stack, [laptop, server]), new Set(), onChange),
+    renderRailSwitcher({
+      environments,
+      connectedIds: [laptop, server],
+      excludedEnvironmentIds: new Set(),
+      onChange,
+    }),
   );
-  const trigger = screen.getByRole("combobox", { name: "All projects", exact: true });
+  const trigger = screen.getByRole("button", { name: "Environments", exact: true });
   await expect.element(trigger).toBeVisible();
-  expect(trigger.element().querySelector("[data-environment-status]")).toBeNull();
+  expect(screen.container.querySelector("[data-environment-status]")).toBeNull();
   expect(trigger.element()).not.toHaveAttribute("aria-describedby");
 
   await screen.rerender(
-    renderScopeMenu(createConnectedRegistry(stack, [laptop]), new Set(), onChange),
+    renderRailSwitcher({
+      environments,
+      connectedIds: [laptop],
+      excludedEnvironmentIds: new Set(),
+      onChange,
+    }),
   );
   await expect.element(trigger).toHaveAccessibleDescription("1/2 online");
-  expect(trigger.element().querySelector('[data-environment-status="partial"]')?.textContent).toBe(
-    "1/2",
-  );
+  expect(screen.container.querySelector('[data-environment-status="partial"]')).not.toBeNull();
 
   await trigger.click();
-  const envToggle = page.getByRole("button", { name: "All environments" });
-  await expect.element(envToggle).toHaveAccessibleDescription("1/2 online");
-  expect(envToggle.element().querySelector('[data-privacy="project"]')).toBeNull();
-  await envToggle.click();
-  await expect.element(envToggle.getByText("1/2 online")).toBeVisible();
+  const popover = page.getByRole("dialog");
+  await expect.element(popover.getByText("1/2 online")).toBeVisible();
 
   const laptopCheckbox = page.getByRole("checkbox", { name: "Laptop" });
   const serverCheckbox = page.getByRole("checkbox", { name: "Server" });
   await expect.element(laptopCheckbox).toHaveAccessibleDescription("This machine Connected");
   await expect.element(serverCheckbox).toHaveAccessibleDescription("Offline");
   expect(
-    laptopCheckbox.element().closest("label")?.getAttribute("data-environment-connected"),
+    laptopCheckbox
+      .element()
+      .closest("[data-environment-connected]")
+      ?.getAttribute("data-environment-connected"),
   ).toBe("true");
   expect(
-    serverCheckbox.element().closest("label")?.getAttribute("data-environment-connected"),
+    serverCheckbox
+      .element()
+      .closest("[data-environment-connected]")
+      ?.getAttribute("data-environment-connected"),
   ).toBe("false");
+  expect(
+    laptopCheckbox.element().closest("label")?.querySelector('[data-privacy="project"]')
+      ?.textContent,
+  ).toBe("Laptop");
 
-  await screen.rerender(renderScopeMenu(createConnectedRegistry(stack, []), new Set(), onChange));
-  await expect.element(trigger).toHaveAccessibleDescription("Offline");
-  expect(trigger.element().querySelector('[data-environment-status="offline"]')?.textContent).toBe(
-    "Offline",
+  await screen.rerender(
+    renderRailSwitcher({
+      environments,
+      connectedIds: [],
+      excludedEnvironmentIds: new Set(),
+      onChange,
+    }),
   );
-  await expect.element(envToggle.getByText("0/2 online")).toBeVisible();
+  await expect.element(trigger).toHaveAccessibleDescription("Offline");
+  expect(screen.container.querySelector('[data-environment-status="offline"]')).not.toBeNull();
+  await expect.element(popover.getByText("0/2 online")).toBeVisible();
 
   await serverCheckbox.click();
   expect(onChange).toHaveBeenCalledWith(new Set([server]));
+
+  await serverCheckbox.hover();
+  await page.getByRole("button", { name: "Only Server", exact: true }).click();
+  expect(onChange).toHaveBeenLastCalledWith(new Set([laptop]));
+
+  await screen.rerender(
+    renderRailSwitcher({
+      environments,
+      connectedIds: [laptop, server],
+      excludedEnvironmentIds: new Set([server]),
+      onChange,
+    }),
+  );
+  const filteredTrigger = screen.getByRole("button", {
+    name: "Environments · Laptop",
+    exact: true,
+  });
+  await expect.element(filteredTrigger).toBeVisible();
+  await expect
+    .element(filteredTrigger)
+    .toHaveAccessibleDescription("1/2 environments · all online");
+  expect(screen.container.querySelector("[data-filter-active]")).not.toBeNull();
+  expect(screen.container.querySelector("[data-environment-status]")).toBeNull();
 });
 
-it("masks single-environment summary in privacy mode and tracks sidebar width while open", async () => {
+it("tracks sidebar width while the thread filter popup is open", async () => {
   using stack = new DisposableStack();
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   const registry = createConnectedRegistry(stack, [laptop, server]);
 
-  await using screen = await render(renderScopeMenu(registry, new Set([server]), vi.fn(), 240));
-  const trigger = screen.getByRole("combobox", { name: "All projects · Laptop", exact: true });
+  await using screen = await render(renderScopeMenu(registry, 240));
+  const trigger = screen.getByRole("combobox", { name: "Filter threads", exact: true });
   await expect.element(trigger).toBeVisible();
-  await expect.element(trigger).toHaveAccessibleDescription("1/2 environments · all online");
-  expect(trigger.element().querySelector('[data-environment-status="online"]')?.textContent).toBe(
-    "1/2",
-  );
-  expect(
-    trigger.element().querySelector('[data-environment-status="online"] .bg-success'),
-  ).toBeNull();
 
   await trigger.click();
-  const envToggle = page.getByRole("button", { name: "Laptop" });
-  await expect.element(envToggle).toBeVisible();
-  expect(envToggle.element().querySelector('[data-privacy="project"]')?.textContent).toBe("Laptop");
-
   const readPopupShellWidth = () =>
     Math.round(
       document
@@ -139,6 +204,6 @@ it("masks single-environment summary in privacy mode and tracks sidebar width wh
     );
   await vi.waitFor(() => expect(readPopupShellWidth()).toBe(224));
 
-  await screen.rerender(renderScopeMenu(registry, new Set([server]), vi.fn(), 300));
+  await screen.rerender(renderScopeMenu(registry, 300));
   await vi.waitFor(() => expect(readPopupShellWidth()).toBe(284));
 });

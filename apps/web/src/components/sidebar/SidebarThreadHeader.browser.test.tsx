@@ -59,14 +59,14 @@ it("shows active project and environment filters while inline thread search is o
       <Harness />
     </SidebarProvider>,
   );
+  await expect.element(screen.getByText("t3code", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByText("Searching in t3code")).not.toBeInTheDocument();
-  await expect.element(screen.getByText("Environment: Studio")).not.toBeInTheDocument();
-
-  await screen.getByRole("button", { name: "Search threads" }).click();
-  await expect.element(screen.getByText("Searching in t3code")).toBeVisible();
   const envBanner = screen.getByText("Environment: Studio");
   await expect.element(envBanner).toBeVisible();
   expect(envBanner.element().getAttribute("data-privacy")).toBe("project");
+
+  await screen.getByRole("combobox", { name: "Search threads" }).fill("bug");
+  await expect.element(screen.getByText("Searching in t3code")).toBeVisible();
 
   // Both clear buttons stay independently hittable on touch devices without vertical overlap.
   const touch = async (enabled: boolean) => {
