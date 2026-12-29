@@ -1,17 +1,22 @@
-import { resolveWorkspaceSummaryBinding, type ThreadRepositoryTarget } from "@t3tools/contracts";
+import {
+  isMeituanServiceEnabled,
+  resolveWorkspaceSummaryBinding,
+  type ThreadRepositoryTarget,
+} from "@t3tools/contracts";
 import type { MouseEvent as ReactMouseEvent, ReactNode, Ref } from "react";
 import type { DraftId } from "../composerDraftStore";
+import { changeRequestWebTarget } from "@t3tools/client-runtime/change-request-links";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { useEnvironmentSettings } from "../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../hooks/useSettings";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { ComposerContextLabel } from "./ComposerContextLabel";
-import { useRightPanelStore } from "../rightPanelStore";
+import { rightPanelHostRef, useRightPanelStore, withPullRequestUrlHost } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type AtomCommandResult,
@@ -45,10 +50,17 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { readLocalApi } from "../localApi";
 import { applyAutomaticDraftWorktreeBase } from "../lib/draftWorkspaceDefaults";
-import { useOpenPrLink } from "../lib/openPullRequestLink";
+import { pullRequestLinkPanelTarget, useOpenPrLink } from "../lib/openPullRequestLink";
 import { usePaginatedBranches } from "../state/queries";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { useProjectClone } from "../state/projectClones";
-import { readThreadShell, useProject, useQuietThreadShell } from "../state/entities";
+import {
+  readThreadShell,
+  useProject,
+  useProjects,
+  useQuietThreadShell,
+  useServerConfigs,
+} from "../state/entities";
 import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
@@ -64,9 +76,16 @@ import {
 import { BranchIssueAssociationContext } from "./chat/branchIssueAssociation";
 import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
 import { ThreadDetailsThreadIssueRows } from "./chat/ThreadDetailsIssueRows";
+import { preloadPullRequestDetailPanel } from "./chat/rightPanelSurfacePreload";
+import { showsInlineCreatePrAction } from "./GitActionsControl.logic";
+import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import { prStatusIndicator, useLinkedThreadPullRequest } from "./ThreadStatusIndicators";
+import {
+  PrStatusTooltipContent,
+  prStatusIndicator,
+  useLinkedThreadPullRequest,
+} from "./ThreadStatusIndicators";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
@@ -76,13 +95,16 @@ import { useComposerMenuProps } from "./chat/composerEventScope";
 import {
   type BranchHold,
   deriveLocalBranchNameFromRemoteRef,
+  findWorkspaceRepositoryIdentity,
   isBranchHoldCurrent,
   isWorktreeChangeBlocked,
+  matchWorkspaceRepositoryPullRequestLinks,
   recallCheckoutRefIsRemote,
   recallDefaultWorktreeBase,
   rememberCheckoutRefIsRemote,
   rememberDefaultWorktreeBase,
   resolveBranchTriggerLabel,
+  resolveBranchToolbarDisplayedPullRequest,
   resolveBranchToolbarPrBranch,
   resolveBranchSelectionTarget,
   resolveBranchToolbarValue,
@@ -101,12 +123,14 @@ import {
   ThreadPullRequestBadgeControl,
 } from "./ThreadStatusIndicators";
 
+import { Button } from "./ui/button";
 import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
 import { closeOpenPopups } from "./ui/open-popups";
 import { PickerRowContent } from "./ui/picker-row-content";
 import { BranchPicker, BranchPickerRefItem } from "./BranchPicker";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 export interface BranchToolbarBranchSelectorHandle {
@@ -227,6 +251,10 @@ export function BranchToolbarBranchSelector({
       ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
       : null;
   const activeProject = useProject(activeProjectRef);
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const serverConfig = useServerConfigs().get(environmentId);
+  const openPullRequestsInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
   const mainBranchOnly = useEnvironmentSettings(
     environmentId,
     (settings) =>
@@ -1036,9 +1064,34 @@ export function BranchToolbarBranchSelector({
     t,
   );
 
+  const isRepositoryScoped = repository !== undefined && !isSelectingWorktreeBase;
+  const workspaceResource =
+    repository !== undefined
+      ? serverThread?.workspace?.resources.find(
+          (resource) => resource.id === repository.target.resourceId,
+        )
+      : undefined;
+  const workspaceSourcePathsAtBind =
+    repository !== undefined && serverThread?.workspace !== undefined
+      ? serverThread.workspace.bindings
+          .filter((binding) => binding.resourceId === repository.target.resourceId)
+          .map((binding) => binding.sourcePathAtBind)
+      : [];
+  const workspaceRepositoryIdentity =
+    repository === undefined
+      ? null
+      : findWorkspaceRepositoryIdentity({
+          environmentId,
+          projects,
+          sourcePathsAtBind: workspaceSourcePathsAtBind,
+          checkoutRoot: workspaceResource?.checkoutRoot,
+          isSoleWorkspaceResource: serverThread?.workspace?.resources.length === 1,
+          activeProjectIdentity: activeProject?.repositoryIdentity,
+        });
   const branchPrBranch = resolveBranchToolbarPrBranch({
     activeThreadBranch,
     resolvedActiveBranch,
+    isRepositoryScoped,
   });
   const branchPr =
     branchPrBranch !== null &&
@@ -1047,45 +1100,203 @@ export function BranchToolbarBranchSelector({
     !isThreadPullRequestDismissed(serverThread?.pullRequests ?? [], branchStatusQuery.data.pr.url)
       ? branchStatusQuery.data.pr
       : null;
-  const repositoryLink = branchPr?.url
-    ? sourceControlClients.parseChangeRequestUrl(branchPr.url)?.link
-    : undefined;
   const repositoryLinks =
     repository === undefined
       ? (serverThread?.pullRequests ?? [])
-      : (serverThread?.pullRequests ?? []).filter(
-          (link) =>
-            repositoryLink !== undefined &&
-            link.host === repositoryLink.host &&
-            link.repository === repositoryLink.repository,
-        );
+      : matchWorkspaceRepositoryPullRequestLinks({
+          pullRequests: serverThread?.pullRequests ?? [],
+          branchPrUrl: branchPr?.url ?? null,
+          repositoryIdentity: workspaceRepositoryIdentity,
+          resourceName: workspaceResource?.name ?? null,
+          isSoleWorkspaceResource: serverThread?.workspace?.resources.length === 1,
+          activeBranch: resolvedActiveBranch,
+          isDefaultBranch: branchStatusQuery.data?.isDefaultRef === true,
+        });
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(environmentId);
   const linkedStatus = useLinkedThreadPullRequest(
     environmentId,
     repository === undefined ? serverThread?.linkedPullRequest : undefined,
     true,
-    repository === undefined ? serverThread?.pullRequests : undefined,
+    repositoryLinks,
     repository === undefined ? serverThread?.branchPullRequest : undefined,
     serverThread?.projectId,
   );
-  const currentLinkedPr = supportsMultiplePullRequests
+  const resolvedCurrentLinkedPr = supportsMultiplePullRequests
     ? resolveThreadCurrentPullRequestLink(repositoryLinks)
     : null;
   const prBadge = useSharedThreadPullRequestBadge(
     environmentId,
     serverThread?.projectId,
-    supportsMultiplePullRequests ? repositoryLinks : undefined,
+    displayMode !== "panel" && supportsMultiplePullRequests ? repositoryLinks : undefined,
   );
-  const displayedPr = linkedStatus?.pr ?? (currentLinkedPr === null ? branchPr : null);
+  const {
+    currentLink: currentLinkedPr,
+    pr: displayedPr,
+    number: prNumber,
+    url: prUrl,
+    usedLinkedStatus,
+  } = resolveBranchToolbarDisplayedPullRequest({
+    isRepositoryScoped,
+    activeBranch: resolvedActiveBranch,
+    branchPr,
+    repositoryLinks,
+    currentLinkedPr: resolvedCurrentLinkedPr,
+    linkedPr: linkedStatus?.pr ?? null,
+  });
+  const displayedPrProvider = usedLinkedStatus
+    ? linkedStatus?.sourceControlProvider
+    : branchStatusQuery.data?.sourceControlProvider;
+  const knownDisplayedProviderKind =
+    displayedPrProvider?.kind !== undefined && displayedPrProvider.kind !== "unknown"
+      ? displayedPrProvider.kind
+      : undefined;
+  const inferredPrProviderKind =
+    knownDisplayedProviderKind ??
+    (prUrl === undefined ? undefined : sourceControlClients.findByChangeRequestUrl(prUrl)?.kind) ??
+    workspaceRepositoryIdentity?.provider ??
+    activeProject?.repositoryIdentity?.provider ??
+    displayedPrProvider?.kind;
   const displayedPrStatus = prStatusIndicator(
     displayedPr,
-    linkedStatus?.sourceControlProvider ?? branchStatusQuery.data?.sourceControlProvider,
+    knownDisplayedProviderKind !== undefined
+      ? displayedPrProvider
+      : inferredPrProviderKind === undefined
+        ? displayedPrProvider
+        : {
+            kind: inferredPrProviderKind,
+            name: sourceControlClients.get(inferredPrProviderKind).label,
+            baseUrl: "",
+          },
     messages,
   );
-  const prNumber = currentLinkedPr?.number ?? displayedPr?.number;
-  const prUrl = currentLinkedPr?.url ?? displayedPr?.url;
   const openPrLink = useOpenPrLink(threadRef);
   const linkedIssues = serverThread?.issues ?? [];
+  const supportsPullRequests = serverConfig !== undefined;
+  const pullRequestsEnabled =
+    branchStatusQuery.data?.sourceControlProvider?.kind !== "meituan" ||
+    isMeituanServiceEnabled(serverConfig?.settings, "sourceControl");
+  const showsInlineCreatePr =
+    Boolean(panelActions) &&
+    showsInlineCreatePrAction({
+      gitStatus: branchStatusQuery.data,
+      canWriteSourceControl,
+      pullRequestsEnabled,
+    });
+  const prTerminology = sourceControlClients.get(inferredPrProviderKind).changeRequest;
+  const inlinePrAriaLabel =
+    prNumber === undefined
+      ? undefined
+      : gt`Open ${select(
+          { term: changeRequestTermKind(prTerminology) },
+          {
+            mr: "merge request",
+            cr: "change request",
+            other: "pull request",
+          },
+        )} #${{ number: prNumber }}`;
+
+  const openInlinePullRequest = (event: ReactMouseEvent<HTMLElement>) => {
+    if (prUrl === undefined || prNumber === undefined) return;
+    if (event.button > 1) return;
+    event.stopPropagation();
+    const openExternally =
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1;
+    if (openExternally || !openPullRequestsInApp) {
+      openPrLink(event, prUrl);
+      return;
+    }
+    event.preventDefault();
+    const hostPanelRef = rightPanelHostRef(threadRef);
+    const resolvedProjectId = activeProject?.id ?? serverThread?.projectId;
+    const target = pullRequestLinkPanelTarget({
+      url: prUrl,
+      environmentId,
+      projectId: resolvedProjectId,
+      primaryEnvironmentId,
+      lendHostProject: true,
+    });
+    if (target !== null) {
+      useRightPanelStore.getState().openPullRequest(hostPanelRef, {
+        ...(hostPanelRef.environmentId === target.project.environmentId
+          ? {}
+          : { environmentId: target.project.environmentId }),
+        projectId: target.project.id,
+        ...(target.host === undefined ? {} : { host: target.host }),
+        ...(target.target === undefined ? {} : { target: target.target }),
+        repository: target.repository,
+        url: prUrl,
+        number: target.number,
+      });
+      return;
+    }
+    const parsed = sourceControlClients.parseChangeRequestUrl(prUrl);
+    const fallbackHost = parsed?.link.authority ?? parsed?.link.host ?? currentLinkedPr?.host;
+    const fallbackRepository = currentLinkedPr?.repository ?? parsed?.link.repository;
+    if (
+      supportsPullRequests &&
+      resolvedProjectId !== undefined &&
+      fallbackRepository !== undefined
+    ) {
+      const webTarget =
+        currentLinkedPr?.target ??
+        changeRequestWebTarget(
+          {
+            ...(fallbackHost === undefined ? {} : { host: fallbackHost }),
+            repository: fallbackRepository,
+            number: prNumber,
+          },
+          prUrl,
+        );
+      useRightPanelStore.getState().openPullRequest(
+        hostPanelRef,
+        withPullRequestUrlHost({
+          ...(hostPanelRef.environmentId === environmentId ? {} : { environmentId }),
+          projectId: resolvedProjectId,
+          ...(fallbackHost === undefined ? {} : { host: fallbackHost }),
+          ...(webTarget === undefined ? {} : { target: webTarget }),
+          repository: fallbackRepository,
+          number: prNumber,
+          url: prUrl,
+        }),
+      );
+      return;
+    }
+    openPrLink(event, prUrl);
+  };
+
+  const InlinePrIcon = displayedPrStatus?.Icon ?? PullRequestGlyph.pullRequest;
+  const inlinePullRequestAction =
+    displayMode === "panel" &&
+    requestedRepository !== undefined &&
+    prNumber !== undefined &&
+    prUrl !== undefined &&
+    !showsInlineCreatePr ? (
+      <SharedTooltipTrigger
+        label={
+          displayedPrStatus ? (
+            <PrStatusTooltipContent status={displayedPrStatus} />
+          ) : (
+            <span data-privacy="title">{inlinePrAriaLabel}</span>
+          )
+        }
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={inlinePrAriaLabel}
+            onPointerEnter={preloadPullRequestDetailPanel}
+            onFocus={preloadPullRequestDetailPanel}
+            onClick={openInlinePullRequest}
+            onAuxClick={openInlinePullRequest}
+          />
+        }
+      >
+        <InlinePrIcon aria-hidden className={displayedPrStatus?.colorClass} />
+      </SharedTooltipTrigger>
+    ) : null;
+  const hasPanelInlineActions =
+    displayMode === "panel" && Boolean(panelActions || inlinePullRequestAction);
 
   function selectPickerItem(itemValue: string) {
     if (itemValue === checkoutPullRequestItemValue && prReference && onCheckoutPullRequestRequest) {
@@ -1180,7 +1391,7 @@ export function BranchToolbarBranchSelector({
     <span
       className={cn(
         "flex min-w-0 rounded-lg",
-        displayMode === "panel" && panelActions && "flex-1",
+        hasPanelInlineActions && "flex-1",
         displayMode === "panel" &&
           issueAssociation?.target?.environmentId === environmentId &&
           issueAssociation.target.cwd === branchCwd &&
@@ -1301,15 +1512,21 @@ export function BranchToolbarBranchSelector({
             onOpenList={() => useRightPanelStore.getState().open(threadRef, "pull-requests")}
           />
         ) : null}
-        {displayMode === "panel" && panelActions ? (
+        {hasPanelInlineActions ? (
           <div className="flex min-w-0 items-center">
             {branchTrigger}
-            <div className={THREAD_DETAILS_PANEL_INLINE_ACTIONS_CLASS}>{panelActions}</div>
+            <div className={THREAD_DETAILS_PANEL_INLINE_ACTIONS_CLASS}>
+              {panelActions}
+              {inlinePullRequestAction}
+            </div>
           </div>
         ) : (
           branchTrigger
         )}
-        {displayMode === "panel" && prNumber !== undefined && prUrl !== undefined ? (
+        {displayMode === "panel" &&
+        requestedRepository === undefined &&
+        prNumber !== undefined &&
+        prUrl !== undefined ? (
           <ThreadDetailsPrRows
             threadRef={threadRef}
             links={repositoryLinks}

@@ -39,7 +39,7 @@ export const THREAD_DETAILS_PANEL_ICON_ACTION_CLASS = `size-6 justify-center rou
 export const THREAD_DETAILS_PANEL_META_ACTION_CLASS = `h-6 gap-1 rounded-md border-transparent px-1.5 text-xs font-medium text-muted-foreground ${THREAD_DETAILS_PANEL_ROW_SURFACE_CLASS}`;
 
 export const THREAD_DETAILS_PANEL_INLINE_ACTIONS_CLASS =
-  "ms-auto flex max-w-[48%] shrink-0 items-center py-1 pe-1 empty:hidden";
+  "ms-auto flex max-w-[48%] shrink-0 items-center gap-1 py-1 pe-1 empty:hidden";
 
 export const THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS = `group/details-split flex w-full items-center rounded-lg ${THREAD_DETAILS_PANEL_SPLIT_GROUP_SURFACE_CLASS}`;
 

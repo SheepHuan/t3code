@@ -1,16 +1,29 @@
-import { EnvironmentId, ProviderInstanceId, RunId, type VcsRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  RunId,
+  SourceControlProviderKind,
+  ThreadPullRequestLink,
+  type RepositoryIdentity,
+  type VcsRef,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
   CONTEXT_STRIP_BRANCH_LABEL_BUDGET_PX,
   CONTEXT_STRIP_OTHER_LABEL_BUDGET_PX,
+  findWorkspaceRepositoryIdentity,
   isWorktreeChangeBlocked,
+  matchWorkspaceRepositoryPullRequestLinks,
   recallCheckoutRefIsRemote,
   recallDefaultWorktreeBase,
   rememberCheckoutRefIsRemote,
   rememberDefaultWorktreeBase,
   resetSessionBranchToolbarMemoryForTests,
   resolveBranchSelectionTarget,
+  resolveBranchToolbarDisplayedPullRequest,
+  resolveBranchToolbarPrBranch,
   resolveContextStripLabelDemand,
   resolveContextStripLabelsCompact,
   resolveDraftEnvModeAfterBranchChange,
@@ -635,5 +648,315 @@ describe("session default worktree base memory", () => {
       }),
     ).toBe("release");
     resetSessionBranchToolbarMemoryForTests();
+  });
+});
+
+const decodePullRequestLink = Schema.decodeSync(ThreadPullRequestLink);
+
+describe("workspace repository pull request resolution", () => {
+  const webLink = decodePullRequestLink({
+    host: "github.com",
+    repository: "org/web",
+    number: 802,
+    url: "https://github.com/org/web/pull/802",
+    source: "created",
+    linkedAt: "2026-12-29T00:00:00.000Z",
+    snapshot: {
+      title: "Redesign skills UI",
+      state: "open",
+      isDraft: false,
+      headBranch: "lg/redesign-skills-management-ui",
+      baseBranch: "main",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+      syncedAt: "2026-12-29T00:00:00.000Z",
+    },
+    stack: null,
+  });
+  const webIdentity: RepositoryIdentity = {
+    provider: SourceControlProviderKind.make("github"),
+    canonicalKey: "github.com/org/web",
+    displayName: "org/web",
+    rootPath: "/work/web",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "https://github.com/org/web.git",
+    },
+  };
+
+  it("resolves the branch PR name for repository-scoped selectors even when thread branch is null", () => {
+    expect(
+      resolveBranchToolbarPrBranch({
+        activeThreadBranch: null,
+        resolvedActiveBranch: "lg/redesign-skills-management-ui",
+        isRepositoryScoped: true,
+      }),
+    ).toBe("lg/redesign-skills-management-ui");
+    expect(
+      resolveBranchToolbarPrBranch({
+        activeThreadBranch: null,
+        resolvedActiveBranch: "lg/redesign-skills-management-ui",
+      }),
+    ).toBeNull();
+  });
+
+  it("matches workspace PR links by branch URL, repository identity, or sole-repo head branch without bleeding to siblings or default branches", () => {
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink],
+        branchPrUrl: "https://github.com/ORG/WEB/pull/802",
+        repositoryIdentity: null,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([webLink]);
+
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink],
+        branchPrUrl: null,
+        repositoryIdentity: webIdentity,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([webLink]);
+
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink],
+        branchPrUrl: null,
+        repositoryIdentity: webIdentity,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "main",
+        isDefaultBranch: true,
+      }),
+    ).toEqual([]);
+
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink],
+        branchPrUrl: null,
+        repositoryIdentity: null,
+        resourceName: "api",
+        isSoleWorkspaceResource: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([]);
+
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink],
+        branchPrUrl: null,
+        repositoryIdentity: null,
+        resourceName: "t3code",
+        isSoleWorkspaceResource: true,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([webLink]);
+  });
+
+  it("keeps the current branch PR for repository-scoped selectors even when another branch in the same repo has an open PR", () => {
+    const otherBranchOpenLink = decodePullRequestLink({
+      ...webLink,
+      number: 700,
+      url: "https://github.com/org/web/pull/700",
+      snapshot: { ...webLink.snapshot!, headBranch: "feat/other", state: "open" },
+    });
+    const currentBranchMergedLink = decodePullRequestLink({
+      ...webLink,
+      number: 802,
+      url: "https://github.com/org/web/pull/802",
+      snapshot: { ...webLink.snapshot!, headBranch: "feat/current", state: "merged" },
+    });
+    const mergedBranchPr = {
+      number: 802,
+      title: "Merged branch PR",
+      url: "https://github.com/org/web/pull/802",
+      baseRef: "main",
+      headRef: "feat/current",
+      state: "merged" as const,
+    };
+    expect(
+      resolveBranchToolbarDisplayedPullRequest({
+        isRepositoryScoped: true,
+        activeBranch: "feat/current",
+        branchPr: mergedBranchPr,
+        repositoryLinks: [otherBranchOpenLink, currentBranchMergedLink],
+        currentLinkedPr: otherBranchOpenLink,
+        linkedPr: {
+          number: 700,
+          title: "Other branch PR",
+          url: otherBranchOpenLink.url,
+          baseRef: "main",
+          headRef: "feat/other",
+          state: "open",
+        },
+      }),
+    ).toEqual({
+      currentLink: currentBranchMergedLink,
+      pr: mergedBranchPr,
+      number: 802,
+      url: mergedBranchPr.url,
+      usedLinkedStatus: false,
+    });
+  });
+
+  it("prefers exact branch matches over unsynced links and drops live summaries from other branches", () => {
+    const unsyncedLink = decodePullRequestLink({
+      host: "github.com",
+      repository: "org/web",
+      number: 900,
+      url: "https://github.com/org/web/pull/900",
+      source: "created",
+      linkedAt: "2026-12-29T01:00:00.000Z",
+      snapshot: null,
+      stack: null,
+    });
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [webLink, unsyncedLink],
+        branchPrUrl: null,
+        repositoryIdentity: webIdentity,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([webLink]);
+
+    const dismissedSameBranch = decodePullRequestLink({
+      ...webLink,
+      number: 801,
+      url: "https://github.com/org/web/pull/801",
+      source: "stack-dismissed",
+    });
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [dismissedSameBranch, unsyncedLink],
+        branchPrUrl: null,
+        repositoryIdentity: webIdentity,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([unsyncedLink]);
+
+    const otherRepoSameNumber = decodePullRequestLink({
+      host: "github.com",
+      repository: "org/other",
+      number: 802,
+      url: "https://github.com/org/other/pull/802",
+      source: "manual",
+      linkedAt: "2026-12-29T00:00:00.000Z",
+      snapshot: null,
+      stack: null,
+    });
+    expect(
+      resolveBranchToolbarDisplayedPullRequest({
+        isRepositoryScoped: false,
+        activeBranch: "lg/redesign-skills-management-ui",
+        branchPr: {
+          number: 802,
+          title: "Web PR",
+          url: webLink.url,
+          baseRef: "main",
+          headRef: "lg/redesign-skills-management-ui",
+          state: "open",
+        },
+        repositoryLinks: [otherRepoSameNumber],
+        currentLinkedPr: otherRepoSameNumber,
+        linkedPr: null,
+      }),
+    ).toEqual({
+      currentLink: otherRepoSameNumber,
+      pr: null,
+      number: 802,
+      url: otherRepoSameNumber.url,
+      usedLinkedStatus: false,
+    });
+
+    expect(
+      resolveBranchToolbarDisplayedPullRequest({
+        isRepositoryScoped: true,
+        activeBranch: "feat/other-clean-branch",
+        branchPr: null,
+        repositoryLinks: [unsyncedLink],
+        currentLinkedPr: unsyncedLink,
+        linkedPr: {
+          number: 900,
+          title: "PR from another branch",
+          url: unsyncedLink.url,
+          baseRef: "main",
+          headRef: "feat/original",
+          state: "open",
+        },
+      }),
+    ).toEqual({
+      currentLink: null,
+      pr: null,
+      number: undefined,
+      url: undefined,
+      usedLinkedStatus: false,
+    });
+
+    const portLink = decodePullRequestLink({
+      host: "gitlab.corp.com",
+      repository: "org/web",
+      number: 42,
+      url: "https://gitlab.corp.com/org/web/-/merge_requests/42",
+      source: "manual",
+      linkedAt: "2026-12-29T00:00:00.000Z",
+      snapshot: null,
+      stack: null,
+    });
+    expect(
+      matchWorkspaceRepositoryPullRequestLinks({
+        pullRequests: [portLink],
+        branchPrUrl: "https://gitlab.corp.com:8443/org/web/-/merge_requests/42",
+        repositoryIdentity: null,
+        resourceName: "web",
+        isSoleWorkspaceResource: false,
+        activeBranch: "feat/port",
+        isDefaultBranch: false,
+      }),
+    ).toEqual([]);
+  });
+
+  it("does not match an unrelated project whose repositoryIdentity.rootPath is undefined when workspaceBinding is absent", () => {
+    const envId = EnvironmentId.make("env-1");
+    const unrelatedIdentity: RepositoryIdentity = {
+      provider: SourceControlProviderKind.make("github"),
+      canonicalKey: "github.com/org/other",
+      displayName: "org/other",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://github.com/org/other.git",
+      },
+    };
+    expect(
+      findWorkspaceRepositoryIdentity({
+        environmentId: envId,
+        projects: [
+          {
+            environmentId: envId,
+            workspaceRoot: "/work/other",
+            repositoryIdentity: unrelatedIdentity,
+          },
+        ],
+        sourcePathsAtBind: [],
+        checkoutRoot: "/work/t3code",
+        isSoleWorkspaceResource: false,
+        activeProjectIdentity: null,
+      }),
+    ).toBeNull();
   });
 });

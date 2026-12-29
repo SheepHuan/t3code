@@ -89,7 +89,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Pull requests
 
-- Never make a PR unless the developer explicitly asks you to do so.
+- For code development and bug-fix tasks (not in `plan` mode, not read-only research or Q&A, and unless the user explicitly asks to keep changes local, hold off on pushing/PR creation, or confirm a plan/design first): once independent code review, real-client UI/mobile verification (when applicable), and `./vp run check:changed` pass, default to committing, pushing the branch, creating the PR, and calling `watch_pull_request` to monitor CI until checks and review bots are green. **Never auto-merge a PR** and **never force-push** without explicit user authorization.
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
 - Body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.

@@ -1032,6 +1032,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerBotWatchdogServices),
     Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
+    Layer.provide(GitVcsDriver.layer),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(IdAllocator.layer),
