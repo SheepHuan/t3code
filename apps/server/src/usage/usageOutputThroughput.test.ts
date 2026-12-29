@@ -498,3 +498,90 @@ it.effect(
       );
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it.effect(
+  "aggregates generation duration independently from wall-clock throughput across mixed legacy and measured turns",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('ag-run', 'thread', 1, 'antigravity', 'completed', '2026-11-01T06:59:00.000Z', '{}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_run_attempts
+          (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('ag-attempt', 'thread', 'ag-run', 1, 'ag-root', 'antigravity', 'ag-thread', 'completed', '{}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id, thread_id, provider, driver, provider_instance_id, status, updated_at, payload_json)
+        VALUES ('ag-thread', 'thread', 'antigravity', 'antigravity', 'antigravity', 'idle', '2026-11-01T06:59:00.000Z', '{}')
+      `;
+      const completedAt = "2026-11-01T07:01:00.000Z";
+      // Turn 1: measured active generation (2s streaming inside a 60s wall turn).
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_turns
+          (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+           status, started_at, completed_at, payload_json)
+        VALUES (
+          'measured-turn',
+          'thread',
+          'ag-thread',
+          'ag-root',
+          'ag-attempt',
+          1,
+          'completed',
+          '2026-11-01T07:00:00.000Z',
+          ${completedAt},
+          ${JSON.stringify({
+            model: "gemini-4-neon",
+            turnTokenUsage: {
+              usageStatus: "complete",
+              outputTokens: 300,
+              generationOutputTokens: 250,
+              generationDurationMs: 2_000,
+              models: ["gemini-4-neon"],
+            },
+          })}
+        ),
+        (
+          'legacy-turn',
+          'thread',
+          'ag-thread',
+          'ag-root',
+          'ag-attempt',
+          2,
+          'completed',
+          '2026-11-01T07:00:50.000Z',
+          ${completedAt},
+          ${JSON.stringify({
+            model: "gemini-4-neon",
+            turnTokenUsage: {
+              usageStatus: "complete",
+              outputTokens: 200,
+              models: ["gemini-4-neon"],
+            },
+          })}
+        )
+      `;
+      const day = UsageDay.make("2026-11-01");
+      assert.deepStrictEqual(
+        yield* readUsageOutputThroughput(
+          { sinceDay: day, untilDay: day, timeZone: "UTC" },
+          new Map(),
+        ),
+        [
+          {
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            outputTokens: 500,
+            durationMs: 70_000,
+            generationOutputTokens: 250,
+            generationDurationMs: 2_000,
+          },
+        ],
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

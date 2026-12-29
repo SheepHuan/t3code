@@ -66,6 +66,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { formatOutputSpeedPair } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
@@ -138,6 +139,24 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
         true,
       )}
       className="tabular-nums"
+    />
+  );
+}
+
+function UpstreamQuietWaitingLabel({ since }: { since: string }) {
+  const t = useUiTranslation();
+  const m = useMessages();
+  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  return (
+    <span
+      ref={tickTextContent(
+        () =>
+          t("Waiting for upstream response ({duration})", {
+            duration: formatWorkingTimerNow(since, activeThreadEnvironmentId, m),
+          }),
+        true,
+      )}
+      className="text-warning-foreground tabular-nums"
     />
   );
 }
@@ -426,6 +445,8 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     isPreparingWorktree,
     backgroundWorktreeSetup,
     runningOutputTokensPerSecond,
+    runningGenerationTokensPerSecond,
+    upstreamQuietSince,
     awaitingUser,
   } = use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
@@ -433,6 +454,10 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const waitingForInput = !waitingForApproval && awaitingUser;
   const waiting = waitingForApproval || waitingForInput;
   const shimmer = !waiting && (isPreparingWorktree || compacting);
+  const speedLabel = formatOutputSpeedPair(t, {
+    outputTokensPerSecond: runningOutputTokensPerSecond,
+    generationTokensPerSecond: runningGenerationTokensPerSecond,
+  });
   const label = isPreparingWorktree ? (
     t("Setting up worktree…")
   ) : compacting ? (
@@ -450,14 +475,22 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   ) : row.createdAt ? (
     <>
       {t("Working for")} <WorkingTimer createdAt={row.createdAt} />
-      {runningOutputTokensPerSecond === undefined
-        ? null
-        : ` · ${t("{rate} tokens/s", {
-            rate: Math.round(runningOutputTokensPerSecond * 10) / 10,
-          })}`}
+      {speedLabel === null ? null : ` · ${speedLabel}`}
+      {upstreamQuietSince === undefined ? null : (
+        <>
+          {" · "}
+          <UpstreamQuietWaitingLabel since={upstreamQuietSince} />
+        </>
+      )}
     </>
-  ) : (
+  ) : upstreamQuietSince === undefined ? (
     t("Working...")
+  ) : (
+    <>
+      {t("Working...")}
+      {" · "}
+      <UpstreamQuietWaitingLabel since={upstreamQuietSince} />
+    </>
   );
   const agents = row.agents;
   return (

@@ -10,6 +10,7 @@ import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 
 import {
   watchAntigravityPromptOutcome,
+  watchAntigravityRunningOutputMetrics,
   watchAntigravityRunningOutputTokens,
 } from "./AntigravityTurnOutcome.ts";
 
@@ -848,6 +849,145 @@ describe("watchAntigravityPromptOutcome", () => {
         [325, 325],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "tracks succeeded-step generation duration separately from aborted attempts and falls back to gen_metadata duration",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-gen-metrics-" });
+        const conversations = path.join(root, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          let n = value;
+          while (n >= 0x80) {
+            bytes.push((n & 0x7f) | 0x80);
+            n >>>= 7;
+          }
+          bytes.push(n);
+          return bytes;
+        };
+        const fieldVarint = (field: number, value: number) => [
+          ...varint((field << 3) | 0),
+          ...varint(value),
+        ];
+        const fieldBytes = (field: number, payload: number[]) => [
+          ...varint((field << 3) | 2),
+          ...varint(payload.length),
+          ...payload,
+        ];
+        const protoTimestamp = (seconds: number, nanos = 0) => [
+          ...fieldVarint(1, seconds),
+          ...(nanos > 0 ? fieldVarint(2, nanos) : []),
+        ];
+        const stepMetadata = (
+          startSec: number,
+          endSec: number,
+          endNanos: number,
+          outputTokens: number,
+        ) =>
+          Uint8Array.from([
+            ...fieldBytes(6, protoTimestamp(startSec)),
+            ...fieldBytes(7, protoTimestamp(endSec, endNanos)),
+            ...fieldBytes(9, fieldVarint(3, outputTokens)),
+          ]);
+        const genRow = (outputTokens: number, durationSec?: number) =>
+          Uint8Array.from(
+            fieldBytes(1, [
+              ...fieldBytes(4, fieldVarint(3, outputTokens)),
+              ...(durationSec === undefined ? [] : fieldBytes(12, protoTimestamp(durationSec))),
+            ]),
+          );
+
+        const sessionId = "session-step-gen-metrics";
+        const file = path.join(conversations, `${sessionId}.db`);
+        const setup = new NodeSqlite.DatabaseSync(file);
+        try {
+          setup.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+          );
+          setup
+            .prepare("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)")
+            .run(0, PLANNER_RESPONSE, 3, stepMetadata(1_000, 1_004, 0, 400));
+          setup.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genRow(400));
+        } finally {
+          setup.close();
+        }
+
+        const readTurn = yield* watchAntigravityRunningOutputMetrics(root, sessionId);
+        assert.isUndefined(yield* readTurn);
+
+        const writeDb = (fn: (db: NodeSqlite.DatabaseSync) => void) => {
+          const database = new NodeSqlite.DatabaseSync(file);
+          try {
+            fn(database);
+          } finally {
+            database.close();
+          }
+        };
+
+        // An aborted 5-minute hang (status = 7) adds gen_metadata tokens if any, but never enters generation duration.
+        writeDb((db) => {
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(1, PLANNER_RESPONSE, 7, stepMetadata(2_000, 2_300, 0, 100));
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(2, PLANNER_RESPONSE, 2, stepMetadata(2_301, 2_303, 0, 250));
+        });
+        assert.isUndefined(yield* readTurn);
+
+        // Once step 2 transitions from running (2) to DONE (3), it is counted exactly once.
+        writeDb((db) => {
+          db.prepare("UPDATE steps SET status = 3 WHERE idx = 2").run();
+          db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, genRow(250));
+        });
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 250,
+          generationOutputTokens: 250,
+          generationDurationMs: 2_000,
+        });
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 250,
+          generationOutputTokens: 250,
+          generationDurationMs: 2_000,
+        });
+
+        writeDb((db) => {
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(3, PLANNER_RESPONSE, 3, stepMetadata(2_310, 2_312, 500_000_000, 350));
+          db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(2, genRow(350));
+        });
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 600,
+          generationOutputTokens: 600,
+          generationDurationMs: 4_500,
+        });
+
+        // Fallback when a database only has gen_metadata (no steps.metadata column).
+        const fallbackSession = "session-gen-metadata-fallback";
+        const fallbackFile = path.join(conversations, `${fallbackSession}.db`);
+        const readFallback = yield* watchAntigravityRunningOutputMetrics(root, fallbackSession);
+        const fallbackDb = new NodeSqlite.DatabaseSync(fallbackFile);
+        try {
+          fallbackDb.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+          fallbackDb
+            .prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)")
+            .run(0, genRow(300, 3));
+        } finally {
+          fallbackDb.close();
+        }
+        assert.deepEqual(yield* readFallback, {
+          outputTokens: 300,
+          generationOutputTokens: 300,
+          generationDurationMs: 3_000,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

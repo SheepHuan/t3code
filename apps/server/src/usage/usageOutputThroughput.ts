@@ -23,6 +23,8 @@ interface UsageOutputThroughputRow {
   readonly mixedModels: string | null;
   readonly outputTokens: number;
   readonly durationMs: number;
+  readonly generationOutputTokens: number;
+  readonly generationDurationMs: number;
 }
 
 export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputThroughput")(
@@ -89,7 +91,21 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
             AND json_array_length(turn.payload_json, '$.turnTokenUsage.models') > 1
             THEN json_extract(turn.payload_json, '$.turnTokenUsage.models') END AS mixedModels,
           json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') AS outputTokens,
-          CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER) AS durationMs
+          CAST(ROUND(1000 * (unixepoch(turn.completed_at, 'subsec') - unixepoch(turn.started_at, 'subsec'))) AS INTEGER) AS durationMs,
+          CASE
+            WHEN COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs'), 0) > 0
+              THEN COALESCE(
+                json_extract(turn.payload_json, '$.turnTokenUsage.generationOutputTokens'),
+                json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'),
+                0
+              )
+            ELSE 0
+          END AS generationOutputTokens,
+          CASE
+            WHEN COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs'), 0) > 0
+              THEN json_extract(turn.payload_json, '$.turnTokenUsage.generationDurationMs')
+            ELSE 0
+          END AS generationDurationMs
         FROM orchestration_v2_projection_provider_turns AS turn
         JOIN orchestration_v2_projection_run_attempts AS attempt
           ON attempt.attempt_id = turn.run_attempt_id AND attempt.root_node_id = turn.node_id
@@ -113,7 +129,9 @@ export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputT
         model,
         mixedModels,
         SUM(outputTokens) AS outputTokens,
-        SUM(durationMs) AS durationMs
+        SUM(durationMs) AS durationMs,
+        SUM(generationOutputTokens) AS generationOutputTokens,
+        SUM(generationDurationMs) AS generationDurationMs
       FROM samples
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
@@ -149,6 +167,8 @@ export function summarizeUsageOutputThroughput(
       readonly model?: string;
       outputTokens: number;
       durationMs: number;
+      generationOutputTokens: number;
+      generationDurationMs: number;
     }
   >();
   for (const row of rows) {
@@ -175,19 +195,34 @@ export function summarizeUsageOutputThroughput(
     const outputModel = model === "" ? undefined : (modelAliases.get(model) ?? model);
     const key = outputModel === undefined ? `${row.provider}\0` : `${row.provider}\0${outputModel}`;
     const existing = merged.get(key);
+    const genOutput = row.generationDurationMs > 0 ? Math.max(0, row.generationOutputTokens) : 0;
+    const genDuration = row.generationDurationMs > 0 ? Math.max(0, row.generationDurationMs) : 0;
     if (existing !== undefined) {
       existing.outputTokens += row.outputTokens;
       existing.durationMs += row.durationMs;
+      existing.generationOutputTokens += genOutput;
+      existing.generationDurationMs += genDuration;
     } else {
       merged.set(key, {
         provider: row.provider,
         ...(outputModel === undefined ? {} : { model: outputModel }),
         outputTokens: row.outputTokens,
         durationMs: row.durationMs,
+        generationOutputTokens: genOutput,
+        generationDurationMs: genDuration,
       });
     }
   }
-  return merged.size === 0 ? undefined : [...merged.values()];
+  return merged.size === 0
+    ? undefined
+    : [...merged.values()].map(
+        ({ generationOutputTokens, generationDurationMs, ...base }): ThroughputSample => ({
+          ...base,
+          ...(generationDurationMs > 0 && generationOutputTokens > 0
+            ? { generationOutputTokens, generationDurationMs }
+            : {}),
+        }),
+      );
 }
 
 // Thin convenience wrapper over readUsageOutputThroughputRows (which owns the span).

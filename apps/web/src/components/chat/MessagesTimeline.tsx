@@ -47,6 +47,7 @@ import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { formatOutputSpeedPair, formatTurnFallbackSpeed } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
@@ -299,6 +300,8 @@ interface MessagesTimelineProps {
   syncing?: boolean;
   runlessWorkActive?: boolean;
   runlessOutputTokensPerSecond?: number | undefined;
+  runlessGenerationTokensPerSecond?: number | undefined;
+  runlessUpstreamQuietSince?: string | undefined;
   activeTurnStartedAt?: string | null;
   /** Replaces "Thinking" while the active run's provider has not started a turn. */
   providerStartingLabel?: string | null;
@@ -447,6 +450,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   syncing = false,
   runlessWorkActive = false,
   runlessOutputTokensPerSecond,
+  runlessGenerationTokensPerSecond,
+  runlessUpstreamQuietSince,
   activeTurnStartedAt = null,
   providerStartingLabel = null,
   providerStarting = null,
@@ -1559,6 +1564,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     runningOutputTokensPerSecond: isWorking
       ? (latestRun?.runningOutputTokensPerSecond ?? runlessOutputTokensPerSecond)
       : undefined,
+    runningGenerationTokensPerSecond: isWorking
+      ? (latestRun?.runningGenerationTokensPerSecond ?? runlessGenerationTokensPerSecond)
+      : undefined,
+    upstreamQuietSince: isWorking
+      ? (latestRun?.upstreamQuietSince ?? runlessUpstreamQuietSince)
+      : undefined,
     isCompacting: compactionAwaitingRow,
     isRevertingCheckpoint,
     backgroundWorktreeSetup,
@@ -1853,8 +1864,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {showFallbackSpeed ? (
         <div className="messages-timeline-row-frame">
           <div className="chat-content-lane px-1 py-1 text-xs text-muted-foreground tabular-nums">
-            {t("Turn average: {rate} tokens/s", {
-              rate: Math.round(speed.tokensPerSecond * 10) / 10,
+            {formatTurnFallbackSpeed(t, {
+              outputTokensPerSecond: speed.tokensPerSecond,
+              generationTokensPerSecond: speed.generationTokensPerSecond,
             })}
           </div>
         </div>
@@ -2458,14 +2470,14 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  const speedLabel = formatOutputSpeedPair(t, {
+    outputTokensPerSecond: row.outputTokensPerSecond,
+    generationTokensPerSecond: row.generationTokensPerSecond,
+  });
   const label = (
     <>
       {formatTurnFoldLabel(row.label, t)}
-      {row.outputTokensPerSecond === undefined
-        ? null
-        : ` · ${t("{rate} tokens/s", {
-            rate: Math.round(row.outputTokensPerSecond * 10) / 10,
-          })}`}
+      {speedLabel === null ? null : ` · ${speedLabel}`}
       {error ? ` · ${error}` : ""}
     </>
   );

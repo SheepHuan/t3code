@@ -202,6 +202,18 @@ function completedTurnThroughput(
   return elapsed > 0 ? (usage.outputTokens * 1000) / elapsed : undefined;
 }
 
+function completedTurnGenerationThroughput(
+  turn: ThreadStructure["providerTurns"][number] | undefined,
+): number | undefined {
+  if (turn?.status !== "completed") return;
+  const usage = turn.turnTokenUsage;
+  if (usage?.usageStatus !== "complete" || usage.localCommand) return;
+  const durationMs = usage.generationDurationMs;
+  const outputTokens = usage.generationOutputTokens ?? usage.outputTokens;
+  if (durationMs === undefined || durationMs <= 0 || outputTokens <= 0) return;
+  return (outputTokens * 1000) / durationMs;
+}
+
 function runningTurnThroughput(
   turn: ThreadStructure["providerTurns"][number] | undefined,
 ): number | undefined {
@@ -210,6 +222,30 @@ function runningTurnThroughput(
   if (usage?.turnOutputTokens === undefined || usage.turnOutputTokens === 0) return;
   const elapsed = Date.parse(usage.updatedAt) - DateTime.toEpochMillis(turn.startedAt);
   return elapsed > 0 ? (usage.turnOutputTokens * 1000) / elapsed : undefined;
+}
+
+function runningTurnGenerationThroughput(
+  turn: ThreadStructure["providerTurns"][number] | undefined,
+): number | undefined {
+  if (turn?.status !== "running") return;
+  const usage = turn.tokenUsage;
+  const durationMs = usage?.turnGenerationDurationMs;
+  const outputTokens = usage?.turnGenerationOutputTokens ?? usage?.turnOutputTokens;
+  if (
+    durationMs === undefined ||
+    durationMs <= 0 ||
+    outputTokens === undefined ||
+    outputTokens <= 0
+  )
+    return;
+  return (outputTokens * 1000) / durationMs;
+}
+
+function activeTurnUpstreamQuietSince(
+  turn: ThreadStructure["providerTurns"][number] | undefined,
+): string | undefined {
+  if (turn?.status !== "running" || turn.upstreamQuietSince == null) return undefined;
+  return DateTime.formatIso(turn.upstreamQuietSince);
 }
 
 // A session shared by several threads names the one thread its phase describes.
@@ -256,6 +292,8 @@ function summarizeThreadRun(
     : undefined;
   const turnStatus = turn?.status;
   const runningOutputTokensPerSecond = runningTurnThroughput(turn);
+  const runningGenerationTokensPerSecond = runningTurnGenerationThroughput(turn);
+  const upstreamQuietSince = activeTurnUpstreamQuietSince(turn);
   const session = projection.providerSessions.findLast(
     (candidate) => candidate.providerInstanceId === run.providerInstanceId,
   );
@@ -284,6 +322,8 @@ function summarizeThreadRun(
           : providerStarting(run, session, phase, providers)
         : { turnEnded: true }),
     ...(runningOutputTokensPerSecond === undefined ? {} : { runningOutputTokensPerSecond }),
+    ...(runningGenerationTokensPerSecond === undefined ? {} : { runningGenerationTokensPerSecond }),
+    ...(upstreamQuietSince === undefined ? {} : { upstreamQuietSince }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
   };
 }
@@ -325,12 +365,22 @@ export function deriveThreadActivityRun(
   const summary = summarizeThreadRun(projection, run, providers);
   const latestExecuted = latestExecutedRun(projection.runs);
   if (latestExecuted?.status !== "completed" || latestExecuted.completedAt === null) return summary;
-  const tokensPerSecond = completedTurnThroughput(
-    latestProviderTurnForAttempt(projection.providerTurns, latestExecuted.activeAttemptId),
+  const latestTurn = latestProviderTurnForAttempt(
+    projection.providerTurns,
+    latestExecuted.activeAttemptId,
   );
+  const tokensPerSecond = completedTurnThroughput(latestTurn);
+  const generationTokensPerSecond = completedTurnGenerationThroughput(latestTurn);
   return tokensPerSecond === undefined
     ? summary
-    : { ...summary, latestCompletedOutputSpeed: { runId: latestExecuted.id, tokensPerSecond } };
+    : {
+        ...summary,
+        latestCompletedOutputSpeed: {
+          runId: latestExecuted.id,
+          tokensPerSecond,
+          ...(generationTokensPerSecond === undefined ? {} : { generationTokensPerSecond }),
+        },
+      };
 }
 
 /**
@@ -349,6 +399,8 @@ export interface ProviderSubagentStatus {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly runningOutputTokensPerSecond?: number;
+  readonly runningGenerationTokensPerSecond?: number;
+  readonly upstreamQuietSince?: string;
 }
 
 function providerSubagentRootTurn(projection: ThreadStructure) {
@@ -361,17 +413,20 @@ export function deriveProviderSubagentStatus(
 ): ProviderSubagentStatus | null {
   const node = providerSubagentRootTurn(projection);
   if (node === undefined) return null;
-  const runningOutputTokensPerSecond =
+  const activeTurn =
     node.providerTurnId !== null && isOrchestrationV2WorkActive(node.status)
-      ? runningTurnThroughput(
-          projection.providerTurns.find((turn) => turn.id === node.providerTurnId),
-        )
+      ? projection.providerTurns.find((turn) => turn.id === node.providerTurnId)
       : undefined;
+  const runningOutputTokensPerSecond = runningTurnThroughput(activeTurn);
+  const runningGenerationTokensPerSecond = runningTurnGenerationThroughput(activeTurn);
+  const upstreamQuietSince = activeTurnUpstreamQuietSince(activeTurn);
   return {
     status: node.status,
     startedAt: node.startedAt === null ? null : DateTime.formatIso(node.startedAt),
     completedAt: node.completedAt === null ? null : DateTime.formatIso(node.completedAt),
     ...(runningOutputTokensPerSecond === undefined ? {} : { runningOutputTokensPerSecond }),
+    ...(runningGenerationTokensPerSecond === undefined ? {} : { runningGenerationTokensPerSecond }),
+    ...(upstreamQuietSince === undefined ? {} : { upstreamQuietSince }),
   };
 }
 

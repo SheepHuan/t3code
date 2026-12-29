@@ -46,7 +46,7 @@ import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityCli
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import {
   watchAntigravityPromptOutcome,
-  watchAntigravityRunningOutputTokens,
+  watchAntigravityRunningOutputMetrics,
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -470,6 +470,7 @@ export function makeAntigravityAcpAdapterFlavor(
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",
+    upstreamQuietNoticeAfter: "60 seconds",
     geminiPromptUsage: true,
     ...(profileDirectory === undefined
       ? {}
@@ -485,7 +486,7 @@ export function makeAntigravityAcpAdapterFlavor(
             maxDelay: "8 seconds",
           },
           watchRunningOutputTokens: (sessionId) =>
-            watchAntigravityRunningOutputTokens(profileDirectory, sessionId),
+            watchAntigravityRunningOutputMetrics(profileDirectory, sessionId),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

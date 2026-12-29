@@ -105,7 +105,14 @@ describe("mergeUsage", () => {
           buckets: [],
           sources: [],
           outputThroughput: [
-            { provider: "codex", model: "example", outputTokens: 100, durationMs: 1000 },
+            {
+              provider: "codex",
+              model: "example",
+              outputTokens: 100,
+              durationMs: 1000,
+              generationOutputTokens: 90,
+              generationDurationMs: 500,
+            },
           ],
         }),
         environment("slow", {
@@ -113,7 +120,14 @@ describe("mergeUsage", () => {
           buckets: [],
           sources: [],
           outputThroughput: [
-            { provider: "codex", model: "example", outputTokens: 80, durationMs: 3000 },
+            {
+              provider: "codex",
+              model: "example",
+              outputTokens: 80,
+              durationMs: 3000,
+              generationOutputTokens: 60,
+              generationDurationMs: 1000,
+            },
             { provider: "claude", model: "example", outputTokens: 60, durationMs: 1000 },
             { provider: "claude", outputTokens: 20, durationMs: 1000 },
           ],
@@ -122,16 +136,20 @@ describe("mergeUsage", () => {
       USAGE_CONTRACT_VERSION,
     );
     expect(merged.outputTokensPerSecond).toBeCloseTo(260 / 6);
+    expect(merged.generationOutputTokensPerSecond).toBeCloseTo(150 / 1.5);
     expect(
-      merged.models.map(({ provider, model, outputTokensPerSecond }) => [
-        provider,
-        model,
-        outputTokensPerSecond,
-      ]),
+      merged.models.map(
+        ({ provider, model, outputTokensPerSecond, generationOutputTokensPerSecond }) => [
+          provider,
+          model,
+          outputTokensPerSecond,
+          generationOutputTokensPerSecond,
+        ],
+      ),
     ).toEqual([
-      ["codex", "example", 45],
-      ["claude", "example", 60],
-      ["claude", "claude-fable-5", undefined],
+      ["codex", "example", 45, 100],
+      ["claude", "example", 60, undefined],
+      ["claude", "claude-fable-5", undefined, undefined],
     ]);
   });
 

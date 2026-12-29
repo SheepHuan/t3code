@@ -8,6 +8,7 @@ import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { mobileResponseContext } from "../../lib/assistantCitations";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { formatOutputSpeedPair, formatTurnFallbackSpeed } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react-native";
 
@@ -545,6 +546,8 @@ export interface ThreadFeedProps {
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
   readonly runlessOutputTokensPerSecond?: number | undefined;
+  readonly runlessGenerationTokensPerSecond?: number | undefined;
+  readonly runlessUpstreamQuietSince?: string | undefined;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly freeze: SharedValue<boolean>;
   readonly anchorMessageId: MessageId | null;
@@ -2108,7 +2111,9 @@ function compactionLabel(
 // LegendList invalidates every fixed row size when extraData changes.
 const RunningOutputSpeedContext = createContext<{
   readonly runId: RunId | null;
-  readonly tokensPerSecond: number;
+  readonly tokensPerSecond?: number;
+  readonly generationTokensPerSecond?: number;
+  readonly upstreamQuietSince?: string;
 } | null>(null);
 
 function RunFoldWorking(props: {
@@ -2122,24 +2127,37 @@ function RunFoldWorking(props: {
   const messages = useMessages();
   const t = useUiTranslation();
   const speed = use(RunningOutputSpeedContext);
-  const outputTokensPerSecond =
-    speed !== null && (speed.runId === null || speed.runId === props.runId)
-      ? speed.tokensPerSecond
-      : undefined;
+  const matchesRun = speed !== null && (speed.runId === null || speed.runId === props.runId);
+  const speedLabel = matchesRun
+    ? formatOutputSpeedPair(t, {
+        outputTokensPerSecond: speed.tokensPerSecond,
+        generationTokensPerSecond: speed.generationTokensPerSecond,
+      })
+    : null;
+  const quietSince = matchesRun ? speed.upstreamQuietSince : undefined;
+  const quietLabel =
+    quietSince === undefined
+      ? null
+      : t("Waiting for upstream response ({duration})", {
+          duration: formatWholeSecondsDuration(
+            Math.max(0, nowMs - Date.parse(quietSince)),
+            messages,
+          ),
+        });
+  const hasDetail = speedLabel !== null || quietLabel !== null;
   return (
     <Text
       key={props.rowSizing.textSizeKey}
-      numberOfLines={outputTokensPerSecond === undefined ? 1 : undefined}
+      numberOfLines={hasDetail ? undefined : 1}
       className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
     >
       {gt`Working for ${{
         duration: formatWholeSecondsDuration(nowMs - Date.parse(props.startedAt), messages),
       }}`}
-      {outputTokensPerSecond === undefined
-        ? null
-        : ` · ${t("{rate} tokens/s", {
-            rate: Math.round(outputTokensPerSecond * 10) / 10,
-          })}`}
+      {speedLabel === null ? null : ` · ${speedLabel}`}
+      {quietLabel === null ? null : (
+        <Text className="text-warning-foreground">{` · ${quietLabel}`}</Text>
+      )}
     </Text>
   );
 }
@@ -2189,6 +2207,13 @@ function RunFoldButton({
     else onToggle(entry.runId);
   };
 
+  const completedSpeed = entry.workingSince
+    ? null
+    : formatOutputSpeedPair(t, {
+        outputTokensPerSecond: entry.outputTokensPerSecond,
+        generationTokensPerSecond: entry.generationTokensPerSecond,
+      });
+
   return (
     <View className="min-w-0 flex-1">
       <Pressable
@@ -2216,15 +2241,11 @@ function RunFoldButton({
         ) : (
           <Text
             key={rowSizing.textSizeKey}
-            numberOfLines={1}
+            numberOfLines={completedSpeed === null ? 1 : 2}
             className="shrink font-t3-medium text-sm tabular-nums text-foreground-muted"
           >
             {entry.label}
-            {entry.outputTokensPerSecond === undefined
-              ? null
-              : ` · ${t("{rate} tokens/s", {
-                  rate: Math.round(entry.outputTokensPerSecond * 10) / 10,
-                })}`}
+            {completedSpeed === null ? null : ` · ${completedSpeed}`}
             {error ? ` · ${error}` : ""}
           </Text>
         )}
@@ -4491,6 +4512,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     unsettledTurnId === null
       ? props.runlessOutputTokensPerSecond
       : props.latestRun?.runningOutputTokensPerSecond;
+  const runningGenerationTokensPerSecond =
+    unsettledTurnId === null
+      ? props.runlessGenerationTokensPerSecond
+      : props.latestRun?.runningGenerationTokensPerSecond;
+  const runningUpstreamQuietSince =
+    unsettledTurnId === null
+      ? props.runlessUpstreamQuietSince
+      : props.latestRun?.upstreamQuietSince;
   const compactionLabelsByEntryId = useMemo(
     () => threadFeedCompactionLabels(props.feed, m),
     [props.feed, m],
@@ -5648,8 +5677,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                   {footerGapControls}
                   {showFallbackSpeed ? (
                     <Text className="py-1 text-xs tabular-nums text-foreground-muted">
-                      {t("Turn average: {rate} tokens/s", {
-                        rate: Math.round(speed.tokensPerSecond * 10) / 10,
+                      {formatTurnFallbackSpeed(t, {
+                        outputTokensPerSecond: speed.tokensPerSecond,
+                        generationTokensPerSecond: speed.generationTokensPerSecond,
                       })}
                     </Text>
                   ) : null}
@@ -5740,9 +5770,22 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   return (
     <RunningOutputSpeedContext
       value={
-        runningOutputTokensPerSecond === undefined
+        runningOutputTokensPerSecond === undefined &&
+        runningGenerationTokensPerSecond === undefined &&
+        runningUpstreamQuietSince === undefined
           ? null
-          : { runId: unsettledTurnId, tokensPerSecond: runningOutputTokensPerSecond }
+          : {
+              runId: unsettledTurnId,
+              ...(runningOutputTokensPerSecond === undefined
+                ? {}
+                : { tokensPerSecond: runningOutputTokensPerSecond }),
+              ...(runningGenerationTokensPerSecond === undefined
+                ? {}
+                : { generationTokensPerSecond: runningGenerationTokensPerSecond }),
+              ...(runningUpstreamQuietSince === undefined
+                ? {}
+                : { upstreamQuietSince: runningUpstreamQuietSince }),
+            }
       }
     >
       {feedContent}

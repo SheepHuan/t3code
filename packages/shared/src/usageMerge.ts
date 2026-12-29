@@ -29,6 +29,7 @@ export interface ModelTotals {
   readonly model: string;
   readonly provider: UsageProviderKind;
   readonly outputTokensPerSecond?: number;
+  readonly generationOutputTokensPerSecond?: number;
   readonly costUsd: number;
   readonly totalTokens: number;
   readonly tokens: UsageTokenTotals;
@@ -94,6 +95,7 @@ export interface UsageContractMismatch {
 
 export interface MergedUsage {
   readonly outputTokensPerSecond?: number;
+  readonly generationOutputTokensPerSecond?: number;
   readonly costUsd: number;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;
@@ -365,17 +367,48 @@ export function mergeUsage(
   );
   let measuredOutputTokens = 0;
   let measuredDurationMs = 0;
-  const throughputByModel = new Map<string, { outputTokens: number; durationMs: number }>();
+  let measuredGenerationOutputTokens = 0;
+  let measuredGenerationDurationMs = 0;
+  const throughputByModel = new Map<
+    string,
+    {
+      outputTokens: number;
+      durationMs: number;
+      generationOutputTokens: number;
+      generationDurationMs: number;
+    }
+  >();
   for (const { summary } of current) {
     for (const sample of summary.outputThroughput ?? []) {
-      if (sample.durationMs <= 0) continue;
-      measuredOutputTokens += sample.outputTokens;
-      measuredDurationMs += sample.durationMs;
+      const hasE2e = sample.durationMs > 0;
+      const genDurationMs = sample.generationDurationMs ?? 0;
+      const genOutputTokens = sample.generationOutputTokens ?? sample.outputTokens;
+      const hasGen = genDurationMs > 0 && genOutputTokens > 0;
+      if (!hasE2e && !hasGen) continue;
+      if (hasE2e) {
+        measuredOutputTokens += sample.outputTokens;
+        measuredDurationMs += sample.durationMs;
+      }
+      if (hasGen) {
+        measuredGenerationOutputTokens += genOutputTokens;
+        measuredGenerationDurationMs += genDurationMs;
+      }
       if (sample.model !== undefined) {
         const key = `${sample.provider} ${sample.model}`;
-        const measured = throughputByModel.get(key) ?? { outputTokens: 0, durationMs: 0 };
-        measured.outputTokens += sample.outputTokens;
-        measured.durationMs += sample.durationMs;
+        const measured = throughputByModel.get(key) ?? {
+          outputTokens: 0,
+          durationMs: 0,
+          generationOutputTokens: 0,
+          generationDurationMs: 0,
+        };
+        if (hasE2e) {
+          measured.outputTokens += sample.outputTokens;
+          measured.durationMs += sample.durationMs;
+        }
+        if (hasGen) {
+          measured.generationOutputTokens += genOutputTokens;
+          measured.generationDurationMs += genDurationMs;
+        }
         throughputByModel.set(key, measured);
       }
     }
@@ -583,9 +616,17 @@ export function mergeUsage(
       return {
         model: key.slice(key.indexOf(" ") + 1),
         provider: totals.provider,
-        ...(measured === undefined
+        ...(measured === undefined || measured.durationMs <= 0
           ? {}
           : { outputTokensPerSecond: (measured.outputTokens * 1000) / measured.durationMs }),
+        ...(measured === undefined ||
+        measured.generationDurationMs <= 0 ||
+        measured.generationOutputTokens <= 0
+          ? {}
+          : {
+              generationOutputTokensPerSecond:
+                (measured.generationOutputTokens * 1000) / measured.generationDurationMs,
+            }),
         costUsd: totals.costUsd,
         totalTokens: totals.totalTokens,
         tokens: totals.tokens,
@@ -614,6 +655,12 @@ export function mergeUsage(
   return {
     ...(measuredDurationMs > 0
       ? { outputTokensPerSecond: (measuredOutputTokens * 1000) / measuredDurationMs }
+      : {}),
+    ...(measuredGenerationDurationMs > 0 && measuredGenerationOutputTokens > 0
+      ? {
+          generationOutputTokensPerSecond:
+            (measuredGenerationOutputTokens * 1000) / measuredGenerationDurationMs,
+        }
       : {}),
     costUsd,
     uncachedInputTokens,

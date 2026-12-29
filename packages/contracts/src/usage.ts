@@ -184,6 +184,8 @@ export const UsageSummary = Schema.Struct({
         model: Schema.optionalKey(TrimmedNonEmptyString),
         outputTokens: NonNegativeInt,
         durationMs: NonNegativeInt,
+        generationOutputTokens: Schema.optionalKey(NonNegativeInt),
+        generationDurationMs: Schema.optionalKey(NonNegativeInt),
       }),
     ),
   ),

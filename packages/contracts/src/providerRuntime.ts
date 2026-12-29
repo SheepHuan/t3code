@@ -68,6 +68,10 @@ const TurnTokenUsageCommonFields = {
   otherUsage: Schema.optional(
     Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),
   ),
+  /** Active model output-streaming duration in ms (succeeded attempts; excludes TTFT, tools, and retries). */
+  generationDurationMs: Schema.optional(NonNegativeInt),
+  /** Output tokens generated during `generationDurationMs` when distinct from total `outputTokens`. */
+  generationOutputTokens: Schema.optional(NonNegativeInt),
 };
 export const TurnTokenUsage = Schema.Union([
   Schema.Struct({

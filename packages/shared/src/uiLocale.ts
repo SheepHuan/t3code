@@ -2590,8 +2590,19 @@ const zhCN: Readonly<Record<string, string>> = {
   Monthly: "月限额",
   "{percent}% left": "剩余 {percent}%",
   "Turn average: {rate} tokens/s": "本轮平均：{rate} Token/秒",
+  "Turn throughput: {rate} tokens/s": "本轮吞吐：{rate} Token/秒",
+  "Generation: {generationRate} · Turn throughput: {throughputRate} tokens/s":
+    "生成：{generationRate} · 本轮吞吐：{throughputRate} Token/秒",
   "Average output speed": "平均输出速度",
+  "Generation speed": "生成速度",
+  "End-to-end throughput": "端到端吞吐",
   "{rate} tokens/s": "{rate} Token/秒",
+  "Gen {rate} tokens/s": "生成 {rate} Token/秒",
+  "E2E {rate} tokens/s": "吞吐 {rate} Token/秒",
+  "Gen {generationRate} · E2E {throughputRate} tokens/s":
+    "生成 {generationRate} · 吞吐 {throughputRate} Token/秒",
+  "Waiting for upstream response": "等待上游响应中",
+  "Waiting for upstream response ({duration})": "等待上游响应（{duration}）",
   "{provider}: weekly usage unavailable": "{provider}：暂无每周用量数据",
   "{provider}: {percent}% weekly remaining": "{provider}：每周剩余 {percent}%",
   "Sharing & access": "共享与访问",
@@ -6981,4 +6992,52 @@ export function translateUi(
         Object.hasOwn(values, key) ? String(values[key]) : placeholder,
       )
     : translated;
+}
+
+const roundOutputRate = (rate: number) => Math.round(rate * 10) / 10;
+
+export function formatOutputSpeedPair(
+  t: UiTranslator,
+  input: {
+    readonly outputTokensPerSecond?: number | undefined;
+    readonly generationTokensPerSecond?: number | undefined;
+  },
+): string | null {
+  const { outputTokensPerSecond, generationTokensPerSecond } = input;
+  if (generationTokensPerSecond !== undefined && outputTokensPerSecond !== undefined) {
+    return t("Gen {generationRate} · E2E {throughputRate} tokens/s", {
+      generationRate: roundOutputRate(generationTokensPerSecond),
+      throughputRate: roundOutputRate(outputTokensPerSecond),
+    });
+  }
+  if (generationTokensPerSecond !== undefined) {
+    return t("Gen {rate} tokens/s", { rate: roundOutputRate(generationTokensPerSecond) });
+  }
+  if (outputTokensPerSecond !== undefined) {
+    return t("E2E {rate} tokens/s", { rate: roundOutputRate(outputTokensPerSecond) });
+  }
+  return null;
+}
+
+export function formatTurnFallbackSpeed(
+  t: UiTranslator,
+  input: {
+    readonly outputTokensPerSecond?: number | undefined;
+    readonly generationTokensPerSecond?: number | undefined;
+  },
+): string | null {
+  const { outputTokensPerSecond, generationTokensPerSecond } = input;
+  if (generationTokensPerSecond !== undefined && outputTokensPerSecond !== undefined) {
+    return t("Generation: {generationRate} · Turn throughput: {throughputRate} tokens/s", {
+      generationRate: roundOutputRate(generationTokensPerSecond),
+      throughputRate: roundOutputRate(outputTokensPerSecond),
+    });
+  }
+  if (outputTokensPerSecond !== undefined) {
+    return t("Turn throughput: {rate} tokens/s", { rate: roundOutputRate(outputTokensPerSecond) });
+  }
+  if (generationTokensPerSecond !== undefined) {
+    return t("Gen {rate} tokens/s", { rate: roundOutputRate(generationTokensPerSecond) });
+  }
+  return null;
 }

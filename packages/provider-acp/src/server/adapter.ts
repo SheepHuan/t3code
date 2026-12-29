@@ -507,6 +507,39 @@ export interface AcpApprovalPresentation {
   readonly prompt?: string;
 }
 
+export interface AcpRunningOutputMetrics {
+  readonly outputTokens: number;
+  readonly generationOutputTokens?: number;
+  readonly generationDurationMs?: number;
+}
+
+function normalizeRunningOutputMetrics(
+  value: number | AcpRunningOutputMetrics | undefined,
+): AcpRunningOutputMetrics | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? { outputTokens: Math.trunc(value) } : undefined;
+  }
+  const outputTokens = Number.isFinite(value.outputTokens)
+    ? Math.max(0, Math.trunc(value.outputTokens))
+    : 0;
+  const generationDurationMs =
+    value.generationDurationMs !== undefined && Number.isFinite(value.generationDurationMs)
+      ? Math.max(0, Math.trunc(value.generationDurationMs))
+      : 0;
+  const generationOutputTokens =
+    value.generationOutputTokens !== undefined && Number.isFinite(value.generationOutputTokens)
+      ? Math.max(0, Math.trunc(value.generationOutputTokens))
+      : 0;
+  if (outputTokens <= 0 && generationDurationMs <= 0) return undefined;
+  return {
+    outputTokens,
+    ...(generationDurationMs > 0 && generationOutputTokens > 0
+      ? { generationOutputTokens, generationDurationMs }
+      : {}),
+  };
+}
+
 export interface AcpAdapterFlavor {
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
@@ -530,12 +563,13 @@ export interface AcpAdapterFlavor {
   /** Retry count and exponential backoff for resumable `watchPromptOutcome` failures. */
   readonly outcomeRetry?: AcpOutcomeRetryPolicy;
   /**
-   * Runs before `session/prompt` to track cumulative output tokens for the running turn when
-   * mid-turn ACP `usage_update` notifications omit output counts.
+   * Runs before `session/prompt` to track cumulative output tokens (and optionally native
+   * active-streaming generation metrics) for the running turn when mid-turn ACP `usage_update`
+   * notifications omit output counts.
    */
   readonly watchRunningOutputTokens?: (
     sessionId: string,
-  ) => Effect.Effect<Effect.Effect<number | undefined>>;
+  ) => Effect.Effect<Effect.Effect<number | AcpRunningOutputMetrics | undefined>>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -905,6 +939,11 @@ export interface AcpAdapterFlavor {
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
    */
   readonly promptInactivityTimeout?: Duration.Input;
+  /**
+   * Surfaces a quiet-waiting indicator on the running turn after this much silence while no
+   * agent request, foreground tool, subagent, or provider retry is active.
+   */
+  readonly upstreamQuietNoticeAfter?: Duration.Input;
   /**
    * After `usage_update` closes a reply while `session/prompt` stays silent, verify the native
    * outcome once this grace elapses and complete and recycle the runtime if the turn finished.
@@ -2220,8 +2259,11 @@ interface ActiveAcpTurn {
   inactivityOutcomeCheck: AcpPromptOutcomeCheck | undefined;
   /** The outcome check of the turn's first prompt, which later prompt-steers build on. */
   turnOutcomeCheck: AcpPromptOutcomeCheck | undefined;
-  readRunningOutputTokens: Effect.Effect<number | undefined> | undefined;
+  readRunningOutputTokens: Effect.Effect<number | AcpRunningOutputMetrics | undefined> | undefined;
   lastEmittedTurnOutputTokens: number;
+  lastEmittedTurnGenerationOutputTokens: number;
+  lastEmittedTurnGenerationDurationMs: number;
+  upstreamQuietSince: DateTime.Utc | undefined;
   runningOutputTokensRetryGeneration: number;
   runningOutputTokensRetryFiber: Fiber.Fiber<void> | undefined;
   /** Per-turn steer boundary classifier supplied by `flavor.promptSteerBoundary`. */
@@ -4263,20 +4305,35 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const emitRunningOutputTokensIfIncreased = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           usage: ThreadTokenUsageSnapshot,
-          turnOutputTokens: number | undefined,
+          turnOutputTokens: number | AcpRunningOutputMetrics | undefined,
         ) {
-          const normalizedOutputTokens =
-            turnOutputTokens !== undefined && Number.isFinite(turnOutputTokens)
-              ? Math.trunc(turnOutputTokens)
-              : undefined;
+          const metrics = normalizeRunningOutputMetrics(turnOutputTokens);
+          const nextOutputTokens = Math.max(
+            context.lastEmittedTurnOutputTokens,
+            metrics?.outputTokens ?? 0,
+          );
+          const nextGenOutputTokens = Math.max(
+            context.lastEmittedTurnGenerationOutputTokens,
+            metrics?.generationOutputTokens ?? 0,
+          );
+          const nextGenDurationMs = Math.max(
+            context.lastEmittedTurnGenerationDurationMs,
+            metrics?.generationDurationMs ?? 0,
+          );
+          const changed =
+            nextOutputTokens > context.lastEmittedTurnOutputTokens ||
+            nextGenOutputTokens > context.lastEmittedTurnGenerationOutputTokens ||
+            nextGenDurationMs > context.lastEmittedTurnGenerationDurationMs;
           const updatedAt = DateTime.formatIso(yield* DateTime.now);
           if (
             !context.finalized &&
             (yield* Ref.get(activeTurn)) === context &&
-            normalizedOutputTokens !== undefined &&
-            normalizedOutputTokens > context.lastEmittedTurnOutputTokens
+            changed &&
+            nextOutputTokens > 0
           ) {
-            context.lastEmittedTurnOutputTokens = normalizedOutputTokens;
+            context.lastEmittedTurnOutputTokens = nextOutputTokens;
+            context.lastEmittedTurnGenerationOutputTokens = nextGenOutputTokens;
+            context.lastEmittedTurnGenerationDurationMs = nextGenDurationMs;
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver,
@@ -4287,7 +4344,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   usedTokens: Math.max(0, Math.trunc(usage.usedTokens)),
                   maxTokens:
                     usage.maxTokens === undefined ? null : Math.max(0, Math.trunc(usage.maxTokens)),
-                  turnOutputTokens: normalizedOutputTokens,
+                  turnOutputTokens: nextOutputTokens,
+                  ...(nextGenDurationMs > 0 && nextGenOutputTokens > 0
+                    ? {
+                        turnGenerationDurationMs: nextGenDurationMs,
+                        turnGenerationOutputTokens: nextGenOutputTokens,
+                      }
+                    : {}),
                   updatedAt,
                 },
               },
@@ -4373,6 +4436,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           flavor.promptInactivityTimeout === undefined
             ? undefined
             : Duration.toMillis(flavor.promptInactivityTimeout);
+        const upstreamQuietNoticeAfterMillis =
+          flavor.upstreamQuietNoticeAfter === undefined
+            ? undefined
+            : Math.max(1, Duration.toMillis(flavor.upstreamQuietNoticeAfter));
         const outcomeRetryMaxAttempts = Math.max(
           1,
           Math.trunc(flavor.outcomeRetry?.maxAttempts ?? 1),
@@ -4440,6 +4507,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return;
             }
             context.lastProgressAt = yield* Clock.currentTimeMillis;
+            yield* clearUpstreamQuietSince(context);
           });
         const closeAgentRequest = (agentRequests: Set<string>, requestId: string) =>
           Effect.suspend(() =>
@@ -4639,12 +4707,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             clientInfo: { name: "t3-code", version: "0.0.0" },
             onTermination: (error) =>
               Effect.sync(() => agentRequests.clear()).pipe(Effect.andThen(onTermination(error))),
-            ...(promptInactivityTimeoutMillis === undefined
+            ...(promptInactivityTimeoutMillis === undefined &&
+            upstreamQuietNoticeAfterMillis === undefined
               ? {}
               : {
                   onIncomingRequest: (requestId: string) =>
-                    Effect.sync(() => {
+                    Effect.suspend(() => {
                       agentRequests.add(requestId);
+                      return agentRequests === openAgentRequests
+                        ? notePromptProgress()
+                        : Effect.void;
                     }),
                 }),
             onUndecodableNotification: noteUndecodableNotification,
@@ -4804,6 +4876,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               context.lastOutcomeRetry?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`)),
           };
+          yield* clearUpstreamQuietSince(context);
           yield* emitProviderRetry(context, "running");
         });
 
@@ -12284,6 +12357,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           status,
           startedAt: context.startedAt,
           completedAt,
+          ...(status === "running" && context.upstreamQuietSince !== undefined
+            ? { upstreamQuietSince: context.upstreamQuietSince }
+            : {}),
           ...(status === "running" || status === "pending"
             ? {}
             : {
@@ -12297,6 +12373,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   !followsAgentWorkState && context.promptUsageCount < context.promptSequence,
                 ),
               }),
+        });
+
+        const clearUpstreamQuietSince = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (context.upstreamQuietSince === undefined) return;
+          context.upstreamQuietSince = undefined;
+          if (context.finalized || (yield* Ref.get(activeTurn)) !== context) return;
+          yield* emitProviderEvent({
+            type: "provider_turn.updated",
+            driver,
+            threadId: context.input.threadId,
+            providerTurn: providerTurnPayload(context, "running", null),
+          });
         });
 
         const terminalizeOpenSubagents = Effect.fnUntraced(function* (
@@ -12603,23 +12691,49 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           }
           yield* reportAgentModeChanges(context.input.threadId);
+          context.upstreamQuietSince = undefined;
+          const finalRunningMetrics =
+            settledStatus === "completed" && context.readRunningOutputTokens !== undefined
+              ? normalizeRunningOutputMetrics(
+                  yield* context.readRunningOutputTokens.pipe(
+                    Effect.timeout("500 millis"),
+                    Effect.orElseSucceed(() => undefined),
+                  ),
+                )
+              : undefined;
+          const finalGenerationDurationMs = Math.max(
+            context.lastEmittedTurnGenerationDurationMs,
+            finalRunningMetrics?.generationDurationMs ?? 0,
+          );
+          const finalGenerationOutputTokens = Math.max(
+            context.lastEmittedTurnGenerationOutputTokens,
+            finalRunningMetrics?.generationOutputTokens ?? 0,
+          );
           const executedModel =
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
           const settledTurn = providerTurnPayload(context, settledStatus, now);
-          const turn: OrchestrationV2ProviderTurn =
-            executedModel === undefined
-              ? settledTurn
+          const enrichedTurnTokenUsage =
+            settledTurn.turnTokenUsage === undefined
+              ? undefined
               : {
-                  ...settledTurn,
-                  model: executedModel,
-                  ...(settledTurn.turnTokenUsage === undefined
-                    ? {}
-                    : {
-                        turnTokenUsage: { ...settledTurn.turnTokenUsage, models: [executedModel] },
-                      }),
+                  ...settledTurn.turnTokenUsage,
+                  ...(executedModel === undefined ? {} : { models: [executedModel] }),
+                  ...(finalGenerationDurationMs > 0 && finalGenerationOutputTokens > 0
+                    ? {
+                        generationDurationMs: finalGenerationDurationMs,
+                        generationOutputTokens: finalGenerationOutputTokens,
+                      }
+                    : {}),
                 };
+          const turn: OrchestrationV2ProviderTurn = {
+            ...settledTurn,
+            ...(executedModel === undefined ? {} : { model: executedModel }),
+            ...(enrichedTurnTokenUsage === undefined
+              ? {}
+              : { turnTokenUsage: enrichedTurnTokenUsage }),
+          };
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver,
@@ -13462,7 +13576,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const watchPromptInactivity = Effect.fn("AcpAdapter.watchPromptInactivity")(function* (
           context: ActiveAcpTurn,
           generation: number,
-          timeoutMillis: number,
+          timeoutMillis: number | undefined,
           dispatched: Deferred.Deferred<void, never>,
         ) {
           yield* Deferred.await(dispatched);
@@ -13470,10 +13584,66 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (context.promptDispatched !== dispatched) return;
           context.lastProgressAt = dispatchedAt;
           while (context.promptDispatched === dispatched) {
+            if (
+              context.finalized ||
+              context.interrupted ||
+              (yield* Deferred.isDone(context.promptWireSettled))
+            ) {
+              return;
+            }
             const sliceStartedAt = yield* Clock.currentTimeMillis;
-            const remaining = context.lastProgressAt + timeoutMillis - sliceStartedAt;
-            if (remaining > 0) {
-              const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
+            const remaining =
+              timeoutMillis === undefined
+                ? Number.POSITIVE_INFINITY
+                : context.lastProgressAt + timeoutMillis - sliceStartedAt;
+            const quietRemaining =
+              upstreamQuietNoticeAfterMillis === undefined ||
+              context.upstreamQuietSince !== undefined
+                ? Number.POSITIVE_INFINITY
+                : context.lastProgressAt + upstreamQuietNoticeAfterMillis - sliceStartedAt;
+            if (quietRemaining <= 0 && remaining > 0) {
+              const quietOutcome = yield* runRuntimeCallbackAtGeneration(
+                generation,
+                Effect.gen(function* () {
+                  if (
+                    context.finalized ||
+                    context.interrupted ||
+                    context.promptDispatched !== dispatched ||
+                    (yield* Ref.get(activeTurn)) !== context ||
+                    (yield* Deferred.isDone(context.promptWireSettled))
+                  ) {
+                    return "done" as const;
+                  }
+                  const now = yield* Clock.currentTimeMillis;
+                  if (
+                    context.upstreamQuietSince !== undefined ||
+                    context.lastProgressAt + upstreamQuietNoticeAfterMillis! > now
+                  ) {
+                    return "continue" as const;
+                  }
+                  if (
+                    context.providerRetry !== undefined ||
+                    (yield* promptInactivityPaused(context))
+                  ) {
+                    context.lastProgressAt = now;
+                    return "continue" as const;
+                  }
+                  context.upstreamQuietSince = DateTime.makeUnsafe(context.lastProgressAt);
+                  yield* emitProviderEvent({
+                    type: "provider_turn.updated",
+                    driver,
+                    threadId: context.input.threadId,
+                    providerTurn: providerTurnPayload(context, "running", null),
+                  });
+                  return "continue" as const;
+                }),
+              );
+              if (Option.isNone(quietOutcome) || quietOutcome.value === "done") return;
+              continue;
+            }
+            const nextWake = Math.min(remaining, quietRemaining);
+            if (nextWake > 0) {
+              const slice = Math.min(nextWake, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
               yield* Effect.sleep(Duration.millis(slice));
               // Host sleep is not agent silence. Timers either fire late on wake (macOS)
               // or pause while the wall clock jumps (Linux); both overrun a short slice.
@@ -13483,9 +13653,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS
               ) {
                 context.lastProgressAt = now;
+                yield* runRuntimeCallbackAtGeneration(generation, clearUpstreamQuietSince(context));
               }
               continue;
             }
+            if (timeoutMillis === undefined) return;
             // Read before the permits so callbacks, Stop and the next turn never wait on it;
             // retirement then revalidates the prompt against anything that arrived meanwhile.
             const activity = yield* readPromptBackgroundActivity(context.nativeThreadId);
@@ -14411,6 +14583,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               turnOutcomeCheck: undefined,
               readRunningOutputTokens: undefined,
               lastEmittedTurnOutputTokens: 0,
+              lastEmittedTurnGenerationOutputTokens: 0,
+              lastEmittedTurnGenerationDurationMs: 0,
+              upstreamQuietSince: undefined,
               runningOutputTokensRetryGeneration: 0,
               runningOutputTokensRetryFiber: undefined,
               steerBoundary: flavor.promptSteerBoundary?.(),
@@ -14624,10 +14799,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               released: context.foregroundIdle,
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
-            if (promptInactivityTimeoutMillis !== undefined) {
-              context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
-                requestedSessionId,
-              ))?.progressTokens;
+            if (
+              promptInactivityTimeoutMillis !== undefined ||
+              upstreamQuietNoticeAfterMillis !== undefined
+            ) {
+              context.lastBackgroundProgressTokens =
+                promptInactivityTimeoutMillis === undefined
+                  ? undefined
+                  : (yield* readPromptBackgroundActivity(requestedSessionId))?.progressTokens;
               context.inactivityWatchdog = yield* watchPromptInactivity(
                 context,
                 promptGeneration,
@@ -14880,16 +15059,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     context.promptDispatched = yield* Deferred.make<void, never>();
                   }
                   context.inactivityOutcomeCheck = checkPromptOutcome;
-                  if (promptInactivityTimeoutMillis !== undefined) {
+                  if (
+                    promptInactivityTimeoutMillis !== undefined ||
+                    upstreamQuietNoticeAfterMillis !== undefined
+                  ) {
                     const watchdog = context.inactivityWatchdog;
                     // Replacing an unsettled prompt does not record provider progress.
                     if (watchdog === undefined || previousPromptSettled) {
                       if (watchdog !== undefined) {
                         yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
                       }
-                      context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
-                        context.nativeThreadId,
-                      ))?.progressTokens;
+                      context.lastBackgroundProgressTokens =
+                        promptInactivityTimeoutMillis === undefined
+                          ? undefined
+                          : (yield* readPromptBackgroundActivity(context.nativeThreadId))
+                              ?.progressTokens;
                       context.inactivityWatchdog = yield* watchPromptInactivity(
                         context,
                         generation,
