@@ -9365,6 +9365,7 @@
   "77b6d6c4da179db9": "Git fetch interval in seconds",
   "77b6eadd6d957a32": "Partial diff preview",
   "77c0f975e83753fb": "Issues",
+  "53e58447ce599e58": "Hide history",
   "77c48c3c35e9fdd6": [
     [
       "count",
@@ -11381,6 +11382,7 @@
   "91ca5195ae29ced4": "Pop out companion window",
   "91cc78b8513ee55c": [["domains"], " and ", ["last"]],
   "91d4bb5c268624f3": "Refresh",
+  "dfbf0c0b3cd22b82": "PRs merged",
   "91dd9851247de1ac": "this environment",
   "91e4ed7a746704a2": ["Failed to write the theme library to ", ["storageKey"], "."],
   "91e5a2ee6062eb33": [
@@ -11829,7 +11831,6 @@
   "97f8c83ea826b655": "Could not unpin environment",
   "97fbdbbff412a096": [["connected"], " of ", ["total"], " connected"],
   "9803dfd08a05cafe": "Resize the preview browser",
-  "980cddc08be28c48": [["count"], " older items hidden. Include history."],
   "980cff31e6185c9d": "Make room for this message's attachments in the composer before rewinding.",
   "980fae62f8d8473e": [
     [
@@ -13990,6 +13991,7 @@
   ],
   "b22224bfce87b5d0": "Attachment still uploading",
   "b22238636aa343d1": "PR-only (no MCM)",
+  "63dad1cf51d78ec5": "Services released",
   "b2278352631abb42": "Changes requested",
   "b2343e2cb2022cae": "Failing",
   "b248f0d328e78d43": "Loading archived threads",

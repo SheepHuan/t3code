@@ -34,8 +34,12 @@ import {
   ChevronRightIcon,
   ExternalLinkIcon,
   HistoryIcon,
+  ListTodoIcon,
   PlusIcon,
   RefreshCwIcon,
+  RocketIcon,
+  ServerIcon,
+  type LucideIcon,
   XIcon,
 } from "lucide-react";
 import { Suspense, lazy, useEffect, useState } from "react";
@@ -43,6 +47,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { usePanelCopyReferenceShortcut } from "../../hooks/useActiveCopyReferenceTarget";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 import { filterNonBotProjects } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
@@ -76,14 +81,17 @@ import { isRequirementTracker, requirementSelection } from "../requirements/requ
 import { IssueDetailPanel } from "../requirements/IssueDetailPanel";
 import { IssueDetailPanel as TrackerIssueDetailPanel } from "../issue/IssueDetailPanel";
 import {
+  DELIVERY_PROGRESS_LABELS,
   canManageMeituanRelease,
   shortCommitSha,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { PullRequestMarkdownPanelContext } from "../pullRequest/PullRequestMarkdown";
 import { RightPanelTabs } from "../RightPanelTabs";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
@@ -688,9 +696,9 @@ export function BotLedgerView({
         )}
       >
         <div className={cn(BOT_TOPBAR_WRAP_CLASS, "border-b border-border/60 py-2")}>
-          <Button size="xs" variant="ghost" onClick={onBack}>
+          <Button size="sm" variant="ghost" aria-label={gt`Back`} onClick={onBack}>
             <ArrowLeftIcon aria-hidden strokeWidth={1.5} />
-            {gt`Back`}
+            <span className="hidden @[480px]/ledger:inline">{gt`Back`}</span>
           </Button>
           <ToggleGroup
             aria-label={gt`Ledger view`}
@@ -705,19 +713,7 @@ export function BotLedgerView({
             <Toggle value="ledger">{gt`Delivery ledger`}</Toggle>
             <Toggle value="issues">{gt`Issues`}</Toggle>
           </ToggleGroup>
-          <div className="ml-auto flex flex-wrap items-center gap-1">
-            {ledgerTab === "ledger" ? (
-              <Button
-                size="xs"
-                variant={includeHistory ? "secondary" : "ghost"}
-                onClick={() => updateSearch({ includeHistory: includeHistory ? undefined : true })}
-              >
-                <HistoryIcon aria-hidden strokeWidth={1.5} />
-                {partition.hiddenHistoryCount > 0 && !includeHistory
-                  ? gt`Include history (${{ count: partition.hiddenHistoryCount }})`
-                  : gt`Include history`}
-              </Button>
-            ) : null}
+          <div className="ml-auto">
             <RequirementCreateMenu
               includeLocal={false}
               environments={connectedEnvironments.filter(
@@ -753,7 +749,29 @@ export function BotLedgerView({
           </div>
         ) : (
           <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-            <WorkspacePageContainer width="expanded" className="min-h-full">
+            <WorkspacePageContainer
+              width="expanded"
+              className="min-h-full px-3 pt-4 @[540px]/ledger:px-6 @[540px]/ledger:pt-7"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h1 className="text-xl font-semibold tracking-tight @[540px]/ledger:text-2xl">
+                  {gt`Requirements & deliveries`}
+                </h1>
+                <Button
+                  size="sm"
+                  variant={includeHistory ? "selected-outline" : "outline"}
+                  onClick={() =>
+                    updateSearch({ includeHistory: includeHistory ? undefined : true })
+                  }
+                >
+                  <HistoryIcon aria-hidden />
+                  {includeHistory
+                    ? gt`Hide history`
+                    : partition.hiddenHistoryCount > 0
+                      ? gt`Include history (${{ count: partition.hiddenHistoryCount }})`
+                      : gt`Include history`}
+                </Button>
+              </div>
               {ledgerLoading ? (
                 <p className="flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
                   <Spinner size="xs" />
@@ -775,7 +793,6 @@ export function BotLedgerView({
                 <LedgerBody
                   environmentId={environmentId}
                   partition={partition}
-                  includeHistory={includeHistory}
                   environmentProjects={environmentProjects}
                   effectiveProjectId={effectiveProjectId}
                   todoTitle={todoTitle}
@@ -802,7 +819,6 @@ export function BotLedgerView({
                   onCreateMcm={(delivery) => void createMcm(delivery)}
                   onSkipRelease={(delivery) => void skipRelease(delivery)}
                   onToggleClosed={() => setShowClosed((value) => !value)}
-                  onIncludeHistory={() => updateSearch({ includeHistory: true })}
                 />
               )}
             </WorkspacePageContainer>
@@ -1041,6 +1057,59 @@ const LEDGER_STATUS_LABELS: Readonly<Record<BotLedgerDisplayStatus, string | Msg
   archived: msg`Archived`,
 };
 
+function LedgerCount({ count }: { readonly count: number }) {
+  return (
+    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-foreground/7 px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+      {count}
+    </span>
+  );
+}
+
+function ItemStatus({ item }: { readonly item: WorkItemSummary }) {
+  const m = useMessages();
+  const status = botLedgerItemDisplayStatus(item);
+  const variant = {
+    todo: "outline",
+    in_progress: "info",
+    in_review: "warning",
+    done: "success",
+    archived: "secondary",
+  } as const;
+  return <Badge variant={variant[status]}>{m(LEDGER_STATUS_LABELS[status])}</Badge>;
+}
+
+function DeliveryMetric({
+  icon: Icon,
+  label,
+  completed,
+  total,
+}: {
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly completed: number;
+  readonly total: number;
+}) {
+  return (
+    <div className="flex min-w-0 max-w-48 flex-1 basis-32 flex-col gap-1.5">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        {label}
+        <span className="ml-auto font-medium tabular-nums text-foreground">
+          {completed}/{total}
+        </span>
+      </div>
+      <div aria-hidden className="h-1 overflow-hidden rounded-full bg-foreground/12">
+        {total > 0 ? (
+          <div
+            className={cn("h-full rounded-full", completed === total ? "bg-success" : "bg-primary")}
+            style={{ width: `${(completed / total) * 100}%` }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function DeliveryReleaseNote({ summary }: { readonly summary: DeliverySummary }) {
   const gt = useGT();
   if (summary.releaseSkipped === true) {
@@ -1107,7 +1176,7 @@ function DeliveryRow({
   readonly onCreateMcm: () => void;
   readonly onSkipRelease: () => void;
 }) {
-  const m = useMessages();
+  const t = useUiTranslation();
   const gt = useGT();
   const { item, track } = delivery;
   const summary = item.deliverySummary;
@@ -1124,28 +1193,32 @@ function DeliveryRow({
   const showOpenMcm = canManageRelease && summary.activeMcmThreadId !== undefined;
   const showCreateMcm = canManageRelease && summary.activeMcmThreadId === undefined && canCreateMcm;
   const showSkipRelease = canManageRelease && canSkipRelease && canRefreshDelivery;
-  // One title row with room to breathe; the badges and progress live on a compact metadata row so
-  // a narrow panel can never squeeze the title down to a sliver.
+  const showConfirmScope = needsConfirmation && canConfirmScope;
+  const stageVariant =
+    summary.progress === "delivery_exception"
+      ? "error"
+      : needsConfirmation || summary.progress === "awaiting_plan"
+        ? "warning"
+        : "info";
+
   return (
-    <div className="flex flex-col gap-1 border-b border-border/60 py-2 last:border-b-0">
-      <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={onOpen}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-x-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
-            {track === "meituan" ? gt`ONES` : gt`GitHub`}
+    <article className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-3 shadow-2xs @[540px]/ledger:px-5 @[540px]/ledger:py-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 self-center">
+          <Badge variant="outline">{track === "meituan" ? gt`ONES` : gt`GitHub`}</Badge>
+          <span data-privacy="title" className="truncate font-mono text-xs text-muted-foreground">
+            #{issue.id}
           </span>
-          <span className="shrink-0 font-mono text-xs text-muted-foreground">#{issue.id}</span>
-          <span data-privacy="title" className="min-w-0 flex-1 truncate text-xs font-medium">
-            {item.title}
-          </span>
-        </button>
-        <div className="flex shrink-0 items-center gap-1">
+          <Badge variant={stageVariant}>{t(DELIVERY_PROGRESS_LABELS[summary.progress])}</Badge>
+          {track === "meituan" ? <DeliveryReleaseNote summary={summary} /> : null}
+          {summary.error !== null ? (
+            <span className="text-xs text-destructive-foreground">{gt`Needs refresh`}</span>
+          ) : null}
+        </div>
+        <div className="z-10 flex shrink-0 items-center gap-1">
           <Button
-            size="xs"
-            variant="ghost"
+            size="sm"
+            variant="ghost-muted"
             aria-label={gt`Issue`}
             title={gt`Issue`}
             onClick={onOpenIssue}
@@ -1153,23 +1226,10 @@ function DeliveryRow({
             <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
             <span className="hidden @[540px]/ledger:inline">{gt`Issue`}</span>
           </Button>
-          {needsConfirmation && canConfirmScope ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={gt`Confirm scope`}
-              title={gt`Confirm scope`}
-              disabled={busy}
-              onClick={onConfirmScope}
-            >
-              {confirming ? <Spinner size="xs" /> : <CheckIcon aria-hidden strokeWidth={1.5} />}
-              <span className="hidden @[540px]/ledger:inline">{gt`Confirm scope`}</span>
-            </Button>
-          ) : null}
           {refreshable && canRefreshDelivery ? (
             <Button
-              size="xs"
-              variant="ghost"
+              size="sm"
+              variant="ghost-muted"
               aria-label={gt`Refresh`}
               title={gt`Refresh`}
               disabled={busy}
@@ -1181,51 +1241,69 @@ function DeliveryRow({
           ) : null}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
-          {m(LEDGER_STATUS_LABELS[botLedgerItemDisplayStatus(item)])}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="group flex min-w-0 cursor-pointer items-center gap-2 rounded-md text-left text-base leading-snug font-semibold outline-none after:absolute after:inset-0 after:rounded-xl hover:text-primary focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+      >
+        <span data-privacy="title" className="line-clamp-2 wrap-anywhere">
+          {item.title}
         </span>
-        <span className="text-2xs tabular-nums text-muted-foreground">
-          {gt`PR`} {summary.mergedPullRequests}/{summary.requiredPullRequests}
-        </span>
-        {track === "meituan" ? (
-          <span className="text-2xs tabular-nums text-muted-foreground">
-            {summary.changedServices === 0 ? (
-              gt`PR-only (no MCM)`
+        <ChevronRightIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground group-hover:text-current"
+        />
+      </button>
+      <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+        <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-4 @[540px]/ledger:gap-6">
+          <DeliveryMetric
+            icon={PullRequestGlyph.merged}
+            label={gt`PRs merged`}
+            completed={summary.mergedPullRequests}
+            total={summary.requiredPullRequests}
+          />
+          {track === "meituan" ? (
+            summary.changedServices === 0 ? (
+              <span className="text-xs text-muted-foreground">{gt`PR-only (no MCM)`}</span>
             ) : (
-              <>
-                {gt`Services`} {summary.releasedServices}/{summary.changedServices}
-              </>
-            )}
-          </span>
-        ) : null}
-        {track === "meituan" ? <DeliveryReleaseNote summary={summary} /> : null}
-        {summary.error !== null ? (
-          <span className="text-2xs text-destructive-foreground">{gt`Needs refresh`}</span>
-        ) : null}
-      </div>
-      {showOpenMcm || showCreateMcm || showSkipRelease ? (
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          {showOpenMcm ? (
-            <Button size="xs" variant="outline" disabled={busy} onClick={onCreateMcm}>
-              {gt`Open MCM session`}
-            </Button>
-          ) : null}
-          {showCreateMcm ? (
-            <Button size="xs" variant="default" disabled={busy} onClick={onCreateMcm}>
-              {creatingMcm ? <Spinner size="xs" /> : null}
-              {gt`Create MCM`}
-            </Button>
-          ) : null}
-          {showSkipRelease ? (
-            <Button size="xs" variant="outline" disabled={busy} onClick={onSkipRelease}>
-              {skippingRelease ? <Spinner size="xs" /> : null}
-              {gt`Skip release & finish`}
-            </Button>
+              <DeliveryMetric
+                icon={ServerIcon}
+                label={gt`Services released`}
+                completed={summary.releasedServices}
+                total={summary.changedServices}
+              />
+            )
           ) : null}
         </div>
-      ) : null}
-    </div>
+        {showOpenMcm || showCreateMcm || showSkipRelease || showConfirmScope ? (
+          <div className="z-10 flex flex-wrap items-center gap-2">
+            {showConfirmScope ? (
+              <Button size="sm" disabled={busy} onClick={onConfirmScope}>
+                {confirming ? <Spinner size="xs" /> : <CheckIcon aria-hidden />}
+                {gt`Confirm scope`}
+              </Button>
+            ) : null}
+            {showOpenMcm ? (
+              <Button size="sm" variant="outline" disabled={busy} onClick={onCreateMcm}>
+                {gt`Open MCM session`}
+              </Button>
+            ) : null}
+            {showCreateMcm ? (
+              <Button size="sm" disabled={busy} onClick={onCreateMcm}>
+                {creatingMcm ? <Spinner size="xs" /> : null}
+                {gt`Create MCM`}
+              </Button>
+            ) : null}
+            {showSkipRelease ? (
+              <Button size="sm" variant="ghost-muted" disabled={busy} onClick={onSkipRelease}>
+                {skippingRelease ? <Spinner size="xs" /> : null}
+                {gt`Skip release & finish`}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </article>
   );
 }
 
@@ -1250,33 +1328,43 @@ function TodoRow({
   readonly onHandOff: () => void;
   readonly onArchive: () => void;
 }) {
-  const m = useMessages();
   const gt = useGT();
+  const handOffLabel = gt`Hand to ${{ name: botName }}`;
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-border/60 py-2 last:border-b-0">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 hover:bg-muted/30 @[540px]/ledger:px-4 @[680px]/ledger:grid-cols-[minmax(0,1fr)_auto_auto]">
       <button
         type="button"
         onClick={onOpen}
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="col-span-2 min-w-0 cursor-pointer rounded-md text-left text-sm font-medium outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @[680px]/ledger:col-span-1"
       >
-        <span data-privacy="title" className="min-w-0 flex-1 truncate text-xs font-medium">
+        <span data-privacy="title" className="line-clamp-2 wrap-anywhere">
           {item.title}
         </span>
-        <span className="shrink-0 text-2xs text-muted-foreground">{projectTitle}</span>
-        <span className="shrink-0 rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
-          {m(LEDGER_STATUS_LABELS[botLedgerItemDisplayStatus(item)])}
-        </span>
       </button>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onHandOff}>
+      <div className="flex min-w-0 items-center gap-2 @[680px]/ledger:max-w-56">
+        <span data-privacy="project" className="truncate text-xs text-muted-foreground">
+          {projectTitle}
+        </span>
+        <ItemStatus item={item} />
+      </div>
+      <div className="flex items-center gap-1">
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={handOffLabel}
+          title={handOffLabel}
+          disabled={busy}
+          onClick={onHandOff}
+        >
           <BotIcon aria-hidden strokeWidth={1.5} />
-          {gt`Hand to ${{ name: botName }}`}
+          <span className="max-w-20 truncate @[380px]/ledger:max-w-28">{handOffLabel}</span>
         </Button>
         {canArchive ? (
           <Button
-            size="icon-xs"
-            variant="ghost"
+            size="icon-sm"
+            variant="ghost-muted"
             aria-label={gt`Archive`}
+            title={gt`Archive`}
             disabled={busy}
             onClick={onArchive}
           >
@@ -1291,7 +1379,6 @@ function TodoRow({
 function LedgerBody({
   environmentId,
   partition,
-  includeHistory,
   environmentProjects,
   effectiveProjectId,
   todoTitle,
@@ -1318,11 +1405,9 @@ function LedgerBody({
   onCreateMcm,
   onSkipRelease,
   onToggleClosed,
-  onIncludeHistory,
 }: {
   readonly environmentId: EnvironmentId;
   readonly partition: ReturnType<typeof partitionBotLedgerItems>;
-  readonly includeHistory: boolean;
   readonly environmentProjects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
   readonly effectiveProjectId: ProjectId | null;
   readonly todoTitle: string;
@@ -1354,11 +1439,9 @@ function LedgerBody({
   readonly onCreateMcm: (delivery: BotLedgerDelivery) => void;
   readonly onSkipRelease: (delivery: BotLedgerDelivery) => void;
   readonly onToggleClosed: () => void;
-  readonly onIncludeHistory: () => void;
 }) {
-  const m = useMessages();
   const gt = useGT();
-  const { activeDeliveries, todos, closedItems, hiddenHistoryCount } = partition;
+  const { activeDeliveries, todos, closedItems } = partition;
   const projectTitle = (projectId: string) => {
     const project = projects.find(
       (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
@@ -1369,8 +1452,12 @@ function LedgerBody({
 
   return (
     <div className="flex flex-col gap-6">
-      <section className="flex flex-col gap-2">
-        <h2 className="text-xs font-semibold text-muted-foreground">{gt`Active deliveries`}</h2>
+      <section className="flex flex-col gap-3">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <RocketIcon aria-hidden className="size-4 text-primary" />
+          {gt`Active deliveries`}
+          <LedgerCount count={activeDeliveries.length} />
+        </h2>
         {activeDeliveries.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border/70 bg-muted/15">
             <Empty size="compact" className="min-h-32">
@@ -1383,7 +1470,7 @@ function LedgerBody({
             </Empty>
           </div>
         ) : (
-          <div className="flex flex-col">
+          <div className="flex flex-col gap-3">
             {activeDeliveries.map((delivery) => (
               <DeliveryRow
                 key={delivery.item.id}
@@ -1410,67 +1497,74 @@ function LedgerBody({
         )}
       </section>
 
-      <section className="flex flex-col gap-2">
-        <h2 className="text-xs font-semibold text-muted-foreground">{gt`Todos`}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            value={todoTitle}
-            disabled={!canCreate || effectiveProjectId === null}
-            placeholder={
-              effectiveProjectId === null
-                ? gt`Add a project to create a todo`
-                : gt`Add a todo and press Enter`
-            }
-            onChange={(event) => onTodoTitle(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              onCreateTodo();
-            }}
-            className="min-w-32 flex-1"
-          />
-          {environmentProjects.length > 1 ? (
-            <div className="w-36 shrink-0 sm:w-40">
-              <Select
-                value={effectiveProjectId ?? ""}
-                items={environmentProjects.map((project) => ({
-                  value: project.id,
-                  label: project.title,
-                }))}
-                onValueChange={(value) => {
-                  if (value !== null) onSelectProject(value as ProjectId);
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Todo project`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {environmentProjects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.title}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={
-              !canCreate ||
-              effectiveProjectId === null ||
-              todoTitle.trim() === "" ||
-              busyId !== null
-            }
-            onClick={onCreateTodo}
-          >
-            <PlusIcon aria-hidden strokeWidth={1.5} />
-            {gt`Add`}
-          </Button>
-        </div>
-        {todos.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/70 bg-muted/15">
+      <section className="flex flex-col gap-3">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <ListTodoIcon aria-hidden className="size-4 text-primary" />
+          {gt`Todos`}
+          <LedgerCount count={todos.length} />
+        </h2>
+        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-foreground/2 p-3 @[540px]/ledger:p-4">
+            <Input
+              aria-label={gt`Add a todo and press Enter`}
+              value={todoTitle}
+              disabled={!canCreate || effectiveProjectId === null}
+              placeholder={
+                effectiveProjectId === null
+                  ? gt`Add a project to create a todo`
+                  : gt`Add a todo and press Enter`
+              }
+              onChange={(event) => onTodoTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                onCreateTodo();
+              }}
+              className={cn(
+                "min-w-0 flex-1",
+                environmentProjects.length > 1 && "basis-full @[540px]/ledger:basis-0",
+              )}
+            />
+            {environmentProjects.length > 1 ? (
+              <div className="min-w-36 flex-1 @[540px]/ledger:w-40 @[540px]/ledger:flex-none">
+                <Select
+                  value={effectiveProjectId ?? ""}
+                  items={environmentProjects.map((project) => ({
+                    value: project.id,
+                    label: project.title,
+                  }))}
+                  onValueChange={(value) => {
+                    if (value !== null) onSelectProject(value as ProjectId);
+                  }}
+                >
+                  <SelectTrigger aria-label={gt`Todo project`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {environmentProjects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.title}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
+            <Button
+              variant="outline"
+              disabled={
+                !canCreate ||
+                effectiveProjectId === null ||
+                todoTitle.trim() === "" ||
+                busyId !== null
+              }
+              onClick={onCreateTodo}
+            >
+              <PlusIcon aria-hidden strokeWidth={1.5} />
+              {gt`Add`}
+            </Button>
+          </div>
+          {todos.length === 0 ? (
             <Empty size="compact" className="min-h-28">
               <EmptyHeader>
                 <EmptyTitle>{gt`No open todos.`}</EmptyTitle>
@@ -1479,32 +1573,33 @@ function LedgerBody({
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
-          </div>
-        ) : (
-          <div className="flex flex-col">
-            {todos.map((item) => (
-              <TodoRow
-                key={item.id}
-                item={item}
-                projectTitle={projectTitle(item.projectId)}
-                busy={busyId !== null}
-                archiving={busyId === `${item.id}:archive`}
-                canArchive={canCreate}
-                botName={botName}
-                onOpen={() => onOpen(item)}
-                onHandOff={() => onHandOff(item)}
-                onArchive={() => onArchiveTodo(item)}
-              />
-            ))}
-          </div>
-        )}
+          ) : (
+            <div className="divide-y divide-border/70">
+              {todos.map((item) => (
+                <TodoRow
+                  key={item.id}
+                  item={item}
+                  projectTitle={projectTitle(item.projectId)}
+                  busy={busyId !== null}
+                  archiving={busyId === `${item.id}:archive`}
+                  canArchive={canCreate}
+                  botName={botName}
+                  onOpen={() => onOpen(item)}
+                  onHandOff={() => onHandOff(item)}
+                  onArchive={() => onArchiveTodo(item)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
       <section className="flex flex-col gap-2">
         <button
           type="button"
+          aria-expanded={showClosed}
           onClick={onToggleClosed}
-          className="flex w-fit cursor-pointer items-center gap-1 text-xs font-semibold text-muted-foreground hover:text-foreground"
+          className="flex w-fit cursor-pointer items-center gap-2 rounded-md py-1 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {showClosed ? (
             <ChevronDownIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
@@ -1512,7 +1607,7 @@ function LedgerBody({
             <ChevronRightIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
           )}
           {gt`Closed & archived`}
-          <span className="font-normal tabular-nums">({closedItems.length})</span>
+          <LedgerCount count={closedItems.length} />
         </button>
         {showClosed ? (
           closedItems.length === 0 ? (
@@ -1524,31 +1619,35 @@ function LedgerBody({
               </Empty>
             </div>
           ) : (
-            <div className="flex flex-col">
+            <div className="divide-y divide-border/70 rounded-xl border border-border bg-card">
               {closedItems.map((item) => {
                 const isTodo = item.issue === undefined && item.deliverySummary === undefined;
                 return (
                   <div
                     key={item.id}
-                    className="flex min-w-0 items-center gap-2 border-b border-border/60 py-1.5 last:border-b-0"
+                    className="flex min-w-0 items-center gap-3 px-3 py-2.5 hover:bg-muted/30 @[540px]/ledger:px-4"
                   >
                     <button
                       type="button"
                       onClick={() => onOpen(item)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
-                      <span data-privacy="title" className="min-w-0 flex-1 truncate text-xs">
+                      <span
+                        data-privacy="title"
+                        className="line-clamp-2 min-w-0 basis-full text-sm wrap-anywhere @[680px]/ledger:flex-1"
+                      >
                         {item.title}
                       </span>
-                      <span className="shrink-0 text-2xs text-muted-foreground">
+                      <span
+                        data-privacy={item.issue ? "title" : "project"}
+                        className="max-w-40 truncate text-xs"
+                      >
                         {item.issue ? `#${item.issue.id}` : projectTitle(item.projectId)}
                       </span>
                       {item.deliverySummary !== undefined ? (
                         <DeliveryReleaseNote summary={item.deliverySummary} />
                       ) : null}
-                      <span className="shrink-0 rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
-                        {m(LEDGER_STATUS_LABELS[botLedgerItemDisplayStatus(item)])}
-                      </span>
+                      <ItemStatus item={item} />
                     </button>
                     {isTodo ? (
                       <Button
@@ -1566,15 +1665,6 @@ function LedgerBody({
               })}
             </div>
           )
-        ) : null}
-        {hiddenHistoryCount > 0 && !includeHistory ? (
-          <button
-            type="button"
-            onClick={onIncludeHistory}
-            className="w-fit cursor-pointer text-2xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            {gt`${{ count: hiddenHistoryCount }} older items hidden. Include history.`}
-          </button>
         ) : null}
       </section>
     </div>
