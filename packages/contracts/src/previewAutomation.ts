@@ -20,9 +20,9 @@ import { BrowserProfileId } from "./browserProfile.ts";
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
   .check(Schema.isNonEmpty())
   .check(Schema.isMaxLength(2048));
-const URL_GUIDANCE = "Absolute http(s) URL, or a bare host (https; http for loopback).";
+const URL_GUIDANCE = "http(s) URL or bare host (https; http for loopback).";
 const PROFILE_GUIDANCE =
-  "Profile id or name from preview_status, for a new tab. Default: the user's. A tab keeps its profile.";
+  "Profile id/name from preview_status for new tab (default: user's; fixed per tab).";
 const OptionalTimeoutMs = Schema.optional(
   Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThanOrEqualTo(60_000)),
 ).annotate({ description: "Default 15000." });
@@ -186,7 +186,7 @@ export const BrowserNavigationTarget = Schema.Union([
     ),
     path: Schema.optional(
       Schema.String.annotate({
-        description: "Path, query, and fragment, such as /settings?tab=account.",
+        description: "Path/query/fragment, e.g. /settings?tab=account.",
       }),
     ),
   }),
@@ -197,11 +197,11 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   target: Schema.optional(BrowserNavigationTarget),
   ...PreviewAutomationTabTargetFields,
   url: Schema.optional(BoundedUrl).annotate({
-    description: `First page URL. ${URL_GUIDANCE} Omit to open a blank tab.`,
+    description: `URL (${URL_GUIDANCE}); omit for blank tab.`,
   }),
   open: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Show the preview to the user. Default true. False for background only.",
+      description: "Show preview (default true); false for background.",
     }),
   ),
   show: Schema.optional(
@@ -211,12 +211,12 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   ),
   surface: Schema.optional(
     PreviewRevealSurface.annotate({
-      description: "Where to show the tab: 'panel', 'float', or 'auto' (default).",
+      description: "Display target: panel, float, or auto (default).",
     }),
   ),
   reuseExistingTab: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Reuse `tabId`, or your current tab. Default true. False makes a new tab.",
+      description: "Reuse `tabId` or current tab (default true); false opens new.",
     }),
   ),
   profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).annotate({
