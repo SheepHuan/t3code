@@ -19,6 +19,7 @@ import {
   derivePickerRepositories,
   deriveRepositoryUsageStats,
   deriveTagBoundRepositories,
+  expandScopedProjectRefsWithMultiRootContainers,
   isMultiRootProject,
   matchRepositoryOrTagSearch,
   orderPickerEnvironments,
@@ -1495,6 +1496,109 @@ describe("repository usage frequency sorting", () => {
       "exp/dup",
       "aaa-local-zero",
       "remote-heavy",
+    ]);
+  });
+});
+
+describe("expandScopedProjectRefsWithMultiRootContainers", () => {
+  it("includes same-environment multi-root containers whose active roots match a selected repository", () => {
+    const alphaGm5 = makeProject({
+      env: envGM5,
+      id: "alpha-gm5",
+      title: "alpha",
+      root: "/work/alpha",
+    });
+    const alphaGm3 = makeProject({
+      env: envGM3,
+      id: "alpha-gm3",
+      title: "alpha",
+      root: "/work/alpha",
+    });
+    const scratchGm5 = makeProject({
+      env: envGM5,
+      id: "scratch-gm5",
+      title: "No project",
+      root: "/work/alpha",
+      isScratch: true,
+    });
+    const matchingCombo: PickerProject = {
+      ...makeProject({
+        env: envGM5,
+        id: "combo-gm5",
+        title: "alpha + beta",
+        root: "/state/workspaces/projects/combo-gm5",
+      }),
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "alpha",
+            sourcePath: "/work/alpha/",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "beta",
+            sourcePath: "/work/beta",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    };
+    const inactiveRootCombo: PickerProject = {
+      ...makeProject({
+        env: envGM5,
+        id: "combo-inactive",
+        title: "alpha-off + beta",
+        root: "/state/workspaces/projects/combo-inactive",
+      }),
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "alpha",
+            sourcePath: "/work/alpha",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: false,
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "beta",
+            sourcePath: "/work/beta",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    };
+    const otherEnvCombo: PickerProject = {
+      ...matchingCombo,
+      environmentId: envGM3,
+      id: ProjectId.make("combo-gm3"),
+    };
+    const allProjects = [
+      alphaGm5,
+      alphaGm3,
+      scratchGm5,
+      matchingCombo,
+      inactiveRootCombo,
+      otherEnvCombo,
+    ];
+
+    expect(expandScopedProjectRefsWithMultiRootContainers([alphaGm5], allProjects)).toEqual([
+      { environmentId: envGM5, projectId: alphaGm5.id },
+      { environmentId: envGM5, projectId: matchingCombo.id },
+    ]);
+    expect(expandScopedProjectRefsWithMultiRootContainers([scratchGm5], allProjects)).toEqual([
+      { environmentId: envGM5, projectId: scratchGm5.id },
     ]);
   });
 });

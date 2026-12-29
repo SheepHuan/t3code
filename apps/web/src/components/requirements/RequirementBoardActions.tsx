@@ -3,6 +3,7 @@ import type { EnvironmentId, IssueProvider, ProjectId } from "@t3tools/contracts
 import { PlusIcon } from "lucide-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -105,6 +106,7 @@ function EnvironmentCreateItems({
       project.environmentId === environmentId &&
       !project.isScratch &&
       project.archivedAt === null &&
+      (!isMultiRootProject(project) || project.id === projectId) &&
       (!projectId || project.id === projectId),
   );
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));

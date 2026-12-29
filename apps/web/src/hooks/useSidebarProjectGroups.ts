@@ -4,6 +4,8 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   getThreadSortTimestamp,
@@ -109,6 +111,7 @@ const projectSortRanksAtomFamily = Atom.family(
     return Atom.make((get): ProjectSortRanks => {
       const projects = get(environmentProjects.projectsAtom);
       const fallbackTimestampByKey = new Map<string, number>();
+      const singleProjectKeyByEnvPath = new Map<string, string>();
       const finiteTimestamps = new Set<number>();
       for (const project of projects) {
         const projectKey = `${project.environmentId}\0${project.id}`;
@@ -119,6 +122,26 @@ const projectSortRanksAtomFamily = Atom.family(
           Number.NEGATIVE_INFINITY;
         fallbackTimestampByKey.set(projectKey, fallback);
         if (Number.isFinite(fallback)) finiteTimestamps.add(fallback);
+        if (!project.isScratch && !isMultiRootProject(project)) {
+          const normalized = normalizeProjectPathForComparison(project.workspaceRoot);
+          if (normalized) {
+            singleProjectKeyByEnvPath.set(`${project.environmentId}:${normalized}`, projectKey);
+          }
+        }
+      }
+      const constituentKeysByContainerKey = new Map<string, ReadonlyArray<string>>();
+      for (const project of projects) {
+        if (!isMultiRootProject(project)) continue;
+        const targets: string[] = [];
+        for (const root of project.workspaceConfig?.roots ?? []) {
+          if (root.defaultSelected === false) continue;
+          const normalized = normalizeProjectPathForComparison(root.sourcePath);
+          const singleKey = singleProjectKeyByEnvPath.get(`${project.environmentId}:${normalized}`);
+          if (singleKey !== undefined) targets.push(singleKey);
+        }
+        if (targets.length > 0) {
+          constituentKeysByContainerKey.set(`${project.environmentId}\0${project.id}`, targets);
+        }
       }
 
       const rawThreads = get(environmentThreadShells.quietThreadShellsAtom);
@@ -134,14 +157,23 @@ const projectSortRanksAtomFamily = Atom.family(
           : rawThreads;
 
       const maxThreadTimestampByKey = new Map<string, number>();
+      const recordThreadTimestamp = (projectKey: string, timestamp: number) => {
+        const existing = maxThreadTimestampByKey.get(projectKey);
+        if (existing === undefined || timestamp > existing) {
+          maxThreadTimestampByKey.set(projectKey, timestamp);
+        }
+      };
       for (const thread of threads) {
         if (thread.archivedAt !== null) continue;
         const projectKey = `${thread.environmentId}\0${thread.projectId}`;
         if (!fallbackTimestampByKey.has(projectKey)) continue;
         const timestamp = getThreadSortTimestamp(thread, sortOrder);
-        const existing = maxThreadTimestampByKey.get(projectKey);
-        if (existing === undefined || timestamp > existing) {
-          maxThreadTimestampByKey.set(projectKey, timestamp);
+        recordThreadTimestamp(projectKey, timestamp);
+        const constituentKeys = constituentKeysByContainerKey.get(projectKey);
+        if (constituentKeys !== undefined) {
+          for (const constituentKey of constituentKeys) {
+            recordThreadTimestamp(constituentKey, timestamp);
+          }
         }
       }
       for (const timestamp of maxThreadTimestampByKey.values()) {
@@ -235,8 +267,11 @@ export function useSidebarProjectGroupViews(
   const resolve = useMessages();
   // Bot's fallback workspace can sit inside a real repository. Drop it before grouping, or the
   // two projects merge under one repository name instead of the repository keeping its own.
+  // Multi-root container projects stay hidden so only single repositories appear as sidebar scopes.
   const sidebarProjects = projects.filter(
-    (project) => !isBotStandaloneProject(project, botProjectKeys, nonBotProjectKeys),
+    (project) =>
+      !isBotStandaloneProject(project, botProjectKeys, nonBotProjectKeys) &&
+      !isMultiRootProject(project),
   );
   const orderedProjects = orderItemsByPreferredIds({
     items: sidebarProjects,

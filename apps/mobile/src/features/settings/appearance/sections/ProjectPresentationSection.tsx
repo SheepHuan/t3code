@@ -13,7 +13,7 @@ export function ProjectPresentationSection() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const update = useAtomCommand(saveMobilePreferences);
   return (
-    <SettingsSection title={t("Repositories & groups")}>
+    <SettingsSection title={t("Repositories")}>
       <SettingsSwitchRow
         disabled={!AsyncResult.isSuccess(preferences)}
         label={t("Show repository icons")}
@@ -22,13 +22,7 @@ export function ProjectPresentationSection() {
       />
       <SettingsSwitchRow
         disabled={!AsyncResult.isSuccess(preferences)}
-        label={t("Show group icons")}
-        value={settings.showGroupIcons}
-        onValueChange={(showGroupIcons) => void update({ showGroupIcons })}
-      />
-      <SettingsSwitchRow
-        disabled={!AsyncResult.isSuccess(preferences)}
-        label={t("Capitalize repository and group names")}
+        label={t("Capitalize repository names")}
         subtitle={t("Uppercase the first letter for display. Original names and paths are kept.")}
         value={settings.capitalizeProjectNames}
         onValueChange={(capitalizeProjectNames) => void update({ capitalizeProjectNames })}

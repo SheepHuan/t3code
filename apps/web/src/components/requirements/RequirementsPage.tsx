@@ -48,6 +48,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { useProjects, useServerConfigs } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   filterVisibleEnvironmentIds,
   filterVisibleEnvironments,
@@ -353,7 +354,14 @@ export function RequirementBoard({
   const projects = allProjects.filter((project) =>
     visibleEnvironments.some((environment) => environment.environmentId === project.environmentId),
   );
-  const actionProjects = allProjects.filter((project) => project.environmentId === environmentId);
+  const filterableProjects = projects.filter(
+    (project) => !isMultiRootProject(project) || project.id === search.projectId,
+  );
+  const actionProjects = allProjects.filter(
+    (project) =>
+      project.environmentId === environmentId &&
+      (!isMultiRootProject(project) || project.id === search.projectId),
+  );
   const environmentLabel = (id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id)?.label ?? id;
   const requestedSource: RequirementSource =
@@ -1151,7 +1159,7 @@ export function RequirementBoard({
                           >
                             {t("All projects")}
                           </MenuCheckboxItem>
-                          {projects.map((project) => (
+                          {filterableProjects.map((project) => (
                             <MenuCheckboxItem
                               key={`${project.environmentId}:${project.id}`}
                               checked={

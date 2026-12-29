@@ -4,6 +4,10 @@ import {
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
 } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  expandScopedProjectRefsWithMultiRootContainers,
+  isMultiRootProject,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadSearchScope } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -40,8 +44,11 @@ export function homeProjectDisplayNamesByKey(
   const projectByKey = new Map<string, EnvironmentProject>(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
   );
-  return new Map(
-    scopes.flatMap((scope) =>
+  return new Map([
+    ...projects
+      .filter((project) => isMultiRootProject(project))
+      .map((project) => [`${project.environmentId}:${project.id}`, project.title] as const),
+    ...scopes.flatMap((scope) =>
       scope.projectRefs.map((ref) => {
         const key = `${ref.environmentId}:${ref.projectId}`;
         const project = projectByKey.get(key);
@@ -51,6 +58,17 @@ export function homeProjectDisplayNamesByKey(
         ] as const;
       }),
     ),
+  ]);
+}
+
+export function expandHomeProjectFilterRefs(
+  selectedScopes: ReadonlyArray<HomeProjectScopes.HomeProjectScope>,
+  allProjects: ReadonlyArray<EnvironmentProject>,
+): ReadonlyArray<ScopedProjectRef> | null {
+  if (selectedScopes.length === 0) return null;
+  return expandScopedProjectRefsWithMultiRootContainers(
+    selectedScopes.flatMap((scope) => scope.projects),
+    allProjects,
   );
 }
 

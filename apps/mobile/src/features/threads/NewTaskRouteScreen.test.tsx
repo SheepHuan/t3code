@@ -166,7 +166,6 @@ vi.mock("../../lib/useProjectPresentation", () => ({
   useProjectPresentation: () => ({
     capitalizeProjectNames: false,
     showRepositoryIcons: false,
-    showGroupIcons: false,
   }),
 }));
 vi.mock("../connection/environmentStatusText", () => ({ runtimeConnectionErrorText: () => null }));

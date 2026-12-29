@@ -2212,7 +2212,6 @@
   "1d693f240f41851d": "Quote",
   "1d6a28301430f480": "App Skill",
   "1d6c2422201ab3f4": "Send again once its chip resolves.",
-  "1d712cbfb1c36bc6": "Group name",
   "1d71de619ed453a1": "Preparing worktree",
   "1d85c904f3a305fe": [
     [
@@ -4515,7 +4514,6 @@
   "3a274eb447a7dc3c": "Invalid TIFF strip.",
   "3a38879cd4d5dac5": "Could not delete custom pet",
   "3a3b9f418d1cb3b9": "Nothing closed yet.",
-  "3a417b965a6db8db": "Capitalize repository and group names",
   "3a47c1420ef44a91": "All agents",
   "3a52af5873eb6be7": "Tag name",
   "3a54ed70472440d9": "Close companion window",
@@ -4822,6 +4820,7 @@
   ],
   "3de25d9875977472": "Source control providers",
   "3de6dca31c580914": "Show repository icons",
+  "0896503a229fa0c7": "Capitalize repository names",
   "3de978c3bdd21ee5": "Cloning",
   "3decdaa66c539b1c": "Pairing needs permission to manage access and connect browser extensions on this environment.",
   "3dee4a71a8960eab": [
@@ -13152,7 +13151,6 @@
   "a8719ef28bc70f35": "When",
   "a875ca0320fde4a2": "ChatGPT account",
   "a87be252d4ce5239": "Agent",
-  "a87cfd2f85ef0bf6": "Show group icons",
   "a8803e28c879f5a2": [
     "Each request runs the prompt. Use ",
     ["bodyPath"],

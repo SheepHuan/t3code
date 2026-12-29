@@ -1,6 +1,5 @@
 import { ArrowLeftIcon, Trash2Icon } from "lucide-react";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import { WorkspaceRepositoriesSettings } from "./WorkspaceRepositoriesSettings";
 import { ProjectConfigurationSettings } from "./ConfigurationSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
@@ -719,17 +718,6 @@ function ProjectDetail({
             </>
           ) : null}
         </SettingsSection>
-        {group.memberProjects
-          .filter(
-            (member) =>
-              member.workspaceConfig !== undefined || (member.trackedFolders?.length ?? 0) === 0,
-          )
-          .map((member) => (
-            <WorkspaceRepositoriesSettings
-              key={`${member.environmentId}:${member.id}`}
-              project={member}
-            />
-          ))}
         <ProjectDefaultsSettings category="project" />
         <ProjectActionsSettings />
         {group.memberProjects.map((member) => {

@@ -78,6 +78,7 @@ import { useHardwareBack } from "../../lib/backHandler";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useProjects, useThreadShell, useEnvironmentServerConfig } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -228,7 +229,7 @@ function UnifiedRequirementBoard({
     (environment) => !filterEnvironmentId || environment.environmentId === filterEnvironmentId,
   );
   const allProjects = useProjects().filter(
-    (project) => !project.isScratch && project.archivedAt === null,
+    (project) => !project.isScratch && project.archivedAt === null && !isMultiRootProject(project),
   );
   const projects = allProjects.filter((project) =>
     visibleEnvironments.some((environment) => environment.environmentId === project.environmentId),
@@ -1587,7 +1588,10 @@ function IssueCreateFormBody({
   const uiLanguage = useUiLanguage();
   const [selectedSourceKey, setSelectedSourceKey] = useState<string | null>(null);
   const projects = useProjects().filter(
-    (project) => project.environmentId === environmentId && !project.isScratch,
+    (project) =>
+      project.environmentId === environmentId &&
+      !project.isScratch &&
+      (!isMultiRootProject(project) || project.id === initialProjectId),
   );
   const [projectId, setProjectId] = useState(initialProjectId);
   const [selectedProvider, setProvider] = useState<IssueProvider | null>(

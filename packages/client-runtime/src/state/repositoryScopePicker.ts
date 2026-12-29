@@ -6,6 +6,7 @@ import {
   resolveCanonicalTagId,
   resolveRepositoryKey as resolveContractRepositoryKey,
   resolveTagDraftScopeDefault,
+  type ScopedProjectRef,
   type TagId,
 } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
@@ -448,6 +449,65 @@ export function resolveInitialPickerEnvironmentScope(input: {
 /** Returns true for any multi-root project, including manually named combinations. */
 export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig">): boolean {
   return project.workspaceConfig !== undefined && project.workspaceConfig.roots.length >= 2;
+}
+
+/**
+ * Expands a single-repository project selection to include hidden multi-root container projects
+ * on the same environment whose active roots contain any selected repository path.
+ */
+export function expandScopedProjectRefsWithMultiRootContainers(
+  selectedProjects: ReadonlyArray<
+    Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
+      Partial<Pick<EnvironmentProject, "isScratch">>
+  >,
+  allProjects: ReadonlyArray<
+    Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot"> &
+      Partial<Pick<EnvironmentProject, "workspaceConfig" | "isScratch">>
+  >,
+): ScopedProjectRef[] {
+  const refs: ScopedProjectRef[] = [];
+  const seen = new Set<string>();
+  const selectedPathsByEnv = new Map<EnvironmentId, Set<string>>();
+
+  const addRef = (environmentId: EnvironmentId, projectId: EnvironmentProject["id"]) => {
+    const key = `${environmentId}:${projectId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ environmentId, projectId });
+  };
+
+  for (const project of selectedProjects) {
+    addRef(project.environmentId, project.id);
+    if (project.isScratch === true) continue;
+    const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
+    if (!normalizedPath) continue;
+    let paths = selectedPathsByEnv.get(project.environmentId);
+    if (paths === undefined) {
+      paths = new Set<string>();
+      selectedPathsByEnv.set(project.environmentId, paths);
+    }
+    paths.add(normalizedPath);
+  }
+
+  if (selectedPathsByEnv.size === 0) return refs;
+
+  for (const candidate of allProjects) {
+    if (candidate.isScratch === true || !isMultiRootProject(candidate)) continue;
+    const targetPaths = selectedPathsByEnv.get(candidate.environmentId);
+    if (targetPaths === undefined) continue;
+    const roots = candidate.workspaceConfig?.roots ?? [];
+    if (
+      roots.some(
+        (root) =>
+          root.defaultSelected !== false &&
+          targetPaths.has(normalizeProjectPathForComparison(root.sourcePath)),
+      )
+    ) {
+      addRef(candidate.environmentId, candidate.id);
+    }
+  }
+
+  return refs;
 }
 
 /**

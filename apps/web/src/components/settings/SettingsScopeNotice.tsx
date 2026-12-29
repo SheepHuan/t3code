@@ -58,7 +58,7 @@ export function SettingsScopeNotice({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const { selectScope, search, groups, projectTypeFilter } = useSettingsScope();
+  const { selectScope, search, groups } = useSettingsScope();
   const navigate = useNavigate({ from: "/settings" });
   const pathname = useRenderedSettingsPathname();
   const { environments } = useEnvironments();
@@ -101,7 +101,7 @@ export function SettingsScopeNotice({
           };
         })
       : target === "project"
-        ? projectScopeMenuGroups(groups, search, projectTypeFilter).map((group) => ({
+        ? projectGroups.map((group) => ({
             project: group,
             label: group.displayName,
             secondary: [
@@ -141,7 +141,7 @@ export function SettingsScopeNotice({
     if (choices.length === 0 && target === "project")
       return (
         <p role="status" className="px-3 py-6 text-sm text-muted-foreground sm:px-4">
-          {t("No matching projects or groups.")}
+          {t("No matching projects.")}
         </p>
       );
     return choices.map((choice) => {

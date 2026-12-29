@@ -12,6 +12,7 @@ import {
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { expandScopedProjectRefsWithMultiRootContainers } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { selectProjectWithProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { msg, mSource, type Msg } from "gt-react";
 
@@ -146,7 +147,9 @@ export function filterSidebarProjectScopeKeysByEnvironment(input: {
 }
 
 export function resolveSidebarProjectScope(
-  input: Parameters<typeof resolveSidebarProjectScopeKeys>[0],
+  input: Parameters<typeof resolveSidebarProjectScopeKeys>[0] & {
+    readonly allProjects?: ReadonlyArray<Project>;
+  },
 ) {
   const projectScopeKeys = resolveSidebarProjectScopeKeys(input).filter(
     (key) => !input.groups.some((group) => group.projectKey === key && group.archived),
@@ -154,15 +157,20 @@ export function resolveSidebarProjectScope(
   const projectGroups = pickableProjectGroups(input.groups).filter((group) =>
     projectScopeKeys.includes(group.projectKey),
   );
+  const scopedProjectRefs =
+    projectGroups.length === 0
+      ? []
+      : input.allProjects !== undefined
+        ? expandScopedProjectRefsWithMultiRootContainers(
+            projectGroups.flatMap((group) => group.memberProjects),
+            input.allProjects,
+          )
+        : projectGroups.flatMap((group) => group.memberProjectRefs);
   const scopedProjectKeys =
     projectGroups.length === 0
       ? null
-      : new Set(
-          projectGroups.flatMap((group) =>
-            group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
-          ),
-        );
-  return { projectScopeKeys, projectGroups, scopedProjectKeys };
+      : new Set(scopedProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`));
+  return { projectScopeKeys, projectGroups, scopedProjectRefs, scopedProjectKeys };
 }
 
 export function buildPhysicalToLogicalProjectKeyMap(input: {

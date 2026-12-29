@@ -87,6 +87,8 @@ import {
 import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
 import {
   deriveTagBoundRepositories,
+  expandScopedProjectRefsWithMultiRootContainers,
+  isMultiRootProject,
   orderPickerEnvironments,
   resolveTagQuickStartAction,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -1001,8 +1003,11 @@ function useSidebarLookups(
   const projectByKey = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const),
   );
-  const projectDisplayNameByKey = new Map(
-    projectGroups.flatMap((group) =>
+  const projectDisplayNameByKey = new Map<string, string>([
+    ...projects
+      .filter((project) => isMultiRootProject(project))
+      .map((project) => [`${project.environmentId}:${project.id}`, project.title] as const),
+    ...projectGroups.flatMap((group) =>
       group.memberProjectRefs.map((ref) => {
         const key = `${ref.environmentId}:${ref.projectId}` as const;
         const project = projectByKey.get(key);
@@ -1014,7 +1019,7 @@ function useSidebarLookups(
         ] as const;
       }),
     ),
-  );
+  ]);
   // Built from projects alone, not the sidebar's groups, which are rebuilt on every thread update
   // and would hand every row new arrays.
   const projectIconFallbacksByKey = new Map(
@@ -1379,6 +1384,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const resolveProjectScope = (keys: readonly string[]) =>
     resolveSidebarProjectScope({
       groups: projectGroups,
+      allProjects,
       keys,
       settings: projectGroupingSettings,
       canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
@@ -1484,7 +1490,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     revealHiddenThread === null
       ? undefined
       : scopeGroups.find((group) =>
-          group.memberProjectRefs.some(
+          expandScopedProjectRefsWithMultiRootContainers(group.memberProjects, allProjects).some(
             (ref) =>
               ref.environmentId === revealHiddenThread.environmentId &&
               ref.projectId === revealHiddenThread.projectId,
@@ -1497,10 +1503,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : revealProjectGroup === undefined
         ? []
         : [...persistedProjectScopeKeys, revealProjectGroup.projectKey];
-  const { projectGroups: scopedProjectGroups, scopedProjectKeys } =
-    widenedProjectScopeKeys === null
-      ? chosenProjectScope
-      : resolveProjectScope(widenedProjectScopeKeys);
+  const {
+    projectGroups: scopedProjectGroups,
+    scopedProjectRefs,
+    scopedProjectKeys,
+  } = widenedProjectScopeKeys === null
+    ? chosenProjectScope
+    : resolveProjectScope(widenedProjectScopeKeys);
   const projectScopeKeys = scopedProjectGroups.map((project) => project.projectKey);
   const projectScopeKey = JSON.stringify([
     environmentFilterId,
@@ -1573,7 +1582,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectNames = scopedProjectGroups
     .map((project) => formatDisambiguatedProjectName(project, projectDisambiguators))
     .join(", ");
-  const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const menuExcludedEnvironmentIds =
     environmentFilterId === null
       ? excludedEnvironmentIds
@@ -2759,7 +2767,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !excludedEnvironmentIds.has(session.environmentId) &&
           (environmentFilterId === null || session.environmentId === environmentFilterId) &&
           (scopedProjectKeys === null ||
-            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
+            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`) ||
+            (session.selectedProjectIds ?? []).some((id) =>
+              scopedProjectKeys.has(`${session.environmentId}:${id}`),
+            )) &&
           (draftTerminalLabel(session, draftTerminalLabels) !== null ||
             composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
       ),
@@ -3514,12 +3525,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const api = readLocalApi();
         const session = useComposerDraftStore.getState().getDraftSession(draftId);
         if (!api || !session || session.promotedTo) return;
-        const projectGroup = projectGroupsRef.current.find((group) =>
-          group.memberProjectRefs.some(
-            (ref) =>
-              ref.environmentId === session.environmentId && ref.projectId === session.projectId,
-          ),
-        );
+        const projectGroup =
+          (session.selectedProjectIds?.length ?? 0) >= 2
+            ? undefined
+            : projectGroupsRef.current.find((group) =>
+                group.memberProjectRefs.some(
+                  (ref) =>
+                    ref.environmentId === session.environmentId &&
+                    ref.projectId === session.projectId,
+                ),
+              );
         const workspacePath =
           session.worktreePath ??
           projectByKey.get(`${session.environmentId}:${session.projectId}`)?.workspaceRoot;
@@ -4080,7 +4095,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           logicalProjectKey: resolved.logicalProjectKey,
           envMode: "worktree",
           selectedProjectIds: resolved.selectedProjectIds,
-          groupTitle: selection.groupTitle?.trim() || null,
+          groupTitle: null,
           initialScratchTagIds: null,
         });
         return;

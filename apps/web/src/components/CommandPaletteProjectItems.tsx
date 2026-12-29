@@ -99,9 +99,7 @@ export function buildProjectSearchItems(
       );
     },
     icon: projectFaviconIcon(input),
-    renderTitle: (project) => (
-      <ProjectLabel name={project.displayName} project={project} showKind />
-    ),
+    renderTitle: (project) => <ProjectLabel name={project.displayName} project={project} />,
     runProject: input.runProject,
     ...(input.pin ? { pin: input.pin } : {}),
   });
@@ -152,9 +150,7 @@ export function buildNewThreadInProjectItems(
       />
     ),
     icon: projectFaviconIcon(input),
-    renderTitle: (project) => (
-      <ProjectLabel name={project.displayName} project={project} showKind />
-    ),
+    renderTitle: (project) => <ProjectLabel name={project.displayName} project={project} />,
     ...(input.checked ? { checked: input.checked } : {}),
     ...(input.keepOpen ? { keepOpen: input.keepOpen } : {}),
     ...(input.disabled ? { disabled: input.disabled } : {}),

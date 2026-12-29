@@ -17,7 +17,7 @@ import {
   selectScopedSettingsEnvironments,
 } from "./scopedSettings";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
-import { selectSingleEnvironmentScope, type ProjectTypeFilter } from "./settingsScopeAxis";
+import { selectSingleEnvironmentScope } from "./settingsScopeAxis";
 
 type ProjectFileMember = readonly [
   environmentId: EnvironmentId,
@@ -114,8 +114,6 @@ const SettingsScopeContext = createContext<
       deviceOnly: boolean;
       search: SettingsScopeSearch;
       selectScope: (next: SettingsScopeSearch) => void;
-      projectTypeFilter: ProjectTypeFilter;
-      setProjectTypeFilter: (filter: ProjectTypeFilter) => void;
     })
   | null
 >(null);
@@ -148,7 +146,6 @@ export function SettingsScopeProvider({
     effectiveSearch,
     singleEnvironment || defaultEnvironment,
   );
-  const [projectTypeFilter, setProjectTypeFilter] = useState<ProjectTypeFilter>("all");
   const value = {
     ...resolved,
     singleEnvironment,
@@ -157,8 +154,6 @@ export function SettingsScopeProvider({
       if (!next.machine) setHasSelectedAllEnvironments(true);
       onChange(next);
     },
-    projectTypeFilter,
-    setProjectTypeFilter,
   };
   return <SettingsScopeContext value={value}>{children}</SettingsScopeContext>;
 }

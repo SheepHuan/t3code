@@ -453,7 +453,7 @@ export function DraftHeroHeadline({
         const found = envProjects.find((candidate) => candidate.id === id);
         return found ? [found] : [];
       });
-      applySelectedProjects(chosenProjects, selection.groupTitle ?? null);
+      applySelectedProjects(chosenProjects, null);
       return;
     }
 
@@ -556,7 +556,6 @@ export function DraftHeroHeadline({
           <ProjectLabel
             name={isScratchDraft ? t("No project") : (displayProjectTitle ?? t("Choose a project"))}
             project={isScratchDraft ? undefined : (activeProjectGroup ?? undefined)}
-            {...(isAdhocGroupDraft ? { kindOverride: "group" as const } : {})}
           />
         </TooltipTrigger>
         {displayProjectTitle && !isScratchDraft ? (
@@ -574,8 +573,6 @@ export function DraftHeroHeadline({
         initialActiveTagFilter={pickerState.initialActiveTagFilter}
         initialTagsExpanded={pickerState.initialTagsExpanded}
         initialSelectedKeys={initialSelectedPickerKeys}
-        initialGroupTitle={isAdhocGroupDraft ? (draftSession?.groupTitle ?? null) : null}
-        showGroupNameInput
         initialEnvironmentScope={selectedEnvironmentId ?? activeSidebarEnvironmentId}
         excludedEnvironmentIds={excludedSidebarEnvironmentIds}
         onAddProject={() => {

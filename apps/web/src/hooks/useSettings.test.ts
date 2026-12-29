@@ -258,19 +258,18 @@ it("persists language changes across hydration while preserving other device set
     chatWidth: "wide",
     showTerminalDrawerButton: false,
     capitalizeProjectNames: true,
-  });
+    showGroupIcons: false,
+  } as typeof DEFAULT_CLIENT_SETTINGS);
   await ensureClientSettingsHydrated();
   expect(getClientSettings().showRepositoryTerminalButton).toBe(true);
   expect(getClientSettings().showTerminalDrawerButton).toBe(false);
   expect(getClientSettings().showRepositoryIcons).toBe(true);
-  expect(getClientSettings().showGroupIcons).toBe(true);
   expect(getClientSettings().capitalizeProjectNames).toBe(true);
   await persistClientSettingsPatch({
     uiLanguage: "zh-CN",
     showRepositoryTerminalButton: true,
     showTerminalDrawerButton: true,
     showRepositoryIcons: false,
-    showGroupIcons: false,
     capitalizeProjectNames: false,
   });
   const stored = persistenceMocks.setClientSettings.mock.calls.at(-1)![0];
@@ -285,7 +284,6 @@ it("persists language changes across hydration while preserving other device set
   expect(getClientSettings().showRepositoryTerminalButton).toBe(true);
   expect(getClientSettings().showTerminalDrawerButton).toBe(true);
   expect(getClientSettings().showRepositoryIcons).toBe(false);
-  expect(getClientSettings().showGroupIcons).toBe(false);
   expect(getClientSettings().capitalizeProjectNames).toBe(false);
   await persistClientSettingsPatch({ uiLanguage: "en" });
   expect(getClientSettings().uiLanguage).toBe("en");
@@ -294,12 +292,10 @@ it("persists language changes across hydration while preserving other device set
     showRepositoryTerminalButton: false,
     showTerminalDrawerButton: false,
     showRepositoryIcons: true,
-    showGroupIcons: true,
     capitalizeProjectNames: true,
   });
   expect(getClientSettings().showRepositoryTerminalButton).toBe(false);
   expect(getClientSettings().showTerminalDrawerButton).toBe(false);
   expect(getClientSettings().showRepositoryIcons).toBe(true);
-  expect(getClientSettings().showGroupIcons).toBe(true);
   expect(getClientSettings().capitalizeProjectNames).toBe(true);
 });

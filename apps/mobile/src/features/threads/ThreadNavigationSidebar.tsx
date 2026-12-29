@@ -88,6 +88,7 @@ import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { homeListFilterEnvironments } from "../home/home-list-filter-menu";
 import {
   buildHomeProjectScopes,
+  expandHomeProjectFilterRefs,
   homeProjectDisplayNamesByKey,
   homeProjectIconFallbacksByKey,
   resolveHomeProjectFilterSelection,
@@ -281,6 +282,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       threads,
       pendingTasks: [],
       projectSortOrder: "updated_at",
+      allProjects: projects,
     }),
   ).map((scope) => ({
     key: scope.key,
@@ -320,11 +322,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const selectedProjectKey =
     selectedProjectKeys.length === 1 ? (selectedProjectKeys[0] ?? null) : null;
   const projectRefs = useMemo(
-    () =>
-      selectedProjectScopes.length === 0
-        ? null
-        : selectedProjectScopes.flatMap((scope) => scope.projectRefs),
-    [selectedProjectScopes],
+    () => expandHomeProjectFilterRefs(selectedProjectScopes, projects),
+    [selectedProjectScopes, projects],
   );
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
