@@ -665,7 +665,20 @@ describe("Meituan pull requests", () => {
               if (input.args.includes("view"))
                 return Effect.succeed(TestHost.processOutput(JSON.stringify(pullRequest)));
               if (input.args.includes("list"))
-                return Effect.succeed(TestHost.processOutput(JSON.stringify([pullRequest])));
+                return Effect.succeed(
+                  TestHost.processOutput(
+                    JSON.stringify([
+                      pullRequest,
+                      { ...pullRequest, id: 23, title: "Second" },
+                      {
+                        ...pullRequest,
+                        id: 24,
+                        title: "Other",
+                        author: { mis: "other", name: "Other" },
+                      },
+                    ]),
+                  ),
+                );
               if (input.args.includes("diff"))
                 return Effect.succeed(TestHost.processOutput("src/one.ts\n"));
               if (input.args.includes("checks"))
@@ -703,7 +716,89 @@ describe("Meituan pull requests", () => {
         yield* provider.comment({ ...repositoryRef, body: "hi" });
         yield* provider.getChangeRequest(repositoryRef);
         expect(views()).toBe(3);
+
+        yield* provider.listChangeRequests(listInput);
+        expect(lists()).toBe(2);
+        const authoredInput = {
+          ...listInput,
+          involvement: "authored" as const,
+          viewer: pullRequest.author.mis,
+          limit: 1,
+        };
+        const firstAuthoredPage = yield* provider.listChangeRequests(authoredInput);
+        expect(firstAuthoredPage.items.map((pr) => pr.number)).toEqual([22]);
+        expect(firstAuthoredPage).toMatchObject({
+          cursorAdvance: 1,
+          truncated: false,
+          continues: true,
+        });
+        expect(lists()).toBe(2);
+        const secondAuthoredPage = yield* provider.listChangeRequests({
+          ...authoredInput,
+          cursor: { delivered: 1, updatedBefore: "" },
+        });
+        expect(secondAuthoredPage.items.map((pr) => pr.number)).toEqual([23]);
+        expect(secondAuthoredPage).toMatchObject({
+          cursorAdvance: 1,
+          truncated: false,
+          continues: false,
+        });
+        expect(lists()).toBe(2);
+
+        yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
+        yield* provider.listChangeRequests(listInput);
+        expect(lists()).toBe(3);
+
+        yield* provider.comment({ ...repositoryRef, body: "again" });
+        yield* provider.listChangeRequests(listInput);
+        expect(lists()).toBe(4);
+        yield* provider.listChangeRequests(authoredInput);
+        expect(lists()).toBe(4);
+
+        yield* provider.forgetChangeRequestReads!();
+        yield* provider.listChangeRequests(listInput);
+        expect(lists()).toBe(5);
+
+        yield* TestClock.adjust("16 seconds");
+        yield* provider.listChangeRequests(listInput);
+        expect(lists()).toBe(6);
       }),
+  );
+
+  it.effect("queries authored pull requests when the unfiltered list may be truncated", () =>
+    Effect.gen(function* () {
+      const lists: ReadonlyArray<string>[] = [];
+      const provider = yield* Provider.make.pipe(
+        Effect.provide(
+          layerFor((input) => {
+            if (input.args.includes("list")) {
+              lists.push(input.args);
+              return Effect.succeed(
+                TestHost.processOutput(
+                  JSON.stringify([pullRequest, { ...pullRequest, id: 23, title: "Second" }]),
+                ),
+              );
+            }
+            return Effect.succeed(TestHost.processOutput(""));
+          }),
+        ),
+      );
+      const base = {
+        ...repositoryRef,
+        state: "open" as const,
+        viewer: pullRequest.author.mis,
+      };
+      const all = yield* provider.listChangeRequests({ ...base, involvement: "all", limit: 1 });
+      expect(all.items.map((pr) => pr.number)).toEqual([22]);
+      expect(all.continues).toBe(true);
+      const authored = yield* provider.listChangeRequests({
+        ...base,
+        involvement: "authored",
+        limit: 1,
+      });
+      expect(authored.items.map((pr) => pr.number)).toEqual([22]);
+      expect(lists.map((args) => args.includes("--author"))).toEqual([false, true]);
+    }),
   );
 
   it.effect("returns headSha from getViewerPermissions only when includeHeadSha is true", () =>
