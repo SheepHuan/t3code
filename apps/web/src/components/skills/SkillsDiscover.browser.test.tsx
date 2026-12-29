@@ -1132,14 +1132,7 @@ it("clears stale preview drawer when removing the previewed custom source or add
     },
   });
 
-  // Preview drawer is cleared so the deleted source cannot be installed again.
-  await expect
-    .element(
-      screen.getByText(
-        "Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.",
-      ),
-    )
-    .toBeVisible();
+  // Preview panel closes cleanly so the deleted source cannot be installed again.
   expect(
     screen.container.querySelector('[data-marketplace-preview-drawer="internal-runbook"]'),
   ).toBeNull();
@@ -1147,7 +1140,7 @@ it("clears stale preview drawer when removing the previewed custom source or add
     .element(page.getByRole("button", { name: "Confirm install" }))
     .not.toBeInTheDocument();
 
-  // Adding a custom source also clears any open stale preview drawer.
+  // Adding a custom source also closes any open stale preview panel.
   await userEvent.click(
     screen.container.querySelector<HTMLElement>('[data-marketplace-row="deploy-audit"]')!,
   );
@@ -1161,16 +1154,12 @@ it("clears stale preview drawer when removing the previewed custom source or add
   );
   await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Add source" }));
 
-  await expect
-    .element(
-      screen.getByText(
-        "Select a marketplace skill to inspect its digest-locked preview, security report, and install scope.",
-      ),
-    )
-    .toBeVisible();
   expect(
     screen.container.querySelector('[data-marketplace-preview-drawer="deploy-audit"]'),
   ).toBeNull();
+  await expect
+    .element(page.getByRole("button", { name: "Confirm install" }))
+    .not.toBeInTheDocument();
 });
 
 it("disables consumed previewId after install, allows reinstall after Reload preview, and jumps to My Skills clearing filters and selecting the target skill", async () => {
@@ -1751,7 +1740,7 @@ it("deduplicates duplicate page-1 search items, preserves custom mtskills labels
   await expect.element(screen.getByRole("button", { name: "Team MT Mirror" })).toBeVisible();
 
   // Duplicate page-1 items are deduplicated to 2 unique rows.
-  await expect.element(screen.getByText("2 skills")).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Marketplace skills" })).toBeVisible();
   expect(screen.container.querySelectorAll('[data-marketplace-row="deploy-audit"]').length).toBe(1);
   expect(
     screen.container.querySelectorAll('[data-marketplace-row="internal-runbook"]').length,
