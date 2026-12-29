@@ -18,6 +18,7 @@ import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2Pendi
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -429,6 +430,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         sequence: initialSequence,
       };
   const state = yield* SubscriptionRef.make(initialState);
+  yield* registerOpenThreadState(supervisor, threadId, state);
   let authoritativelyDeleted = initialState.status === "deleted";
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
   const acceptsBoundedSocketSnapshots = yield* Ref.make(canLoadHistory);
@@ -1881,6 +1883,60 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   return state;
 });
+
+export class EnvironmentThreads extends Context.Service<
+  EnvironmentThreads,
+  {
+    /** With onlyIfOpen, leave an unopened thread alone and return an empty stream. */
+    readonly changes: (
+      ref: ScopedThreadRef,
+      options?: { readonly onlyIfOpen: boolean },
+    ) => Stream.Stream<EnvironmentThreadState>;
+  }
+>()("@t3tools/client-runtime/state/threads/EnvironmentThreads") {}
+
+const openThreadStatesBySupervisor = new WeakMap<
+  EnvironmentSupervisor.EnvironmentSupervisor["Service"],
+  Map<ThreadIdType, SubscriptionRef.SubscriptionRef<EnvironmentThreadState>>
+>();
+
+function registerOpenThreadState(
+  supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
+  threadId: ThreadIdType,
+  state: SubscriptionRef.SubscriptionRef<EnvironmentThreadState>,
+) {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      let byThread = openThreadStatesBySupervisor.get(supervisor);
+      if (byThread === undefined) {
+        byThread = new Map();
+        openThreadStatesBySupervisor.set(supervisor, byThread);
+      }
+      byThread.set(threadId, state);
+    }),
+    () =>
+      Effect.sync(() => {
+        const byThread = openThreadStatesBySupervisor.get(supervisor);
+        if (byThread?.get(threadId) === state) {
+          byThread.delete(threadId);
+          if (byThread.size === 0) openThreadStatesBySupervisor.delete(supervisor);
+        }
+      }),
+  );
+}
+
+/** Watches an open thread's state stream without opening a new subscription if it is closed. */
+export const openThreadStateChanges = Effect.fn("EnvironmentThreads.openThreadStateChanges")(
+  function* (ref: ScopedThreadRef) {
+    const service = yield* Effect.serviceOption(EnvironmentThreads);
+    if (Option.isSome(service)) {
+      return Option.some(service.value.changes(ref, { onlyIfOpen: true }));
+    }
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const state = openThreadStatesBySupervisor.get(supervisor)?.get(ref.threadId);
+    return state === undefined ? Option.none() : Option.some(SubscriptionRef.changes(state));
+  },
+);
 
 // Following stops at removal but leaves the last value, so an open screen would keep the thread.
 const environmentRemovals = (environmentId: EnvironmentIdType) =>

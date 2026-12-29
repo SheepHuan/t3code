@@ -7,8 +7,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import {
@@ -38,6 +41,7 @@ import {
   createEnvironmentRpcCommand,
   environmentConnectionAtom,
 } from "./runtime.ts";
+import { openThreadStateChanges } from "./threads.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type DeleteThreadInput,
@@ -214,6 +218,60 @@ export function createThreadEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: string; input: { threadId: string } }) =>
       JSON.stringify([environmentId, input.threadId]),
   };
+
+  const startTurn = Effect.fn("ThreadCommands.startTurn")(function* (input: StartThreadTurnInput) {
+    if (input.bootstrap || input.dispatchMode === "restart" || input.dispatchMode === "start")
+      return yield* startThreadTurn(input);
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const ref = { environmentId: supervisor.target.environmentId, threadId: input.threadId };
+    const changes = yield* openThreadStateChanges(ref);
+    if (Option.isNone(changes)) return yield* startThreadTurn(input);
+    // The run can arrive before its message. The mobile outbox drops its copy of the text on
+    // release, so wait for both.
+    const accepted = changes.value.pipe(
+      Stream.filter(
+        (state) =>
+          state.status === "live" &&
+          Option.exists(state.data, (thread) => {
+            // An explicit Queue send may have started already. Auto and Steer can restart a turn,
+            // so only a queued run confirms them.
+            const run = thread.runs.findLast(
+              (run) =>
+                run.userMessageId === input.message.messageId &&
+                (input.dispatchMode === "queue" || run.status === "queued"),
+            );
+            return (
+              run !== undefined &&
+              thread.messages.some(
+                (message) => message.id === run.userMessageId && message.runId === run.id,
+              )
+            );
+          }),
+      ),
+      Stream.runHead,
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.never,
+          onSome: ({ sequence }) => Effect.succeed({ sequence }),
+        }),
+      ),
+    );
+    // Session setup and attachment uploads finish before the thread can show the message.
+    const sent = yield* Deferred.make<void>();
+    // Detached: interrupting the request would cancel the host's work after the commit. Its own
+    // timeout, or the environment closing, ends it.
+    const dispatch = yield* startThreadTurn({
+      ...input,
+      onSent: () => {
+        input.onSent?.();
+        Deferred.doneUnsafe(sent, Effect.void);
+      },
+    }).pipe(Effect.forkDetach);
+    return yield* Effect.raceFirst(
+      Fiber.join(dispatch),
+      Deferred.await(sent).pipe(Effect.andThen(accepted)),
+    ).pipe(Effect.onInterrupt(() => Fiber.interrupt(dispatch)));
+  });
   const loadEarlierHistory = Effect.fn("ThreadCommands.loadEarlierHistory")(function* (
     input: LoadEarlierThreadHistoryInput,
   ) {
@@ -520,7 +578,7 @@ export function createThreadEnvironmentAtoms<R, E>(
           registry
             .get(snapshotAtom(environmentId))
             ?.threads.some((thread) => thread.id === input.threadId && thread.lineage.sideChat);
-        return startThreadTurn(
+        return startTurn(
           language === undefined || sideChat
             ? input
             : {

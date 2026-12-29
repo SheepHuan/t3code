@@ -35,6 +35,39 @@ export const ARCHIVE_ENTRY_MAX_BYTES = 10 * 1024 * 1024;
 export const ARCHIVE_MAX_ENTRIES = 2048;
 export const ARCHIVE_MAX_RATIO = 200;
 const ABORT_CHECK_INTERVAL_MS = 50;
+const ARRAY_INDEX_KEY = /^(?:0|[1-9]\d*)$/;
+
+type ZipFilesMap = Map<string, { bytes: Uint8Array<ArrayBuffer>; date: Date; directory: boolean }>;
+
+function isSafeLocalName(name: string): boolean {
+  if (name.length === 0 || name === "__proto__" || ARRAY_INDEX_KEY.test(name)) {
+    return false;
+  }
+  const parts = name.split("/");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part === "." || part === ".." || (part === "" && i !== 0 && i !== parts.length - 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splitBackslashPaths(files: ZipFilesMap): ZipFilesMap {
+  const split: ZipFilesMap = new Map(
+    [...files].map(([path, file]) => {
+      // JSZip and zip.js add `/` to a folder that already ends in `\`. The mobile apps skip empty
+      // path parts, so `/a` would hide `a`. A name with content is a file.
+      const name = path.replace(/\\\/$/, "/").replaceAll("\\", "/").replace(/^\/+/, "");
+      return isSafeLocalName(name) && !(name.endsWith("/") && file.bytes.length > 0)
+        ? [name, { ...file, directory: file.directory || name.endsWith("/") }]
+        : [path, file];
+    }),
+  );
+  // These names come from the local headers and can differ from the checked directory, so two of
+  // them can become the same path.
+  return split.size === files.size ? split : files;
+}
 
 export async function boundedZip(
   bytes: ArrayBuffer,
@@ -53,11 +86,11 @@ export async function boundedZip(
   if (bytes.byteLength > (limits.maxFileBytes ?? ARCHIVE_MAX_BYTES))
     throw new ZipError({ code: "file-too-large" });
   const maxEntries = limits.maxEntries ?? ARCHIVE_MAX_ENTRIES;
-  const { encrypted } = checkZipDirectory(bytes, maxEntries);
+  const { encrypted, backslashPaths } = checkZipDirectory(bytes, maxEntries);
   if (encrypted) {
     if (limits.password === undefined) throw new ZipError({ code: "password-required" });
     const { readEncryptedZip } = await import("./encryptedZip.ts");
-    return readEncryptedZip(bytes, limits.password, {
+    const encryptedFiles = await readEncryptedZip(bytes, limits.password, {
       entryLimit,
       totalLimit: Math.min(
         limits.totalLimit ?? ARCHIVE_MAX_BYTES,
@@ -68,6 +101,7 @@ export async function boundedZip(
       signal: limits.signal,
       decodeFileName,
     });
+    return backslashPaths ? splitBackslashPaths(encryptedFiles) : encryptedFiles;
   }
   const { signal } = limits;
   signal?.throwIfAborted();
@@ -149,5 +183,5 @@ export async function boundedZip(
     }
     files.set(entry.name, { bytes: content, date: entry.date, directory: entry.dir });
   }
-  return files;
+  return backslashPaths ? splitBackslashPaths(files) : files;
 }

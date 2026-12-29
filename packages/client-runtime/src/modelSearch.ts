@@ -1,7 +1,7 @@
-import { normalizeSearchQuery, scoreQueryMatch } from "@t3tools/shared/searchRanking";
+import { foldSearchText } from "@t3tools/shared/path";
+import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
 
-// Model names and typed queries can mix precomposed and decomposed accents.
-const normalizeModelSearchText = (value: string) => normalizeSearchQuery(value).normalize("NFC");
+const normalizeModelSearchText = (value: string) => foldSearchText(value.trim());
 
 export type ModelPickerSearchableModel = {
   driverKind: string;

@@ -1,3 +1,4 @@
+export { setBackgroundUse } from "./backgroundUse.ts";
 export * from "./bridgeHost.ts";
 export * from "./catalog.ts";
 export * from "./diagnosis.ts";

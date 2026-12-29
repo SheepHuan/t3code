@@ -971,6 +971,100 @@ export function isBackgroundWorkStopPending(
   return request.retryAt === null || tasks.some((task) => request.taskIds.includes(task.taskId));
 }
 
+// Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
+const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
+
+/**
+ * The shell's background work, or null while only the loaded detail can tell: the shell tracks
+ * work outside the history window but suppresses the roster during a live run.
+ */
+export function shellPendingBackgroundTasks(
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
+) {
+  return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
+    ? shell.pendingBackgroundTasks
+    : null;
+}
+
+/**
+ * Background work the provider still runs after an earlier run ended. It
+ * stays listed while a later run is live; that live run's own items are its
+ * foreground work, so they never count as background. The provider roster is
+ * not run-tied, so it drops entries naming a live run's item by native id.
+ */
+export function deriveThreadPendingBackgroundTasks(
+  projection: ThreadStructure | null,
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
+) {
+  const tracked = shellPendingBackgroundTasks(shell);
+  if (tracked !== null) return tracked;
+  if (projection === null) return [];
+  const sessionError =
+    projection.providerSessions.findLast(
+      (session) => session.providerInstanceId === projection.thread.providerInstanceId,
+    )?.lastError ?? null;
+  const liveRunIds = new Set(
+    projection.runs.filter((run) => LIVE_RUN_STATUSES.has(run.status)).map((run) => run.id),
+  );
+  const foregroundTaskIds = new Set<string>();
+  for (const item of projection.turnItems) {
+    if (item.runId === null || !liveRunIds.has(item.runId)) continue;
+    if (item.nativeItemRef?.nativeId) foregroundTaskIds.add(item.nativeItemRef.nativeId);
+  }
+  const latestRun =
+    usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
+    latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
+  return derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+        (task) => !foregroundTaskIds.has(task.taskId),
+      ),
+    })),
+    turnItems: projection.turnItems.filter(
+      (item) => item.runId === null || !liveRunIds.has(item.runId),
+    ),
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    hasActiveRun: false,
+    runs: projection.runs,
+    pullRequests: projection.thread.pullRequests,
+  });
+}
+
+const noBackgroundWorkItems = (): ThreadStructure["turnItems"] => [];
+
+// Each client's activity line and details choose their last match differently, so this keeps
+// every row any of them can match, in projection order.
+export function makeBackgroundWorkTurnItemsSelector(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+) {
+  if (tasks.length === 0) return noBackgroundWorkItems;
+  const itemKeys = new Set<string>();
+  const subagentIds = new Set<string>();
+  for (const task of tasks) {
+    itemKeys.add(task.nativeItemId ?? task.taskId);
+    if (task.itemId !== undefined) itemKeys.add(task.itemId);
+    else subagentIds.add(task.taskId);
+  }
+
+  let previous: ThreadStructure["turnItems"] | undefined;
+  let matches: ThreadStructure["turnItems"] = [];
+  return (structure: ThreadStructure | null) => {
+    const items = structure?.turnItems;
+    if (items !== previous) {
+      previous = items;
+      matches =
+        items?.filter(
+          (item) =>
+            itemKeys.has(item.id) ||
+            (item.nativeItemRef?.nativeId != null && itemKeys.has(item.nativeItemRef.nativeId)) ||
+            (item.type === "subagent" && subagentIds.has(item.subagentId)),
+        ) ?? [];
+    }
+    return matches;
+  };
+}
 export function presentPendingBackgroundWork(
   tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
   t: UiTranslator = translateUi.bind(null, "en"),

@@ -180,6 +180,10 @@
       "types": "./src/workspaceBasenameLookup.ts",
       "default": "./src/workspaceBasenameLookup.ts"
     },
+    "./process-signal": {
+      "types": "./src/processSignal.ts",
+      "default": "./src/processSignal.ts"
+    },
     "./weekday-label": {
       "types": "./src/weekdayLabel.ts",
       "default": "./src/weekdayLabel.ts"
@@ -339,6 +343,10 @@
     "./unconfirmed-side-chat-fork": {
       "types": "./src/unconfirmedSideChatFork.ts",
       "default": "./src/unconfirmedSideChatFork.ts"
+    },
+    "./scheduled-task-draft-rebase": {
+      "types": "./src/scheduledTaskDraftRebase.ts",
+      "default": "./src/scheduledTaskDraftRebase.ts"
     },
     "./scheduled-task-webhook": {
       "types": "./src/scheduledTaskWebhook.ts",
@@ -899,6 +907,10 @@
     "./file-preview": {
       "types": "./src/filePreview.ts",
       "default": "./src/filePreview.ts"
+    },
+    "./signed-number": {
+      "types": "./src/signedNumber.ts",
+      "default": "./src/signedNumber.ts"
     },
     "./device/frame": {
       "types": "./src/device/frame.ts",
