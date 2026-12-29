@@ -105,6 +105,10 @@ export function ReadOnlyThreadTimeline(props: {
             isWorking={isWorking}
             activeTurnStartedAt={workStartedAt}
             runlessOutputTokensPerSecond={providerSubagentStatus?.runningOutputTokensPerSecond}
+            runlessGenerationTokensPerSecond={
+              providerSubagentStatus?.runningGenerationTokensPerSecond
+            }
+            runlessUpstreamQuietSince={providerSubagentStatus?.upstreamQuietSince}
             latestRun={activityRun}
             runningRunId={runningRunId}
             turnDiffSummaries={NO_TURN_DIFFS}

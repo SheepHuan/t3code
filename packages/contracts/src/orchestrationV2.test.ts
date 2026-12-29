@@ -7,6 +7,8 @@ import {
   MessageId,
   NodeId,
   PlanId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
@@ -20,6 +22,7 @@ import {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2ProviderTurnJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2SubscribeThreadInput,
@@ -780,5 +783,34 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+
+  it("round-trips upstreamQuietSince and split-speed fields through OrchestrationV2ProviderTurnJson", () => {
+    const encodeTurn = Schema.encodeSync(OrchestrationV2ProviderTurnJson);
+    const decodeTurn = Schema.decodeUnknownSync(OrchestrationV2ProviderTurnJson);
+    const quietAt = DateTime.makeUnsafe("2026-04-20T00:01:00.000Z");
+    const turn = {
+      id: ProviderTurnId.make("provider-turn-1"),
+      providerThreadId: ProviderThreadId.make("provider-thread-1"),
+      nodeId: NodeId.make("node-1"),
+      runAttemptId: RunAttemptId.make("attempt-1"),
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running" as const,
+      startedAt: now,
+      completedAt: null,
+      tokenUsage: {
+        usedTokens: 48_200,
+        turnOutputTokens: 540,
+        turnGenerationOutputTokens: 540,
+        turnGenerationDurationMs: 3_600,
+        updatedAt: DateTime.formatIso(quietAt),
+      },
+      upstreamQuietSince: quietAt,
+    };
+    const wire = JSON.parse(JSON.stringify(encodeTurn(turn)));
+    expect(wire.upstreamQuietSince).toBe("2026-04-20T00:01:00.000Z");
+    expect(decodeTurn(wire)).toEqual(turn);
+    expect(decodeTurn({ ...wire, upstreamQuietSince: null }).upstreamQuietSince).toBeNull();
   });
 });

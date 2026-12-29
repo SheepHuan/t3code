@@ -130,6 +130,8 @@ export interface TimelineRowSharedState {
 export interface TimelineRowActivityState {
   isWorking: boolean;
   runningOutputTokensPerSecond: number | undefined;
+  runningGenerationTokensPerSecond: number | undefined;
+  upstreamQuietSince: string | undefined;
   isCompacting: boolean;
   isRevertingCheckpoint: boolean;
   awaitingUser: boolean;

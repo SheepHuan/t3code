@@ -5002,6 +5002,10 @@ export default function ChatView(props: ChatViewProps) {
                   runlessOutputTokensPerSecond={
                     providerSubagentStatus?.runningOutputTokensPerSecond
                   }
+                  runlessGenerationTokensPerSecond={
+                    providerSubagentStatus?.runningGenerationTokensPerSecond
+                  }
+                  runlessUpstreamQuietSince={providerSubagentStatus?.upstreamQuietSince}
                   isCompacting={isCompacting}
                   awaitingUser={
                     activePendingApproval !== null

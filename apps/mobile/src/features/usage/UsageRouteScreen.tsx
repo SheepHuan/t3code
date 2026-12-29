@@ -1,4 +1,5 @@
 import { useEnvironmentSymbol } from "../../state/environmentSymbol";
+import { formatOutputSpeedPair } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader.android";
@@ -932,10 +933,19 @@ function TotalsSection(props: {
             context: "detail under a percentage of usage records that have no known price",
           })`of records, excluded from cost`}
         />
+        {merged.generationOutputTokensPerSecond === undefined ? null : (
+          <MetricCell
+            columns={props.columns}
+            label={t("Generation speed")}
+            value={t("{rate} tokens/s", {
+              rate: Math.round(merged.generationOutputTokensPerSecond * 10) / 10,
+            })}
+          />
+        )}
         {merged.outputTokensPerSecond === undefined ? null : (
           <MetricCell
             columns={props.columns}
-            label={t("Average output speed")}
+            label={t("End-to-end throughput")}
             value={t("{rate} tokens/s", {
               rate: Math.round(merged.outputTokensPerSecond * 10) / 10,
             })}
@@ -1140,12 +1150,10 @@ function ModelsSection(props: {
             metric === "tokens"
               ? [share, amount].filter(Boolean).join(" · ")
               : [share, formattedTokens].filter(Boolean).join(" · ");
-          const speedLabel =
-            model.outputTokensPerSecond === undefined
-              ? null
-              : t("{rate} tokens/s", {
-                  rate: Math.round(model.outputTokensPerSecond * 10) / 10,
-                });
+          const speedLabel = formatOutputSpeedPair(t, {
+            outputTokensPerSecond: model.outputTokensPerSecond,
+            generationTokensPerSecond: model.generationOutputTokensPerSecond,
+          });
           const primaryLabel =
             metric === "tokens"
               ? tokens
@@ -1200,12 +1208,15 @@ function ModelsSection(props: {
                   >
                     {detail}
                   </Text>
-                  {speedLabel ? (
+                  {speedLabel && model.generationOutputTokensPerSecond === undefined ? (
                     <Text className="shrink-0 text-right text-sm tabular-nums text-foreground-muted">
                       {speedLabel}
                     </Text>
                   ) : null}
                 </View>
+                {speedLabel && model.generationOutputTokensPerSecond !== undefined ? (
+                  <Text className="text-xs tabular-nums text-foreground-muted">{speedLabel}</Text>
+                ) : null}
               </View>
             </View>
           );

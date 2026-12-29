@@ -523,6 +523,8 @@ export type TimelineLatestRun = Pick<
   | "completedAt"
   | "turnEnded"
   | "runningOutputTokensPerSecond"
+  | "runningGenerationTokensPerSecond"
+  | "upstreamQuietSince"
   | "latestCompletedOutputSpeed"
 >;
 
@@ -644,6 +646,7 @@ type MessagesTimelineRowContent =
       runId: RunId;
       label: TurnFoldLabel;
       outputTokensPerSecond?: number;
+      generationTokensPerSecond?: number;
       summaryOnly?: true;
       expanded: boolean;
     }
@@ -847,6 +850,7 @@ interface TurnFold {
   entryIds: ReadonlySet<string>;
   label: TurnFoldLabel;
   outputTokensPerSecond?: number;
+  generationTokensPerSecond?: number;
   summaryOnly?: true;
 }
 
@@ -1509,7 +1513,13 @@ function deriveTurnFolds(input: {
     const hasFoldableWork = hidesNonCompactionWork(group.entries);
     const speed = input.latestRun?.latestCompletedOutputSpeed;
     const outputTokensPerSecond = speed?.runId === runId ? speed.tokensPerSecond : undefined;
-    if (!hasFoldableWork && outputTokensPerSecond === undefined) {
+    const generationTokensPerSecond =
+      speed?.runId === runId ? speed.generationTokensPerSecond : undefined;
+    if (
+      !hasFoldableWork &&
+      outputTokensPerSecond === undefined &&
+      generationTokensPerSecond === undefined
+    ) {
       continue;
     }
 
@@ -1569,6 +1579,7 @@ function deriveTurnFolds(input: {
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
       label,
       ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
+      ...(generationTokensPerSecond === undefined ? {} : { generationTokensPerSecond }),
       ...(hasFoldableWork ? {} : { summaryOnly: true }),
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
@@ -2465,6 +2476,9 @@ export function deriveMessagesTimelineRows(
         ...(turnFold.outputTokensPerSecond === undefined
           ? {}
           : { outputTokensPerSecond: turnFold.outputTokensPerSecond }),
+        ...(turnFold.generationTokensPerSecond === undefined
+          ? {}
+          : { generationTokensPerSecond: turnFold.generationTokensPerSecond }),
         ...(turnFold.summaryOnly ? { summaryOnly: true } : {}),
         expanded,
       });
@@ -3402,6 +3416,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
           (bf.kind === "turn-fold" &&
             shallow(a.agents, bf.agents) &&
             a.outputTokensPerSecond === bf.outputTokensPerSecond &&
+            a.generationTokensPerSecond === bf.generationTokensPerSecond &&
             a.summaryOnly === bf.summaryOnly)) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&

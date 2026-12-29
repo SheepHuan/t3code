@@ -1,3 +1,4 @@
+import { formatOutputSpeedPair } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
@@ -721,6 +722,9 @@ function UsageOverview({
     (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
+  const hasGenerationSpeed =
+    breakdown === "model" &&
+    breakdownModels.some((model) => model.generationOutputTokensPerSecond !== undefined);
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -902,10 +906,19 @@ function UsageOverview({
             label={gt({ context: "output tokens" })`Output`}
             value={formatTokens(merged.outputTokens, locale)}
           />
+          {merged.generationOutputTokensPerSecond === undefined ? null : (
+            <Metric
+              loading={loadingPartial}
+              label={t("Generation speed")}
+              value={t("{rate} tokens/s", {
+                rate: Math.round(merged.generationOutputTokensPerSecond * 10) / 10,
+              })}
+            />
+          )}
           {merged.outputTokensPerSecond === undefined ? null : (
             <Metric
               loading={loadingPartial}
-              label={t("Average output speed")}
+              label={t("End-to-end throughput")}
               value={t("{rate} tokens/s", {
                 rate: Math.round(merged.outputTokensPerSecond * 10) / 10,
               })}
@@ -983,15 +996,23 @@ function UsageOverview({
                 <th className="py-2 pl-6 font-normal">{t("Cost")}</th>
                 <th className="hidden py-2 pl-6 font-normal sm:table-cell">{t("Usage share")}</th>
                 <th className="py-2 pr-2 pl-6 font-normal">{t("Tokens")}</th>
+                {hasGenerationSpeed ? (
+                  <th className="hidden py-2 pr-2 pl-3 font-normal sm:table-cell">
+                    {t("Generation speed")}
+                  </th>
+                ) : null}
                 <th className="hidden py-2 pr-2 pl-3 font-normal sm:table-cell">
-                  {t("Average output speed")}
+                  {t("End-to-end throughput")}
                 </th>
               </tr>
             </thead>
             <tbody>
               {breakdownModels.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                  <td
+                    colSpan={hasGenerationSpeed ? 7 : 6}
+                    className="py-6 text-center text-muted-foreground"
+                  >
                     {t("No activity in this window.")}
                   </td>
                 </tr>
@@ -1002,12 +1023,22 @@ function UsageOverview({
                   const hasBar = value > 0 && breakdownPeak > 0;
                   const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
                   const rowFigures = figureClass(loadingProviders.has(model.provider));
-                  const outputSpeed =
+                  const generationSpeed =
+                    model.generationOutputTokensPerSecond === undefined
+                      ? null
+                      : t("{rate} tokens/s", {
+                          rate: Math.round(model.generationOutputTokensPerSecond * 10) / 10,
+                        });
+                  const throughputSpeed =
                     model.outputTokensPerSecond === undefined
                       ? null
                       : t("{rate} tokens/s", {
                           rate: Math.round(model.outputTokensPerSecond * 10) / 10,
                         });
+                  const compactSpeed = formatOutputSpeedPair(t, {
+                    outputTokensPerSecond: model.outputTokensPerSecond,
+                    generationTokensPerSecond: model.generationOutputTokensPerSecond,
+                  });
                   return (
                     <tr
                       key={key}
@@ -1050,12 +1081,17 @@ function UsageOverview({
                       </td>
                       <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
                         {formatTokens(model.totalTokens, locale)}
-                        {outputSpeed === null ? null : (
-                          <div className="text-xs sm:hidden">{outputSpeed}</div>
+                        {compactSpeed === null ? null : (
+                          <div className="text-xs whitespace-normal sm:hidden">{compactSpeed}</div>
                         )}
                       </td>
+                      {hasGenerationSpeed ? (
+                        <td className={cn("hidden py-2.5 pr-2 pl-3 sm:table-cell", rowFigures)}>
+                          {generationSpeed}
+                        </td>
+                      ) : null}
                       <td className={cn("hidden py-2.5 pr-2 pl-3 sm:table-cell", rowFigures)}>
-                        {outputSpeed}
+                        {throughputSpeed}
                       </td>
                     </tr>
                   );

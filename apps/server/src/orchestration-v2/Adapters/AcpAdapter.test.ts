@@ -3476,6 +3476,7 @@ describe("AcpAdapter", () => {
       readonly watchPromptOutcome?: AcpAdapterFlavor["watchPromptOutcome"];
       readonly readPromptBackgroundActivity?: AcpAdapterFlavor["readPromptBackgroundActivity"];
       readonly unsettledReplyVerifyGrace?: Duration.Input;
+      readonly upstreamQuietNoticeAfter?: Duration.Input;
       readonly followAgentWorkState?: boolean;
       readonly runtime?: OpenAcpOptions["runtime"];
     } = {},
@@ -3485,6 +3486,9 @@ describe("AcpAdapter", () => {
       ...(opts.runtimeMode === undefined ? {} : { runtimeMode: opts.runtimeMode }),
       flavor: {
         promptInactivityTimeout: "15 minutes",
+        ...(opts.upstreamQuietNoticeAfter === undefined
+          ? {}
+          : { upstreamQuietNoticeAfter: opts.upstreamQuietNoticeAfter }),
         ...(opts.watchPromptOutcome === undefined
           ? {}
           : { watchPromptOutcome: opts.watchPromptOutcome }),
@@ -3533,6 +3537,473 @@ describe("AcpAdapter", () => {
       assert.equal(t2.terminal.status, "completed");
       assert.equal(acp.spawnCount(), 2);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "surfaces upstreamQuietSince after silence when idle, suppresses it during active tools or native background work, and clears it on progress or completion",
+    () =>
+      Effect.gen(function* () {
+        const promptStarted = yield* Deferred.make<void>();
+        const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        let backgroundActivity: AcpPromptBackgroundActivity | undefined;
+        const acp = yield* openInactivityHarness({
+          upstreamQuietNoticeAfter: "60 seconds",
+          readPromptBackgroundActivity: () => Effect.sync(() => backgroundActivity),
+          runtime: () => ({
+            onPrompt: () =>
+              Deferred.succeed(promptStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(promptGate)),
+              ),
+          }),
+        });
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        const id = (yield* t1.awaitStarted()).id;
+        yield* Deferred.await(promptStarted);
+        const turnEvents = () =>
+          acp.eventsOf("provider_turn.updated").filter((event) => event.providerTurn.id === id);
+        const latestTurn = () => turnEvents().at(-1)?.providerTurn;
+        const awaitNextTurnEvent = (
+          afterCount: number,
+          predicate: (
+            event: Extract<
+              ProviderAdapter.ProviderAdapterEvent,
+              { readonly type: "provider_turn.updated" }
+            >,
+          ) => boolean,
+        ) =>
+          acp.harness.awaitEventOf("provider_turn.updated", (event) => {
+            const events = turnEvents();
+            const index = events.lastIndexOf(event);
+            return index >= afterCount && predicate(event);
+          });
+
+        yield* TestClock.adjust("59 seconds");
+        assert.isUndefined(latestTurn()?.upstreamQuietSince);
+
+        const beforeFirstQuiet = turnEvents().length;
+        yield* TestClock.adjust("1 seconds");
+        const quietEvent = yield* awaitNextTurnEvent(
+          beforeFirstQuiet,
+          (event) => event.providerTurn.upstreamQuietSince != null,
+        );
+        assert.equal(DateTime.toEpochMillis(quietEvent.providerTurn.upstreamQuietSince!), 0);
+
+        // New output immediately clears the quiet indicator.
+        const beforeProgressCount = turnEvents().length;
+        yield* acp.controller().emitSessionUpdate(u.thought("Streaming again."));
+        const clearedEvent = yield* awaitNextTurnEvent(
+          beforeProgressCount,
+          (event) => event.providerTurn.upstreamQuietSince == null,
+        );
+        assert.isUndefined(clearedEvent.providerTurn.upstreamQuietSince);
+
+        // Native background work (e.g. Antigravity swarm workers) suppresses quiet waiting notices.
+        backgroundActivity = { holdsDeadline: true, progressTokens: ["worker-1:10:0"] };
+        yield* TestClock.adjust("60 seconds");
+        assert.isUndefined(latestTurn()?.upstreamQuietSince);
+        backgroundActivity = undefined;
+
+        // Foreground tool execution suppresses quiet waiting notices.
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tc("tool-1", "Run check", "execute", "in_progress"));
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.status === "running",
+        );
+        // Step within host-sleep tolerance so promptInactivityPaused suppresses the notice.
+        yield* TestClock.adjust("60 seconds");
+        yield* TestClock.adjust("60 seconds");
+        assert.isUndefined(latestTurn()?.upstreamQuietSince);
+
+        // Once the tool completes and silence exceeds the threshold, quiet waiting surfaces again
+        // anchored at the tool completion timestamp (240s), not the initial prompt timestamp (0s).
+        yield* acp.controller().emitSessionUpdate(u.done("tool-1"));
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.status === "completed",
+        );
+        const beforeSecondQuiet = turnEvents().length;
+        yield* TestClock.adjust("60 seconds");
+        const secondQuiet = yield* awaitNextTurnEvent(
+          beforeSecondQuiet,
+          (event) => event.providerTurn.upstreamQuietSince != null,
+        );
+        assert.equal(DateTime.toEpochMillis(secondQuiet.providerTurn.upstreamQuietSince!), 240_000);
+
+        // If native background work starts while the quiet notice is already visible,
+        // the periodic background recheck clears the stale notice automatically.
+        backgroundActivity = { holdsDeadline: true, progressTokens: ["worker-2:1:0"] };
+        const beforeBgClear = turnEvents().length;
+        yield* TestClock.adjust("60 seconds");
+        const bgCleared = yield* awaitNextTurnEvent(
+          beforeBgClear,
+          (event) => event.providerTurn.upstreamQuietSince == null,
+        );
+        assert.isUndefined(bgCleared.providerTurn.upstreamQuietSince);
+        backgroundActivity = undefined;
+
+        yield* Deferred.succeed(promptGate, END_TURN);
+        assert.equal((yield* t1.awaitTerminal()).status, "completed");
+        assert.isUndefined(latestTurn()?.upstreamQuietSince);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "suppressing upstreamQuietSince during a silent automatic retry never extends the 15-minute inactivity timeout",
+    () =>
+      Effect.gen(function* () {
+        let promptCalls = 0;
+        const retryPromptStarted = yield* Deferred.make<void>();
+        const acp = yield* openAcpHarness({
+          flavor: {
+            promptInactivityTimeout: "15 minutes",
+            upstreamQuietNoticeAfter: "60 seconds",
+            steersWithPrompt: () => true,
+            outcomeRetry: { maxAttempts: 2, baseDelay: "0 millis", maxDelay: "0 millis" },
+            watchPromptOutcome: () =>
+              Effect.succeed(() =>
+                Effect.succeed(
+                  promptCalls === 1
+                    ? {
+                        failure: {
+                          class: "provider_error" as const,
+                          message: "Transient stream error.",
+                          code: "STREAM_ERROR",
+                          retryable: true,
+                        },
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                      }
+                    : undefined,
+                ),
+              ),
+          },
+          runtime: () => ({
+            onPrompt: () => {
+              promptCalls += 1;
+              if (promptCalls === 1) return Effect.succeed(END_TURN);
+              return Deferred.succeed(retryPromptStarted, undefined).pipe(
+                Effect.andThen(Effect.never),
+              );
+            },
+          }),
+        });
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        const id = (yield* t1.awaitStarted()).id;
+        yield* Deferred.await(retryPromptStarted);
+
+        // Step minute by minute across 15 minutes so every 60s quiet check executes while
+        // `context.providerRetry` is active. Quiet notices stay suppressed AND retirement fires at 15m.
+        for (let minute = 0; minute < 14; minute += 1) {
+          yield* TestClock.adjust("60 seconds");
+          const current = acp
+            .eventsOf("provider_turn.updated")
+            .findLast((event) => event.providerTurn.id === id)?.providerTurn;
+          assert.isUndefined(current?.upstreamQuietSince);
+        }
+        yield* TestClock.adjust("60 seconds");
+        const terminal = yield* t1.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.include(terminal.failure?.message, "15 minutes");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "supports notice-only upstreamQuietNoticeAfter (antigravity-cli), clears it on incoming requests and deferred settlement",
+    () =>
+      Effect.gen(function* () {
+        const promptStarted = yield* Deferred.make<void>();
+        const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        const promptSettled = yield* Deferred.make<void>();
+        const permissionGate = yield* Deferred.make<void>();
+        const permissionAnswered = yield* Deferred.make<void>();
+        let pendingReply = false;
+        const acp = yield* openAcpHarness({
+          runtimeMode: "approval-required",
+          testHooks: {
+            afterPromptSettledWithBackgroundWork: () =>
+              Deferred.succeed(promptSettled, undefined).pipe(Effect.asVoid),
+          },
+          flavor: {
+            upstreamQuietNoticeAfter: "60 seconds",
+            replyEndsWithUsageUpdate: true,
+            deferFinalizeForBackgroundWork: true,
+            hasPendingReply: () => Effect.sync(() => pendingReply),
+          },
+          runtime: () => ({
+            onPrompt: Effect.fn("noticeOnly.onPrompt")(function* (_p, _o, ctrl) {
+              yield* Deferred.succeed(promptStarted, undefined);
+              yield* Deferred.await(permissionGate);
+              yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: { toolCallId: "tool-perm-1", title: "Approve cmd", kind: "execute" },
+                options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+              });
+              yield* Deferred.succeed(permissionAnswered, undefined);
+              return yield* Deferred.await(promptGate);
+            }),
+          }),
+        });
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        const id = (yield* t1.awaitStarted()).id;
+        yield* Deferred.await(promptStarted);
+        const turnEvents = () =>
+          acp.eventsOf("provider_turn.updated").filter((event) => event.providerTurn.id === id);
+        const awaitNextTurnEvent = (
+          afterCount: number,
+          predicate: (
+            event: Extract<
+              ProviderAdapter.ProviderAdapterEvent,
+              { readonly type: "provider_turn.updated" }
+            >,
+          ) => boolean,
+        ) =>
+          acp.harness.awaitEventOf("provider_turn.updated", (event) => {
+            const events = turnEvents();
+            return events.lastIndexOf(event) >= afterCount && predicate(event);
+          });
+
+        // Quiet notice fires at 60s even when promptInactivityTimeout is unset.
+        const beforeFirstQuiet = turnEvents().length;
+        yield* TestClock.adjust("60 seconds");
+        yield* awaitNextTurnEvent(
+          beforeFirstQuiet,
+          (event) => event.providerTurn.upstreamQuietSince != null,
+        );
+
+        // An incoming agent request immediately clears the quiet notice and pauses re-triggering.
+        const beforeRequestClear = turnEvents().length;
+        yield* Deferred.succeed(permissionGate, undefined);
+        const req = yield* t1.awaitRequest();
+        yield* awaitNextTurnEvent(
+          beforeRequestClear,
+          (event) => event.providerTurn.upstreamQuietSince == null,
+        );
+        yield* TestClock.adjust("60 seconds");
+        assert.isUndefined(turnEvents().at(-1)?.providerTurn.upstreamQuietSince);
+
+        // Answer permission, let quiet notice trigger again, then settle the prompt silently while
+        // a pending native reply defers finalization; quiet state must clear immediately.
+        yield* t1.respond({ requestId: req.id, decision: "accept" });
+        yield* Deferred.await(permissionAnswered);
+        const beforeSecondQuiet = turnEvents().length;
+        yield* TestClock.adjust("60 seconds");
+        yield* awaitNextTurnEvent(
+          beforeSecondQuiet,
+          (event) => event.providerTurn.upstreamQuietSince != null,
+        );
+
+        pendingReply = true;
+        const beforeDeferredSettle = turnEvents().length;
+        yield* Deferred.succeed(promptGate, END_TURN);
+        yield* Deferred.await(promptSettled);
+        yield* awaitNextTurnEvent(
+          beforeDeferredSettle,
+          (event) => event.providerTurn.upstreamQuietSince == null,
+        );
+
+        pendingReply = false;
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 100_000,
+        });
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* t1.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "retries running metrics until generation speed arrives, resets quiet anchor on new output, and deterministically catches delayed final SQLite flushes",
+    () =>
+      Effect.gen(function* () {
+        const promptStarted = yield* Deferred.make<void>();
+        const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        const staleFinalReadSeen = yield* Deferred.make<void>();
+        const turn2Started = yield* Deferred.make<void>();
+        const turn2Gate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        const turn2StaleFinalReadSeen = yield* Deferred.make<void>();
+        let promptOrdinal = 0;
+        let prompt1Resolved = false;
+        let prompt2Resolved = false;
+        let metrics:
+          | {
+              readonly outputTokens: number;
+              readonly generationOutputTokens?: number;
+              readonly generationDurationMs?: number;
+              readonly generationMetricsState?: "pending" | "ready";
+            }
+          | undefined = { outputTokens: 0, generationMetricsState: "pending" };
+        const acp = yield* openAcpHarness({
+          flavor: {
+            upstreamQuietNoticeAfter: "60 seconds",
+            watchRunningOutputTokens: () =>
+              Effect.succeed(
+                Effect.gen(function* () {
+                  if (promptOrdinal === 1 && prompt1Resolved && metrics?.outputTokens === 600) {
+                    yield* Deferred.succeed(staleFinalReadSeen, undefined);
+                  }
+                  if (
+                    promptOrdinal === 2 &&
+                    prompt2Resolved &&
+                    metrics?.generationDurationMs === undefined
+                  ) {
+                    yield* Deferred.succeed(turn2StaleFinalReadSeen, undefined);
+                  }
+                  return metrics;
+                }),
+              ),
+          },
+          runtime: () => ({
+            onPrompt: () => {
+              promptOrdinal += 1;
+              if (promptOrdinal === 1) {
+                return Deferred.succeed(promptStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(promptGate)),
+                );
+              }
+              return Deferred.succeed(turn2Started, undefined).pipe(
+                Effect.andThen(Deferred.await(turn2Gate)),
+              );
+            },
+          }),
+        });
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        const id = (yield* t1.awaitStarted()).id;
+        yield* Deferred.await(promptStarted);
+        const turnEvents = () =>
+          acp.eventsOf("provider_turn.updated").filter((event) => event.providerTurn.id === id);
+
+        // Let quiet notice trigger before usage_update arrives (t = 60s).
+        yield* TestClock.adjust("60 seconds");
+        yield* acp.harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) => event.providerTurn.id === id && event.providerTurn.upstreamQuietSince != null,
+        );
+
+        // Advance to t = 119s so quiet anchor advancement is distinct from t = 0s.
+        yield* TestClock.adjust("59 seconds");
+
+        // usage_update fires before SQLite flushes; at 150ms only total tokens arrive (pending),
+        // then at 600ms generation duration arrives. Both emit and stale quiet state is cleared.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 4_000,
+          size: 100_000,
+        });
+        metrics = { outputTokens: 600, generationMetricsState: "pending" };
+        yield* TestClock.adjust("150 millis");
+        const firstRunning = yield* acp.harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) =>
+            event.providerTurn.id === id && event.providerTurn.tokenUsage?.turnOutputTokens === 600,
+        );
+        assert.isUndefined(firstRunning.providerTurn.upstreamQuietSince);
+        assert.isUndefined(firstRunning.providerTurn.tokenUsage?.turnGenerationDurationMs);
+
+        metrics = {
+          outputTokens: 600,
+          generationOutputTokens: 500,
+          generationDurationMs: 2_500,
+          generationMetricsState: "ready",
+        };
+        yield* TestClock.adjust("600 millis");
+        const secondRunning = yield* acp.harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) =>
+            event.providerTurn.id === id &&
+            event.providerTurn.tokenUsage?.turnGenerationDurationMs === 2_500,
+        );
+        assert.deepInclude(secondRunning.providerTurn.tokenUsage, {
+          turnOutputTokens: 600,
+          turnGenerationOutputTokens: 500,
+          turnGenerationDurationMs: 2_500,
+        });
+
+        // Because new output advanced `upstreamQuietAnchorAt` to 119_750ms, 59s of silence must NOT
+        // immediately re-fire a stale quiet notice anchored at 0ms.
+        yield* TestClock.adjust("59 seconds");
+        assert.isUndefined(turnEvents().at(-1)?.providerTurn.upstreamQuietSince);
+        const beforePostOutputQuiet = turnEvents().length;
+        yield* TestClock.adjust("1 seconds");
+        const postOutputQuiet = yield* acp.harness.awaitEventOf(
+          "provider_turn.updated",
+          (event) => {
+            const events = turnEvents();
+            return (
+              events.lastIndexOf(event) >= beforePostOutputQuiet &&
+              event.providerTurn.upstreamQuietSince != null
+            );
+          },
+        );
+        assert.equal(
+          DateTime.toEpochMillis(postOutputQuiet.providerTurn.upstreamQuietSince!),
+          119_750,
+        );
+
+        // Final step flushes to SQLite AFTER finalizeTurn's first read sees the stale 500-token snapshot.
+        prompt1Resolved = true;
+        const finalizeFiber = yield* t1.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.succeed(promptGate, {
+          ...END_TURN,
+          usage: { inputTokens: 1_000, outputTokens: 900, totalTokens: 1_900 },
+        });
+        yield* Deferred.await(staleFinalReadSeen);
+        metrics = {
+          outputTokens: 900,
+          generationOutputTokens: 900,
+          generationDurationMs: 4_500,
+          generationMetricsState: "ready",
+        };
+        yield* TestClock.adjust("150 millis");
+        assert.equal((yield* Fiber.join(finalizeFiber)).status, "completed");
+        const completedUsage = acp
+          .eventsOf("provider_turn.updated")
+          .findLast(
+            (event) => event.providerTurn.id === id && event.providerTurn.status === "completed",
+          )?.providerTurn.turnTokenUsage;
+        assert.deepEqual(completedUsage, {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 1_000,
+          outputTokens: 900,
+          generationOutputTokens: 900,
+          generationDurationMs: 4_500,
+        });
+
+        // Turn 2: ACP omits final usage (`unavailable`), and native SQLite starts `ready` with 0
+        // duration before flushing 150ms later; finalizeTurn still retries and captures it.
+        metrics = { outputTokens: 0, generationMetricsState: "ready" };
+        const t2 = yield* acp.thread.startTurn("turn 2");
+        const id2 = (yield* t2.awaitStarted()).id;
+        yield* Deferred.await(turn2Started);
+        prompt2Resolved = true;
+        const finalizeTurn2Fiber = yield* t2.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.succeed(turn2Gate, END_TURN);
+        yield* Deferred.await(turn2StaleFinalReadSeen);
+        metrics = {
+          outputTokens: 250,
+          generationOutputTokens: 250,
+          generationDurationMs: 1_250,
+          generationMetricsState: "ready",
+        };
+        yield* TestClock.adjust("150 millis");
+        assert.equal((yield* Fiber.join(finalizeTurn2Fiber)).status, "completed");
+        const completedUsage2 = acp
+          .eventsOf("provider_turn.updated")
+          .findLast(
+            (event) => event.providerTurn.id === id2 && event.providerTurn.status === "completed",
+          )?.providerTurn.turnTokenUsage;
+        assert.deepEqual(completedUsage2, {
+          usageScope: "main_agent",
+          usageStatus: "unavailable",
+          hasSubagents: false,
+          generationOutputTokens: 250,
+          generationDurationMs: 1_250,
+        });
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(

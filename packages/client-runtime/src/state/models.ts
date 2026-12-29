@@ -104,9 +104,12 @@ export interface ThreadRunSummary {
   readonly completedAt: string | null;
   readonly assistantMessageId: MessageId | null;
   readonly runningOutputTokensPerSecond?: number;
+  readonly runningGenerationTokensPerSecond?: number;
+  readonly upstreamQuietSince?: string;
   readonly latestCompletedOutputSpeed?: {
     readonly runId: RunId;
-    readonly tokensPerSecond: number;
+    readonly tokensPerSecond?: number;
+    readonly generationTokensPerSecond?: number;
   };
   /**
    * The run is still open, but its provider turn already ended, so nothing is

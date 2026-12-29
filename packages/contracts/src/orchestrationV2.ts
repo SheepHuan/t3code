@@ -361,6 +361,10 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   outputTokens: Schema.optional(NonNegativeInt),
   /** Cumulative output for this provider turn through updatedAt. */
   turnOutputTokens: Schema.optional(NonNegativeInt),
+  /** Cumulative active model streaming duration in ms for succeeded steps through updatedAt. */
+  turnGenerationDurationMs: Schema.optional(NonNegativeInt),
+  /** Cumulative output tokens produced during `turnGenerationDurationMs` (succeeded steps only). */
+  turnGenerationOutputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
   promptCacheTtlMs: Schema.optional(PositiveInt),
   autoCompactThreshold: Schema.optional(PositiveInt),
@@ -1640,6 +1644,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
+  /** Timestamp of last upstream activity while waiting silently with no active local tools or approvals. */
+  upstreamQuietSince: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
 
@@ -3406,6 +3412,7 @@ export const OrchestrationV2ProviderTurnJson = OrchestrationV2ProviderTurn.mapFi
   ...fields,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  upstreamQuietSince: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
 }));
 export type OrchestrationV2ProviderTurnJson = typeof OrchestrationV2ProviderTurnJson.Type;
 

@@ -37,6 +37,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   compactDynamicToolOutput,
@@ -208,12 +209,10 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
     path.join(dir, "antigravity-acp", "brain", convId, ".system_generated", kind);
 
   const writeFile = (convId: string, kind: string, name: string, body: string) =>
-    fileSystem
-      .makeDirectory(brainDir(convId, kind), { recursive: true })
-      .pipe(
-        Effect.andThen(fileSystem.writeFileString(path.join(brainDir(convId, kind), name), body)),
-        Effect.orDie,
-      );
+    writeFileStringAtomically({
+      filePath: path.join(brainDir(convId, kind), name),
+      contents: body,
+    }).pipe(Effect.orDie);
   const writeJson = (convId: string, kind: string, name: string, value: unknown) =>
     writeFile(convId, kind, name, encodeJson(value));
   const writeTranscript = (convId: string, lines: ReadonlyArray<unknown>) =>
@@ -1969,8 +1968,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           tStep(3, "CHECKPOINT", "# Resuming from a compaction"),
         ]);
         yield* agy.send({ sessionUpdate: "tool_call_update", ...edit, status: "completed" });
+        yield* Queue.clear(agy.scheduledFinalizes);
         yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
         yield* TestClock.adjust("6 seconds");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "15 minutes");
         assert.isUndefined(terminalFiber.pollUnsafe());
 
         // Transient stream EOF emits usage_update before agy's 4s retry backoff.
@@ -1980,12 +1982,15 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           }),
         ]);
         yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
         yield* TestClock.adjust("4 seconds");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "15 minutes");
         assert.isUndefined(terminalFiber.pollUnsafe());
 
         // A 5-minute stream stall during open reply must not prematurely close at 2 minutes.
         yield* profile.writeTranscript(SESSION_ID, [tStep(5, "GENERIC", "Command exited with 0")]);
         yield* agy.send(u.thought("Verifying the remaining checks."));
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "15 minutes");
         yield* TestClock.adjust("5 minutes");
         assert.isUndefined(terminalFiber.pollUnsafe());
 
@@ -2057,8 +2062,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             error: "API error (attempt 1): stream reading error: unexpected EOF",
           }),
         ]);
+        yield* Queue.clear(agy.scheduledFinalizes);
         yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
         yield* TestClock.adjust("4 seconds");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "15 minutes");
         assert.isUndefined(terminalFiber.pollUnsafe());
 
         // Terminal error is written only to SQLite while transcript stays on PLANNER_RESPONSE ERROR:

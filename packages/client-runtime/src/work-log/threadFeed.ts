@@ -289,6 +289,7 @@ type ThreadFeedEntryContent =
       readonly runId: RunId;
       readonly label: string;
       readonly outputTokensPerSecond?: number;
+      readonly generationTokensPerSecond?: number;
       readonly summaryOnly?: true;
       readonly expanded: boolean;
     }
@@ -311,9 +312,12 @@ export interface ThreadFeedLatestRun {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly runningOutputTokensPerSecond?: number;
+  readonly runningGenerationTokensPerSecond?: number;
+  readonly upstreamQuietSince?: string;
   readonly latestCompletedOutputSpeed?: {
     readonly runId: RunId;
-    readonly tokensPerSecond: number;
+    readonly tokensPerSecond?: number;
+    readonly generationTokensPerSecond?: number;
   };
   readonly turnEnded?: boolean;
   readonly providerStartingLabel?: string;
@@ -1375,6 +1379,7 @@ interface ThreadFeedRunFold {
   readonly historyEndOrdinal: number | undefined;
   readonly label: string;
   readonly outputTokensPerSecond?: number;
+  readonly generationTokensPerSecond?: number;
   readonly summaryOnly?: true;
 }
 
@@ -1740,7 +1745,14 @@ function deriveThreadFeedRunFolds(
       );
     const speed = latestRun?.latestCompletedOutputSpeed;
     const outputTokensPerSecond = speed?.runId === runId ? speed.tokensPerSecond : undefined;
-    if (!hidesNonCompactionWork(group.entries) && outputTokensPerSecond === undefined) continue;
+    const generationTokensPerSecond =
+      speed?.runId === runId ? speed.generationTokensPerSecond : undefined;
+    if (
+      !hidesNonCompactionWork(group.entries) &&
+      outputTokensPerSecond === undefined &&
+      generationTokensPerSecond === undefined
+    )
+      continue;
     const latestRunMatches = latestRun?.runId === runId;
     const lastEntryEnd = feedEntryEnd(lastEntry);
     const cutOffStart = cutOffRun?.id === runId && cutOffRun.startedAt;
@@ -1798,16 +1810,21 @@ function deriveThreadFeedRunFolds(
       const firstHiddenEntry = segment.entries.find((entry) => hiddenEntryIds.has(entry.id));
       const lastHiddenEntry = segment.entries.findLast((entry) => hiddenEntryIds.has(entry.id));
       const segmentSpeed = segment.runId === runId ? outputTokensPerSecond : undefined;
+      const segmentGenerationSpeed =
+        segment.runId === runId ? generationTokensPerSecond : undefined;
       if (!firstHiddenEntry || !hidesNonCompactionWork(segment.entries)) {
         const anchor = segment.entries[0];
-        if (segmentSpeed !== undefined && anchor) {
+        if ((segmentSpeed !== undefined || segmentGenerationSpeed !== undefined) && anchor) {
           foldsByAnchorId.set(anchor.id, {
             runId,
             createdAt: anchor.createdAt,
             historyEndOrdinal: feedEntryHistoryEndOrdinal(anchor),
             hiddenEntryIds: new Set(),
             label: segment.label,
-            outputTokensPerSecond: segmentSpeed,
+            ...(segmentSpeed === undefined ? {} : { outputTokensPerSecond: segmentSpeed }),
+            ...(segmentGenerationSpeed === undefined
+              ? {}
+              : { generationTokensPerSecond: segmentGenerationSpeed }),
             summaryOnly: true,
           });
         }
@@ -1832,6 +1849,9 @@ function deriveThreadFeedRunFolds(
         ),
         label: segment.label,
         ...(segmentSpeed === undefined ? {} : { outputTokensPerSecond: segmentSpeed }),
+        ...(segmentGenerationSpeed === undefined
+          ? {}
+          : { generationTokensPerSecond: segmentGenerationSpeed }),
       });
     }
   }
@@ -1926,6 +1946,8 @@ function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLate
       left.latestCompletedOutputSpeed?.runId === right.latestCompletedOutputSpeed?.runId &&
       left.latestCompletedOutputSpeed?.tokensPerSecond ===
         right.latestCompletedOutputSpeed?.tokensPerSecond &&
+      left.latestCompletedOutputSpeed?.generationTokensPerSecond ===
+        right.latestCompletedOutputSpeed?.generationTokensPerSecond &&
       left.turnEnded === right.turnEnded &&
       // The English label stands for its message, which is a new object on every derivation.
       left.providerStartingLabel === right.providerStartingLabel &&
@@ -2547,6 +2569,7 @@ export function deriveThreadFeedPresentation(
         row.agents?.active !== agents?.counts.active ||
         row.agents?.total !== agents?.counts.total ||
         row.outputTokensPerSecond !== fold.outputTokensPerSecond ||
+        row.generationTokensPerSecond !== fold.generationTokensPerSecond ||
         row.summaryOnly !== fold.summaryOnly ||
         row.expanded !== expanded ||
         row.deferredWorkItemIds?.join("|") !== fold.deferredWorkItemIds?.join("|")
@@ -2563,6 +2586,9 @@ export function deriveThreadFeedPresentation(
           ...(fold.outputTokensPerSecond === undefined
             ? {}
             : { outputTokensPerSecond: fold.outputTokensPerSecond }),
+          ...(fold.generationTokensPerSecond === undefined
+            ? {}
+            : { generationTokensPerSecond: fold.generationTokensPerSecond }),
           ...(fold.summaryOnly ? { summaryOnly: true } : {}),
           expanded,
         };

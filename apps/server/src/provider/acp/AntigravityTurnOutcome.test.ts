@@ -10,7 +10,7 @@ import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 
 import {
   watchAntigravityPromptOutcome,
-  watchAntigravityRunningOutputTokens,
+  watchAntigravityRunningOutputMetrics,
 } from "./AntigravityTurnOutcome.ts";
 
 const USER_INPUT = 14;
@@ -828,26 +828,176 @@ describe("watchAntigravityPromptOutcome", () => {
       };
 
       // Turn 1 starts before `conversations/` or the DB exists.
-      const readTurn1 = yield* watchAntigravityRunningOutputTokens(root, sessionId);
+      const readTurn1 = yield* watchAntigravityRunningOutputMetrics(root, sessionId);
       assert.isUndefined(yield* readTurn1);
       yield* fs.makeDirectory(conversations, { recursive: true });
-      // Duplicate retry usage in field 17 must not double-count field 4.
+      // Duplicate retry usage in field 17 must not double-count field 4, and gen_metadata alone
+      // never fabricates generation duration.
       insertRow(0, genRow({ output: 400, thinking: 150, text: 250, retryOutput: 400 }));
-      assert.equal(yield* readTurn1, 400);
+      assert.deepEqual(yield* readTurn1, { outputTokens: 400 });
       insertRow(1, genRow({ thinking: 120, text: 80 }));
-      assert.equal(yield* readTurn1, 600);
+      assert.deepEqual(yield* readTurn1, { outputTokens: 600 });
       // No new rows keeps the accumulated total stable.
-      assert.equal(yield* readTurn1, 600);
+      assert.deepEqual(yield* readTurn1, { outputTokens: 600 });
 
       // Turn 2 starts after idx 1 and must ignore Turn 1's rows.
-      const readTurn2 = yield* watchAntigravityRunningOutputTokens(root, sessionId);
+      const readTurn2 = yield* watchAntigravityRunningOutputMetrics(root, sessionId);
       assert.isUndefined(yield* readTurn2);
       insertRow(2, genRow({ output: 325 }));
-      assert.deepEqual(
-        yield* Effect.all([readTurn2, readTurn2], { concurrency: "unbounded" }),
-        [325, 325],
-      );
+      assert.deepEqual(yield* Effect.all([readTurn2, readTurn2], { concurrency: "unbounded" }), [
+        { outputTokens: 325 },
+        { outputTokens: 325 },
+      ]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "tracks succeeded-step generation duration, revisits incomplete DONE rows, excludes aborted attempts, and never fabricates gen_metadata fallback duration",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-gen-metrics-" });
+        const conversations = path.join(root, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+
+        const varint = (value: number): number[] => {
+          const bytes: number[] = [];
+          let n = value;
+          while (n >= 0x80) {
+            bytes.push((n & 0x7f) | 0x80);
+            n >>>= 7;
+          }
+          bytes.push(n);
+          return bytes;
+        };
+        const fieldVarint = (field: number, value: number) => [
+          ...varint((field << 3) | 0),
+          ...varint(value),
+        ];
+        const fieldBytes = (field: number, payload: number[]) => [
+          ...varint((field << 3) | 2),
+          ...varint(payload.length),
+          ...payload,
+        ];
+        const protoTimestamp = (seconds: number, nanos = 0) => [
+          ...fieldVarint(1, seconds),
+          ...(nanos > 0 ? fieldVarint(2, nanos) : []),
+        ];
+        const stepMetadata = (
+          startSec: number,
+          endSec: number,
+          endNanos: number,
+          outputTokens: number,
+        ) =>
+          Uint8Array.from([
+            ...fieldBytes(6, protoTimestamp(startSec)),
+            ...fieldBytes(7, protoTimestamp(endSec, endNanos)),
+            ...fieldBytes(9, fieldVarint(3, outputTokens)),
+          ]);
+        const genRow = (outputTokens: number, durationSec?: number) =>
+          Uint8Array.from(
+            fieldBytes(1, [
+              ...fieldBytes(4, fieldVarint(3, outputTokens)),
+              ...(durationSec === undefined ? [] : fieldBytes(12, protoTimestamp(durationSec))),
+            ]),
+          );
+
+        const sessionId = "session-step-gen-metrics";
+        const file = path.join(conversations, `${sessionId}.db`);
+        const setup = new NodeSqlite.DatabaseSync(file);
+        try {
+          setup.exec(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+          );
+          setup
+            .prepare("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)")
+            .run(0, PLANNER_RESPONSE, 3, stepMetadata(1_000, 1_004, 0, 400));
+          setup.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genRow(400));
+        } finally {
+          setup.close();
+        }
+
+        const readTurn = yield* watchAntigravityRunningOutputMetrics(root, sessionId);
+        assert.deepEqual(yield* readTurn, { outputTokens: 0, generationMetricsState: "ready" });
+
+        const writeDb = (fn: (db: NodeSqlite.DatabaseSync) => void) => {
+          const database = new NodeSqlite.DatabaseSync(file);
+          try {
+            fn(database);
+          } finally {
+            database.close();
+          }
+        };
+
+        // An aborted 5-minute hang (status = 7, even with a gen_metadata row) never enters generation speed.
+        writeDb((db) => {
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(1, PLANNER_RESPONSE, 7, stepMetadata(2_000, 2_300, 0, 100));
+          db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, genRow(100, 300));
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(2, PLANNER_RESPONSE, 2, stepMetadata(2_301, 2_303, 0, 250));
+        });
+        assert.deepEqual(yield* readTurn, { outputTokens: 0, generationMetricsState: "pending" });
+
+        // A DONE step with initially NULL metadata stays pending and is revisited once metadata arrives.
+        writeDb((db) => {
+          db.prepare("UPDATE steps SET status = 3, metadata = NULL WHERE idx = 2").run();
+        });
+        assert.deepEqual(yield* readTurn, { outputTokens: 0, generationMetricsState: "pending" });
+
+        writeDb((db) => {
+          db.prepare("UPDATE steps SET metadata = ? WHERE idx = 2").run(
+            stepMetadata(2_301, 2_303, 0, 250),
+          );
+          db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(2, genRow(250));
+        });
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 250,
+          generationOutputTokens: 250,
+          generationDurationMs: 2_000,
+          generationMetricsState: "ready",
+        });
+        // Re-reading never double-counts.
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 250,
+          generationOutputTokens: 250,
+          generationDurationMs: 2_000,
+          generationMetricsState: "ready",
+        });
+
+        writeDb((db) => {
+          db.prepare(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)",
+          ).run(3, PLANNER_RESPONSE, 3, stepMetadata(2_310, 2_312, 500_000_000, 350));
+        });
+        assert.deepEqual(yield* readTurn, {
+          outputTokens: 600,
+          generationOutputTokens: 600,
+          generationDurationMs: 4_500,
+          generationMetricsState: "ready",
+        });
+
+        // Without steps.metadata, gen_metadata cannot prove success so generation duration stays omitted.
+        const fallbackSession = "session-gen-metadata-no-fallback";
+        const fallbackFile = path.join(conversations, `${fallbackSession}.db`);
+        const readFallback = yield* watchAntigravityRunningOutputMetrics(root, fallbackSession);
+        const fallbackDb = new NodeSqlite.DatabaseSync(fallbackFile);
+        try {
+          fallbackDb.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+          fallbackDb
+            .prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)")
+            .run(0, genRow(100, 300));
+          fallbackDb
+            .prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)")
+            .run(1, genRow(250, 2));
+        } finally {
+          fallbackDb.close();
+        }
+        assert.deepEqual(yield* readFallback, { outputTokens: 350 });
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

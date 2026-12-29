@@ -301,6 +301,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           wakeOnDetachedRequest: true,
           replyEndsWithUsageUpdate: true,
           openReplyQuietLimit: "15 minutes" as const,
+          upstreamQuietNoticeAfter: "60 seconds" as const,
         }
       : {}),
     promptFailure: (cause) =>

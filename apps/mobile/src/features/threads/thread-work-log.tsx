@@ -1990,6 +1990,8 @@ export function ThreadThinkingRow(props: {
   readonly providerStartingLabel?: string | undefined;
   /** The starting provider, whose logo replaces the thinking icon. */
   readonly providerStartingDriver?: string | undefined;
+  readonly speedLabel?: string | null | undefined;
+  readonly quietLabel?: string | null | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -1999,11 +2001,13 @@ export function ThreadThinkingRow(props: {
       ? waitingOnSubagentsLabel(props.waitingOnSubagents, t)
       : (props.label ?? gt`Thinking`));
   const driver = props.providerStartingDriver;
+  const hasDetail = Boolean(props.speedLabel || props.quietLabel);
+  const accessibleText = [t(label), props.speedLabel, props.quietLabel].filter(Boolean).join(", ");
   return (
     <View
       accessible
-      accessibilityLabel={t(label)}
-      className="-mx-1 min-h-8 flex-row items-center px-1.5 py-0"
+      accessibilityLabel={accessibleText}
+      className="-mx-1 min-h-8 justify-center px-1.5 py-0.5"
       style={{ minHeight: props.rowSizing.estimatedRowHeight }}
     >
       <ShimmeringWorkContent
@@ -2019,6 +2023,16 @@ export function ThreadThinkingRow(props: {
         label={t(label)}
         showIcon
       />
+      {hasDetail ? (
+        <Text className="mt-0.5 pl-[22px] font-t3-medium text-xs tabular-nums text-foreground-muted">
+          {props.speedLabel ?? null}
+          {props.quietLabel ? (
+            <Text className="text-warning-foreground">
+              {props.speedLabel ? ` · ${props.quietLabel}` : props.quietLabel}
+            </Text>
+          ) : null}
+        </Text>
+      ) : null}
     </View>
   );
 }

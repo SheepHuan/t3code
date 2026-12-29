@@ -646,21 +646,68 @@ function protobufFields(
 const GEN_ROOT_FIELDS = new Set([1]);
 const GEN_DATA_FIELDS = new Set([4]);
 const GEN_USAGE_FIELDS = new Set([3, 9, 10]);
+const STEP_META_FIELDS = new Set([6, 7, 9]);
+const PROTO_TIME_FIELDS = new Set([1, 2]);
+const ABORTED_STEP_STATUS = 7;
 
-/** Primary output tokens (including thinking) from one `gen_metadata.data` protobuf row. */
-function genMetadataOutputTokens(bytes: Uint8Array): number {
-  const root = protobufFields(bytes, GEN_ROOT_FIELDS).get(1);
-  if (!(root instanceof Uint8Array)) return 0;
-  const usageBytes = protobufFields(root, GEN_DATA_FIELDS).get(4);
-  if (!(usageBytes instanceof Uint8Array)) return 0;
-  const usage = protobufFields(usageBytes, GEN_USAGE_FIELDS);
+function usageOutputTokens(bytes: Uint8Array): number {
+  const usage = protobufFields(bytes, GEN_USAGE_FIELDS);
   const output = typeof usage.get(3) === "number" ? (usage.get(3) as number) : 0;
   const thinking = typeof usage.get(9) === "number" ? (usage.get(9) as number) : 0;
   const text = typeof usage.get(10) === "number" ? (usage.get(10) as number) : 0;
   return Math.max(output, thinking + text);
 }
 
-const openGenMetadataDatabase = (file: string) =>
+function protobufTimestampMs(bytes: Uint8Array): number | undefined {
+  const fields = protobufFields(bytes, PROTO_TIME_FIELDS);
+  const seconds = fields.get(1);
+  if (typeof seconds !== "number" || seconds <= 0) return undefined;
+  const nanos = fields.get(2);
+  return seconds * 1000 + (typeof nanos === "number" ? nanos / 1_000_000 : 0);
+}
+
+/** Primary output tokens (including thinking) from one `gen_metadata.data` row. */
+function genMetadataOutputTokens(bytes: Uint8Array): number {
+  const root = protobufFields(bytes, GEN_ROOT_FIELDS).get(1);
+  if (!(root instanceof Uint8Array)) return 0;
+  const usageBytes = protobufFields(root, GEN_DATA_FIELDS).get(4);
+  if (!(usageBytes instanceof Uint8Array)) return 0;
+  return usageOutputTokens(usageBytes);
+}
+
+/** Output tokens and active streaming duration (first token -> generation end) from a DONE `steps.metadata` row. */
+function stepGenerationMetrics(
+  bytes: Uint8Array,
+): { readonly outputTokens: number; readonly durationMs: number } | undefined {
+  const meta = protobufFields(bytes, STEP_META_FIELDS);
+  const usageBytes = meta.get(9);
+  const firstTokenBytes = meta.get(6);
+  const endBytes = meta.get(7);
+  if (
+    !(usageBytes instanceof Uint8Array) ||
+    !(firstTokenBytes instanceof Uint8Array) ||
+    !(endBytes instanceof Uint8Array)
+  ) {
+    return undefined;
+  }
+  const outputTokens = usageOutputTokens(usageBytes);
+  const firstTokenMs = protobufTimestampMs(firstTokenBytes);
+  const endMs = protobufTimestampMs(endBytes);
+  if (outputTokens <= 0 || firstTokenMs === undefined || endMs === undefined) {
+    return undefined;
+  }
+  const durationMs = Math.round(endMs - firstTokenMs);
+  return durationMs > 0 ? { outputTokens, durationMs } : undefined;
+}
+
+export interface AntigravityRunningOutputMetrics {
+  readonly outputTokens: number;
+  readonly generationOutputTokens?: number;
+  readonly generationDurationMs?: number;
+  readonly generationMetricsState?: "pending" | "ready";
+}
+
+const openConversationMetricsDatabase = (file: string) =>
   Effect.try({
     try: () => {
       const database = new NodeSqlite.DatabaseSync(file, {
@@ -680,36 +727,49 @@ const openGenMetadataDatabase = (file: string) =>
     catch: sessionLogError,
   });
 
-const withGenMetadataDatabase = <A>(
+const withConversationMetricsDatabase = <A>(
   file: string,
   use: (database: NodeSqlite.DatabaseSync) => Effect.Effect<A, AntigravitySessionLogError>,
 ) =>
-  Effect.acquireUseRelease(
-    openGenMetadataDatabase(file),
-    (database) =>
-      Effect.try({
-        try: () =>
-          database
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'")
-            .get() !== undefined,
-        catch: sessionLogError,
-      }).pipe(Effect.flatMap((hasTable) => (hasTable ? use(database) : Effect.undefined))),
-    (database) =>
-      Effect.sync(() => {
-        try {
-          database.close();
-        } catch {}
-      }),
+  Effect.acquireUseRelease(openConversationMetricsDatabase(file), use, (database) =>
+    Effect.sync(() => {
+      try {
+        database.close();
+      } catch {}
+    }),
   );
 
+const inspectConversationMetricsSchema = (database: NodeSqlite.DatabaseSync) => {
+  const tables = new Set(
+    database
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('gen_metadata', 'steps')",
+      )
+      .all()
+      .flatMap((row) => (typeof row["name"] === "string" ? [row["name"]] : [])),
+  );
+  let hasStepsMetrics = false;
+  if (tables.has("steps")) {
+    const columns = new Set(
+      database
+        .prepare("SELECT name FROM pragma_table_info('steps')")
+        .all()
+        .flatMap((column) => (typeof column["name"] === "string" ? [column["name"]] : [])),
+    );
+    hasStepsMetrics = columns.has("step_type") && columns.has("status") && columns.has("metadata");
+  }
+  return { hasGenMetadata: tables.has("gen_metadata"), hasStepsMetrics };
+};
+
 /**
- * Tracks cumulative output tokens written to Antigravity's local `gen_metadata` table during a
- * running turn. ACP `usage_update` notifications omit output counts until `session/prompt` ends.
+ * Tracks cumulative output tokens and succeeded-step generation duration written to Antigravity's
+ * local conversation database during a turn. Reading DONE `steps` rows excludes aborted retries
+ * and 5-minute stream idle timeouts from generation speed.
  */
-export const watchAntigravityRunningOutputTokens = Effect.fn(
-  "AntigravityTurnOutcome.watchRunningOutputTokens",
+export const watchAntigravityRunningOutputMetrics = Effect.fn(
+  "AntigravityTurnOutcome.watchRunningOutputMetrics",
 )(function* (profileDirectory: string, sessionId: string) {
-  const empty: Effect.Effect<number | undefined> = Effect.undefined;
+  const empty: Effect.Effect<AntigravityRunningOutputMetrics | undefined> = Effect.undefined;
   if (!NATIVE_SESSION_ID.test(sessionId)) return empty;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
@@ -721,7 +781,15 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
           () => true,
           () => false,
         );
-        return present ? undefined : { root, identity: undefined, startIndex: -1 };
+        return present
+          ? undefined
+          : {
+              root,
+              identity: undefined,
+              startGenIndex: -1,
+              startStepIndex: -1,
+              hasStepsMetrics: false,
+            };
       }
       const database = await antigravityManagedPath(root, segments, "file");
       if (database === undefined) {
@@ -729,33 +797,92 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
           () => true,
           () => false,
         );
-        return present ? undefined : { root, identity: undefined, startIndex: -1 };
+        return present
+          ? undefined
+          : {
+              root,
+              identity: undefined,
+              startGenIndex: -1,
+              startStepIndex: -1,
+              hasStepsMetrics: false,
+            };
       }
-      return { root, identity: database.info, startIndex: undefined };
+      return {
+        root,
+        identity: database.info,
+        startGenIndex: undefined,
+        startStepIndex: undefined,
+        hasStepsMetrics: false,
+      };
     },
     catch: sessionLogError,
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (before === undefined) return empty;
-  const initialIndex =
-    before.startIndex ??
-    (yield* withGenMetadataDatabase(NodePath.join(before.root, ...segments), (database) =>
-      Effect.try({
-        try: () => {
-          const index = database.prepare("SELECT max(idx) AS idx FROM gen_metadata").get()?.idx;
-          return typeof index === "number" ? index : -1;
-        },
-        catch: sessionLogError,
-      }),
-    ).pipe(
-      Effect.map((index) => index ?? -1),
-      Effect.orElseSucceed(() => undefined),
-    ));
-  if (initialIndex === undefined) return empty;
+  const initial =
+    before.startGenIndex !== undefined && before.startStepIndex !== undefined
+      ? {
+          genIndex: before.startGenIndex,
+          stepIndex: before.startStepIndex,
+          hasStepsMetrics: before.hasStepsMetrics,
+        }
+      : yield* withConversationMetricsDatabase(
+          NodePath.join(before.root, ...segments),
+          (database) =>
+            Effect.try({
+              try: () => {
+                const schema = inspectConversationMetricsSchema(database);
+                const genRow = schema.hasGenMetadata
+                  ? database.prepare("SELECT max(idx) AS idx FROM gen_metadata").get()
+                  : undefined;
+                const stepRow = schema.hasStepsMetrics
+                  ? database.prepare("SELECT max(idx) AS idx FROM steps").get()
+                  : undefined;
+                return {
+                  genIndex: typeof genRow?.idx === "number" ? genRow.idx : -1,
+                  stepIndex: typeof stepRow?.idx === "number" ? stepRow.idx : -1,
+                  hasStepsMetrics: schema.hasStepsMetrics,
+                };
+              },
+              catch: sessionLogError,
+            }),
+        ).pipe(Effect.orElseSucceed(() => undefined));
+  if (initial === undefined) return empty;
 
   const readLock = yield* Semaphore.make(1);
   let fileIdentity = before.identity;
-  let lastIndex = initialIndex;
+  let lastGenIndex = initial.genIndex;
+  let lastScannedStepIndex = initial.stepIndex;
+  const pendingStepIndices = new Set<number>();
+  let sawStepsMetrics = initial.hasStepsMetrics;
   let accumulatedOutputTokens = 0;
+  let accumulatedStepGenOutputTokens = 0;
+  let accumulatedStepGenDurationMs = 0;
+
+  const currentSnapshot = (): AntigravityRunningOutputMetrics | undefined => {
+    const outputTokens = Math.max(accumulatedOutputTokens, accumulatedStepGenOutputTokens);
+    const generationMetricsState = sawStepsMetrics
+      ? pendingStepIndices.size > 0
+        ? ("pending" as const)
+        : ("ready" as const)
+      : undefined;
+    if (
+      outputTokens <= 0 &&
+      accumulatedStepGenDurationMs <= 0 &&
+      generationMetricsState === undefined
+    ) {
+      return undefined;
+    }
+    return {
+      outputTokens,
+      ...(accumulatedStepGenDurationMs > 0 && accumulatedStepGenOutputTokens > 0
+        ? {
+            generationOutputTokens: accumulatedStepGenOutputTokens,
+            generationDurationMs: accumulatedStepGenDurationMs,
+          }
+        : {}),
+      ...(generationMetricsState === undefined ? {} : { generationMetricsState }),
+    };
+  };
 
   return readLock
     .withPermit(
@@ -768,40 +895,123 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
           after !== undefined &&
           (fileIdentity === undefined ||
             (after.info.dev === fileIdentity.dev && after.info.ino === fileIdentity.ino));
-        if (!sameFile) return accumulatedOutputTokens > 0 ? accumulatedOutputTokens : undefined;
+        if (!sameFile) return currentSnapshot();
         fileIdentity ??= after.info;
-        // Page one row at a time (`idx` is `INTEGER PRIMARY KEY`, aliasing rowid) so multi-MB blobs do not stall the thread.
-        const delta = yield* withGenMetadataDatabase(after.path, (database) =>
+        // Page gen_metadata one row at a time (`idx` aliases rowid) so multi-MB blobs do not stall the thread.
+        const delta = yield* withConversationMetricsDatabase(after.path, (database) =>
           Effect.gen(function* () {
-            const statement = yield* Effect.try({
-              try: () =>
-                database.prepare(
-                  "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC LIMIT 1",
-                ),
+            const schema = yield* Effect.try({
+              try: () => inspectConversationMetricsSchema(database),
               catch: sessionLogError,
             });
-            let nextIndex = lastIndex;
-            let added = 0;
-            while (true) {
-              const row = yield* Effect.try({
-                try: () => statement.get(nextIndex),
+            let nextGenIndex = lastGenIndex;
+            let addedOutputTokens = 0;
+            // Only read multi-MB gen_metadata blobs when steps.metadata is absent.
+            if (!schema.hasStepsMetrics && schema.hasGenMetadata) {
+              const statement = yield* Effect.try({
+                try: () =>
+                  database.prepare(
+                    "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC LIMIT 1",
+                  ),
                 catch: sessionLogError,
               });
-              if (row === undefined || typeof row["idx"] !== "number") break;
-              nextIndex = row["idx"];
-              if (row["data"] instanceof Uint8Array) {
-                added += genMetadataOutputTokens(row["data"]);
+              while (true) {
+                const row = yield* Effect.try({
+                  try: () => statement.get(nextGenIndex),
+                  catch: sessionLogError,
+                });
+                if (row === undefined || typeof row["idx"] !== "number") break;
+                nextGenIndex = row["idx"];
+                if (row["data"] instanceof Uint8Array) {
+                  addedOutputTokens += genMetadataOutputTokens(row["data"]);
+                }
+                yield* Effect.yieldNow;
               }
-              yield* Effect.yieldNow;
             }
-            return { nextIndex, added };
+            const nextPendingStepIndices = new Set(pendingStepIndices);
+            let addedStepGenOutputTokens = 0;
+            let addedStepGenDurationMs = 0;
+            let nextScannedStepIndex = lastScannedStepIndex;
+            if (schema.hasStepsMetrics) {
+              const inspectStepRow = (idx: number, status: unknown, metadata: unknown) => {
+                if (status === DONE_STEP_STATUS) {
+                  const metrics =
+                    metadata instanceof Uint8Array ? stepGenerationMetrics(metadata) : undefined;
+                  if (metrics !== undefined) {
+                    addedStepGenOutputTokens += metrics.outputTokens;
+                    addedStepGenDurationMs += metrics.durationMs;
+                    nextPendingStepIndices.delete(idx);
+                    return;
+                  }
+                  nextPendingStepIndices.add(idx);
+                  return;
+                }
+                if (status === ABORTED_STEP_STATUS) {
+                  nextPendingStepIndices.delete(idx);
+                  return;
+                }
+                nextPendingStepIndices.add(idx);
+              };
+              // Revisit only previously unresolved steps instead of rescanning later completed rows.
+              if (pendingStepIndices.size > 0) {
+                const byIndexStatement = yield* Effect.try({
+                  try: () => database.prepare("SELECT status, metadata FROM steps WHERE idx = ?"),
+                  catch: sessionLogError,
+                });
+                for (const idx of pendingStepIndices) {
+                  const row = yield* Effect.try({
+                    try: () => byIndexStatement.get(idx),
+                    catch: sessionLogError,
+                  });
+                  if (row === undefined) {
+                    nextPendingStepIndices.delete(idx);
+                  } else {
+                    inspectStepRow(idx, row["status"], row["metadata"]);
+                  }
+                  yield* Effect.yieldNow;
+                }
+              }
+              const scanStatement = yield* Effect.try({
+                try: () =>
+                  database.prepare(
+                    "SELECT idx, status, metadata FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx ASC LIMIT 1",
+                  ),
+                catch: sessionLogError,
+              });
+              while (true) {
+                const row = yield* Effect.try({
+                  try: () => scanStatement.get(nextScannedStepIndex, PLANNER_RESPONSE_STEP_TYPE),
+                  catch: sessionLogError,
+                });
+                if (row === undefined || typeof row["idx"] !== "number") break;
+                const idx = row["idx"];
+                nextScannedStepIndex = idx;
+                inspectStepRow(idx, row["status"], row["metadata"]);
+                yield* Effect.yieldNow;
+              }
+            }
+            return {
+              hasStepsMetrics: schema.hasStepsMetrics,
+              nextGenIndex,
+              addedOutputTokens,
+              addedStepGenOutputTokens,
+              addedStepGenDurationMs,
+              nextScannedStepIndex,
+              nextPendingStepIndices,
+            };
           }),
         ).pipe(Effect.orElseSucceed(() => undefined));
         if (delta !== undefined) {
-          lastIndex = delta.nextIndex;
-          accumulatedOutputTokens += delta.added;
+          if (delta.hasStepsMetrics) sawStepsMetrics = true;
+          lastGenIndex = delta.nextGenIndex;
+          accumulatedOutputTokens += delta.addedOutputTokens;
+          lastScannedStepIndex = delta.nextScannedStepIndex;
+          pendingStepIndices.clear();
+          for (const idx of delta.nextPendingStepIndices) pendingStepIndices.add(idx);
+          accumulatedStepGenOutputTokens += delta.addedStepGenOutputTokens;
+          accumulatedStepGenDurationMs += delta.addedStepGenDurationMs;
         }
-        return accumulatedOutputTokens > 0 ? accumulatedOutputTokens : undefined;
+        return currentSnapshot();
       }),
     )
     .pipe(

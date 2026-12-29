@@ -111,6 +111,46 @@ describe("thread execution presentation", () => {
       deriveThreadActivityRun({ ...projection, providerTurns })?.latestCompletedOutputSpeed
         ?.tokensPerSecond;
     expect(speed([turn])).toBe(50);
+    expect(
+      deriveThreadActivityRun({
+        ...projection,
+        providerTurns: [
+          {
+            ...turn,
+            turnTokenUsage: {
+              ...turn.turnTokenUsage,
+              generationOutputTokens: 120,
+              generationDurationMs: 1_000,
+            },
+          },
+        ],
+      })?.latestCompletedOutputSpeed,
+    ).toEqual({
+      runId: completed.id,
+      tokensPerSecond: 50,
+      generationTokensPerSecond: 120,
+    });
+    // Native generation metrics still surface when ACP final usage is unavailable.
+    expect(
+      deriveThreadActivityRun({
+        ...projection,
+        providerTurns: [
+          {
+            ...turn,
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "unavailable",
+              hasSubagents: false,
+              generationOutputTokens: 120,
+              generationDurationMs: 1_000,
+            },
+          },
+        ],
+      })?.latestCompletedOutputSpeed,
+    ).toEqual({
+      runId: completed.id,
+      generationTokensPerSecond: 120,
+    });
     expect(speed([{ ...turn, completedAt: now }])).toBeUndefined();
     expect(speed([{ ...turn, status: "failed" }])).toBeUndefined();
     expect(speed([{ ...turn, runAttemptId: RunAttemptId.make("other") }])).toBeUndefined();
@@ -193,14 +233,46 @@ describe("thread execution presentation", () => {
     expect(speed({ ...turn, tokenUsage: usage })).toBeUndefined();
     expect(speed({ ...turn, tokenUsage: { ...usage, turnOutputTokens: 0 } })).toBeUndefined();
     expect(speed({ ...turn, tokenUsage: { ...usage, turnOutputTokens: 125 } })).toBe(50);
-    expect(
-      speed({
-        ...turn,
-        status: "completed",
-        completedAt: DateTime.makeUnsafe(usage.updatedAt),
-        tokenUsage: { ...usage, turnOutputTokens: 125 },
-      }),
-    ).toBeUndefined();
+    const activeWithGenAndQuiet = deriveThreadActivityRun({
+      ...v2Projection,
+      runs: [active],
+      providerTurns: [
+        {
+          ...turn,
+          upstreamQuietSince: DateTime.makeUnsafe("2026-07-28T10:00:01.000Z"),
+          tokenUsage: {
+            ...usage,
+            turnOutputTokens: 125,
+            turnGenerationOutputTokens: 100,
+            turnGenerationDurationMs: 1_000,
+          },
+        },
+      ],
+    });
+    expect(activeWithGenAndQuiet?.runningOutputTokensPerSecond).toBe(50);
+    expect(activeWithGenAndQuiet?.runningGenerationTokensPerSecond).toBe(100);
+    expect(activeWithGenAndQuiet?.upstreamQuietSince).toBe("2026-07-28T10:00:01.000Z");
+    const completedTurnSummary = deriveThreadActivityRun({
+      ...v2Projection,
+      runs: [active],
+      providerTurns: [
+        {
+          ...turn,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(usage.updatedAt),
+          upstreamQuietSince: DateTime.makeUnsafe("2026-07-28T10:00:01.000Z"),
+          tokenUsage: {
+            ...usage,
+            turnOutputTokens: 125,
+            turnGenerationOutputTokens: 100,
+            turnGenerationDurationMs: 1_000,
+          },
+        },
+      ],
+    });
+    expect(completedTurnSummary?.runningOutputTokensPerSecond).toBeUndefined();
+    expect(completedTurnSummary?.runningGenerationTokensPerSecond).toBeUndefined();
+    expect(completedTurnSummary?.upstreamQuietSince).toBeUndefined();
   });
 
   it("shows extension statuses only from the selected provider's current live session", () => {
@@ -753,8 +825,11 @@ describe("deriveRunlessWorkStartedAt", () => {
       tokenUsage: {
         usedTokens: 1_000,
         turnOutputTokens: 125,
+        turnGenerationOutputTokens: 120,
+        turnGenerationDurationMs: 1_000,
         updatedAt: "2026-07-28T10:05:02.500Z",
       },
+      upstreamQuietSince: DateTime.makeUnsafe("2026-07-28T10:05:01.000Z"),
     };
     const projection = {
       ...nativeChild,
@@ -766,7 +841,10 @@ describe("deriveRunlessWorkStartedAt", () => {
       providerTurns: [providerTurn],
     };
     expect(deriveRunlessWorkStartedAt(projection)).toBe("2026-07-28T10:05:00.000Z");
-    expect(deriveProviderSubagentStatus(projection)?.runningOutputTokensPerSecond).toBe(50);
+    const subagentStatus = deriveProviderSubagentStatus(projection);
+    expect(subagentStatus?.runningOutputTokensPerSecond).toBe(50);
+    expect(subagentStatus?.runningGenerationTokensPerSecond).toBe(120);
+    expect(subagentStatus?.upstreamQuietSince).toBe("2026-07-28T10:05:01.000Z");
     const nextNodeId = NodeId.make("child-next-root");
     expect(
       deriveProviderSubagentStatus({
