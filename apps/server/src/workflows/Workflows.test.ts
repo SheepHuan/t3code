@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId, WorkItemId } from "@t3tools/contracts";
 import * as Release from "./MeituanRelease.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -4459,7 +4459,24 @@ it.effect(
       yield* Effect.flip(Release.selectTargets(unchanged, actual, listReleases));
       assert.deepStrictEqual(seen, ["team/api", "team/web"]);
       let loseResponse = false;
+      const bound: string[] = [];
       const def = Release.definition({
+        mcm: {
+          scope: () => Effect.succeed({ id: WorkItemId.make("delivery"), revision: 1, plans: [] }),
+          bind: (_, __, artifacts, window, id) =>
+            Effect.sync(() => {
+              assert.deepStrictEqual(
+                artifacts.map((a) => a.release),
+                ["api", "web"],
+              );
+              assert.deepStrictEqual(window, {
+                start: "2099-12-30 23:30",
+                end: "2099-12-31 00:30",
+              });
+              bound.push(id);
+              return undefined;
+            }),
+        },
         plan: () => Effect.succeed({ projectId: ProjectId.make("p1"), targets }),
         pushed: () => Effect.succeed(targets),
         prep: {
@@ -4511,6 +4528,28 @@ it.effect(
                 })),
               },
             });
+            if (key === "merged" || key === "duplicate") {
+              const client = { label: "Web", sessionId: "session" };
+              const schedule = Effect.fnUntraced(function* (n: number, reason?: string) {
+                const name = "MCM 发布时间 " + n;
+                yield* flows.waitFor(
+                  runId,
+                  (run) => run.detail === name || run.status === "paused",
+                );
+                yield* flows.answer(
+                  runId,
+                  name,
+                  reason ? { choice: "创建 MCM 草稿", reason } : { choice: "仅保留构建产物" },
+                  client,
+                );
+              });
+              if (key === "merged") {
+                yield* schedule(1, "2099-02-29 12:00 ~ 16:00");
+                yield* schedule(2, "2099-01-01 15:00 ~ 14:00");
+                yield* schedule(3, "2099-12-30 23:30 ~ 2099-12-31 00:30");
+                yield* agents.end(runId, "创建或复用 MCM 草稿/0", { output: { planId: "123" } });
+              } else yield* schedule(1);
+            }
             return yield* flows.waitFor(runId, status("completed", "paused", "stopped"));
           }),
           [def],
@@ -4528,6 +4567,7 @@ it.effect(
         assert.equal(result.status, "completed", result.detail ?? "");
       }
       assert.deepStrictEqual(jobs, ["api master", "web tag"]);
+      assert.deepStrictEqual(bound, ["123"]);
       loseResponse = true;
       assert.equal((yield* execute("lost")).status, "paused");
       const retry = yield* execute("lost-again");

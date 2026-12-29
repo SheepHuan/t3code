@@ -1,3 +1,5 @@
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
@@ -44,3 +46,22 @@ export const MeituanReleaseStartInput = Schema.Struct({
   ).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
 });
 export type MeituanReleaseStartInput = typeof MeituanReleaseStartInput.Type;
+
+export const MEITUAN_RELEASE_WINDOW = "meituan-release-window";
+
+export function parseMeituanReleaseWindow(value: string) {
+  const match =
+    /^(\d{4}-\d{2}-\d{2})[ T](\d\d:\d\d)\s*(?:~|至|—|-)\s*(?:(\d{4}-\d{2}-\d{2})[ T])?(\d\d:\d\d)$/u.exec(
+      value.trim(),
+    );
+  if (!match) return null;
+  const start = `${match[1]} ${match[2]}`;
+  const end = `${match[3] ?? match[1]} ${match[4]}`;
+  for (const local of [start, end]) {
+    const iso = local.replace(" ", "T");
+    const date = DateTime.make(iso + "Z");
+    if (Option.isNone(date) || DateTime.formatIso(date.value).slice(0, 16) !== iso) return null;
+  }
+  if (start >= end) return null;
+  return { start, end, startMs: Date.parse(start.replace(" ", "T") + "+08:00") };
+}

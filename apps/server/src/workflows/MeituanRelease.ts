@@ -22,6 +22,7 @@ import { evaluateChecksForAutoAssign } from "../pullRequest/pullRequestRepositor
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
 import { buildSession, makeMeituanBuild } from "./MeituanBuild.ts";
+import { makeMcmDraft, offerMcmDraft } from "./MeituanMcmDraft.ts";
 import { makeMeituanReleasePrep } from "./MeituanReleasePrep.ts";
 import { makeMeituanReleaseScope } from "./MeituanReleaseScope.ts";
 import { pullRequests } from "./forgeApi.ts";
@@ -109,6 +110,7 @@ const makeOperations = Effect.gen(function* () {
   const scope = yield* makeMeituanReleaseScope;
   const build = yield* makeMeituanBuild(yield* buildSession);
   const prep = yield* makeMeituanReleasePrep;
+  const mcm = yield* makeMcmDraft;
   const prs = yield* PullRequestService;
   const git = yield* Git.GitVcsDriver;
   const requireEnabled = Effect.gen(function* () {
@@ -207,7 +209,7 @@ const makeOperations = Effect.gen(function* () {
       return yield* invalid(`无法确认 ${pr.url} 合入 master 的提交。`);
     return pr.mergeCommitSha;
   });
-  return { requireEnabled, scope, build, prep, plan, pushed, review, assign, merged };
+  return { requireEnabled, scope, build, prep, mcm, plan, pushed, review, assign, merged };
 });
 
 type Operations = Omit<Effect.Success<typeof makeOperations>, "scope" | "requireEnabled">;
@@ -250,10 +252,10 @@ const submitOnce = Effect.fn("MeituanRelease.submitOnce")(function* (
 
 const buildAll = Effect.fn("MeituanRelease.buildAll")(function* (
   build: Operations["build"],
-  merged: readonly { repo: Target; number: number; mergeCommitSha: string }[],
+  merged: readonly { repo: Target; number: number; mergeCommitSha: string; pr: string }[],
 ) {
   const jobs = [];
-  for (const { repo, number, mergeCommitSha } of merged) {
+  for (const { repo, number, mergeCommitSha, pr } of merged) {
     const { repository } = repo;
     let tag: string | null = null;
     if (repo.source === "latest-tag") {
@@ -287,6 +289,7 @@ const buildAll = Effect.fn("MeituanRelease.buildAll")(function* (
         ),
       );
       jobs.push({
+        pr,
         repository,
         release,
         version: tag ?? "master",
@@ -378,6 +381,7 @@ export const definition = (ops: Operations) =>
     {
       version: 1,
       payload: MeituanReleaseStartInput,
+      asks: { "meituan-release-window": "MCM 发布时间" },
       returns: Schema.Json,
     },
     Effect.fn(function* (input) {
@@ -474,11 +478,12 @@ export const definition = (ops: Operations) =>
           { returns: Schema.String },
           ops.merged(ref, repo),
         );
-        merged.push({ repo, number: ref.number, mergeCommitSha });
+        merged.push({ repo, number: ref.number, mergeCommitSha, pr: url });
       }
       const artifacts = yield* buildAll(ops.build, merged);
       yield* title(`待上线 · ${artifacts.map((a) => a.release).join("、")}`);
-      return { issueUrl, artifacts };
+      const draft = yield* offerMcmDraft(ops.mcm, projectId, issueUrl, artifacts);
+      return { issueUrl, artifacts, ...(draft ? { mcm: draft } : {}) };
     }),
   );
 

@@ -75,6 +75,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as McmRelease from "../work-items/McmReleaseService.ts";
 import * as MeituanRelease from "../workflows/MeituanRelease.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -398,6 +399,7 @@ const layerWorkItemsProvided = WorkItems.layer.pipe(
 const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provideMerge(
     MeituanRelease.layer.pipe(
+      Layer.provide(McmRelease.layer),
       Layer.provide(
         Layer.mergeAll(
           layerWorkspaceFoldersProvided,

@@ -18,6 +18,8 @@ import * as BranchIssues from "../sourceControl/BranchIssueService.ts";
 import * as Providers from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
+import { McmReleaseService } from "../work-items/McmReleaseService.ts";
+import { makeMcmDraft } from "./MeituanMcmDraft.ts";
 import { makeMeituanReleasePrep } from "./MeituanReleasePrep.ts";
 
 const api = {
@@ -318,3 +320,45 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("only associates an MCM draft covering the built services at the requested time", () => {
+  const { layer } = setup();
+  return Effect.gen(function* () {
+    const prep = yield* setupPrep;
+    yield* prep.recordDelivery(thread.id, issue, [
+      { repo: api, url: prUrl },
+      { repo: web, url: webUrl },
+    ]);
+    const artifacts = [api, web].map((repo, i) => ({
+      release: repo.releases[0]!,
+      pr: i ? webUrl : prUrl,
+      repository: repo.repository,
+      version: "master",
+      commitSha: repo.headSha,
+      jobId: "job-" + i,
+      packageName: "pkg-" + i,
+      url: null,
+    }));
+    const window = { start: "2099-01-03 14:00", end: "2099-01-03 15:00" };
+    const services = artifacts.map((a) => ({ appkey: a.release, target: "prod", prs: [a.pr] }));
+    const draft = { start: window.start + ":00", end: window.end + ":00", services };
+    const mcm = yield* makeMcmDraft.pipe(
+      Effect.provideService(McmReleaseService, {
+        read: () => Effect.succeed([]),
+        inspect: (planId) =>
+          Effect.succeed({ planId, status: 9, cancelled: false, releases: [], draft }),
+      }),
+    );
+    const scope = yield* mcm.scope(issue, artifacts);
+    yield* Effect.flip(
+      mcm.bind(scope, issue, artifacts, { ...window, start: "2099-01-03 14:01" }, "123"),
+    );
+    draft.services = services.slice(0, 1);
+    yield* Effect.flip(mcm.bind(scope, issue, artifacts, window, "123"));
+    assert.deepEqual((yield* mcm.scope(issue, artifacts)).plans, []);
+    draft.services = services;
+    yield* mcm.bind(scope, issue, artifacts, window, "123");
+    yield* mcm.bind(scope, issue, artifacts, window, "123");
+    assert.deepEqual((yield* mcm.scope(issue, artifacts)).plans, ["123"]);
+  }).pipe(Effect.provide(layer));
+});
