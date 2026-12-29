@@ -4786,6 +4786,226 @@ it.effect("asks GitLab for checks when its detail came back with none", () =>
   }),
 );
 
+it.effect(
+  "keeps detail revision fields in the backfilled summary and reuses Meituan detail checks",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let checksReads = 0;
+      let detailReads = 0;
+      const check = { name: "CI", status: "success" as const, description: null, url: null };
+      const reference = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: "meituan",
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: () => Effect.succeed("alice"),
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...hostedChangeRequest("Summary"),
+                headSha: "sha-old",
+                checksState: "passing" as const,
+              }),
+            getChangeRequest: () =>
+              Effect.sync(() => {
+                detailReads += 1;
+                return {
+                  ...hostedChangeRequest("Detail"),
+                  headSha: "sha-new",
+                  mergeCommitSha: "merge-new",
+                  reviewDecision: "review-required" as const,
+                  updatedAt: "2026-07-02T00:00:05.000Z",
+                  checks: [check],
+                };
+              }),
+            getChangeRequestChecks: () =>
+              Effect.sync(() => {
+                checksReads += 1;
+                return { state: "open" as const, checks: [check] };
+              }),
+          }),
+        ],
+      });
+      yield* TestClock.setTime(1_000);
+      const before = yield* service.summary(reference, { bypassCache: true });
+      expect(before.headSha).toBe("sha-old");
+      expect(before.checksState).toBe("passing");
+
+      yield* TestClock.adjust("1 second");
+      const detail = yield* service.detail({ ...reference, allowStale: false });
+      expect(detail.headSha).toBe("sha-new");
+      expect(detailReads).toBe(1);
+      const after = yield* service.summary(reference);
+      expect(after.headSha).toBe("sha-new");
+      expect(after.mergeCommitSha).toBe("merge-new");
+      expect(after.reviewDecision).toBe("review-required");
+      // A new headSha must not inherit the old head's check summary.
+      expect(after.checksState).toBeUndefined();
+
+      expect(yield* service.checks(reference)).toEqual({
+        state: "open",
+        checks: [check],
+        observedAt: detail.observedAt,
+      });
+      expect(checksReads).toBe(0);
+      yield* TestClock.adjust("16 seconds");
+      yield* service.checks(reference);
+      expect(checksReads).toBe(1);
+    }),
+);
+
+it.effect.each(["meituan", "gitlab"] as const)(
+  "takes the checks of an in-flight %s detail read without a separate checks read",
+  (providerName) =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make(providerName);
+      const host = providerName === "meituan" ? "git.sankuai.com" : "gitlab.com";
+      let checksReads = 0;
+      const reference = { projectId: "p1" as ProjectId, host, repository: "acme/web", number: 1 };
+      const check = { name: "Test", status: "success" as const, description: null, url: null };
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: providerName,
+            host,
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: () => Effect.succeed("alice"),
+            getChangeRequest: () =>
+              Effect.sleep("1 second").pipe(
+                Effect.andThen(Effect.succeed({ ...hostedChangeRequest("Body"), checks: [check] })),
+              ),
+            getChangeRequestChecks: () =>
+              Effect.sync(() => {
+                checksReads += 1;
+                return { state: "open" as const, checks: [] };
+              }),
+          }),
+        ],
+      });
+      const detailFiber = yield* Effect.forkChild(
+        service.detail({ ...reference, allowStale: false }),
+      );
+      yield* TestClock.adjust("500 millis");
+      const checksFiber = yield* Effect.forkChild(service.checks(reference));
+      yield* TestClock.adjust("500 millis");
+      expect(yield* Fiber.join(checksFiber)).toMatchObject({ checks: [check], observedAt: 0 });
+      yield* Fiber.join(detailFiber);
+      expect(checksReads).toBe(0);
+    }),
+);
+
+it.effect("clears the known summary reviewer cache on invalidation and reviewer mutations", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    let detailReads = 0;
+    let summaryHeadSha = "sha-1";
+    const requested: Array<ReadonlyArray<{ readonly id: string; readonly kind: string }>> = [];
+    const reference = {
+      projectId: "p1" as ProjectId,
+      host: "git.sankuai.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const check = { name: "CI / Build", status: "success" as const, description: null, url: null };
+    const author = { login: "alice", name: null, avatarUrl: null };
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: "meituan",
+          host: "git.sankuai.com",
+        }),
+      ],
+      providers: [
+        fakePullRequestProvider(kind, {
+          getViewer: () => Effect.succeed("alice"),
+          getChangeRequestSummary: () => {
+            const { reviewers: _reviewers, ...summaryBase } = hostedChangeRequest("Summary");
+            return Effect.succeed({
+              ...summaryBase,
+              author,
+              headSha: summaryHeadSha,
+              hasReviewers: true,
+              checksState: "passing" as const,
+            });
+          },
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailReads += 1;
+              return {
+                ...hostedChangeRequest("Detail"),
+                author,
+                headSha: summaryHeadSha,
+                checks: [check],
+                updatedAt: "2026-07-02T00:00:05.000Z",
+              };
+            }),
+          setReviewerRequest: (input) =>
+            Effect.sync(() => {
+              requested.push(input.reviewers);
+            }),
+        }),
+      ],
+    });
+    yield* service.updateRepositoryReviewers({
+      provider: kind,
+      host: "git.sankuai.com",
+      repository: "acme/web",
+      manualReviewers: ["bob"],
+    });
+
+    const summary = yield* service.summary(reference, { bypassCache: true });
+    assert.isFalse(yield* service.maybeAutoAssignDefaultReviewers({ reference, summary }));
+    assert.equal(detailReads, 0);
+    assert.equal(requested.length, 0);
+
+    yield* service.invalidate({ reference });
+    assert.isTrue(yield* service.maybeAutoAssignDefaultReviewers({ reference, summary }));
+    assert.equal(detailReads, 1);
+    assert.deepEqual(requested, [[{ id: "bob", kind: "user" }]]);
+
+    summaryHeadSha = "sha-2";
+    const nextSummary = yield* service.summary(reference, { bypassCache: true });
+    yield* service.requestReviewers({
+      ...reference,
+      reviewers: [{ id: "carol", kind: "user" }],
+      requested: true,
+    });
+    assert.isTrue(
+      yield* service.maybeAutoAssignDefaultReviewers({ reference, summary: nextSummary }),
+    );
+    assert.deepEqual(requested, [
+      [{ id: "bob", kind: "user" }],
+      [{ id: "carol", kind: "user" }],
+      [{ id: "bob", kind: "user" }],
+    ]);
+  }),
+);
+
 it.effect("preserves check observation time on cache hits and advances it on refresh", () =>
   Effect.gen(function* () {
     let reads = 0;
