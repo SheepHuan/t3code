@@ -1262,24 +1262,6 @@ const make = Effect.gen(function* () {
                 continue;
               }
 
-              // Respect both active watches and explicitly ended watches (e.g. after unwatch_pull_request or Stop).
-              const alreadyHandled = activeThreadLinkViews.some((thread) =>
-                threadPullRequestsOf(thread).some(
-                  (link) =>
-                    ((link.source !== "stack-dismissed" && link.watch != null) ||
-                      (link.endedWatch != null && !isRewatchableAutoMergeCancellation(link))) &&
-                    threadPullRequestKeysEqual(link, pr),
-                ),
-              );
-              if (alreadyHandled) {
-                continue;
-              }
-              if (
-                stepAAttemptedLinks.some((link) => threadPullRequestKeysEqual(link, prIdentity))
-              ) {
-                continue;
-              }
-
               const matchingBranchThread = activeThreads
                 .filter(
                   (thread) =>
@@ -1291,6 +1273,31 @@ const make = Effect.gen(function* () {
                   (left, right) =>
                     (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0),
                 )[0];
+              const rewatchTargetThreadId = matchingBranchThread?.id ?? botThreadId;
+
+              // Respect active and ended watches; only re-arm a rewatchable auto-merge
+              // cancellation already owned by the thread Step B will attach (never hijack
+              // excluded, settled, lane, or other-branch threads onto Bot).
+              const alreadyHandled = activeThreadLinkViews.some((thread) =>
+                threadPullRequestsOf(thread).some(
+                  (link) =>
+                    threadPullRequestKeysEqual(link, pr) &&
+                    ((link.source !== "stack-dismissed" && link.watch != null) ||
+                      (link.endedWatch != null &&
+                        !(
+                          thread.id === rewatchTargetThreadId &&
+                          isRewatchableAutoMergeCancellation(link)
+                        ))),
+                ),
+              );
+              if (alreadyHandled) {
+                continue;
+              }
+              if (
+                stepAAttemptedLinks.some((link) => threadPullRequestKeysEqual(link, prIdentity))
+              ) {
+                continue;
+              }
 
               if (matchingBranchThread !== undefined) {
                 const matchingLinks = threadPullRequestsOf(matchingBranchThread).filter((link) =>

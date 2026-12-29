@@ -5541,6 +5541,214 @@ describe("BotSweeper", () => {
   );
 
   it.effect(
+    "does not hijack excluded, settled, lane, or other-branch threads' rewatchable auto-merge cancellations onto Bot in Step B",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweep-automerge-cancel-guard-",
+        });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:sweep-automerge-cancel-guard");
+        const projectId = ProjectId.make("project:app");
+        const excludedThreadId = ThreadId.make("thread:sweep-am-excluded");
+        const settledThreadId = ThreadId.make("thread:sweep-am-settled");
+        const laneOwnerTargetId = ThreadId.make("thread:sweep-am-lane-target");
+        const laneThreadId = botLaneThreadIdFor(laneOwnerTargetId);
+        const movedBranchThreadId = ThreadId.make("thread:sweep-am-moved");
+        const supervisedMatchThreadId = ThreadId.make("thread:sweep-am-match");
+        const cancelledOutcome = {
+          status: "cancelled" as const,
+          at: NOW_ISO,
+          reason: "checks-failed" as const,
+        };
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+          worktreePath: path.join(scratchRootDir, "bot"),
+          pullRequests: [
+            makePullRequestLink(316, "open", {
+              endedWatch: true,
+              checksState: "failing",
+              autoMergeOutcome: cancelledOutcome,
+            }),
+          ],
+        });
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            canonicalKey: "github.com/acme/app",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://github.com/acme/app.git",
+            },
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+        const makeListedPr = (number: number): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(number),
+          title: TrimmedNonEmptyString.make(`PR ${number}`),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+          author: null,
+          headBranch: GitRefName.make(`feat/pr-${number}`),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "failing",
+        });
+        const makeCancelledLink = (number: number, nullSnapshot = false) => {
+          const link = makePullRequestLink(number, "open", {
+            endedWatch: true,
+            checksState: "failing",
+            autoMergeOutcome: cancelledOutcome,
+          });
+          return nullSnapshot ? { ...link, snapshot: null } : link;
+        };
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, botShell],
+          [
+            excludedThreadId,
+            makeThreadShell({
+              id: excludedThreadId,
+              projectId,
+              title: "Excluded",
+              branch: "feat/pr-311",
+              pullRequests: [makeCancelledLink(311)],
+            }),
+          ],
+          [
+            settledThreadId,
+            makeThreadShell({
+              id: settledThreadId,
+              projectId,
+              title: "Settled",
+              branch: "feat/pr-312",
+              settledAt: NOW_UTC,
+              pullRequests: [makeCancelledLink(312)],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane",
+              pullRequests: [makeCancelledLink(313)],
+            }),
+          ],
+          [
+            movedBranchThreadId,
+            makeThreadShell({
+              id: movedBranchThreadId,
+              projectId,
+              title: "Moved branch",
+              branch: "feat/other-branch",
+              // Null snapshot skips Step A so Step B evaluates ownership directly.
+              pullRequests: [makeCancelledLink(314, true)],
+            }),
+          ],
+          [
+            supervisedMatchThreadId,
+            makeThreadShell({
+              id: supervisedMatchThreadId,
+              projectId,
+              title: "Supervised matching branch",
+              branch: "feat/pr-315",
+              pullRequests: [makeCancelledLink(315, true)],
+            }),
+          ],
+        ]);
+        const watchInputs: Array<
+          Parameters<PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]>[0]
+        > = [];
+        const watchLayer = Layer.succeed(
+          PullRequestWatchService.PullRequestWatchService,
+          PullRequestWatchService.PullRequestWatchService.of({
+            setWatching: (
+              input: Parameters<
+                PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+              >[0],
+            ) =>
+              Effect.sync(() => {
+                watchInputs.push(input);
+                return {
+                  ...input.target,
+                  watching: true,
+                  wasWatching: false,
+                } as never;
+              }),
+          } as never),
+        );
+        const layer = makeBotSweeperTestLayer({
+          baseDir,
+          scratchRootDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+            botExcludedThreadIds: [excludedThreadId],
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          botShell,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+          projectShells: [appProject],
+          listPullRequests: () =>
+            Effect.succeed({
+              viewers: {},
+              providers: [],
+              entries: [311, 312, 313, 314, 315, 316].map(makeListedPr),
+              errors: [],
+              truncated: false,
+              nextCursors: {},
+            }),
+          pullRequestWatchLayer: watchLayer,
+          backgroundPolicyShouldRun: true,
+        });
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("10 minutes");
+          yield* TestClock.adjust(0);
+
+          assert.deepEqual(
+            watchInputs.map((input) => ({
+              threadId: input.threadId,
+              number: input.target.number,
+            })),
+            [
+              { threadId: supervisedMatchThreadId, number: 315 },
+              { threadId: botThreadId, number: 316 },
+            ],
+          );
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "narrows periodic PR sweeps to listed unsettled shells and reads all PR links from the PR index",
     () =>
       Effect.gen(function* () {
@@ -14603,6 +14811,7 @@ function makeReactorBaseHarness(input: {
     | ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
   readonly getThreadShell?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"];
   readonly getThreadRecords?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"];
+  readonly hasRunInterruptRequest?: ProjectionStore.ProjectionStoreV2["Service"]["hasRunInterruptRequest"];
   readonly getShellSnapshot?: ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"];
   readonly onCommand?: ((command: OrchestrationV2Command) => void) | undefined;
   readonly watchdogLayer?: Layer.Layer<BotWatchdogService.BotWatchdogService> | undefined;
@@ -14656,6 +14865,9 @@ function makeReactorBaseHarness(input: {
           ...(input.getThreadRecords === undefined
             ? {}
             : { getThreadRecords: input.getThreadRecords }),
+          ...(input.hasRunInterruptRequest === undefined
+            ? {}
+            : { hasRunInterruptRequest: input.hasRunInterruptRequest }),
           ...(input.getShellSnapshot === undefined
             ? {}
             : { getShellSnapshot: input.getShellSnapshot }),
@@ -14696,6 +14908,7 @@ function makeReactorRoutingHarness<ROut, E, RIn>(input: {
   readonly laneServiceLayer: Layer.Layer<ROut, E, RIn>;
   readonly getThreadShell?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"];
   readonly getThreadRecords?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"];
+  readonly hasRunInterruptRequest?: ProjectionStore.ProjectionStoreV2["Service"]["hasRunInterruptRequest"];
   readonly getShellSnapshot?: ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"];
   readonly onCommand?: ((command: OrchestrationV2Command) => void) | undefined;
   readonly watchdogLayer?: Layer.Layer<BotWatchdogService.BotWatchdogService> | undefined;
@@ -14717,6 +14930,9 @@ function makeReactorRoutingHarness<ROut, E, RIn>(input: {
       shells: input.shells,
       ...(input.getThreadShell === undefined ? {} : { getThreadShell: input.getThreadShell }),
       ...(input.getThreadRecords === undefined ? {} : { getThreadRecords: input.getThreadRecords }),
+      ...(input.hasRunInterruptRequest === undefined
+        ? {}
+        : { hasRunInterruptRequest: input.hasRunInterruptRequest }),
       ...(input.getShellSnapshot === undefined ? {} : { getShellSnapshot: input.getShellSnapshot }),
       ...(input.onCommand === undefined ? {} : { onCommand: input.onCommand }),
       ...(input.watchdogLayer === undefined ? {} : { watchdogLayer: input.watchdogLayer }),
@@ -42614,14 +42830,17 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
   );
 
   it.effect(
-    "re-arms watch for an auto-merge-cancelled open PR when a rolled_back run ends without fighting interrupted Stop",
+    "re-arms watch for an auto-merge-cancelled open PR when a rolled_back run ends without fighting interrupted Stop or queued cancellations",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(WATCHDOG_NOW_MS);
         const botThreadId = ThreadId.make("bot:pr-rollback-watch");
         const projectId = ProjectId.make("project:app");
         const workerThreadId = ThreadId.make("thread:pr-rollback-watch");
+        const laneThreadId = botLaneThreadIdFor(workerThreadId);
+        const priorRunId = RunId.make("run:thread:pr-rollback-watch:ordinal:22");
         const rolledBackRunId = RunId.make("run:thread:pr-rollback-watch:ordinal:23");
+        const queuedCancelledRunId = RunId.make("run:thread:pr-rollback-watch:ordinal:24");
         const autoMergeCancelledLink = makePullRequestLink(802, "open", {
           watched: false,
           endedWatch: true,
@@ -42639,6 +42858,17 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           checksState: "passing",
           watchHeadSha: "sha-803",
         });
+        const laneAutoMergeCancelledLink = makePullRequestLink(804, "open", {
+          watched: false,
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-804",
+          autoMergeOutcome: {
+            status: "cancelled",
+            at: NOW_ISO,
+            reason: "checks-failed",
+          },
+        });
         const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
           [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
           [
@@ -42649,10 +42879,59 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
               title: "Rollback thread",
               status: "interrupted",
               latestRunId: rolledBackRunId,
+              latestRunStopRequested: true,
               pullRequests: [autoMergeCancelledLink, explicitlyUnwatchedLink],
             }),
           ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Rollback lane",
+              pullRequests: [laneAutoMergeCancelledLink],
+            }),
+          ],
         ]);
+        let priorRunStopped = true;
+        let runRecords: ReadonlyArray<OrchestrationV2Run> = [
+          {
+            id: priorRunId,
+            threadId: workerThreadId,
+            ordinal: PositiveInt.make(22),
+            providerInstanceId: CODEX_INSTANCE_ID,
+            modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:prior-22"),
+            rootNodeId: NodeId.make("node:prior-22"),
+            activeAttemptId: RunAttemptId.make("attempt:prior-22"),
+            status: "interrupted",
+            queuePosition: null,
+            checkpointId: null,
+            contextHandoffId: null,
+            requestedAt: NOW_UTC,
+            startedAt: NOW_UTC,
+            completedAt: NOW_UTC,
+          },
+          {
+            id: rolledBackRunId,
+            threadId: workerThreadId,
+            ordinal: PositiveInt.make(23),
+            providerInstanceId: CODEX_INSTANCE_ID,
+            modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:rb-23"),
+            rootNodeId: NodeId.make("node:rb-23"),
+            activeAttemptId: RunAttemptId.make("attempt:rb-23"),
+            status: "rolled_back",
+            queuePosition: null,
+            checkpointId: null,
+            contextHandoffId: null,
+            requestedAt: NOW_UTC,
+            startedAt: NOW_UTC,
+            completedAt: NOW_UTC,
+          },
+        ];
         const lane = yield* makeRecordingLaneService(botThreadId);
         const watchCalls: Array<RecordedPullRequestWatchCall> = [];
         const harness = yield* makeReactorRoutingHarness({
@@ -42664,6 +42943,9 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
             botAutoRemediate: true,
           },
           shells,
+          getThreadRecords: () => Effect.succeed({ runs: runRecords } as never),
+          hasRunInterruptRequest: (_threadId, runId) =>
+            Effect.succeed(runId === priorRunId ? priorRunStopped : false),
           laneServiceLayer: lane.layer,
           pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
         });
@@ -42673,7 +42955,7 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           yield* reactor.start();
           yield* TestClock.adjust(0);
 
-          // An interrupted (user-stopped) run must not fight Stop by re-arming PR watches.
+          // 1. An interrupted (user-stopped) run must not fight Stop by re-arming PR watches.
           yield* Queue.offer(
             harness.domainEvents,
             makeSupervisionRunEvent({
@@ -42688,18 +42970,52 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           yield* TestClock.adjust(0);
           assert.deepEqual(watchCalls, []);
 
-          // Once that stopped run is rolled back, re-arm the auto-merge-cancelled PR only.
+          // 2. Cancelling a never-started queued run (startedAt: null) must not re-arm watches.
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerThreadId,
+              runId: queuedCancelledRunId,
+              status: "cancelled",
+              startedAt: null,
+              suffix: "queued-cancel-watch",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(watchCalls, []);
+
+          // 3. Rolling back onto a stopped prior run must not re-arm target or lane-owned watches.
           shells.set(
             workerThreadId,
             makeThreadShell({
               id: workerThreadId,
               projectId,
               title: "Rollback thread",
-              status: "rolled_back",
-              latestRunId: rolledBackRunId,
+              status: "completed",
+              latestRunId: priorRunId,
+              latestRunStopRequested: false,
               pullRequests: [autoMergeCancelledLink, explicitlyUnwatchedLink],
             }),
           );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerThreadId,
+              runId: rolledBackRunId,
+              status: "rolled_back",
+              suffix: "rollback-onto-stopped-prior",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(watchCalls, []);
+
+          // 4. Rolling back onto an unstopped completed run re-arms target + lane auto-merge-cancelled PRs only.
+          priorRunStopped = false;
+          runRecords = [{ ...runRecords[0]!, status: "completed" }, runRecords[1]!];
           yield* Queue.offer(
             harness.domainEvents,
             makeSupervisionRunEvent({
@@ -42719,7 +43035,10 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
               number: call.target.number,
               watching: call.watching,
             })),
-            [{ threadId: workerThreadId, number: 802, watching: true }],
+            [
+              { threadId: workerThreadId, number: 802, watching: true },
+              { threadId: laneThreadId, number: 804, watching: true },
+            ],
           );
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),

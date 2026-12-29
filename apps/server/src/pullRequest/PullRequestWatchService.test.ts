@@ -620,6 +620,15 @@ describe("PullRequestWatchService", () => {
                   reason: "unreadable",
                 },
               }),
+              makeLink(34, {
+                headBranch: "auto-merge-explicit-unwatch-before-rearm",
+                endedWatch: cancelledWatch,
+                autoMergeOutcome: {
+                  status: "cancelled",
+                  at: "2026-08-20T00:05:00.000Z",
+                  reason: "head-changed",
+                },
+              }),
             ]),
             detailChecks: [{ name: "Test Web 2", status: "failure", description: null, url: null }],
           });
@@ -630,6 +639,33 @@ describe("PullRequestWatchService", () => {
             { skipIfPreviouslyWatched: true, until: "merged" },
           );
           expect(unreadable).toMatchObject({ number: 32, watching: false, wasWatching: false });
+
+          // Explicit unwatch on an already-unwatched rewatchable auto-merge cancellation clears
+          // autoMergeOutcome so later conditional auto-watches do not re-arm it.
+          const explicitlyUnwatched = yield* harness.setWatching(false, {
+            repository: "t3tools/t3code",
+            number: 34,
+          });
+          expect(explicitlyUnwatched).toMatchObject({
+            number: 34,
+            watching: false,
+            wasWatching: false,
+          });
+          const afterDirectUnwatch = (yield* harness.getThread())?.pullRequests?.find(
+            (link) => link.number === 34,
+          );
+          expect(afterDirectUnwatch?.endedWatch).toBeDefined();
+          expect(afterDirectUnwatch?.autoMergeOutcome).toBeUndefined();
+          const skippedAfterDirectUnwatch = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 34 },
+            { skipIfPreviouslyWatched: true, until: "merged" },
+          );
+          expect(skippedAfterDirectUnwatch).toMatchObject({
+            number: 34,
+            watching: false,
+            wasWatching: false,
+          });
 
           const rearmed = yield* harness.setWatching(
             true,

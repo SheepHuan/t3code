@@ -41,6 +41,7 @@ import {
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
+  latestExecutedRun,
   latestRootProviderFailure,
   latestUnheldRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -3064,6 +3065,31 @@ const make = Effect.gen(function* () {
     yield* clearThreadPrFaultStates([threadId]);
   });
 
+  const isTargetThreadStopped = Effect.fnUntraced(function* (
+    targetThreadId: ThreadId,
+    shell?: OrchestrationV2ThreadShell | null,
+  ): Effect.fn.Return<boolean, never, never> {
+    if (shell?.latestRunStopRequested === true) return true;
+    const getThreadRecords = readOptionalServiceMember(() => projections.getThreadRecords);
+    const hasRunInterruptRequest = readOptionalServiceMember(
+      () => projections.hasRunInterruptRequest,
+    );
+    if (getThreadRecords === null || hasRunInterruptRequest === null) return false;
+    const records = yield* Effect.suspend(() => getThreadRecords(targetThreadId, ["runs"])).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+      ),
+    );
+    if (records === null) return false;
+    const latest = latestExecutedRun(records.runs.filter((run) => run.status !== "rolled_back"));
+    if (latest === null) return false;
+    return yield* Effect.suspend(() => hasRunInterruptRequest(targetThreadId, latest.id)).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(false),
+      ),
+    );
+  });
+
   const isSupervisedThreadStillEligible = Effect.fn(
     "BotWatchReactor.isSupervisedThreadStillEligible",
   )(function* (targetThreadId: ThreadId) {
@@ -3072,6 +3098,9 @@ const make = Effect.gen(function* () {
     const shell = shellRead.shell;
     if (shell === null) return false;
     if (shell.deletedAt !== null || shell.archivedAt !== null || isSettledThreadShell(shell)) {
+      return false;
+    }
+    if (yield* isTargetThreadStopped(targetThreadId, shell)) {
       return false;
     }
     const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -3092,6 +3121,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<boolean, never, never> {
     if (Option.isNone(pullRequestWatches)) return false;
     if (!isAutoWatchableOpenPullRequest(link)) return false;
+    if (yield* isTargetThreadStopped(thread.id, thread)) return false;
     const latestSettings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (
       latestSettings === null ||
@@ -5816,7 +5846,8 @@ const make = Effect.gen(function* () {
               : undefined;
           const shouldReconcileStoppedWatches =
             Option.isSome(pullRequestWatches) &&
-            (event.payload.status === "rolled_back" || event.payload.status === "cancelled");
+            (event.payload.status === "rolled_back" ||
+              (event.payload.status === "cancelled" && event.payload.startedAt !== null));
           if (held !== undefined || shouldReconcileStoppedWatches) {
             const [settings, thread] = yield* Effect.all([
               serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
@@ -5847,7 +5878,9 @@ const make = Effect.gen(function* () {
             if (
               shouldReconcileStoppedWatches &&
               isCompletedRunTargetEligible(thread, settings) &&
-              !isThreadActivelyRunning(thread)
+              !isThreadActivelyRunning(thread) &&
+              thread.status !== "interrupted" &&
+              !(yield* isTargetThreadStopped(event.threadId, thread))
             ) {
               const merged = yield* readMergedVisiblePullRequestsForThread(event.threadId, thread);
               if (merged.ok) {

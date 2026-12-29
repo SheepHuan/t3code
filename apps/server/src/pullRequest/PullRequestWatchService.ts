@@ -592,7 +592,10 @@ const make = Effect.gen(function* () {
       stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
       stopping = callKey;
       lastStop.set(callKey, { call, through: Infinity });
-      if (before?.watch !== undefined) {
+      if (
+        before !== undefined &&
+        (before.watch !== undefined || isRewatchableAutoMergeCancellation(before))
+      ) {
         const uuid = yield* random.uuidV4().pipe(Effect.orDie);
         yield* engine
           .dispatch({

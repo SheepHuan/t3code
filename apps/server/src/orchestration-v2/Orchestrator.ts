@@ -1115,6 +1115,7 @@ function withPullRequestWatch(
   link: ThreadPullRequestLink,
   watch: ThreadPullRequestWatch | undefined,
   autoMergeOutcome?: ThreadPullRequestAutoMergeOutcome,
+  options?: { readonly clearAutoMergeOutcome?: boolean },
 ): ThreadPullRequestLink {
   const { watch: previous, endedWatch, autoMergeOutcome: previousOutcome, ...rest } = link;
   if (watch !== undefined) {
@@ -1128,8 +1129,12 @@ function withPullRequestWatch(
   }
   const ended = previous ?? endedWatch;
   // Clear a carried-over outcome whenever an active watch ends without a new outcome,
-  // so an explicit unwatch, Stop, or limit stop is never confused with auto-merge cancellation.
-  const nextOutcome = autoMergeOutcome ?? (previous !== undefined ? undefined : previousOutcome);
+  // or when an explicit unwatch converts a rewatchable auto-merge cancellation to unwatched.
+  const nextOutcome =
+    autoMergeOutcome ??
+    (previous !== undefined || options?.clearAutoMergeOutcome === true
+      ? undefined
+      : previousOutcome);
   return {
     ...rest,
     ...(ended !== undefined ? { endedWatch: withoutAutoMerge(ended) } : {}),
@@ -6865,7 +6870,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       },
                       command.until,
                     );
-          if (watch === existing.watch && links === linked) return thread;
+          const clearingRewatchableAutoMergeCancel =
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            existing.watch === undefined &&
+            isRewatchableAutoMergeCancellation(existing);
+          if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
+            return thread;
+          }
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
               ? command.endedWatch
@@ -6882,6 +6894,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     final ? { ...link, watch: final } : link,
                     watch,
                     autoMergeOutcome,
+                    { clearAutoMergeOutcome: clearingRewatchableAutoMergeCancel },
                   )
                 : link,
             ),
