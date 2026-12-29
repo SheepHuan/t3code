@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { RequirementsSettings } from "../components/settings/RequirementsSettings";
-export const Route = createFileRoute("/_chat/settings/requirements")({
-  component: RequirementsSettings,
-});
+
+// Merged into /settings/source-control; the settings route redirects old links.
+export const Route = createFileRoute("/_chat/settings/requirements")({});

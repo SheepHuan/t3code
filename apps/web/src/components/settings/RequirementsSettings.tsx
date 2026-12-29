@@ -861,7 +861,7 @@ function ProjectIssueSources({ groups }: { groups: Group[] }) {
   );
 }
 
-export function RequirementsSettings() {
+export function RequirementsSettings({ embedded = false }: { readonly embedded?: boolean } = {}) {
   const t = useUiTranslation();
   const { scope, search, environments, connectedEnvironments } = useSettingsScope();
   const projects = useProjects().filter(
@@ -878,8 +878,8 @@ export function RequirementsSettings() {
     environment,
     projects: projects.filter((p) => p.environmentId === environment.environmentId),
   }));
-  return (
-    <SettingsPageContainer>
+  const content = (
+    <>
       {environments
         .filter((entry) => entry.connection.phase !== "connected")
         .map((entry) => (
@@ -899,6 +899,7 @@ export function RequirementsSettings() {
         key={`${JSON.stringify(search)}/${projects.map(projectKey).join(",")}`}
         groups={groups}
       />
-    </SettingsPageContainer>
+    </>
   );
+  return embedded ? content : <SettingsPageContainer>{content}</SettingsPageContainer>;
 }

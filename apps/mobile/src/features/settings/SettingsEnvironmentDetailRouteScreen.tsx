@@ -353,7 +353,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             <SettingsSection>
               <ListRow
                 icon="person.2"
-                label={gt`Paired devices`}
+                label={gt`Remote & access`}
                 description={gt`Pairing links and the clients that can connect.`}
                 onPress={() => navigation.navigate("SettingsAccess", { environmentId })}
               />

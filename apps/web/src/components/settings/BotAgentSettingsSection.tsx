@@ -42,8 +42,8 @@ import {
   type ThreadId,
   type UnifiedSettings,
 } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
 import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
 
@@ -98,6 +98,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { WechatSettings } from "./WechatSettings";
 import { useSearchableSetting, type SettingsSearchItemId } from "./settingsSearch";
 
 const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
@@ -108,7 +109,6 @@ const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
   "bot-watchdog-semantic-inspection",
   "bot-auto-triage-new-issues",
   "bot-activity-window",
-  "bot-wechat",
   "bot-details-items",
 ];
 
@@ -571,6 +571,7 @@ export function BotSettingsPanel() {
       <BotAgentSettingsSection
         key={`bot:${activeEnvironment.environmentId}`}
         environmentId={activeEnvironment.environmentId}
+        environmentLabel={activeEnvironment.label}
         settings={settings}
       />
     </SettingsPageContainer>
@@ -621,19 +622,7 @@ function BotEnableCard({
         serverScoped
         title={gt`Enable ${{ name: botName }}`}
         settingKeys={["botEnabled"]}
-        description={
-          <T>
-            Turn it on to save the setting immediately, or manage it in{" "}
-            <Link
-              to="/settings/labs"
-              hash="bot-beta"
-              className="text-foreground underline underline-offset-2"
-            >
-              Labs settings
-            </Link>
-            .
-          </T>
-        }
+        description={gt`Turn it on to save the setting immediately and start supervising threads.`}
         status={permitted ? undefined : gt`This connection cannot change settings.`}
         control={
           <Switch
@@ -852,9 +841,11 @@ function BotModelRow({
 
 function BotAgentSettingsSection({
   environmentId,
+  environmentLabel,
   settings,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly settings: ServerSettings;
 }) {
   const gt = useGT();
@@ -1004,594 +995,272 @@ function BotAgentSettingsSection({
   };
 
   return (
-    <SettingsSection
-      id="bot"
-      title={botDisplayName}
-      icon={<BotPetIcon environmentId={environmentId} />}
-      description={gt`Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.`}
-    >
-      <SettingsRow
-        serverScoped
-        title={gt`Enable ${{ name: botDisplayName }}`}
-        settingKeys={["botEnabled"]}
-        description={gt`Keep ${{ name: botDisplayName }} active on this environment to coordinate threads and deliveries.`}
-        control={
-          <Switch
-            checked={settings.botEnabled}
-            disabled={isSaving("botEnabled") || !permitted}
-            aria-label={gt`Enable ${{ name: botDisplayName }}`}
-            onCheckedChange={(checked) => void patchSettings({ botEnabled: Boolean(checked) })}
-          />
-        }
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-name")}
-        title={gt`Name`}
-        settingKeys={["botName"]}
-        description={gt`Display name shown in navigation shortcuts, headers, and @ mentions (for example, @${{ name: botDisplayName }}).`}
-        resetAction={
-          settings.botName !== DEFAULT_BOT_NAME ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset name to default`}
-              onClick={() => {
-                setNameDraft(DEFAULT_BOT_NAME);
-                void patchSettings({ botName: DEFAULT_BOT_NAME });
-              }}
-            />
-          ) : null
-        }
-        control={
-          <div className="w-full sm:w-56">
-            <Input
-              id={`${formId}-bot-name`}
-              size="sm"
-              value={nameDraft}
-              maxLength={80}
-              placeholder={DEFAULT_BOT_NAME}
-              aria-label={gt`Assistant name`}
-              disabled={isSaving("botName") || !permitted}
-              onChange={(event) => setNameDraft(event.target.value)}
-              onBlur={commitName}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitName();
-                } else if (event.key === "Escape") {
-                  setNameDraft(settings.botName);
-                }
-              }}
-            />
-          </div>
-        }
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-pet-style")}
-        title={gt`Pet style`}
-        settingKeys={["botPetStyle"]}
-        description={gt`Choose the default pet style for ${{ name: botDisplayName }} on this environment. Custom pets sync automatically across connected machines.`}
-        resetAction={
-          settings.botPetStyle !== DEFAULT_BOT_PET_STYLE ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset pet style to default`}
-              onClick={() => void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE })}
-            />
-          ) : null
-        }
-        control={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <ToggleGroup
-              variant="outline"
-              size="sm"
-              aria-label={gt`Pet style`}
-              value={[settings.botPetStyle]}
-              onValueChange={(next) => {
-                const selected = next[0];
-                if (isBotPetStyle(selected) && selected !== settings.botPetStyle) {
-                  void patchSettings({ botPetStyle: selected });
-                }
-              }}
-            >
-              <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
-                <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
-                {gt`Dewey`}
-              </Toggle>
-              <Toggle value="pixel_cat" disabled={isSaving("botPetStyle") || !permitted}>
-                <BotPetIcon petStyle="pixel_cat" iconClassName="size-4.5" />
-                {gt`Pixel cat`}
-              </Toggle>
-              {customPetCatalog.activePacks.map((pack) => {
-                const styleRef = customBotPetStyle(pack.id);
-                return (
-                  <Toggle
-                    key={pack.id}
-                    value={styleRef}
-                    disabled={isSaving("botPetStyle") || !permitted}
-                  >
-                    <BotPetIcon petStyle={styleRef} iconClassName="size-4.5" />
-                    <span className="max-w-24 truncate">{pack.name}</span>
-                  </Toggle>
-                );
-              })}
-            </ToggleGroup>
-            {supportsBotPets && permitted ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => {
-                  setEditingPet(null);
-                  setCreatorOpen(true);
-                }}
-              >
-                <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
-                {gt`Create from photo`}
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
-
-      {supportsBotPets && customPetCatalog.activePacks.length > 0 ? (
+    <>
+      <SettingsSection
+        id="bot"
+        title={botDisplayName}
+        icon={<BotPetIcon environmentId={environmentId} />}
+        description={gt`Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.`}
+      >
         <SettingsRow
           serverScoped
-          title={gt`Custom pets`}
-          description={gt`Synced across linked peers and connected machines.`}
+          title={gt`Enable ${{ name: botDisplayName }}`}
+          settingKeys={["botEnabled"]}
+          description={gt`Keep ${{ name: botDisplayName }} active on this environment to coordinate threads and deliveries.`}
           control={
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              {customPetCatalog.activePacks.map((pack) => {
-                const styleRef = customBotPetStyle(pack.id);
-                const syncStatus = customPetSyncCounts.get(pack.id);
-                const canDeletePack =
-                  botPetDeletePermissions.get(resolveDeleteTargetEnvId(pack)) === true;
-                return (
-                  <div
-                    key={pack.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 py-1 ps-2 pe-1 text-xs"
-                  >
-                    <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
-                    <span className="max-w-28 truncate text-foreground">{pack.name}</span>
-                    {syncStatus !== undefined && syncStatus.totalCapableCount > 1 ? (
-                      <SharedTooltipTrigger
-                        label={gt`Synced on ${{ synced: syncStatus.syncedCount }} of ${{ total: syncStatus.totalCapableCount }} connected machines`}
-                        render={
-                          <span className="rounded bg-background/80 px-1 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground" />
-                        }
-                      >
-                        {syncStatus.syncedCount}/{syncStatus.totalCapableCount}
-                      </SharedTooltipTrigger>
-                    ) : null}
-                    {permitted ? (
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={gt`Edit ${{ name: pack.name }}`}
-                        onClick={() => {
-                          setEditingPet(pack);
-                          setCreatorOpen(true);
-                        }}
-                      >
-                        <PencilIcon aria-hidden strokeWidth={1.5} className="size-3" />
-                      </Button>
-                    ) : null}
-                    {canDeletePack ? (
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        disabled={deletingPetId === pack.id}
-                        aria-label={gt`Delete ${{ name: pack.name }}`}
-                        onClick={() => void handleDeleteCustomPet(pack)}
-                      >
-                        {deletingPetId === pack.id ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
-                        )}
-                      </Button>
-                    ) : null}
-                  </div>
-                );
-              })}
+            <Switch
+              checked={settings.botEnabled}
+              disabled={isSaving("botEnabled") || !permitted}
+              aria-label={gt`Enable ${{ name: botDisplayName }}`}
+              onCheckedChange={(checked) => void patchSettings({ botEnabled: Boolean(checked) })}
+            />
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-name")}
+          title={gt`Name`}
+          settingKeys={["botName"]}
+          description={gt`Display name shown in navigation shortcuts, headers, and @ mentions (for example, @${{ name: botDisplayName }}).`}
+          resetAction={
+            settings.botName !== DEFAULT_BOT_NAME ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset name to default`}
+                onClick={() => {
+                  setNameDraft(DEFAULT_BOT_NAME);
+                  void patchSettings({ botName: DEFAULT_BOT_NAME });
+                }}
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-56">
+              <Input
+                id={`${formId}-bot-name`}
+                size="sm"
+                value={nameDraft}
+                maxLength={80}
+                placeholder={DEFAULT_BOT_NAME}
+                aria-label={gt`Assistant name`}
+                disabled={isSaving("botName") || !permitted}
+                onChange={(event) => setNameDraft(event.target.value)}
+                onBlur={commitName}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitName();
+                  } else if (event.key === "Escape") {
+                    setNameDraft(settings.botName);
+                  }
+                }}
+              />
             </div>
           }
         />
-      ) : null}
 
-      <SettingsRow
-        devicePreference
-        {...searchableSetting("bot-pet-style-env-override")}
-        title={gt`Pet style for this environment on this device`}
-        description={gt`Show a different pet for this environment on this device without changing other devices.`}
-        resetAction={
-          envClientOverride !== null ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset environment device pet override`}
-              onClick={() => updateEnvClientOverride(null)}
-            />
-          ) : null
-        }
-        control={
-          <div className="w-full sm:w-64">
-            <Select
-              value={envOverrideSelectValue}
-              onValueChange={(value) => {
-                if (value === "follow") {
-                  if (envClientOverride !== null) updateEnvClientOverride(null);
-                  return;
-                }
-                if (isBotPetStyle(value) && value !== envClientOverride) {
-                  updateEnvClientOverride(value);
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={gt`Pet style for this environment on this device`}
-              >
-                <SelectValue>
-                  {envClientOverride === null ? (
-                    gt`Follow device or environment`
-                  ) : (
-                    <span className="inline-flex items-center gap-2">
-                      <BotPetIcon petStyle={envClientOverride} iconClassName="size-4" />
-                      <span className="truncate">{labelForPetStyle(envClientOverride)}</span>
-                    </span>
-                  )}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="follow">{gt`Follow device or environment`}</SelectItem>
-                <SelectItem value="dewey">
-                  <span className="inline-flex items-center gap-2">
-                    <BotPetIcon petStyle="dewey" iconClassName="size-4" />
-                    <span>{gt`Dewey`}</span>
-                  </span>
-                </SelectItem>
-                <SelectItem value="pixel_cat">
-                  <span className="inline-flex items-center gap-2">
-                    <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
-                    <span>{gt`Pixel cat`}</span>
-                  </span>
-                </SelectItem>
-                {customPetCatalog.activePacks.map((pack) => {
-                  const styleRef = customBotPetStyle(pack.id);
-                  return (
-                    <SelectItem key={pack.id} value={styleRef}>
-                      <span className="inline-flex items-center gap-2">
-                        <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
-                        <span className="truncate">{pack.name}</span>
-                      </span>
-                    </SelectItem>
-                  );
-                })}
-              </SelectPopup>
-            </Select>
-          </div>
-        }
-      />
-
-      <SettingsRow
-        devicePreference
-        {...searchableSetting("bot-pet-style-override")}
-        title={gt`Pet style on this device`}
-        description={gt`Override ${{ name: botDisplayName }}'s pet style across every environment on this client.`}
-        resetAction={
-          clientPetStyleOverride !== null ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset device pet style to follow environment`}
-              onClick={() => void updateClientSettings({ botPetStyleOverride: null })}
-            />
-          ) : null
-        }
-        control={
-          <div className="w-full sm:w-64">
-            <Select
-              value={clientOverrideSelectValue}
-              onValueChange={(value) => {
-                if (value === "follow") {
-                  if (clientPetStyleOverride !== null) {
-                    void updateClientSettings({ botPetStyleOverride: null });
-                  }
-                  return;
-                }
-                if (isBotPetStyle(value) && value !== clientPetStyleOverride) {
-                  void updateClientSettings({ botPetStyleOverride: value });
-                }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Pet style on this device`}>
-                <SelectValue>
-                  {clientPetStyleOverride === null ? (
-                    gt`Follow environment (${{ style: envPetStyleLabel }})`
-                  ) : (
-                    <span className="inline-flex items-center gap-2">
-                      <BotPetIcon petStyle={clientPetStyleOverride} iconClassName="size-4" />
-                      <span className="truncate">{labelForPetStyle(clientPetStyleOverride)}</span>
-                    </span>
-                  )}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="follow">
-                  {gt`Follow environment (${{ style: envPetStyleLabel }})`}
-                </SelectItem>
-                <SelectItem value="dewey">
-                  <span className="inline-flex items-center gap-2">
-                    <BotPetIcon petStyle="dewey" iconClassName="size-4" />
-                    <span>{gt`Dewey`}</span>
-                  </span>
-                </SelectItem>
-                <SelectItem value="pixel_cat">
-                  <span className="inline-flex items-center gap-2">
-                    <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
-                    <span>{gt`Pixel cat`}</span>
-                  </span>
-                </SelectItem>
-                {customPetCatalog.activePacks.map((pack) => {
-                  const styleRef = customBotPetStyle(pack.id);
-                  return (
-                    <SelectItem key={pack.id} value={styleRef}>
-                      <span className="inline-flex items-center gap-2">
-                        <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
-                        <span className="truncate">{pack.name}</span>
-                      </span>
-                    </SelectItem>
-                  );
-                })}
-              </SelectPopup>
-            </Select>
-          </div>
-        }
-      />
-
-      <BotPetCreatorDialog
-        open={creatorOpen}
-        onOpenChange={(nextOpen) => {
-          setCreatorOpen(nextOpen);
-          if (!nextOpen) setEditingPet(null);
-        }}
-        environmentId={environmentId}
-        editingPet={editingPet}
-        onSaved={(style) => {
-          if (editingPet === null && permitted) {
-            void patchSettings({ botPetStyle: style });
-          }
-        }}
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-entry-placement")}
-        title={gt`Entry position`}
-        settingKeys={["botEntryPlacement"]}
-        description={gt`Choose where ${{ name: botDisplayName }} appears in chat.`}
-        resetAction={
-          entryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset entry position to default`}
-              onClick={() => void patchSettings({ botEntryPlacement: DEFAULT_BOT_ENTRY_PLACEMENT })}
-            />
-          ) : null
-        }
-        control={
-          <div className="w-full sm:w-64">
-            <Select
-              value={entryPlacement}
-              disabled={isSaving("botEntryPlacement") || !permitted}
-              onValueChange={(value) => {
-                if (!isCanonicalBotEntryPlacement(value) || value === entryPlacement) return;
-                void patchSettings({ botEntryPlacement: value });
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Entry position`}>
-                <SelectValue>
-                  {entryPlacement === "topbar_capsule"
-                    ? gt`Top bar capsule`
-                    : entryPlacement === "corner_pet"
-                      ? gt`Bottom-right corner pet`
-                      : gt`Composer pet (default)`}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="composer_pet">{gt`Composer pet (default)`}</SelectItem>
-                <SelectItem value="topbar_capsule">{gt`Top bar capsule`}</SelectItem>
-                <SelectItem value="corner_pet">{gt`Bottom-right corner pet`}</SelectItem>
-              </SelectPopup>
-            </Select>
-          </div>
-        }
-      />
-
-      <BotModelRow
-        environmentId={environmentId}
-        settingId="bot-model"
-        settingKey="botModelSelection"
-        title={gt`Model`}
-        description={gt`Choose a dedicated model for ${{ name: botDisplayName }}, or let it follow your ready default provider automatically.`}
-        autoLabel={gt`Automatic (ready default)`}
-        customLabel={gt`Custom model`}
-        resetCustomAriaLabel={gt`Reset model to automatic`}
-        value={settings.botModelSelection}
-        saving={isSaving("botModelSelection")}
-        permitted={permitted}
-        environmentSettings={environmentSettings}
-        providers={providers}
-        onChange={(next) => void patchSettings({ botModelSelection: next })}
-      />
-
-      <BotModelRow
-        environmentId={environmentId}
-        settingId="bot-supervision-model"
-        settingKey="botLaneModelSelection"
-        title={gt`Supervision model`}
-        description={gt`Use a lightweight, fast model for background supervision and remediation, or reuse the same model as ${{ name: botDisplayName }}.`}
-        autoLabel={gt`Same as ${{ name: botDisplayName }}`}
-        customLabel={gt`Custom model`}
-        resetCustomAriaLabel={gt`Reset supervision model to same as ${{ name: botDisplayName }}`}
-        value={settings.botLaneModelSelection}
-        saving={isSaving("botLaneModelSelection")}
-        permitted={permitted}
-        environmentSettings={environmentSettings}
-        providers={providers}
-        onChange={(next) => void patchSettings({ botLaneModelSelection: next })}
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-supervision-scope")}
-        title={gt`Supervision`}
-        settingKeys={["botGlobalSupervision"]}
-        description={
-          settings.botGlobalSupervision
-            ? gt`Automatically supervise all active top-level threads on this environment unless paused per thread.`
-            : gt`Supervise only threads where you @-mention ${{ name: botDisplayName }}, threads it starts, or threads manually resumed in the thread menu.`
-        }
-        control={
-          <div className="w-full sm:w-64">
-            <Select
-              value={settings.botGlobalSupervision ? "all" : "mentions"}
-              disabled={isSaving("botGlobalSupervision") || !permitted}
-              onValueChange={(value) => {
-                if (value !== "all" && value !== "mentions") return;
-                const nextGlobal = value === "all";
-                if (nextGlobal === settings.botGlobalSupervision) return;
-                void patchSettings({ botGlobalSupervision: nextGlobal });
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Supervision scope`}>
-                <SelectValue>
-                  {settings.botGlobalSupervision
-                    ? gt`Supervise all active threads`
-                    : gt`Only threads I @-mention`}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="all">{gt`Supervise all active threads`}</SelectItem>
-                <SelectItem value="mentions">{gt`Only threads I @-mention`}</SelectItem>
-              </SelectPopup>
-            </Select>
-          </div>
-        }
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-auto-remediate")}
-        title={gt`Automatically fix issues before reporting`}
-        settingKeys={["botAutoRemediate"]}
-        description={gt`Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.`}
-        control={
-          <Switch
-            checked={settings.botAutoRemediate}
-            disabled={isSaving("botAutoRemediate") || !permitted}
-            onCheckedChange={(checked) =>
-              void patchSettings({ botAutoRemediate: Boolean(checked) })
-            }
-            aria-label={gt`Automatically fix issues before reporting`}
-          />
-        }
-      />
-
-      <SettingsRow
-        serverScoped
-        {...searchableSetting("bot-custom-instructions")}
-        title={gt`Custom instructions`}
-        settingKeys={["botCustomInstructions"]}
-        description={gt`Additional persona, workflow, or repository guidelines synced to ${{ name: botDisplayName }}'s AGENTS.md.`}
-      >
-        <div className="mt-2 grid gap-2">
-          <Textarea
-            id={`${formId}-bot-instructions`}
-            value={instructionsDraft}
-            maxLength={16000}
-            rows={4}
-            placeholder={gt`Add custom instructions for ${{ name: botDisplayName }}…`}
-            aria-label={gt`Custom instructions`}
-            disabled={isSaving("botCustomInstructions") || !permitted}
-            onChange={(event) => setInstructionsDraft(event.target.value)}
-            onBlur={commitInstructions}
-          />
-          {instructionsDirty ? (
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={isSaving("botCustomInstructions")}
-                onClick={() => setInstructionsDraft(settings.botCustomInstructions)}
-              >
-                {gt`Discard`}
-              </Button>
-              <Button
-                size="xs"
-                disabled={isSaving("botCustomInstructions") || !permitted}
-                onClick={commitInstructions}
-              >
-                {isSaving("botCustomInstructions") ? <Spinner /> : null}
-                {gt`Save`}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      </SettingsRow>
-
-      <AdvancedSettings targetIds={ADVANCED_BOT_SETTING_IDS.map((id) => searchableSetting(id).id)}>
         <SettingsRow
           serverScoped
-          {...searchableSetting("bot-thread-memory-handoff")}
-          title={gt`Thread memory handoff`}
-          settingKeys={["botThreadMemoryHandoff"]}
-          description={gt`Control whether scoped memories are passed to threads launched by ${{ name: botDisplayName }}. Router decides keeps context lean by attaching only selected items when relevant.`}
+          {...searchableSetting("bot-pet-style")}
+          title={gt`Pet style`}
+          settingKeys={["botPetStyle"]}
+          description={gt`Choose the default pet style for ${{ name: botDisplayName }} on this environment. Custom pets sync automatically across connected machines.`}
           resetAction={
-            settings.botThreadMemoryHandoff !== DEFAULT_BOT_THREAD_MEMORY_HANDOFF ? (
+            settings.botPetStyle !== DEFAULT_BOT_PET_STYLE ? (
               <SettingResetButton
-                ariaLabel={gt`Reset memory handoff mode to default`}
-                onClick={() =>
-                  void patchSettings({
-                    botThreadMemoryHandoff: DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
-                  })
-                }
+                ariaLabel={gt`Reset pet style to default`}
+                onClick={() => void patchSettings({ botPetStyle: DEFAULT_BOT_PET_STYLE })}
+              />
+            ) : null
+          }
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <ToggleGroup
+                variant="outline"
+                size="sm"
+                aria-label={gt`Pet style`}
+                value={[settings.botPetStyle]}
+                onValueChange={(next) => {
+                  const selected = next[0];
+                  if (isBotPetStyle(selected) && selected !== settings.botPetStyle) {
+                    void patchSettings({ botPetStyle: selected });
+                  }
+                }}
+              >
+                <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
+                  <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
+                  {gt`Dewey`}
+                </Toggle>
+                <Toggle value="pixel_cat" disabled={isSaving("botPetStyle") || !permitted}>
+                  <BotPetIcon petStyle="pixel_cat" iconClassName="size-4.5" />
+                  {gt`Pixel cat`}
+                </Toggle>
+                {customPetCatalog.activePacks.map((pack) => {
+                  const styleRef = customBotPetStyle(pack.id);
+                  return (
+                    <Toggle
+                      key={pack.id}
+                      value={styleRef}
+                      disabled={isSaving("botPetStyle") || !permitted}
+                    >
+                      <BotPetIcon petStyle={styleRef} iconClassName="size-4.5" />
+                      <span className="max-w-24 truncate">{pack.name}</span>
+                    </Toggle>
+                  );
+                })}
+              </ToggleGroup>
+              {supportsBotPets && permitted ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    setEditingPet(null);
+                    setCreatorOpen(true);
+                  }}
+                >
+                  <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+                  {gt`Create from photo`}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+
+        {supportsBotPets && customPetCatalog.activePacks.length > 0 ? (
+          <SettingsRow
+            serverScoped
+            title={gt`Custom pets`}
+            description={gt`Synced across linked peers and connected machines.`}
+            control={
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {customPetCatalog.activePacks.map((pack) => {
+                  const styleRef = customBotPetStyle(pack.id);
+                  const syncStatus = customPetSyncCounts.get(pack.id);
+                  const canDeletePack =
+                    botPetDeletePermissions.get(resolveDeleteTargetEnvId(pack)) === true;
+                  return (
+                    <div
+                      key={pack.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 py-1 ps-2 pe-1 text-xs"
+                    >
+                      <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                      <span className="max-w-28 truncate text-foreground">{pack.name}</span>
+                      {syncStatus !== undefined && syncStatus.totalCapableCount > 1 ? (
+                        <SharedTooltipTrigger
+                          label={gt`Synced on ${{ synced: syncStatus.syncedCount }} of ${{ total: syncStatus.totalCapableCount }} connected machines`}
+                          render={
+                            <span className="rounded bg-background/80 px-1 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground" />
+                          }
+                        >
+                          {syncStatus.syncedCount}/{syncStatus.totalCapableCount}
+                        </SharedTooltipTrigger>
+                      ) : null}
+                      {permitted ? (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt`Edit ${{ name: pack.name }}`}
+                          onClick={() => {
+                            setEditingPet(pack);
+                            setCreatorOpen(true);
+                          }}
+                        >
+                          <PencilIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                        </Button>
+                      ) : null}
+                      {canDeletePack ? (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          disabled={deletingPetId === pack.id}
+                          aria-label={gt`Delete ${{ name: pack.name }}`}
+                          onClick={() => void handleDeleteCustomPet(pack)}
+                        >
+                          {deletingPetId === pack.id ? (
+                            <Spinner className="size-3" />
+                          ) : (
+                            <Trash2Icon aria-hidden strokeWidth={1.5} className="size-3" />
+                          )}
+                        </Button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            }
+          />
+        ) : null}
+
+        <SettingsRow
+          devicePreference
+          {...searchableSetting("bot-pet-style-env-override")}
+          title={gt`Pet style for this environment on this device`}
+          description={gt`Show a different pet for this environment on this device without changing other devices.`}
+          resetAction={
+            envClientOverride !== null ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset environment device pet override`}
+                onClick={() => updateEnvClientOverride(null)}
               />
             ) : null
           }
           control={
             <div className="w-full sm:w-64">
               <Select
-                value={settings.botThreadMemoryHandoff}
-                disabled={isSaving("botThreadMemoryHandoff") || !permitted}
+                value={envOverrideSelectValue}
                 onValueChange={(value) => {
-                  if (
-                    !isBotThreadMemoryHandoffMode(value) ||
-                    value === settings.botThreadMemoryHandoff
-                  ) {
+                  if (value === "follow") {
+                    if (envClientOverride !== null) updateEnvClientOverride(null);
                     return;
                   }
-                  void patchSettings({ botThreadMemoryHandoff: value });
+                  if (isBotPetStyle(value) && value !== envClientOverride) {
+                    updateEnvClientOverride(value);
+                  }
                 }}
               >
-                <SelectTrigger size="sm" aria-label={gt`Thread memory handoff`}>
+                <SelectTrigger
+                  size="sm"
+                  aria-label={gt`Pet style for this environment on this device`}
+                >
                   <SelectValue>
-                    {settings.botThreadMemoryHandoff === "off"
-                      ? gt({ context: "bot memory handoff mode" })`Off`
-                      : settings.botThreadMemoryHandoff === "auto"
-                        ? gt({ context: "bot memory handoff mode" })`Automatic`
-                        : gt({ context: "bot memory handoff mode" })`Router decides`}
+                    {envClientOverride === null ? (
+                      gt`Follow device or environment`
+                    ) : (
+                      <span className="inline-flex items-center gap-2">
+                        <BotPetIcon petStyle={envClientOverride} iconClassName="size-4" />
+                        <span className="truncate">{labelForPetStyle(envClientOverride)}</span>
+                      </span>
+                    )}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="off">
-                    {gt({ context: "bot memory handoff mode" })`Off`}
+                  <SelectItem value="follow">{gt`Follow device or environment`}</SelectItem>
+                  <SelectItem value="dewey">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="dewey" iconClassName="size-4" />
+                      <span>{gt`Dewey`}</span>
+                    </span>
                   </SelectItem>
-                  <SelectItem value="router_decides">
-                    {gt({ context: "bot memory handoff mode" })`Router decides`}
+                  <SelectItem value="pixel_cat">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
+                      <span>{gt`Pixel cat`}</span>
+                    </span>
                   </SelectItem>
-                  <SelectItem value="auto">
-                    {gt({ context: "bot memory handoff mode" })`Automatic`}
-                  </SelectItem>
+                  {customPetCatalog.activePacks.map((pack) => {
+                    const styleRef = customBotPetStyle(pack.id);
+                    return (
+                      <SelectItem key={pack.id} value={styleRef}>
+                        <span className="inline-flex items-center gap-2">
+                          <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                          <span className="truncate">{pack.name}</span>
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectPopup>
               </Select>
             </div>
@@ -1599,97 +1268,106 @@ function BotAgentSettingsSection({
         />
 
         <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-auto-memory-capture")}
-          title={gt`Auto-learn & consolidate memories`}
-          settingKeys={["botAutoMemoryCapture"]}
-          description={gt`Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.`}
-          control={
-            <Switch
-              checked={settings.botAutoMemoryCapture}
-              disabled={isSaving("botAutoMemoryCapture") || !permitted}
-              onCheckedChange={(checked) =>
-                void patchSettings({ botAutoMemoryCapture: Boolean(checked) })
-              }
-              aria-label={gt`Auto-learn & consolidate memories`}
-            />
-          }
-        />
-
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-memory-sync-enabled")}
-          title={gt`Cross-machine memory sync`}
-          settingKeys={["botMemorySyncEnabled"]}
-          description={gt`Opt-in sync for portable global, tag, and Git repository memories across trusted peers. Local environment notes and raw episodes always stay on this machine.`}
-          control={
-            <Switch
-              checked={settings.botMemorySyncEnabled}
-              disabled={isSaving("botMemorySyncEnabled") || !permitted}
-              onCheckedChange={(checked) =>
-                void patchSettings({ botMemorySyncEnabled: Boolean(checked) })
-              }
-              aria-label={gt`Cross-machine memory sync`}
-            />
-          }
-        />
-
-        <BotMemoryEmbeddingRow
-          environmentId={environmentId}
-          embedding={settings.botMemoryEmbedding ?? DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS}
-          saving={isSaving("botMemoryEmbedding")}
-          permitted={permitted}
-          onPatch={(next) => void patchSettings({ botMemoryEmbedding: next })}
-        />
-
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-watchdog-semantic-inspection")}
-          title={gt`Semantic stall inspection`}
-          settingKeys={["botWatchdogSemanticInspection"]}
-          description={gt`Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.`}
-          control={
-            <Switch
-              checked={settings.botWatchdogSemanticInspection}
-              disabled={isSaving("botWatchdogSemanticInspection") || !permitted}
-              onCheckedChange={(checked) =>
-                void patchSettings({ botWatchdogSemanticInspection: Boolean(checked) })
-              }
-              aria-label={gt`Semantic stall inspection`}
-            />
-          }
-        />
-
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-auto-triage-new-issues")}
-          title={gt`Pre-triage newly assigned issues`}
-          settingKeys={["botAutoTriageNewIssues"]}
-          description={gt`When enabled, only the moment you turn it on is recorded as a watermark and existing issues are never replayed. After that, each newly opened or newly assigned requirement gets a read-only three-line pre-triage card in the Router inbox. It never edits code, posts tracker comments, or opens a pull request.`}
-          control={
-            <Switch
-              checked={settings.botAutoTriageNewIssues}
-              disabled={isSaving("botAutoTriageNewIssues") || !permitted}
-              onCheckedChange={(checked) =>
-                void patchSettings({ botAutoTriageNewIssues: Boolean(checked) })
-              }
-              aria-label={gt`Pre-triage newly assigned issues`}
-            />
-          }
-        />
-
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("bot-activity-window")}
-          title={gt`Subagent and side chat history`}
-          settingKeys={["botActivityWindow"]}
-          description={gt`How far back ${{ name: botDisplayName }}'s panel shows finished subagents and side chats. Running work always stays visible.`}
+          devicePreference
+          {...searchableSetting("bot-pet-style-override")}
+          title={gt`Pet style on this device`}
+          description={gt`Override ${{ name: botDisplayName }}'s pet style across every environment on this client.`}
           resetAction={
-            settings.botActivityWindow !== DEFAULT_BOT_ACTIVITY_WINDOW ? (
+            clientPetStyleOverride !== null ? (
               <SettingResetButton
-                ariaLabel={gt`Reset history range to default`}
+                ariaLabel={gt`Reset device pet style to follow environment`}
+                onClick={() => void updateClientSettings({ botPetStyleOverride: null })}
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-64">
+              <Select
+                value={clientOverrideSelectValue}
+                onValueChange={(value) => {
+                  if (value === "follow") {
+                    if (clientPetStyleOverride !== null) {
+                      void updateClientSettings({ botPetStyleOverride: null });
+                    }
+                    return;
+                  }
+                  if (isBotPetStyle(value) && value !== clientPetStyleOverride) {
+                    void updateClientSettings({ botPetStyleOverride: value });
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Pet style on this device`}>
+                  <SelectValue>
+                    {clientPetStyleOverride === null ? (
+                      gt`Follow environment (${{ style: envPetStyleLabel }})`
+                    ) : (
+                      <span className="inline-flex items-center gap-2">
+                        <BotPetIcon petStyle={clientPetStyleOverride} iconClassName="size-4" />
+                        <span className="truncate">{labelForPetStyle(clientPetStyleOverride)}</span>
+                      </span>
+                    )}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="follow">
+                    {gt`Follow environment (${{ style: envPetStyleLabel }})`}
+                  </SelectItem>
+                  <SelectItem value="dewey">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="dewey" iconClassName="size-4" />
+                      <span>{gt`Dewey`}</span>
+                    </span>
+                  </SelectItem>
+                  <SelectItem value="pixel_cat">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="pixel_cat" iconClassName="size-4" />
+                      <span>{gt`Pixel cat`}</span>
+                    </span>
+                  </SelectItem>
+                  {customPetCatalog.activePacks.map((pack) => {
+                    const styleRef = customBotPetStyle(pack.id);
+                    return (
+                      <SelectItem key={pack.id} value={styleRef}>
+                        <span className="inline-flex items-center gap-2">
+                          <BotPetIcon petStyle={styleRef} iconClassName="size-4" />
+                          <span className="truncate">{pack.name}</span>
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <BotPetCreatorDialog
+          open={creatorOpen}
+          onOpenChange={(nextOpen) => {
+            setCreatorOpen(nextOpen);
+            if (!nextOpen) setEditingPet(null);
+          }}
+          environmentId={environmentId}
+          editingPet={editingPet}
+          onSaved={(style) => {
+            if (editingPet === null && permitted) {
+              void patchSettings({ botPetStyle: style });
+            }
+          }}
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-entry-placement")}
+          title={gt`Entry position`}
+          settingKeys={["botEntryPlacement"]}
+          description={gt`Choose where ${{ name: botDisplayName }} appears in chat.`}
+          resetAction={
+            entryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset entry position to default`}
                 onClick={() =>
-                  void patchSettings({ botActivityWindow: DEFAULT_BOT_ACTIVITY_WINDOW })
+                  void patchSettings({ botEntryPlacement: DEFAULT_BOT_ENTRY_PLACEMENT })
                 }
               />
             ) : null
@@ -1697,56 +1375,376 @@ function BotAgentSettingsSection({
           control={
             <div className="w-full sm:w-64">
               <Select
-                value={settings.botActivityWindow}
-                disabled={isSaving("botActivityWindow") || !permitted}
+                value={entryPlacement}
+                disabled={isSaving("botEntryPlacement") || !permitted}
                 onValueChange={(value) => {
-                  if (!isBotActivityWindow(value) || value === settings.botActivityWindow) return;
-                  void patchSettings({ botActivityWindow: value });
+                  if (!isCanonicalBotEntryPlacement(value) || value === entryPlacement) return;
+                  void patchSettings({ botEntryPlacement: value });
                 }}
               >
-                <SelectTrigger size="sm" aria-label={gt`Subagent and side chat history`}>
+                <SelectTrigger size="sm" aria-label={gt`Entry position`}>
                   <SelectValue>
-                    {settings.botActivityWindow === "1h"
-                      ? gt`Last hour`
-                      : settings.botActivityWindow === "6h"
-                        ? gt`Last 6 hours`
-                        : settings.botActivityWindow === "7d"
-                          ? gt`Last 7 days`
-                          : settings.botActivityWindow === "all"
-                            ? gt`All history`
-                            : gt`Last 24 hours`}
+                    {entryPlacement === "topbar_capsule"
+                      ? gt`Top bar capsule`
+                      : entryPlacement === "corner_pet"
+                        ? gt`Bottom-right corner pet`
+                        : gt`Composer pet (default)`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="1h">{gt`Last hour`}</SelectItem>
-                  <SelectItem value="6h">{gt`Last 6 hours`}</SelectItem>
-                  <SelectItem value="24h">{gt`Last 24 hours`}</SelectItem>
-                  <SelectItem value="7d">{gt`Last 7 days`}</SelectItem>
-                  <SelectItem value="all">{gt`All history`}</SelectItem>
+                  <SelectItem value="composer_pet">{gt`Composer pet (default)`}</SelectItem>
+                  <SelectItem value="topbar_capsule">{gt`Top bar capsule`}</SelectItem>
+                  <SelectItem value="corner_pet">{gt`Bottom-right corner pet`}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>
           }
         />
 
-        <BotWechatSettingsRows
+        <BotModelRow
           environmentId={environmentId}
-          botName={botDisplayName}
-          botThreadId={settings.botThreadId}
-          botWechatEnabled={settings.botWechatEnabled}
-          disabled={isSaving("botWechatEnabled") || !permitted}
-          enabledByPermission={permitted}
-          onToggleWechatEnabled={(checked) => void patchSettings({ botWechatEnabled: checked })}
+          settingId="bot-model"
+          settingKey="botModelSelection"
+          title={gt`Model`}
+          description={gt`Choose a dedicated model for ${{ name: botDisplayName }}, or let it follow your ready default provider automatically.`}
+          autoLabel={gt`Automatic (ready default)`}
+          customLabel={gt`Custom model`}
+          resetCustomAriaLabel={gt`Reset model to automatic`}
+          value={settings.botModelSelection}
+          saving={isSaving("botModelSelection")}
+          permitted={permitted}
+          environmentSettings={environmentSettings}
+          providers={providers}
+          onChange={(next) => void patchSettings({ botModelSelection: next })}
         />
 
-        <BotDetailsItemsRow />
-      </AdvancedSettings>
-    </SettingsSection>
+        <BotModelRow
+          environmentId={environmentId}
+          settingId="bot-supervision-model"
+          settingKey="botLaneModelSelection"
+          title={gt`Supervision model`}
+          description={gt`Use a lightweight, fast model for background supervision and remediation, or reuse the same model as ${{ name: botDisplayName }}.`}
+          autoLabel={gt`Same as ${{ name: botDisplayName }}`}
+          customLabel={gt`Custom model`}
+          resetCustomAriaLabel={gt`Reset supervision model to same as ${{ name: botDisplayName }}`}
+          value={settings.botLaneModelSelection}
+          saving={isSaving("botLaneModelSelection")}
+          permitted={permitted}
+          environmentSettings={environmentSettings}
+          providers={providers}
+          onChange={(next) => void patchSettings({ botLaneModelSelection: next })}
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-supervision-scope")}
+          title={gt`Supervision`}
+          settingKeys={["botGlobalSupervision"]}
+          description={
+            settings.botGlobalSupervision
+              ? gt`Automatically supervise all active top-level threads on this environment unless paused per thread.`
+              : gt`Supervise only threads where you @-mention ${{ name: botDisplayName }}, threads it starts, or threads manually resumed in the thread menu.`
+          }
+          control={
+            <div className="w-full sm:w-64">
+              <Select
+                value={settings.botGlobalSupervision ? "all" : "mentions"}
+                disabled={isSaving("botGlobalSupervision") || !permitted}
+                onValueChange={(value) => {
+                  if (value !== "all" && value !== "mentions") return;
+                  const nextGlobal = value === "all";
+                  if (nextGlobal === settings.botGlobalSupervision) return;
+                  void patchSettings({ botGlobalSupervision: nextGlobal });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Supervision scope`}>
+                  <SelectValue>
+                    {settings.botGlobalSupervision
+                      ? gt`Supervise all active threads`
+                      : gt`Only threads I @-mention`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="all">{gt`Supervise all active threads`}</SelectItem>
+                  <SelectItem value="mentions">{gt`Only threads I @-mention`}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-auto-remediate")}
+          title={gt`Automatically fix issues before reporting`}
+          settingKeys={["botAutoRemediate"]}
+          description={gt`Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.`}
+          control={
+            <Switch
+              checked={settings.botAutoRemediate}
+              disabled={isSaving("botAutoRemediate") || !permitted}
+              onCheckedChange={(checked) =>
+                void patchSettings({ botAutoRemediate: Boolean(checked) })
+              }
+              aria-label={gt`Automatically fix issues before reporting`}
+            />
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-custom-instructions")}
+          title={gt`Custom instructions`}
+          settingKeys={["botCustomInstructions"]}
+          description={gt`Additional persona, workflow, or repository guidelines synced to ${{ name: botDisplayName }}'s AGENTS.md.`}
+        >
+          <div className="mt-2 grid gap-2">
+            <Textarea
+              id={`${formId}-bot-instructions`}
+              value={instructionsDraft}
+              maxLength={16000}
+              rows={4}
+              placeholder={gt`Add custom instructions for ${{ name: botDisplayName }}…`}
+              aria-label={gt`Custom instructions`}
+              disabled={isSaving("botCustomInstructions") || !permitted}
+              onChange={(event) => setInstructionsDraft(event.target.value)}
+              onBlur={commitInstructions}
+            />
+            {instructionsDirty ? (
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={isSaving("botCustomInstructions")}
+                  onClick={() => setInstructionsDraft(settings.botCustomInstructions)}
+                >
+                  {gt`Discard`}
+                </Button>
+                <Button
+                  size="xs"
+                  disabled={isSaving("botCustomInstructions") || !permitted}
+                  onClick={commitInstructions}
+                >
+                  {isSaving("botCustomInstructions") ? <Spinner /> : null}
+                  {gt`Save`}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </SettingsRow>
+
+        <AdvancedSettings
+          targetIds={ADVANCED_BOT_SETTING_IDS.map((id) => searchableSetting(id).id)}
+        >
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-thread-memory-handoff")}
+            title={gt`Thread memory handoff`}
+            settingKeys={["botThreadMemoryHandoff"]}
+            description={gt`Control whether scoped memories are passed to threads launched by ${{ name: botDisplayName }}. Router decides keeps context lean by attaching only selected items when relevant.`}
+            resetAction={
+              settings.botThreadMemoryHandoff !== DEFAULT_BOT_THREAD_MEMORY_HANDOFF ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset memory handoff mode to default`}
+                  onClick={() =>
+                    void patchSettings({
+                      botThreadMemoryHandoff: DEFAULT_BOT_THREAD_MEMORY_HANDOFF,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-64">
+                <Select
+                  value={settings.botThreadMemoryHandoff}
+                  disabled={isSaving("botThreadMemoryHandoff") || !permitted}
+                  onValueChange={(value) => {
+                    if (
+                      !isBotThreadMemoryHandoffMode(value) ||
+                      value === settings.botThreadMemoryHandoff
+                    ) {
+                      return;
+                    }
+                    void patchSettings({ botThreadMemoryHandoff: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Thread memory handoff`}>
+                    <SelectValue>
+                      {settings.botThreadMemoryHandoff === "off"
+                        ? gt({ context: "bot memory handoff mode" })`Off`
+                        : settings.botThreadMemoryHandoff === "auto"
+                          ? gt({ context: "bot memory handoff mode" })`Automatic`
+                          : gt({ context: "bot memory handoff mode" })`Router decides`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="off">
+                      {gt({ context: "bot memory handoff mode" })`Off`}
+                    </SelectItem>
+                    <SelectItem value="router_decides">
+                      {gt({ context: "bot memory handoff mode" })`Router decides`}
+                    </SelectItem>
+                    <SelectItem value="auto">
+                      {gt({ context: "bot memory handoff mode" })`Automatic`}
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-auto-memory-capture")}
+            title={gt`Auto-learn & consolidate memories`}
+            settingKeys={["botAutoMemoryCapture"]}
+            description={gt`Automatically extract durable preferences and repo lessons in the background, flush before compaction, and run periodic Dream consolidation.`}
+            control={
+              <Switch
+                checked={settings.botAutoMemoryCapture}
+                disabled={isSaving("botAutoMemoryCapture") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botAutoMemoryCapture: Boolean(checked) })
+                }
+                aria-label={gt`Auto-learn & consolidate memories`}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-memory-sync-enabled")}
+            title={gt`Cross-machine memory sync`}
+            settingKeys={["botMemorySyncEnabled"]}
+            description={gt`Opt-in sync for portable global, tag, and Git repository memories across trusted peers. Local environment notes and raw episodes always stay on this machine.`}
+            control={
+              <Switch
+                checked={settings.botMemorySyncEnabled}
+                disabled={isSaving("botMemorySyncEnabled") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botMemorySyncEnabled: Boolean(checked) })
+                }
+                aria-label={gt`Cross-machine memory sync`}
+              />
+            }
+          />
+
+          <BotMemoryEmbeddingRow
+            environmentId={environmentId}
+            embedding={settings.botMemoryEmbedding ?? DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS}
+            saving={isSaving("botMemoryEmbedding")}
+            permitted={permitted}
+            onPatch={(next) => void patchSettings({ botMemoryEmbedding: next })}
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-watchdog-semantic-inspection")}
+            title={gt`Semantic stall inspection`}
+            settingKeys={["botWatchdogSemanticInspection"]}
+            description={gt`Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.`}
+            control={
+              <Switch
+                checked={settings.botWatchdogSemanticInspection}
+                disabled={isSaving("botWatchdogSemanticInspection") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botWatchdogSemanticInspection: Boolean(checked) })
+                }
+                aria-label={gt`Semantic stall inspection`}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-auto-triage-new-issues")}
+            title={gt`Pre-triage newly assigned issues`}
+            settingKeys={["botAutoTriageNewIssues"]}
+            description={gt`When enabled, only the moment you turn it on is recorded as a watermark and existing issues are never replayed. After that, each newly opened or newly assigned requirement gets a read-only three-line pre-triage card in the Router inbox. It never edits code, posts tracker comments, or opens a pull request.`}
+            control={
+              <Switch
+                checked={settings.botAutoTriageNewIssues}
+                disabled={isSaving("botAutoTriageNewIssues") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botAutoTriageNewIssues: Boolean(checked) })
+                }
+                aria-label={gt`Pre-triage newly assigned issues`}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-activity-window")}
+            title={gt`Subagent and side chat history`}
+            settingKeys={["botActivityWindow"]}
+            description={gt`How far back ${{ name: botDisplayName }}'s panel shows finished subagents and side chats. Running work always stays visible.`}
+            resetAction={
+              settings.botActivityWindow !== DEFAULT_BOT_ACTIVITY_WINDOW ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset history range to default`}
+                  onClick={() =>
+                    void patchSettings({ botActivityWindow: DEFAULT_BOT_ACTIVITY_WINDOW })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-64">
+                <Select
+                  value={settings.botActivityWindow}
+                  disabled={isSaving("botActivityWindow") || !permitted}
+                  onValueChange={(value) => {
+                    if (!isBotActivityWindow(value) || value === settings.botActivityWindow) return;
+                    void patchSettings({ botActivityWindow: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Subagent and side chat history`}>
+                    <SelectValue>
+                      {settings.botActivityWindow === "1h"
+                        ? gt`Last hour`
+                        : settings.botActivityWindow === "6h"
+                          ? gt`Last 6 hours`
+                          : settings.botActivityWindow === "7d"
+                            ? gt`Last 7 days`
+                            : settings.botActivityWindow === "all"
+                              ? gt`All history`
+                              : gt`Last 24 hours`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="1h">{gt`Last hour`}</SelectItem>
+                    <SelectItem value="6h">{gt`Last 6 hours`}</SelectItem>
+                    <SelectItem value="24h">{gt`Last 24 hours`}</SelectItem>
+                    <SelectItem value="7d">{gt`Last 7 days`}</SelectItem>
+                    <SelectItem value="all">{gt`All history`}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+
+          <BotDetailsItemsRow />
+        </AdvancedSettings>
+      </SettingsSection>
+      <BotWechatSettingsSection
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        botName={botDisplayName}
+        botThreadId={settings.botThreadId}
+        botWechatEnabled={settings.botWechatEnabled}
+        disabled={isSaving("botWechatEnabled") || !permitted}
+        enabledByPermission={permitted}
+        onToggleWechatEnabled={(checked) => void patchSettings({ botWechatEnabled: checked })}
+      />
+    </>
   );
 }
 
-function BotWechatSettingsRows({
+function BotWechatSettingsSection({
   environmentId,
+  environmentLabel,
   botName,
   botThreadId,
   botWechatEnabled,
@@ -1755,6 +1753,7 @@ function BotWechatSettingsRows({
   onToggleWechatEnabled,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly botName: string;
   readonly botThreadId: ThreadId | null;
   readonly botWechatEnabled: boolean;
@@ -1764,7 +1763,6 @@ function BotWechatSettingsRows({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const navigate = useNavigate();
   const searchableSetting = useSearchableSetting();
   const canMutateWechat = useAtomValue(
     serverEnvironment.mutateWechat.permissionAtom(environmentId),
@@ -1784,10 +1782,6 @@ function BotWechatSettingsRows({
   const isBoundToBot =
     isPaired &&
     (state?.threadId === null || (botThreadId !== null && state?.threadId === botThreadId));
-
-  const openWechatSettings = () => {
-    void navigate({ to: "/settings/access", hash: "wechat" });
-  };
 
   const bindToBot = async () => {
     if (binding || !canMutateWechat || !state?.botId) return;
@@ -1844,21 +1838,9 @@ function BotWechatSettingsRows({
     }
   };
 
-  const status = !canMutateWechat
-    ? gt`Access management permission required to configure WeChat.`
-    : query.error !== null
-      ? gt`Could not check the WeChat connection.`
-      : state === null
-        ? gt`Checking WeChat connection…`
-        : !isPaired
-          ? gt`Connect WeChat to chat with ${{ name: botName }} and receive updates remotely.`
-          : isBoundToBot
-            ? gt`WeChat is bound to ${{ name: botName }}. Messages and summaries will be delivered there.`
-            : gt`WeChat is connected. Bind it directly to ${{ name: botName }} to chat from WeChat.`;
-
   const firstRowProps = searchableSetting("bot-wechat");
   return (
-    <>
+    <SettingsSection id="wechat" title={gt`WeChat`}>
       <SettingsRow
         serverScoped
         {...firstRowProps}
@@ -1874,29 +1856,29 @@ function BotWechatSettingsRows({
           />
         }
       />
-      {botWechatEnabled ? (
+      {botWechatEnabled && isPaired && !isBoundToBot ? (
         <SettingsRow
-          title={gt`WeChat`}
-          description={status}
+          title={gt`Bind WeChat to ${{ name: botName }}`}
+          description={gt`WeChat is connected. Bind it directly to ${{ name: botName }} to chat from WeChat.`}
           control={
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {isPaired && !isBoundToBot ? (
-                <Button
-                  size="sm"
-                  disabled={!canMutateWechat || binding}
-                  onClick={() => void bindToBot()}
-                >
-                  {binding ? <Spinner /> : null}
-                  {gt`Bind WeChat to ${{ name: botName }}`}
-                </Button>
-              ) : null}
-              <Button size="sm" variant="outline" onClick={openWechatSettings}>
-                {isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
-              </Button>
-            </div>
+            <Button
+              size="sm"
+              disabled={!canMutateWechat || binding}
+              onClick={() => void bindToBot()}
+            >
+              {binding ? <Spinner /> : null}
+              {gt`Bind WeChat to ${{ name: botName }}`}
+            </Button>
           }
         />
       ) : null}
-    </>
+      {botWechatEnabled ? (
+        <WechatSettings
+          key={environmentId}
+          environmentId={environmentId}
+          label={environmentLabel}
+        />
+      ) : null}
+    </SettingsSection>
   );
 }

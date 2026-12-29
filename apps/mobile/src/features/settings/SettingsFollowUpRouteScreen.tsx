@@ -47,10 +47,9 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   },
 ];
 
-export function SettingsFollowUpRouteScreen() {
+export function ChatPreferencesSections() {
   const gt = useGT();
   const m = useMessages();
-  const insets = useSafeAreaInsets();
   const t = useUiTranslation();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -68,14 +67,8 @@ export function SettingsFollowUpRouteScreen() {
     ? resizeImageAttachmentsFromPreferences(preferencesResult.value)
     : true;
 
-  const content = (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      showsVerticalScrollIndicator={false}
-      className="flex-1"
-      contentContainerClassName="gap-6 px-5 pt-4"
-      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-    >
+  return (
+    <>
       <PromptSuggestionSettingsSections />
       <View className="gap-3">
         <SettingsSection title={gt`While the agent is running`}>
@@ -133,10 +126,27 @@ export function SettingsFollowUpRouteScreen() {
           }}
         />
       </SettingsSection>
-    </ScrollView>
+    </>
   );
+}
 
-  return <SettingsScreen title={t("Chat")}>{content}</SettingsScreen>;
+export function SettingsFollowUpRouteScreen() {
+  const insets = useSafeAreaInsets();
+  const t = useUiTranslation();
+
+  return (
+    <SettingsScreen title={t("Chat")}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+      >
+        <ChatPreferencesSections />
+      </ScrollView>
+    </SettingsScreen>
+  );
 }
 
 function PromptSuggestionSettingsSections() {

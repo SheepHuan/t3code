@@ -144,10 +144,11 @@ export function PullRequestGuideTab({
             <T>
               Check the review guide model in{" "}
               <Link
-                to="/settings/source-control"
+                to="/settings/diffs"
+                hash="review-guides"
                 className="underline underline-offset-2 hover:text-foreground"
               >
-                Settings → Source control &amp; issues
+                Settings → Git &amp; diffs
               </Link>
               .
             </T>
@@ -173,10 +174,11 @@ export function PullRequestGuideTab({
               <T>
                 Could not rewrite this guide. Check the review guide model in{" "}
                 <Link
-                  to="/settings/source-control"
+                  to="/settings/diffs"
+                  hash="review-guides"
                   className="underline underline-offset-2 hover:text-foreground"
                 >
-                  Settings → Source control &amp; issues
+                  Settings → Git &amp; diffs
                 </Link>
                 .
               </T>

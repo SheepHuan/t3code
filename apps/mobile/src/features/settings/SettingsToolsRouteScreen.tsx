@@ -27,6 +27,7 @@ import { type McpServerForm, McpServerSheet } from "./McpServerSheet";
 import { pushSettingsPage } from "./settings-navigation";
 import { useTools, useToolsEnvironment } from "./tools";
 import { UnreadToolsSection } from "./UnreadToolsSection";
+import { RememberedToolApprovalsSection } from "./SettingsServerControlsRouteScreen";
 
 /**
  * Settings → Tools: every MCP server once, with its state on each environment. A server's page
@@ -102,6 +103,7 @@ export function SettingsToolsRouteScreen() {
                 }
               />
             </EnvironmentMatrix>
+            <RememberedToolApprovalsSection />
           </>
         )}
       </ScrollView>

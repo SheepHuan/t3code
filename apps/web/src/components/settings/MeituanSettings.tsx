@@ -47,6 +47,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "..
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { MeituanIntegrationBetaRow } from "./LabsSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { MeituanCodeSettings, MeituanCodeAuthorizationObserver } from "./MeituanCodeSettings";
 import { DaxiangSettings } from "./DaxiangSettings";
@@ -774,6 +775,7 @@ function EnvironmentMeituanSettings({
         </div>
       ) : (
         <SettingsSection title={t("Meituan integration")} hideTitle>
+          <MeituanIntegrationBetaRow showConfigureLink={false} />
           {capabilities.meituanOidcAuth === true ? (
             <MeituanOidcAuthRow
               key={environmentId}
@@ -852,7 +854,7 @@ function EnvironmentMeituanSettings({
             }
             onClick={() =>
               void navigate({
-                to: "/settings/requirements",
+                to: "/settings/source-control",
                 search: { machine: environmentId },
                 hash: "issue-trackers",
               })
@@ -912,7 +914,7 @@ function EnvironmentMeituanSettings({
               size="sm"
               onClick={() =>
                 void navigate({
-                  to: "/settings/requirements",
+                  to: "/settings/source-control",
                   search: { machine: environmentId },
                   hash: "issue-trackers",
                 })

@@ -103,30 +103,30 @@ cd t3code
 ### 开始一次开发任务
 
 1. 在设置中选择界面语言、代理和默认模型。Web 和桌面端的语言入口为 **Settings → General → Language**，移动端可在设置中搜索 **Language** 或 **语言**。仅支持 **English** 和 **简体中文**，选择保存在当前设备。
-2. 按需配置外观与日常偏好：Web 和桌面端在 **Settings → General → 导航项（Navigation）** 隐藏不常用入口，移动端在 **设置 → 导航标签（Navigation tabs）** 调整；macOS 用户可在通用设置中将 `.t3` 目录从 Spotlight 索引排除；需要演示或录屏时可开启隐私展示模式局部隐藏标题与消息。
-3. 添加项目，或通过 **Settings → Projects → Import folders** 批量导入本地仓库。
+2. 按需配置外观与日常偏好：Web 和桌面端在 **Settings → Appearance & layout → 侧边栏（Sidebar）** 隐藏不常用入口，移动端在 **设置 → 外观与布局 → 导航与布局（Navigation & layout）** 调整；macOS 用户可在 **存储与维护（Storage & maintenance）** 中将 `.t3` 目录从 Spotlight 索引排除；需要演示或录屏时可在外观与布局中开启隐私展示模式局部隐藏标题与消息。
+3. 添加项目，或通过 **Settings → Projects & repositories → Import folders** 批量导入本地仓库。
 4. 新建任务，选择当前检出目录或新的 Worktree，再选择代理和模型并发送需求。已归档会话可从侧栏底部省略菜单（`...`）进入 **已归档** 按需搜索、只读浏览或恢复；侧栏与移动端溢出菜单均保留最近搜索记录。
 5. 通过聊天右侧竖向悬浮栏打开差异、文件、浏览器或终端，也可将会话弹出到独立桌面窗口。在差异或 Markdown 文件预览中可直接选区引用与添加行内评论，完成提交、推送和 PR。
 
 ### 使用 Bot 持久助理、记忆与微信接入
 
-Bot 默认开启，作为单环境的持久无项目主控会话运行在 `<t3-home>/scratch/bot` 中，不占用具体代码仓库。可在 **Settings → Bot**（移动端：**Settings → Agents → Bot**）自定义名称、宠物图标、主模型、独立监督模型、监督范围（默认仅 `@` 提及或 Bot 发起的线程，也可监督全部活跃线程）与自定义指令；如需关闭，可前往 **Settings → Labs → Bot**。
+Bot 默认开启，作为单环境的持久无项目主控会话运行在 `<t3-home>/scratch/bot` 中，不占用具体代码仓库。可在 **Settings → Bot** 自定义名称、宠物图标、主模型、独立监督模型、监督范围（默认仅 `@` 提及或 Bot 发起的线程，也可监督全部活跃线程）与自定义指令，并在同一页面顶部开关启停。
 
 - **Web 与桌面端**：从侧栏或输入框快捷入口打开 `/bot`（再次点击返回上一会话），也可使用浮窗或伴随窗口跨机器处理待办。右侧详情面板集中提供 **Needs your call**（审批、提问、交付卡点与新需求预分诊收件箱）、**Active & deliveries**（活跃监督线程、PR/交付进度、健康检查与快捷 Todo）以及 **Memory & instructions**（分作用域结构化记忆、`MEMORY.md` 兼容编辑与常驻指令）。
 - **移动端**：点击底栏专属 Bot 标签页；有待处理事项时，顶部提示条会打开同样的任务掌控台。
 - **在任意线程唤醒 Bot**：在编码线程输入框输入 `@bot` 或自定义名称并发送，会自动将该线程纳入 Bot 监督并唤醒 Bot 跟进。
 - **结构化记忆与混合语义召回**：Bot 记忆采用分作用域（`global` / `tag` / `repo` / `env`）SQLite 主存与 FTS5 + CJK + 2 字符工程词索引，支持自动捕获、失败恢复教训提炼、周期 Dream 整理及白盒管理，并兼容旧版 `MEMORY.md` 幂等导入。可在 Bot 设置中配置子线程记忆交接策略（`off` / `router_decides` / `auto`）、可选混合语义召回（默认 `off`，可选离线 `local_onnx` 或 `openai_compatible`）与显式 opt-in 的跨机同步。
-- **微信接入**：在 **Settings → Bot → WeChat** 开启后，于 **Settings → Sharing & access → WeChat** 扫码绑定；支持单聊续接目标线程、`/status`、`/stop`、`/help` 命令及任务结果推送。
+- **微信接入**：在 **Settings → Bot → WeChat** 开启后直接扫码绑定与配置；支持单聊续接目标线程、`/status`、`/stop`、`/help` 命令及任务结果推送。
 
 详见 [Bot 使用指南](./user/bot.md) 与 [微信接入](./user/wechat.md)。
 
 ### 让代理同时修改多个仓库
 
-从侧栏或命令面板选择 **Create group**，选择环境、仓库和主仓库。一个工作区组支持 1-16 个仓库；可在 **Settings → Projects → Repositories** 配置别名、上下文和路径。单项目与工作区组共享统一的侧栏与仓库视图。
+从侧栏或命令面板选择 **Create group**，选择环境、仓库和主仓库。一个工作区组支持 1-16 个仓库；可在 **Settings → Projects & repositories** 配置别名、上下文、标签与路径。单项目与工作区组共享统一的侧栏与仓库视图。
 
 目前多仓库任务支持 **Codex、Claude 和 Antigravity**。新任务选择 Worktree 后，各仓库分别准备检出目录和初始化脚本，全部准备完成才启动代理。项目动作的 **Run in repositories** 决定脚本在哪些仓库运行。现有任务保留创建时的仓库绑定。
 
-在任务详情中选择对应仓库查看差异、提交、关联需求或打开终端；差异与文件浏览器支持上下布局或并排布局（**Settings → Diffs & pull requests**）。需要释放空间时，在 **Settings → Worktrees → Local worktrees** 选择单个 Worktree 或整组清理；分支、提交和对话历史保留，可重建目录，但被删除的忽略文件（如 `.env`）不能恢复。
+在任务详情中选择对应仓库查看差异、提交、关联需求或打开终端；差异与文件浏览器支持上下布局或并排布局（**Settings → Git & diffs**）。需要释放空间时，在 **Settings → Worktrees → Local worktrees** 选择单个 Worktree 或整组清理；分支、提交和对话历史保留，可重建目录，但被删除的忽略文件（如 `.env`）不能恢复。
 
 详见 [多仓库项目](./user/multi-repo-projects.md)、[差异与工作区文件](./user/diffs.md) 和 [项目、仓库组与 Worktree 设置](./user/project-settings.md)。
 
@@ -142,7 +142,7 @@ Bot 默认开启，作为单环境的持久无项目主控会话运行在 `<t3-h
 
 在 Web 或桌面侧边栏打开 **需求看板（Requirements board）**。**工作流**视图按环境、来源、项目和负责人筛选本地工作项和外部需求，可切换看板或列表。**需求（Issues）**视图按平台筛选外部 Issue。切换视图时，右侧已打开的详情仍然保留。移动端在需求看板查看工作项、按项目筛选、切换看板或列表并下拉刷新。
 
-**Settings → Integrations → Issue management** 展示自动识别的仓库和 MEP 空间，可重新检测或手动覆盖；多个 MEP 空间 ID 使用逗号分隔。MEP 依赖服务端已安装并登录的 `ones2`，GitHub 使用源码管理中的认证。
+**Settings → Platforms & issues** 展示自动识别的仓库和 MEP 空间，可重新检测或手动覆盖；多个 MEP 空间 ID 使用逗号分隔。MEP 依赖服务端已安装并登录的 `ones2`，GitHub 使用源码管理中的认证。
 
 推送开发分支后，在仓库详情的 **Linked issues** 添加需求链接；换绑前先解除当前关联。解除关联不会删除需求，GitHub 关联也不会在 PR 合并时自动关闭 Issue。对于已关联 PR 的线程，可配置在 CI 检查通过后自动合并并结束任务。
 
@@ -218,7 +218,7 @@ Codex 的 **API Key** 连接支持 **OpenAI Responses** 和 **OpenAI Chat Comple
 ### 迁移配置与开启预测消息
 
 - **导入与导出配置**：Web / 桌面在 **Settings → General → Import and export** 导出或导入配置；移动端入口为 **Settings → About → Client Storage**。需要在新机器恢复项目时，选择克隆仓库和创建项目或工作区组。导出不包含账号凭据和对话历史，但动作命令及自定义指令按原样导出，分享前请检查。
-- **下一条消息预测**：在 **Settings → Chat → Show predicted messages** 控制下一条消息预测（默认开启，会消耗文本生成模型用量）；建议可先放入草稿编辑后再发送。
+- **下一条消息预测**：在 **Settings → Conversations → Show predicted messages** 控制下一条消息预测（默认开启，会消耗文本生成模型用量）；建议可先放入草稿编辑后再发送。
 
 ---
 

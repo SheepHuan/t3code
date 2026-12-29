@@ -2,8 +2,6 @@ import { isManagedSettingPath } from "@t3tools/contracts";
 import {
   type BackgroundActivitySettings,
   globalIdleCompaction,
-  IDLE_COMPACTION_MODES,
-  type IdleCompactionMode,
   readsIdleCompactionModes,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -15,7 +13,6 @@ import {
 import * as Duration from "effect/Duration";
 import { type M, mSource, msg, type Msg, part, plural } from "gt-i18n";
 
-import { idleCompactionModeLabel } from "./contractLabels.ts";
 import type { ProvidersEnvironment } from "./providersMatrix.ts";
 import type { ChoiceTarget } from "./scopedChoice.ts";
 import type { SwitchTarget } from "./scopedSwitch.ts";
@@ -164,39 +161,3 @@ export const statusCheckPatch = (settings: ServerSettings, seconds: number): Ser
       providerHealthRefreshInterval: Duration.seconds(seconds),
     },
   );
-
-export function idleCompactionTargets(
-  environments: ReadonlyArray<ProvidersEnvironment>,
-): ReadonlyArray<ChoiceTarget<ProvidersEnvironment, IdleCompactionMode>> {
-  return environments.flatMap((environment) =>
-    environment.config === null
-      ? []
-      : [
-          {
-            environment,
-            value: globalIdleCompaction(environment.config.settings),
-            blocked:
-              settingLock(environment, "idleCompaction", environment.canWriteSettings) ??
-              settingLock(environment, "compactIdleThreads", environment.canWriteSettings),
-          },
-        ],
-  );
-}
-
-/** "Never" only where every environment can store it. */
-export function idleCompactionOptions(
-  environments: ReadonlyArray<ProvidersEnvironment>,
-): ReadonlyArray<IdleCompactionMode> {
-  const { neverAvailable } = scopedIdleCompaction(
-    environments.flatMap(({ config }) => (config === null ? [] : [config])),
-  );
-  return IDLE_COMPACTION_MODES.flatMap(({ value }) =>
-    value === "off" && !neverAvailable ? [] : [value],
-  );
-}
-
-/** The mode in few enough words for a phone's row; that one is in beta is said under the list. */
-export const idleCompactionShortLabel = (mode: IdleCompactionMode, resolve: M = mSource): string =>
-  mode === "beforeCacheExpires"
-    ? resolve(msg("Before cache expires"))
-    : idleCompactionModeLabel(mode, resolve);

@@ -639,9 +639,7 @@ export function SettingsSidebarNav({
                             const navLabel =
                               to === "/settings/bot"
                                 ? (botDisplayName ?? SETTINGS_NAV_LABELS[to])
-                                : to === "/settings/source-control"
-                                  ? SETTINGS_SECTION_LABELS[to]
-                                  : SETTINGS_NAV_LABELS[to];
+                                : SETTINGS_NAV_LABELS[to];
                             const isActive = activePath === to || activePath.startsWith(`${to}/`);
                             return (
                               <SidebarMenuItem key={to}>

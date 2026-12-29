@@ -123,6 +123,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { ApksimBetaRow } from "./LabsSettingsPanel";
 import { useSearchableSetting } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
@@ -895,10 +896,11 @@ function DeviceIntegrationSettings() {
         />
       </SettingsSection>
       <LocalDeviceSettings key={environmentId} environmentId={environmentId} />
-      {state.supportsApksimHosts === true && apksimEnabled ? (
+      {state.supportsApksimHosts === true ? (
         <ApksimSettingsSection
           key={`apksim:${environmentId}`}
           environmentId={environmentId}
+          apksimEnabled={apksimEnabled}
           deviceSupportEnabled={selected?.serverConfig?.settings.enableDeviceSupport === true}
           apksimBinaryPath={
             selected?.serverConfig?.settings.apksimBinaryPath ??
@@ -1055,11 +1057,13 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
 
 function ApksimSettingsSection({
   environmentId,
+  apksimEnabled,
   deviceSupportEnabled,
   apksimBinaryPath,
   apksimHost,
 }: {
   readonly environmentId: EnvironmentId | null;
+  readonly apksimEnabled: boolean;
   readonly deviceSupportEnabled: boolean;
   readonly apksimBinaryPath: string;
   readonly apksimHost: ApksimDeviceHostSummary | undefined;
@@ -1097,56 +1101,59 @@ function ApksimSettingsSection({
 
   return (
     <SettingsSection id="apksim" title="apksim">
-      <SettingsRow
-        {...searchableSetting("apksim-binary-path")}
-        managed={apksimBinaryPathManaged}
-        description={gt`Leave empty to search PATH and Homebrew.`}
-        status={
-          apksimDetected ? (
-            apksimHost?.apksimVersion ? (
-              <T>
-                Detected <Var>{apksimHost.apksimVersion}</Var>.
-              </T>
+      <ApksimBetaRow />
+      {apksimEnabled ? (
+        <SettingsRow
+          {...searchableSetting("apksim-binary-path")}
+          managed={apksimBinaryPathManaged}
+          description={gt`Leave empty to search PATH and Homebrew.`}
+          status={
+            apksimDetected ? (
+              apksimHost?.apksimVersion ? (
+                <T>
+                  Detected <Var>{apksimHost.apksimVersion}</Var>.
+                </T>
+              ) : (
+                <T>Detected on this environment.</T>
+              )
+            ) : !deviceSupportEnabled ? (
+              <T>Turn on device support to detect apksim.</T>
+            ) : apksimAndroid?.reason ? (
+              apksimAndroid.reason
             ) : (
-              <T>Detected on this environment.</T>
+              <T>
+                Not detected. Install with <code>brew install aglose/apksim/apksim</code>.
+              </T>
             )
-          ) : !deviceSupportEnabled ? (
-            <T>Turn on device support to detect apksim.</T>
-          ) : apksimAndroid?.reason ? (
-            apksimAndroid.reason
-          ) : (
-            <T>
-              Not detected. Install with <code>brew install aglose/apksim/apksim</code>.
-            </T>
-          )
-        }
-        resetAction={
-          environmentId &&
-          canEditBinaryPath &&
-          apksimBinaryPath !== DEFAULT_SERVER_SETTINGS.apksimBinaryPath ? (
-            <SettingResetButton
-              ariaLabel={gt`Reset apksim binary path to default`}
-              onClick={() => commitBinaryPath(DEFAULT_SERVER_SETTINGS.apksimBinaryPath)}
+          }
+          resetAction={
+            environmentId &&
+            canEditBinaryPath &&
+            apksimBinaryPath !== DEFAULT_SERVER_SETTINGS.apksimBinaryPath ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset apksim binary path to default`}
+                onClick={() => commitBinaryPath(DEFAULT_SERVER_SETTINGS.apksimBinaryPath)}
+              />
+            ) : null
+          }
+          control={
+            <DraftInput
+              nativeInput
+              size="sm"
+              font="mono"
+              data-privacy="project"
+              className="w-full sm:w-64"
+              aria-label={gt`apksim binary path`}
+              placeholder="apksim"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={apksimBinaryPath}
+              disabled={!environmentId || !canEditBinaryPath}
+              onCommit={commitBinaryPath}
             />
-          ) : null
-        }
-        control={
-          <DraftInput
-            nativeInput
-            size="sm"
-            font="mono"
-            data-privacy="project"
-            className="w-full sm:w-64"
-            aria-label={gt`apksim binary path`}
-            placeholder="apksim"
-            autoCapitalize="none"
-            spellCheck={false}
-            value={apksimBinaryPath}
-            disabled={!environmentId || !canEditBinaryPath}
-            onCommit={commitBinaryPath}
-          />
-        }
-      />
+          }
+        />
+      ) : null}
     </SettingsSection>
   );
 }

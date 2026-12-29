@@ -53,7 +53,7 @@ vi.mock("../../state/preferences", () => ({
   saveMobilePreferences: {},
 }));
 vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
-vi.mock("./components/IssueTrackerSection", () => ({ IssueTrackerSection: () => null }));
+vi.mock("./SettingsFollowUpRouteScreen", () => ({ ChatPreferencesSections: () => null }));
 vi.mock("./components/SourceControlToolsSection", () => ({
   SourceControlToolsSection: () => null,
 }));
@@ -75,7 +75,9 @@ vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} }
 vi.mock("../../state/sourceControl", () => ({
   sourceControlEnvironment: { refreshTools: refreshToolsCommand },
 }));
-vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
+vi.mock("./SettingsProjectGroupingRouteScreen", () => ({
+  SpotlightExclusionSection: () => null,
+}));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
     command === refreshToolsCommand ? mocks.refreshTools : mocks.updateSettings,
@@ -170,6 +172,7 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 
 import {
+  RememberedToolApprovalsSection,
   SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
@@ -281,7 +284,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     expect(hidden).toBeUndefined();
   });
 
-  it("toggles Suggest next prompt using promptSuggestionPreference on modern servers", async () => {
+  it("hides legacy Suggest next prompt on modern servers where Composer settings own it", () => {
     const modern = environment("local", "Local");
     modern.serverConfig = {
       ...modern.serverConfig,
@@ -299,18 +302,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     const toggle = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
       (button) => button.textContent === "Suggest next prompt",
     );
-    expect(toggle?.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => {
-      toggle!.click();
-    });
-
-    expect(mocks.updateSettings).toHaveBeenCalledWith({
-      environmentId: "local",
-      input: {
-        patch: { promptSuggestionPreference: { enabled: false, legacyModelEnabled: false } },
-      },
-    });
+    expect(toggle).toBeUndefined();
   });
 
   it("falls back to promptSuggestionsEnabled on legacy servers", async () => {
@@ -352,7 +344,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     const second = { ...approval, projectId: ProjectId.make("second-checkout") };
     remote.serverConfig.settings.codexMcpToolApprovals = [approval, second];
     mocks.targets = [environment("local", "Local"), remote];
-    act(() => root.render(<SettingsThreadsRouteScreen />));
+    act(() => root.render(<RememberedToolApprovalsSection />));
 
     const header = container.querySelector<HTMLButtonElement>(
       'button[aria-label="T3 Code tools, 2 always allowed"]',
@@ -388,7 +380,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     remote.serverConfig.settings.codexMcpToolApprovals = [schedule];
     mocks.targets = [local, remote];
     mocks.projectSelected = true;
-    act(() => root.render(<SettingsThreadsRouteScreen />));
+    act(() => root.render(<RememberedToolApprovalsSection />));
     const header = container.querySelector<HTMLButtonElement>(
       'button[aria-label="T3 Code tools, 3 always allowed"]',
     )!;

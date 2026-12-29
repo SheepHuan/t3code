@@ -138,9 +138,11 @@ import {
 import { useSearchableSetting } from "./settingsSearch";
 import { nativeLanguageName } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
-import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
+import { BackgroundActivitySettingsRow, GitFetchIntervalRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
+import { KeepRunningInTrayRow } from "./LabsSettingsPanel";
+import { SourceControlSettingsPanel } from "./SourceControlSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -856,8 +858,43 @@ function AutoSettleDaysInput({
   );
 }
 
-export function GeneralSettingsPanel() {
-  const t = useUiTranslation();
+export function ShowUsageConsumedRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("usage-limits-show-used")}
+      description={
+        <T>
+          Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.
+        </T>
+      }
+      resetAction={
+        settings.usageLimitsShowUsed !== DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset usage limit bar direction to default`}
+            onClick={() =>
+              updateSettings({
+                usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.usageLimitsShowUsed}
+          onCheckedChange={(checked) => updateSettings({ usageLimitsShowUsed: Boolean(checked) })}
+          aria-label={gt`Show usage consumed`}
+        />
+      }
+    />
+  );
+}
+
+export function SidebarGeneralSettingsRows() {
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
@@ -866,6 +903,237 @@ export function GeneralSettingsPanel() {
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
+  return (
+    <>
+      <SidebarNavigationSettings />
+      <SettingsRow
+        {...setting("project-grouping")}
+        description={<T>Combine matching repositories across environments.</T>}
+        resetAction={
+          settings.sidebarProjectGroupingMode !==
+          DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset project grouping to default`}
+              onClick={() =>
+                updateSettings({
+                  sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={isProjectGroupingEnabled(settings.sidebarProjectGroupingMode)}
+            onCheckedChange={(checked) => {
+              if (!checked && settings.sidebarProjectGroupingMode !== "separate") {
+                lastEnabledProjectGroupingMode.current = settings.sidebarProjectGroupingMode;
+                rememberEnabledProjectGroupingMode(settings.sidebarProjectGroupingMode);
+              }
+              updateSettings({
+                sidebarProjectGroupingMode: projectGroupingModeFromToggle(
+                  checked,
+                  lastEnabledProjectGroupingMode.current,
+                ),
+              });
+            }}
+            aria-label={gt`Project grouping`}
+          />
+        }
+      />
+      <SettingsRow
+        {...setting("project-order")}
+        description={<T>Order of projects in the sidebar project picker and command palette.</T>}
+        resetAction={
+          settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset project order to default`}
+              onClick={() =>
+                updateSettings({
+                  sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={settings.sidebarProjectSortOrder}
+            onValueChange={(value) => {
+              if (isSidebarProjectSortOrder(value)) {
+                updateSettings({ sidebarProjectSortOrder: value });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Project order`}>
+              <SelectValue>
+                {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {SidebarProjectSortOrder.literals.map((sortOrder) => (
+                <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
+                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        {...setting("working-shelf")}
+        description={
+          <T>
+            Fold working and monitoring threads into a Working section. They return to the top of
+            the inbox when they need you. The grouped sidebar in Appearance has no Working section.
+          </T>
+        }
+        resetAction={
+          settings.sidebarWorkingShelfEnabled !==
+          DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset working section to default`}
+              onClick={() =>
+                updateSettings({
+                  sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={settings.sidebarWorkingShelfEnabled}
+            onCheckedChange={(checked) =>
+              updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
+            }
+            aria-label={gt`Working section`}
+          />
+        }
+      />
+    </>
+  );
+}
+
+export function SkillsInSlashMenuRow() {
+  const t = useUiTranslation();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("skills-in-slash-menu")}
+      devicePreference
+      description={gt`Also include skills in the / command menu. Skills always appear when you type $.`}
+      resetAction={
+        settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset skills in slash menu to default`}
+            onClick={() =>
+              updateSettings({
+                showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.showSkillsInSlashMenu}
+          onCheckedChange={(checked) => updateSettings({ showSkillsInSlashMenu: Boolean(checked) })}
+          aria-label={t("Show skills in slash menu")}
+        />
+      }
+    />
+  );
+}
+
+export function ProactivePanelsRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("proactive-panels")}
+      description={gt`Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
+      resetAction={
+        settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset proactive panels to default`}
+            onClick={() =>
+              updateSettings({
+                proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.proactivePanelsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ proactivePanelsEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Open subagents, pull requests, and changes panels proactively`}
+        />
+      }
+    />
+  );
+}
+
+/** The Providers panel can render without a settings scope, as its tests do; this row needs one. */
+export function ProviderUpdateChecksRow() {
+  return useOptionalSettingsScope() === null ? null : <ScopedProviderUpdateChecksRow />;
+}
+
+function ScopedProviderUpdateChecksRow() {
+  const t = useUiTranslation();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["enableProviderUpdateChecks"]}
+      {...setting("provider-update-checks")}
+      description={gt`Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.`}
+      resetAction={
+        settings.enableProviderUpdateChecks !==
+        DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset provider update checks to default`}
+            onClick={() =>
+              updateSettings({
+                enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["enableProviderUpdateChecks"]}
+          checked={settings.enableProviderUpdateChecks}
+          onCheckedChange={(checked) =>
+            updateSettings({ enableProviderUpdateChecks: Boolean(checked) })
+          }
+          aria-label={t("Check provider versions")}
+        />
+      }
+    />
+  );
+}
+
+export function GeneralSettingsPanel() {
+  const t = useUiTranslation();
+  const gt = useGT();
+  const m = useMessages();
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
   const languageValue = settings.uiLanguage === "zh-CN" ? "zh" : "en";
 
   return (
@@ -949,36 +1217,6 @@ export function GeneralSettingsPanel() {
             </Select>
           }
         />
-        <SettingsRow
-          {...setting("usage-limits-show-used")}
-          description={
-            <T>
-              Fill usage limit bars from 0% to 100% used instead of draining the remaining
-              allowance.
-            </T>
-          }
-          resetAction={
-            settings.usageLimitsShowUsed !== DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset usage limit bar direction to default`}
-                onClick={() =>
-                  updateSettings({
-                    usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.usageLimitsShowUsed}
-              onCheckedChange={(checked) =>
-                updateSettings({ usageLimitsShowUsed: Boolean(checked) })
-              }
-              aria-label={gt`Show usage consumed`}
-            />
-          }
-        />
       </SettingsSection>
 
       <SettingsSection id="notifications" title={gt`Notifications`}>
@@ -996,117 +1234,6 @@ export function GeneralSettingsPanel() {
               checked={settings.inAppNotificationsEnabled}
               onCheckedChange={(checked) => updateSettings({ inAppNotificationsEnabled: checked })}
               aria-label={gt`In-app notifications`}
-            />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="sidebar" title={gt`Sidebar`}>
-        <SidebarNavigationSettings />
-        <SettingsRow
-          {...setting("project-grouping")}
-          description={<T>Combine matching repositories across environments.</T>}
-          resetAction={
-            settings.sidebarProjectGroupingMode !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset project grouping to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={isProjectGroupingEnabled(settings.sidebarProjectGroupingMode)}
-              onCheckedChange={(checked) => {
-                if (!checked && settings.sidebarProjectGroupingMode !== "separate") {
-                  lastEnabledProjectGroupingMode.current = settings.sidebarProjectGroupingMode;
-                  rememberEnabledProjectGroupingMode(settings.sidebarProjectGroupingMode);
-                }
-                updateSettings({
-                  sidebarProjectGroupingMode: projectGroupingModeFromToggle(
-                    checked,
-                    lastEnabledProjectGroupingMode.current,
-                  ),
-                });
-              }}
-              aria-label={gt`Project grouping`}
-            />
-          }
-        />
-        <SettingsRow
-          {...setting("project-order")}
-          description={<T>Order of projects in the sidebar project picker and command palette.</T>}
-          resetAction={
-            settings.sidebarProjectSortOrder !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset project order to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.sidebarProjectSortOrder}
-              onValueChange={(value) => {
-                if (isSidebarProjectSortOrder(value)) {
-                  updateSettings({ sidebarProjectSortOrder: value });
-                }
-              }}
-            >
-              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Project order`}>
-                <SelectValue>
-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {SidebarProjectSortOrder.literals.map((sortOrder) => (
-                  <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
-                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          {...setting("working-shelf")}
-          description={
-            <T>
-              Fold working and monitoring threads into a Working section. They return to the top of
-              the inbox when they need you. The grouped sidebar in Appearance has no Working
-              section.
-            </T>
-          }
-          resetAction={
-            settings.sidebarWorkingShelfEnabled !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset working section to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.sidebarWorkingShelfEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
-              }
-              aria-label={gt`Working section`}
             />
           }
         />
@@ -1260,12 +1387,62 @@ export function GeneralSettingsPanel() {
         ) : null}
       </SettingsSection>
 
-      <SpotlightExclusionSettings />
+      <SettingsSection id="file-links" title={gt`File links`}>
+        <SettingsRow
+          {...setting("file-link-open-target")}
+          description={gt`Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.`}
+          resetAction={
+            settings.fileLinkOpenTarget !== DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset where file links open to default`}
+                onClick={() =>
+                  updateSettings({
+                    fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.fileLinkOpenTarget}
+              onValueChange={(value) => {
+                if (value === "dialog" || value === "panel") {
+                  updateSettings({ fileLinkOpenTarget: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-auto min-w-0"
+                aria-label={gt`Open file links in`}
+              >
+                <SelectValue>
+                  {settings.fileLinkOpenTarget === "dialog" ? gt`Dialog` : gt`Side panel`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value="dialog">
+                  <T>Dialog</T>
+                </SelectItem>
+                <SelectItem value="panel">
+                  <T>Side panel</T>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="screen-reader" title={t("Screen reader")}>
+        <ScreenReaderAnnouncementsRow />
+        <ScreenReaderWindowTitleRow />
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }
 
-export function ChatSettingsPanel() {
+function ChatConversationSections() {
   const t = useUiTranslation();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1284,12 +1461,11 @@ export function ChatSettingsPanel() {
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
 
   return (
-    <SettingsPageContainer
-      searchTargetFallbacks={{ "composer-predictions": "prompt-suggestions-beta" }}
-    >
+    <>
       <SettingsSection id="composer" title={gt`Composer`}>
         <SettingsRow
           {...setting("composer-rich-text")}
+          devicePreference
           description={gt`Show formatted Markdown as you type.`}
           resetAction={
             settings.composerRichTextEnabled !==
@@ -1317,6 +1493,7 @@ export function ChatSettingsPanel() {
         <PromptSuggestionSettingsRow settingTargets={suggestionTargets} />
         <SettingsRow
           {...setting("send-shortcut")}
+          devicePreference
           description={t("Choose when Enter sends a prompt or inserts a new line")}
           resetAction={
             settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? (
@@ -1381,38 +1558,9 @@ export function ChatSettingsPanel() {
             />
           }
         />
-        <AdvancedSettings targetIds={[setting("skills-in-slash-menu").id]}>
-          <SettingsRow
-            {...setting("skills-in-slash-menu")}
-            description={gt`Also include skills in the / command menu. Skills always appear when you type $.`}
-            resetAction={
-              settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset skills in slash menu to default`}
-                  onClick={() =>
-                    updateSettings({
-                      showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                checked={settings.showSkillsInSlashMenu}
-                onCheckedChange={(checked) =>
-                  updateSettings({ showSkillsInSlashMenu: Boolean(checked) })
-                }
-                aria-label={t("Show skills in slash menu")}
-              />
-            }
-          />
-        </AdvancedSettings>
-      </SettingsSection>
-
-      <SettingsSection id="follow-ups" title={t("Follow-ups")}>
         <SettingsRow
           {...setting("follow-up-behavior")}
+          devicePreference
           description={
             settings.sendShortcut === "mod-enter-multiline"
               ? t(
@@ -1470,6 +1618,7 @@ export function ChatSettingsPanel() {
         <ToolCallVisibilityRow />
         <SettingsRow
           {...setting("context-window-indicator")}
+          devicePreference
           description={t("Shows context window usage as a circular indicator in the composer.")}
           control={
             <Switch
@@ -1481,58 +1630,9 @@ export function ChatSettingsPanel() {
             />
           }
         />
-      </SettingsSection>
-
-      <SettingsSection id="file-links" title={gt`File links`}>
-        <SettingsRow
-          {...setting("file-link-open-target")}
-          description={gt`Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.`}
-          resetAction={
-            settings.fileLinkOpenTarget !== DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset where file links open to default`}
-                onClick={() =>
-                  updateSettings({
-                    fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.fileLinkOpenTarget}
-              onValueChange={(value) => {
-                if (value === "dialog" || value === "panel") {
-                  updateSettings({ fileLinkOpenTarget: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-auto min-w-0"
-                aria-label={gt`Open file links in`}
-              >
-                <SelectValue>
-                  {settings.fileLinkOpenTarget === "dialog" ? gt`Dialog` : gt`Side panel`}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value="dialog">
-                  <T>Dialog</T>
-                </SelectItem>
-                <SelectItem value="panel">
-                  <T>Side panel</T>
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="opening-threads" title={gt`Opening threads`}>
         <SettingsRow
           {...setting("open-threads-at-last-user-message")}
+          devicePreference
           description={gt`Show your last message at the top with the reply below it, instead of jumping to the end.`}
           resetAction={
             settings.openThreadsAtLastUserMessage !==
@@ -1559,12 +1659,7 @@ export function ChatSettingsPanel() {
           }
         />
       </SettingsSection>
-
-      <SettingsSection id="screen-reader" title={t("Screen reader")}>
-        <ScreenReaderAnnouncementsRow />
-        <ScreenReaderWindowTitleRow />
-      </SettingsSection>
-    </SettingsPageContainer>
+    </>
   );
 }
 
@@ -1831,43 +1926,20 @@ export function DiffsSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
-        <SettingsRow
-          {...setting("proactive-panels")}
-          description={gt`Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
-          resetAction={
-            settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset proactive panels to default`}
-                onClick={() =>
-                  updateSettings({
-                    proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.proactivePanelsEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ proactivePanelsEnabled: Boolean(checked) })
-              }
-              aria-label={gt`Open subagents, pull requests, and changes panels proactively`}
-            />
-          }
-        />
         <PullRequestLinksOpenInAppSetting />
+        <GitFetchIntervalRow />
       </SettingsSection>
+
+      <SourceControlSettingsPanel view="git" embedded />
     </SettingsPageContainer>
   );
 }
 
-/** The Providers panel can render without a settings scope, as its tests do; this row needs one. */
-export function CompactIdleThreadsRow() {
+function CompactIdleThreadsRow() {
   return useOptionalSettingsScope() === null ? null : <ScopedCompactIdleThreadsRow />;
 }
 
-export function BackgroundCompactionRow() {
+function BackgroundCompactionRow() {
   return useOptionalSettingsScope() === null ? null : <ScopedBackgroundCompactionRow />;
 }
 
@@ -2106,8 +2178,17 @@ export function ThreadsSettingsPanel() {
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
 
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer
+      searchTargetFallbacks={{ "composer-predictions": "prompt-suggestions-beta" }}
+    >
       <ProjectDefaultsSettings category="general" />
+
+      <ChatConversationSections />
+
+      <SettingsSection id="compaction" title={gt`Context compaction`}>
+        <CompactIdleThreadsRow />
+        <BackgroundCompactionRow />
+      </SettingsSection>
 
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>
@@ -2456,36 +2537,7 @@ export function MaintenanceSettingsPanel() {
           </Button>
         }
       />
-      <SettingsSection id="updates" title={gt`Updates`}>
-        <SettingsRow
-          serverScoped
-          settingKeys={["enableProviderUpdateChecks"]}
-          {...setting("provider-update-checks")}
-          description={gt`Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.`}
-          resetAction={
-            settings.enableProviderUpdateChecks !==
-            DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset provider update checks to default`}
-                onClick={() =>
-                  updateSettings({
-                    enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <ScopedSwitch
-              settingKeys={["enableProviderUpdateChecks"]}
-              checked={settings.enableProviderUpdateChecks}
-              onCheckedChange={(checked) =>
-                updateSettings({ enableProviderUpdateChecks: Boolean(checked) })
-              }
-              aria-label={t("Check provider versions")}
-            />
-          }
-        />
+      <SettingsSection id="background" title={t("Background activity")}>
         <SettingsRow
           {...setting("continue-threads-after-server-update")}
           serverScoped
@@ -2525,9 +2577,6 @@ export function MaintenanceSettingsPanel() {
             />
           }
         />
-      </SettingsSection>
-
-      <SettingsSection id="background" title={t("Background activity")}>
         <BackgroundActivitySettingsRow />
         <SettingsRow
           serverScoped
@@ -2558,7 +2607,10 @@ export function MaintenanceSettingsPanel() {
             />
           }
         />
+        {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
       </SettingsSection>
+
+      <SpotlightExclusionSettings />
 
       <StorageCleanupSections />
 

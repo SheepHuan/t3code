@@ -148,12 +148,6 @@ function ConfiguredSettingsRouteScreen() {
           onPress: openAccount,
         },
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
-        {
-          id: "SettingsNotifications",
-          icon: "bell.badge",
-          label: gt`Notifications`,
-          target: "SettingsNotifications",
-        },
       ]}
     />
   );
@@ -199,20 +193,14 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
     [
       { rows: overflowRows },
       {
-        title: gt`Connections`,
+        title: gt`Environments & security`,
         rows: [
           ...props.connections,
           {
             id: "SettingsAccess",
             icon: "person.2",
-            label: gt`Paired devices`,
+            label: gt`Remote & access`,
             target: "SettingsAccess",
-          },
-          {
-            id: "SettingsSharingAccess",
-            icon: "square.and.arrow.up",
-            label: t("Sharing & access"),
-            target: "SettingsSharingAccess",
           },
         ] satisfies readonly SettingsListRow[],
       },
@@ -304,31 +292,21 @@ function useSettingsIndexSections(): SettingsListSection[] {
     selectedTargets.find((target) => target.serverConfig.settings.botEnabled === true) ??
     selectedTargets[0] ??
     availableTargets[0];
-  // The same pages and groups as Settings on web, minus what mobile has no setting for.
+  // Mirrors Desktop Settings groups, with Environments & security pinned at top for mobile.
   return [
     {
       title: gt`Preferences`,
       rows: [
         page("SettingsOrganization", "gearshape", gt`General`),
-        page("SettingsAppearance", "paintbrush", gt`Appearance`),
-        page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
+        page("SettingsAppearance", "paintbrush", gt`Appearance & layout`),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
       ],
     },
     {
-      title: gt`Conversations`,
+      title: gt`Agents & chat`,
       rows: [
-        page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
-        serverPage("SettingsThreads", "text.bubble", gt`Threads`),
-        page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
-        page("SettingsThreadMenu", "ellipsis.circle", gt`Thread menu`),
-        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-      ],
-    },
-    {
-      title: gt`Agents`,
-      rows: [
+        page("SettingsThreads", "bubble.left.and.bubble.right", gt`Conversations`),
         ...(botTarget
           ? [
               {
@@ -353,6 +331,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
             ]
           : []),
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
+        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
       ],
     },
     {
@@ -368,26 +347,29 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page(
           "SettingsProjectOverview",
           "folder",
-          gt`Projects`,
+          gt`Projects & repositories`,
           selectedProjectKey !== null ? { value: projectLabel } : undefined,
         ),
-        page("SettingsTagsAndRepositories", "tag", gt`Tags & Repositories`),
         serverPage("SettingsWorktrees", "square.on.square", gt`Worktrees`),
       ],
     },
     {
       title: gt`Integrations`,
       rows: [
-        serverPage("SettingsEnvironmentSourceControl", "arrow.triangle.branch", gt`Source control`),
+        serverPage(
+          "SettingsEnvironmentSourceControl",
+          "arrow.triangle.branch",
+          gt`Platforms & issues`,
+        ),
         ...(hasMeituanIntegration
           ? [page("SettingsMeituan", "cube", t("Meituan integration"))]
           : []),
       ],
     },
     {
-      title: gt`Application`,
+      title: gt({ context: "settings section heading" })`System`,
       rows: [
-        serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Maintenance`),
+        page("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Storage & maintenance`),
         page("SettingsAbout", "info.circle", gt`About`),
       ],
     },

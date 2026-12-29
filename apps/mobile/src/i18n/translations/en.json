@@ -24,7 +24,6 @@
   "00820760aab71c06": "Reset applied. Your windows have cleared.",
   "008aed57fa05dfe6": "Request ended",
   "008cfd4cecc13fd4": ["Stop workflow ", ["label"]],
-  "009cca2f3dd7fb4d": "Chat",
   "00a81a460be9ba18": ["Open approval from ", ["title"]],
   "00c70cca91282195": "Search memories",
   "00c7d74fcc606d43": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
@@ -1956,6 +1955,7 @@
   "2766377be360c044": "Could not save settings",
   "276c164b589875ce": "Environment",
   "27818b54e2a9fe18": "Thread menu",
+  "d9d1b51dd81e8622": "Appearance & layout",
   "27846e85774afe71": "Double tap to hide full details. Long press to copy.",
   "279a88b41264b2ee": "Pull request routing preferences are unavailable on this client.",
   "27a4488b496300ab": [
@@ -2944,11 +2944,6 @@
     ]
   ],
   "3affeaee1763fbcb": "Favorites",
-  "3b00f4239902190e": [
-    "WeChat is bound to ",
-    ["name"],
-    ". Messages and summaries will be delivered there."
-  ],
   "3b22f02b2bbd49c2": "Run after the current turn",
   "3b240ec4e6df5717": "Off",
   "3b27f87b265de32a": "Discard a pending attachment",
@@ -3062,7 +3057,6 @@
   "3d3ddffccae74fce": "Offline",
   "3d4be11b053efa4a": ["Route ", ["position"], " of ", ["count"]],
   "3d544795d27b02ee": "Try copying again.",
-  "3d57efc5e941cd4b": "Threads",
   "3d6039f3e56f6448": "Waiting for host state",
   "3d7a303d3e2151e2": "Starting…",
   "3d7bbc303ccd2dd1": "More actions",
@@ -3327,6 +3321,7 @@
   "427b31f74abef5e3": "Reload preview",
   "427e5ca6d50c01c9": "Project",
   "4289aa2fe13992f5": "Language",
+  "b7b92a2bdd89d742": "Projects & repositories",
   "428e8921df8a3392": "Pending tags",
   "429a1fa5dbfcad11": "Todo",
   "42b05b340a956216": "Run setup script",
@@ -4331,7 +4326,6 @@
   "58781dc210c29b9b": "Pin",
   "5883004554464d02": "Close environments",
   "5887433c45d03e78": "Thread copied",
-  "58885e9d3c85118d": "Show a suggestion in the empty composer after a turn. Tab uses it on web and desktop, double-tap on mobile. Configure its source in Chat settings.",
   "589ab460fbdede3b": "The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.",
   "589c51f650ba0b4d": [
     [
@@ -4609,7 +4603,7 @@
     ]
   ],
   "5fc39e81d8249875": "Environments",
-  "30bbb898c5cfde05": "Paired devices",
+  "7fb7fed90e491ea3": "Remote & access",
   "5fd3e9d8430ef53c": "Queued",
   "5fd60ee78c90ba20": "Its other sessions here end too.",
   "5fd976cf4c845daa": "Awaiting merge",
@@ -5673,6 +5667,7 @@
   ],
   "730db67b8fa5c1ac": [["label"], " · unavailable"],
   "7328ef5a5167c6e2": "Advanced",
+  "09f80834666668e9": "Check provider updates",
   "732a89aba392f0e2": "Relay granted unexpected DPoP access token scopes.",
   "732ee0e54c1a3a7a": "default permissions",
   "7331944dae58b32c": "hide tool calls",
@@ -6171,6 +6166,7 @@
     ]
   ],
   "7c6941a56caece0d": "Supervision",
+  "d76d959b008a6a92": "Storage & maintenance",
   "7c77c69eb7aa0d05": "Connect an environment to see usage.",
   "7c822139370cacc2": "Update unchanged",
   "7c8d8879807f87f4": "Show less",
@@ -7160,7 +7156,6 @@
   "8e4409d2062d8f3d": "Could not get a pairing code there",
   "8e44c311b0060c14": "Failed",
   "8e52844c1ee827e5": [["host"], " connection failed unexpectedly."],
-  "8e756be095ccec73": "Access management permission required to configure WeChat.",
   "8e87a705b94895b2": "Running",
   "8e922e5211799412": ["Actions for ", ["title"]],
   "8ea10b641148d528": ["This signs this client out of ", ["environments"], "."],
@@ -7372,6 +7367,7 @@
   "909243eceb30cb0f": "Could not settle thread",
   "909b803254b4e9ae": "Supports Git repository URLs (HTTPS/SSH, optional #branch) or marketplace.json URLs.",
   "909b97f1dfced5df": "Suggestion source",
+  "87970b954bda2dc3": "chat",
   "90a42517eff26d7c": "Enter a name for this source.",
   "90a904efa41ed1d8": "Open microphone settings",
   "90ad2e9842897efe": "Threads",
@@ -8018,6 +8014,7 @@
   "9a2b73e0ace4bb6b": "Thinking intensity",
   "9a315bf6371b20b2": "Show each active thread in one primary group.",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
+  "085d6b87ffde1784": "Show a suggestion in the empty composer after a turn. Tab uses it on web and desktop, double-tap on mobile.",
   "9a39c49efb0558f8": [
     "Could not check which machines are already linked, so none can be picked: ",
     ["error"]
@@ -8339,6 +8336,7 @@
   "9fabd1c4972315bc": "Automatically link to new enabled locations",
   "9fad101f09918244": ["Failed to start on ", ["count"], " environments"],
   "9fb5b0ab2b41bf4d": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
+  "739554f4d41fbab1": "Navigation & layout",
   "9fbedce24b1cdb36": "Remove some context items from the draft before pasting more.",
   "9fbfd08266c021d7": "Waiting for connection…",
   "9fc74d4e879282e0": ["Moving to ", ["machine"], "…"],
@@ -8995,6 +8993,7 @@
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "ab976ceff43cea22": "Outdated",
   "aba29d437ae25c42": "Preferences",
+  "a9de8bd204a54e03": "Agents & chat",
   "6d2537bcb225589c": "Conversations",
   "aba2fe3ecdb4e1ed": [
     [
@@ -9047,7 +9046,6 @@
   "ad271893f311ae30": "This archive contains more than 2,048 entries.",
   "ad363313c369fced": "Bluetooth",
   "ad38faa02e661207": "Turn stopped; the agent is still shutting down",
-  "ad3fe30b154b130f": "Threads",
   "ad43de6144248b98": "That request model ID is already in use.",
   "ad45a833487361a1": ["Asks: ", ["question"], " and ", ["more"], " more"],
   "ad480c858a398334": "Runs on this machine.",
@@ -9184,7 +9182,6 @@
     " runs a version of T3 Code that can't open its localhost pages on this device. Update it there, then try again."
   ],
   "af8f2a96e9672196": [["error"], " Save the ZIP to open it in another app."],
-  "af931df041308a9c": "Checking WeChat connection…",
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
   "afbd60f79b703561": ["Asks: ", ["question"]],
   "afbfe24dc5a37287": "Some context is unavailable",
@@ -9780,7 +9777,6 @@
   "bc35c6ff2b81f3f4": "Sort",
   "bc7359ebbe28ba03": "The provider has more reviewers than it returned. Find additional reviewers on the provider.",
   "bc8a80b073b7c898": "Synced",
-  "bc8eac5a8919c85d": "Maintenance",
   "bcac0eb9a240997a": "Loading projects from the saved environment.",
   "bcc224427dcbd12b": ["Authenticated · ", ["method"]],
   "bcc6fe6a75afe4c6": "Devices on your private network",
@@ -9927,7 +9923,6 @@
   "bec1ad1f8e0c8823": "Your edit is still in the composer.",
   "bec2ae5558e973aa": "from another machine",
   "bec46ffe0214885b": "Grove",
-  "bed764f3d7060bcc": "Before cache expires",
   "bed9563787e512f6": [
     [
       "status",
@@ -10472,7 +10467,6 @@
   "cae1a7e34f4bb4f7": "Hidden from project pickers. Threads and files are kept.",
   "cae675e4fe1f0bae": ["resets in ", ["duration"]],
   "caf3f25b645c4205": "Goal complete",
-  "caf6ac587b2d5bac": "Configure in Agents",
   "cafc2ce42bda1f8e": [
     [
       "status",
@@ -10654,6 +10648,7 @@
   "ce56f2b3158d3b23": "Initialize nested submodules too.",
   "ce60d0ef054940d7": "webhook",
   "ce7cbc4e256df670": "Server and provider updates",
+  "786cf46a0c226dc5": "Background activity",
   "ce89e5688d38d96b": "Clear label search",
   "ceaaa8a697aee9fd": "Goal",
   "ceaff808ba0d18b9": ["PR #", ["number"], " review"],
@@ -10938,7 +10933,6 @@
   ],
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
   "d3262164682ff1f5": ["Edit ", ["server"]],
-  "d33f651549e2ca41": "Application",
   "d34728de093178e2": "The server did not report whether this project is at the repository root, so this worktree cannot be reused safely. Update the server or choose another branch.",
   "d35062d3bf8aee3b": "provider updates",
   "d3525873a1d4f72a": "New tab",
@@ -11050,7 +11044,6 @@
   "d507ee6caf81d7fd": "Closed",
   "d5195f1df987c349": "Saving this photo replaces the existing multi-state frames with a single image.",
   "d5259ca21948c425": "dumbo-web is not installed",
-  "d539069ef50b4453": "Source control & issues",
   "d541200967925ba0": "Not started",
   "d54834c9ff78cc32": "Could not turn off agent activity updates.",
   "d54b1c23533a3a4c": "original size",
@@ -11335,6 +11328,8 @@
   "d9d985895fec59a3": "Your Claude settings turn auto mode off.",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],
   "d9f6e8a07942d396": "New pairing link",
+  "53e737da6a02d2ef": "Conversations",
+  "ed1ff66b693a7566": "Platforms & issues",
   "da213f610a6cea88": "Send",
   "da240aea90636e95": "Couldn't check",
   "da26d922c7e1895b": ["Force stop ", ["name"]],
@@ -11975,7 +11970,6 @@
       }
     ]
   ],
-  "e323dccd795de3fe": "Coordinate projects, threads, and pull requests through a single persistent assistant.",
   "e33b2780c2056117": ["Edited ", ["label"]],
   "e33dc050b7a0a7f9": ["Rolled back to ", ["digest"]],
   "e350a6fa48c9b2f8": "Drag an item here.",
@@ -12032,7 +12026,6 @@
   "e3bd74271920fc48": ["Expand details for ", ["environment"]],
   "e3c5b4c1821c139f": "Could not copy the request. Try again.",
   "e3c6dbaa22519ac7": [["reason"], " Switch the task to a timer, or turn it off, to save it."],
-  "e3c934558953f8ae": "Sharing & access",
   "e3cb488bf4e05705": ["Semantic index: ", ["indexed"], "/", ["total"], " · Downloading…"],
   "e3dd7349bbddbd48": "Package files",
   "e3e59889b55da4b1": "automations",
@@ -12136,6 +12129,7 @@
   "e5dd1bc7e06d05c5": "Could not send microphone audio.",
   "e61b60a9b8bfc3c8": "Pause supervision",
   "e629567149ce1724": "T3 Account",
+  "f14e083ec93e5e10": "Environments & security",
   "e636ebfc847ff8c6": "That model is already built in.",
   "e638c560cb338127": "No authorized clients.",
   "e64431d59b1605cf": ["Found in ", ["agents"]],
@@ -13055,7 +13049,6 @@
     ]
   ],
   "f81af2be65a75afd": "Accept remote",
-  "f81ca218626e0537": "coordinator",
   "f81e6ac19b95535a": "WeChat awaiting activation",
   "f821e2d5a7b9f13b": "The voice connection closed. Please record again.",
   "f82afa7fcd46d6f0": "Could not pin thread",

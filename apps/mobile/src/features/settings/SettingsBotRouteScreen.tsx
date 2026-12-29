@@ -39,7 +39,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { type StaticScreenProps } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -77,6 +77,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { resolveEffectiveBotPetStyle } from "../bot/bot.logic";
 import { BotPetCreatorSheet } from "./BotPetCreatorSheet";
+import { WechatSettingsSection } from "./WechatSettingsSection";
 import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -555,7 +556,6 @@ function BotWechatBindingSection(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const navigation = useNavigation();
   const canMutateWechat = useAtomValue(
     serverEnvironment.mutateWechat.permissionAtom(props.environmentId),
   );
@@ -577,10 +577,6 @@ function BotWechatBindingSection(props: {
     isPaired &&
     (state?.threadId === null ||
       (props.botThreadId !== null && state?.threadId === props.botThreadId));
-
-  const openWechatSettings = () => {
-    navigation.navigate("SettingsSharingAccess", { environmentId: props.environmentId });
-  };
 
   const handleBindToBot = async () => {
     if (binding || !canMutateWechat || !state?.botId) return;
@@ -625,46 +621,34 @@ function BotWechatBindingSection(props: {
   };
 
   return (
-    <SettingsSection title={gt`WeChat`}>
-      <SettingsSwitchRow
-        icon="bubble.left.and.bubble.right"
-        label={gt`Enable WeChat connection`}
-        subtitle={gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`}
-        value={props.wechatEnabled}
-        disabled={props.switchDisabled}
-        onValueChange={props.onEnabledChange}
-      />
-      {props.wechatEnabled ? (
-        <View className="gap-3 p-4">
-          <Text className="text-sm text-foreground-muted">
-            {!canMutateWechat
-              ? gt`Access management permission required to configure WeChat.`
-              : !state
-                ? gt`Checking WeChat connection…`
-                : !isPaired
-                  ? gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`
-                  : isBoundToBot
-                    ? gt`WeChat is bound to ${{ name: props.botName }}. Messages and summaries will be delivered there.`
-                    : gt`WeChat is connected. Bind it directly to ${{ name: props.botName }} to chat from WeChat.`}
-          </Text>
-          <View className="flex-row flex-wrap gap-2">
-            {isPaired && !isBoundToBot ? (
-              <Button
-                label={gt`Bind WeChat to ${{ name: props.botName }}`}
-                loading={binding}
-                disabled={!canMutateWechat}
-                onPress={() => void handleBindToBot()}
-              />
-            ) : null}
+    <>
+      <SettingsSection title={gt`WeChat`}>
+        <SettingsSwitchRow
+          icon="bubble.left.and.bubble.right"
+          label={gt`Enable WeChat connection`}
+          subtitle={gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`}
+          value={props.wechatEnabled}
+          disabled={props.switchDisabled}
+          onValueChange={props.onEnabledChange}
+        />
+        {props.wechatEnabled && isPaired && !isBoundToBot ? (
+          <View className="gap-3 border-t border-border-subtle p-4">
+            <Text className="text-sm text-foreground-muted">
+              {gt`WeChat is connected. Bind it directly to ${{ name: props.botName }} to chat from WeChat.`}
+            </Text>
             <Button
-              label={isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
-              tone={isPaired && !isBoundToBot ? "secondary" : "primary"}
-              onPress={openWechatSettings}
+              label={gt`Bind WeChat to ${{ name: props.botName }}`}
+              loading={binding}
+              disabled={!canMutateWechat}
+              onPress={() => void handleBindToBot()}
             />
           </View>
-        </View>
+        ) : null}
+      </SettingsSection>
+      {props.wechatEnabled ? (
+        <WechatSettingsSection environmentId={props.environmentId} hideTitle />
       ) : null}
-    </SettingsSection>
+    </>
   );
 }
 
@@ -1589,6 +1573,18 @@ export function SettingsBotRouteScreen({
                   </View>
                 </SettingsSection>
 
+                <BotWechatBindingSection
+                  key={scopedTarget.environment.environmentId}
+                  environmentId={scopedTarget.environment.environmentId}
+                  botName={displayBotName}
+                  botThreadId={scopedTarget.settings.botThreadId}
+                  wechatEnabled={scopedTarget.settings.botWechatEnabled}
+                  switchDisabled={disabledFor("botWechatEnabled")}
+                  onEnabledChange={(botWechatEnabled) =>
+                    writeToTarget(scopedTarget.environment, { botWechatEnabled })
+                  }
+                />
+
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ expanded: advancedOpen }}
@@ -1725,18 +1721,6 @@ export function SettingsBotRouteScreen({
                         }
                       />
                     </SettingsSection>
-
-                    <BotWechatBindingSection
-                      key={scopedTarget.environment.environmentId}
-                      environmentId={scopedTarget.environment.environmentId}
-                      botName={displayBotName}
-                      botThreadId={scopedTarget.settings.botThreadId}
-                      wechatEnabled={scopedTarget.settings.botWechatEnabled}
-                      switchDisabled={disabledFor("botWechatEnabled")}
-                      onEnabledChange={(botWechatEnabled) =>
-                        writeToTarget(scopedTarget.environment, { botWechatEnabled })
-                      }
-                    />
                   </>
                 ) : null}
               </>

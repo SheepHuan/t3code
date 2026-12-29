@@ -372,10 +372,10 @@ export function WorkflowsPage() {
           ) : turnedOff ? (
             <WorkflowsEmpty
               title={gt`Workflows are off`}
-              description={gt`Enable Workflows in Labs settings for this server to start using automated runs.`}
+              description={gt`Enable Workflows in Automations settings for this server to start using automated runs.`}
             >
-              <Button size="sm" render={<Link to="/settings/labs" />}>
-                {gt`Open Labs settings`}
+              <Button size="sm" render={<Link to="/settings/scheduled-tasks" hash="workflows" />}>
+                {gt`Open Automations settings`}
               </Button>
             </WorkflowsEmpty>
           ) : environmentId === null ? (

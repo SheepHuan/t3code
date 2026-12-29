@@ -146,7 +146,7 @@ import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
 import { getProviderReinstallCommand } from "@t3tools/client-runtime/provider-update";
 import { useSearchableSetting } from "./settingsSearch";
-import { BackgroundCompactionRow, CompactIdleThreadsRow } from "./SettingsPanels";
+import { ProviderUpdateChecksRow } from "./SettingsPanels";
 import {
   buildProviderInstanceUpdatePatch,
   durationToSeconds,
@@ -533,9 +533,8 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
       !target.scoped &&
       (searchTargetId === searchableSetting("provider-health-check-interval").id ||
         searchTargetId === searchableSetting("provider-auto-update").id ||
-        searchTargetId === searchableSetting("usage-providers").id ||
-        searchTargetId === searchableSetting("compact-idle-threads").id ||
-        searchTargetId === searchableSetting("background-compaction").id) &&
+        searchTargetId === searchableSetting("provider-update-checks").id ||
+        searchTargetId === searchableSetting("usage-providers").id) &&
       !selectedEnvironmentCanRenderSettings &&
       searchableEnvironmentId !== undefined
     ) {
@@ -1504,6 +1503,7 @@ export function EnvironmentProviderSettings({
         readOnly={readOnly}
       />
       <SettingsSection title={t("Advanced")}>
+        <ProviderUpdateChecksRow />
         <SettingsRow
           {...searchableSetting("provider-auto-update")}
           settingKeys={["autoUpdateProviders"]}
@@ -1593,8 +1593,6 @@ export function EnvironmentProviderSettings({
             </div>
           }
         />
-        <CompactIdleThreadsRow />
-        <BackgroundCompactionRow />
       </SettingsSection>
 
       {isAddInstanceDialogOpen && !readOnly ? (

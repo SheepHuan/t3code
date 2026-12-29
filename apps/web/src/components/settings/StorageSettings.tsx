@@ -45,6 +45,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
+import { DeleteOldToolCallsRow } from "./LabsSettingsPanel";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
@@ -1100,6 +1101,7 @@ export function StorageCleanupSections() {
             }
           />
         </AnimatedHeight>
+        <DeleteOldToolCallsRow />
       </SettingsSection>
       <CleanupSection />
       {databaseStorageNotice}

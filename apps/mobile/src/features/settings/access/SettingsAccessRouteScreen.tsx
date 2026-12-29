@@ -108,7 +108,7 @@ export function SettingsAccessRouteScreen({
     });
   return (
     <SettingsScreen
-      title={gt`Paired devices`}
+      title={gt`Remote & access`}
       menus={requested === null ? [environmentMenu] : undefined}
     >
       <ScreenScrollView

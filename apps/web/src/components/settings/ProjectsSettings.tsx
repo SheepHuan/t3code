@@ -13,6 +13,7 @@ import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { scopeProjectSettingsGroup } from "./ProjectSettingsPanel.logic";
 import { NewProjectsSettingsSection } from "./SettingsPanels";
+import { TagsAndRepositoriesSettings } from "./TagsAndRepositoriesSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -83,6 +84,7 @@ export function ProjectsSettings() {
                 />
               </PageEmptyState>
               <NewProjectsSettingsSection />
+              <TagsAndRepositoriesSettings embedded />
               <ProjectActionsSettings />
             </div>
           ) : (
@@ -103,6 +105,7 @@ export function ProjectsSettings() {
                 </ProjectList>
               </SettingsSection>
               <NewProjectsSettingsSection />
+              <TagsAndRepositoriesSettings embedded />
               <ProjectActionsSettings />
             </div>
           )}

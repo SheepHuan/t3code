@@ -17,7 +17,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { isConnectedWithConfig } from "./scopedSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 
-export function resolveEnvironmentSettingSelection(
+function resolveEnvironmentSettingSelection(
   candidates: readonly EnvironmentPresentation[],
   machine: string | undefined,
   primaryEnvironmentId: string | null,
