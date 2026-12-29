@@ -3170,6 +3170,111 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
   );
 
   it.effect(
+    "skips a stale synced watch read after its first read answered it, and rereads after checks reopen",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key } = yield* createWatchedThread("stale-synced-read");
+        const projectId = ProjectId.make(`${threadId}-project`);
+        const detailReads = yield* Queue.unbounded<void>();
+        const passCalls = yield* Queue.unbounded<void>();
+        const following = yield* Deferred.make<void>();
+        const detailEntered = yield* Deferred.make<void>();
+        const detailRelease = yield* Deferred.make<void>();
+        let holdDetail = false;
+        let fingerprints = 0;
+        let details = 0;
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerWatchSource({
+            detail: (input) =>
+              Effect.gen(function* () {
+                if (input.projectId === projectId) {
+                  details += 1;
+                  yield* Queue.offer(detailReads, undefined);
+                  if (holdDetail) {
+                    holdDetail = false;
+                    yield* Deferred.succeed(detailEntered, undefined);
+                    yield* Deferred.await(detailRelease);
+                  }
+                }
+                return {
+                  ...watchedPullRequestDetail({
+                    projectId: input.projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  checks: [
+                    { name: "ci", status: "success" as const, description: null, url: null },
+                  ],
+                };
+              }),
+            watchFingerprint: (input) =>
+              Effect.sync(() => {
+                if (input.projectId === projectId) fingerprints += 1;
+                return { status: "steady", remarks: "" };
+              }),
+            changes: () =>
+              Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
+                Stream.concat(Stream.never),
+              ),
+          }),
+          Layer.effect(
+            ProjectionStore.ProjectionStoreV2,
+            Effect.map(ProjectionStore.ProjectionStoreV2, (store) => ({
+              ...store,
+              getThreadsWithPullRequests: (thread, options) =>
+                (thread === undefined && options?.watchedOnly === true
+                  ? Queue.offer(passCalls, undefined)
+                  : Effect.void
+                ).pipe(Effect.andThen(store.getThreadsWithPullRequests(thread, options))),
+            })),
+          ),
+        );
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+        yield* reactor.start();
+        // The feed starts after the first sweep has read the baseline.
+        yield* Deferred.await(following);
+        yield* Queue.take(passCalls);
+        yield* Queue.take(detailReads);
+        assert.strictEqual(fingerprints, 1);
+        assert.strictEqual(details, 1);
+
+        holdDetail = true;
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make(`${threadId}-reopen`),
+          threadId,
+        });
+        yield* Queue.take(passCalls);
+        yield* Queue.take(detailReads);
+        yield* Deferred.await(detailEntered);
+        // A second watch request lands while the reopened read is in flight, so its synced event
+        // carries the cleared checks answer even though the read answers it before the event runs.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-rewatch`),
+          threadId,
+          ...key,
+          watching: true,
+        });
+        yield* Deferred.succeed(detailRelease, undefined);
+        // The stale synced event runs after the in-flight read commits its watch update.
+        yield* Queue.take(passCalls);
+        // A later reopen is read only after that stale event finished processing.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make(`${threadId}-reopen-again`),
+          threadId,
+        });
+        yield* Queue.take(detailReads);
+        assert.strictEqual(fingerprints, 3);
+        assert.strictEqual(details, 3);
+      }),
+  );
+
+  it.effect(
     "skips redundant detail reads during transient unknown mergeability in fingerprint and reads once settled differently",
     () =>
       Effect.gen(function* () {
