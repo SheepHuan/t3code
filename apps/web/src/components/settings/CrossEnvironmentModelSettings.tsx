@@ -6,11 +6,13 @@ import {
   type ProviderUnavailableFallbackPolicy,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { useUiTranslation } from "../../hooks/useUiTranslation";
 import {
   offersLinkedEnvironmentsAtom,
   useLinkedEnvironments,
@@ -37,9 +39,10 @@ export function UnavailableFallbackPolicyControl(props: {
   readonly onChange: (next: ProviderUnavailableFallbackPolicy) => void;
 }) {
   const gt = useGT();
+  const t = useUiTranslation();
   const virtualModelEntries = Object.entries(props.virtualModels ?? {}).map(([id, config]) => ({
     id,
-    label: config.name?.trim() || id,
+    label: config.name?.trim() || virtualModelName(id, t),
   }));
   const currentValue =
     props.policy?.mode === "virtual-model-fallback"

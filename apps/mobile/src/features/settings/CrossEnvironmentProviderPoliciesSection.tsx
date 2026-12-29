@@ -5,6 +5,7 @@ import {
   type ProviderInstanceId,
   type ProviderUnavailableFallbackPolicy,
 } from "@t3tools/contracts";
+import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -14,6 +15,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListRow } from "../../components/ui/ListRow";
 import { Menu } from "../../components/ui/Menu";
+import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useLinkedEnvironments, usePeerModelCatalog } from "../../state/peerLinks";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -32,6 +34,7 @@ export function CrossEnvironmentProviderPoliciesSection({
   readonly canManage: boolean;
 }) {
   const gt = useGT();
+  const t = useUiTranslation();
   const m = useMessages();
   const { environmentId, serverConfig } = environment;
   const settings =
@@ -47,7 +50,7 @@ export function CrossEnvironmentProviderPoliciesSection({
 
   const virtualModels = Object.entries(settings.virtualModels ?? {}).map(([id, entry]) => ({
     id,
-    label: entry.name?.trim() || id,
+    label: entry.name?.trim() || virtualModelName(id, t),
   }));
 
   const labelFor = (id: EnvironmentId) =>
