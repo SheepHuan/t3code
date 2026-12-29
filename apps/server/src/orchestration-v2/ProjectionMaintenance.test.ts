@@ -1180,10 +1180,100 @@ it.effect("scans pressure bytes in bounded windows and stops once the threshold 
       SET payload_json = '{"pad":"' || hex(zeroblob(34000000)) || '"}'
       WHERE sequence IN (1, 1500)
     `;
+    // A fresh mark timestamp models the next marked interval rather than the cached below-pressure one.
+    yield* sql`
+      UPDATE orchestration_v2_projection_metadata
+      SET updated_at = ${DateTime.formatIso(DateTime.subtract(now, { hours: 3, minutes: 1 }))}
+      WHERE projection_name = 'event-log-prune-mark'
+    `;
 
     const aboveThreshold = yield* runObservedPass;
     assert.equal(aboveThreshold.result.deletedEventCount, 2);
     assert.deepEqual(aboveThreshold.timeline, ["sum:0:1000", "page", "sum:1000:2000"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("skips repeat pressure byte scans until the prune mark advances or ages out", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const markUpdatedAt = DateTime.formatIso(DateTime.subtract(now, { hours: 3 }));
+
+    for (const [index, sequence] of [1, 1500, 2600].entries()) {
+      yield* sql`
+        INSERT INTO orchestration_events (
+          sequence, event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          ${sequence}, ${`event:pressure-cache:${sequence}`}, 'thread', 'thread:pressure-cache',
+          ${index + 1}, 'thread.visited', ${markUpdatedAt}, 'server', '{}', '{}', 2
+        )
+      `;
+    }
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_metadata (
+        projection_name, schema_version, last_sequence, updated_at
+      ) VALUES
+        ('event-log-prune-mark', 2, 2600, ${markUpdatedAt}),
+        ('thread-projections', 2, 2600, ${markUpdatedAt})
+      ON CONFLICT(projection_name) DO UPDATE SET
+        last_sequence = excluded.last_sequence,
+        updated_at = excluded.updated_at
+    `;
+
+    const countPressureScans = Effect.gen(function* () {
+      let scans = 0;
+      const observer: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (query.includes("SUM(octet_length(payload_json))")) scans += 1;
+        return Effect.succeed(statement);
+      };
+      const result = yield* maintenance
+        .pruneEventStore()
+        .pipe(Effect.provideService(Statement.CurrentTransformer, observer));
+      return { scans, result };
+    });
+
+    const first = yield* countPressureScans;
+    assert.equal(first.scans, 3);
+    assert.equal(first.result.deletedEventCount, 0);
+    assert.deepEqual(
+      yield* sql`
+        SELECT schema_version, last_sequence, updated_at
+        FROM orchestration_v2_projection_metadata
+        WHERE projection_name = 'event-log-pressure-below-through'
+      `,
+      [
+        {
+          schema_version: ProjectionMaintenance.EVENT_LOG_PRESSURE_BYTES,
+          last_sequence: 2600,
+          updated_at: markUpdatedAt,
+        },
+      ],
+    );
+
+    yield* TestClock.adjust("4 hours");
+    const cached = yield* countPressureScans;
+    assert.equal(cached.scans, 0);
+    assert.equal(cached.result.deletedEventCount, 0);
+
+    const refreshedMarkUpdatedAt = DateTime.formatIso(
+      DateTime.subtract(yield* DateTime.now, { hours: 3 }),
+    );
+    yield* sql`
+      UPDATE orchestration_v2_projection_metadata
+      SET updated_at = ${refreshedMarkUpdatedAt}
+      WHERE projection_name = 'event-log-prune-mark'
+    `;
+    const remeasured = yield* countPressureScans;
+    assert.equal(remeasured.scans, 3);
+    assert.equal(remeasured.result.deletedEventCount, 0);
+
+    yield* TestClock.adjust("21 hours");
+    const agedOut = yield* countPressureScans;
+    assert.equal(agedOut.scans, 0);
+    assert.equal(agedOut.result.deletedEventCount, 2);
   }).pipe(Effect.provide(layerTest)),
 );
 

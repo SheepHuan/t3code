@@ -6546,6 +6546,13 @@ function makeWatchdogTestLayer(input: {
             ) {
               return false;
             }
+            if (
+              options?.unsettledOnly === true &&
+              (shell.settledOverride === "settled" ||
+                (shell.settledOverride !== "active" && shell.settledAt !== null))
+            ) {
+              return false;
+            }
             return true;
           });
           return Effect.succeed({
@@ -8655,6 +8662,9 @@ describe("BotWatchdogService", () => {
         const archivedLaneId = botLaneThreadIdFor(archivedTargetId);
         const missingTargetId = ThreadId.make("thread:leftover-missing");
         const missingLaneId = botLaneThreadIdFor(missingTargetId);
+        const settledTargetId = ThreadId.make("thread:leftover-settled");
+        const settledLaneId = botLaneThreadIdFor(settledTargetId);
+        const reactivatedId = ThreadId.make("thread:leftover-reactivated");
         const subagentId = ThreadId.make("thread:leftover-subagent");
         const sideChatId = ThreadId.make("thread:leftover-side-chat");
 
@@ -8690,6 +8700,27 @@ describe("BotWatchdogService", () => {
           title: "Missing target lane",
           updatedAt: WATCHDOG_NOW,
         });
+        const settledTargetShell = makeThreadShell({
+          id: settledTargetId,
+          projectId,
+          title: "Settled target",
+          settledAt: WATCHDOG_NOW,
+          updatedAt: WATCHDOG_NOW,
+        });
+        const settledLaneShell = makeThreadShell({
+          id: settledLaneId,
+          projectId,
+          title: "Settled target lane",
+          updatedAt: WATCHDOG_NOW,
+        });
+        const reactivatedShell = makeThreadShell({
+          id: reactivatedId,
+          projectId,
+          title: "Reactivated target",
+          settledAt: WATCHDOG_NOW,
+          settledOverride: "active",
+          updatedAt: WATCHDOG_NOW,
+        });
         const subagentShell = makeThreadShell({
           id: subagentId,
           projectId,
@@ -8711,6 +8742,9 @@ describe("BotWatchdogService", () => {
           archivedTargetShell,
           archivedLaneShell,
           missingLaneShell,
+          settledTargetShell,
+          settledLaneShell,
+          reactivatedShell,
           subagentShell,
           sideChatShell,
         ];
@@ -8734,12 +8768,14 @@ describe("BotWatchdogService", () => {
         yield* Effect.gen(function* () {
           const watchdog = yield* BotWatchdogService.BotWatchdogService;
           yield* watchdog.probeOnce();
-          assert.deepEqual(globalSnapshotOptions, [{ location: "active", listedOnly: true }]);
+          assert.deepEqual(globalSnapshotOptions, [
+            { location: "active", listedOnly: true, unsettledOnly: true },
+          ]);
           assert.deepEqual(globalThreadShellReads, []);
           const snapshot = yield* watchdog.getSnapshot();
           assert.deepEqual(
             snapshot.targets.map((target) => target.threadId).toSorted(),
-            [activeId, activeLaneId].toSorted(),
+            [activeId, activeLaneId, reactivatedId].toSorted(),
           );
         }).pipe(Effect.provide(globalHarness.layer));
 

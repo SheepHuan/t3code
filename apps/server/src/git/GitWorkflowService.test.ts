@@ -143,41 +143,98 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
     ),
   );
 
-  it.effect("marks currentBranch and its git probe spans as routine", () =>
+  it.effect("marks currentBranch and metadata probe spans as routine", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-current-branch-" });
+      const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-current-branch-" });
+      const cwd = `${parent}/repo`;
+      const linked = `${parent}/linked`;
+      yield* fileSystem.makeDirectory(cwd);
       const workflow = yield* GitWorkflowService.GitWorkflowService;
       const driver = yield* GitVcsDriver.GitVcsDriver;
       yield* driver.execute({ operation: "test.initRepo", cwd, args: ["init", "-b", "main"] });
-
-      const ended: Array<Tracer.NativeSpan> = [];
-      const tracer = Tracer.make({
-        span: (options) => {
-          const span = new Tracer.NativeSpan(options);
-          const end = span.end.bind(span);
-          span.end = (endTime, exit) => {
-            end(endTime, exit);
-            ended.push(span);
-          };
-          return span;
-        },
+      yield* driver.execute({
+        operation: "test.commit",
+        cwd,
+        args: [
+          "-c",
+          "user.email=t@t",
+          "-c",
+          "user.name=t",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "init",
+        ],
+      });
+      yield* driver.execute({
+        operation: "test.addWorktree",
+        cwd,
+        args: ["worktree", "add", "-b", "feature", linked],
       });
 
-      const branch = yield* workflow.currentBranch(cwd).pipe(Effect.withTracer(tracer));
-      assert.equal(branch, "main");
+      const readWithSpans = (checkout: string) =>
+        Effect.gen(function* () {
+          const ended: Array<Tracer.NativeSpan> = [];
+          const tracer = Tracer.make({
+            span: (options) => {
+              const span = new Tracer.NativeSpan(options);
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                end(endTime, exit);
+                ended.push(span);
+              };
+              return span;
+            },
+          });
+          const branch = yield* workflow.currentBranch(checkout).pipe(Effect.withTracer(tracer));
+          return { branch, ended };
+        });
 
-      const currentBranchSpans = ended.filter(
-        (span) => span.name === "GitWorkflowService.currentBranch",
-      );
-      const serviceSpan = currentBranchSpans.find((span) => !span.attributes.has("git.operation"));
-      const gitExecuteSpan = currentBranchSpans.find(
+      const assertMetadataFastPath = (
+        probe: { readonly branch: string | null; readonly ended: ReadonlyArray<Tracer.NativeSpan> },
+        expectedBranch: string,
+      ) => {
+        assert.equal(probe.branch, expectedBranch);
+        assert.isUndefined(
+          probe.ended.find(
+            (span) => span.attributes.get("git.operation") === "GitWorkflowService.currentBranch",
+          ),
+        );
+        const serviceSpan = probe.ended.find(
+          (span) =>
+            span.name === "GitWorkflowService.currentBranch" &&
+            !span.attributes.has("git.operation"),
+        );
+        assert.isDefined(serviceSpan);
+        assert.equal(serviceSpan?.attributes.get("t3.trace.routine"), true);
+        const metadataSpan = probe.ended.find(
+          (span) => span.name === "GitVcsDriver.readCurrentBranchFromMetadata",
+        );
+        assert.isDefined(metadataSpan);
+        assert.equal(metadataSpan?.attributes.get("t3.trace.routine"), true);
+      };
+
+      assertMetadataFastPath(yield* readWithSpans(cwd), "main");
+      assertMetadataFastPath(yield* readWithSpans(linked), "feature");
+
+      yield* driver.execute({
+        operation: "test.detach",
+        cwd,
+        args: ["checkout", "--detach", "HEAD"],
+      });
+      const detached = yield* readWithSpans(cwd);
+      assert.isNull(detached.branch);
+      const gitExecuteSpan = detached.ended.find(
         (span) => span.attributes.get("git.operation") === "GitWorkflowService.currentBranch",
       );
-      assert.isDefined(serviceSpan);
-      assert.equal(serviceSpan?.attributes.get("t3.trace.routine"), true);
       assert.isDefined(gitExecuteSpan);
       assert.equal(gitExecuteSpan?.attributes.get("t3.trace.routine"), true);
+      const detachedMetadataSpan = detached.ended.find(
+        (span) => span.name === "GitVcsDriver.readCurrentBranchFromMetadata",
+      );
+      assert.isDefined(detachedMetadataSpan);
+      assert.equal(detachedMetadataSpan?.attributes.get("t3.trace.routine"), true);
     }).pipe(
       Effect.scoped,
       Effect.provide(
