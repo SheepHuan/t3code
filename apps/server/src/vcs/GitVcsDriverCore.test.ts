@@ -1459,6 +1459,72 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("skips upstream divergence unless enabled or required by a push", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch } = yield* cloneBehindRemote;
+      yield* git(cwd, ["fetch", "origin", initialBranch]);
+      const driver = yield* makeGitVcsDriverCore();
+      const spanNames: Array<string> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          spanNames.push(options.name);
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      const skipped = yield* driver
+        .statusDetailsRemote(cwd, {
+          refreshUpstream: false,
+          includeAheadOfDefault: false,
+          includeUpstreamDivergence: false,
+        })
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(skipped.upstreamRef, `origin/${initialBranch}`);
+      assert.equal(skipped.aheadCount, 0);
+      assert.equal(skipped.behindCount, 0);
+      assert.isFalse(spanNames.includes("GitVcsDriver.statusDetailsRemote.divergence"));
+
+      spanNames.length = 0;
+      const required = yield* driver
+        .statusDetailsRemote(cwd, {
+          refreshUpstream: false,
+          includeAheadOfDefault: false,
+          includeUpstreamDivergence: false,
+          requireUpstreamDivergence: true,
+        })
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(required.aheadCount, 0);
+      assert.equal(required.behindCount, 1);
+      assert.isTrue(spanNames.includes("GitVcsDriver.statusDetailsRemote.divergence"));
+
+      spanNames.length = 0;
+      const included = yield* driver
+        .statusDetailsRemote(cwd, {
+          refreshUpstream: false,
+          includeAheadOfDefault: false,
+        })
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(included.behindCount, 1);
+      assert.isTrue(spanNames.includes("GitVcsDriver.statusDetailsRemote.divergence"));
+
+      yield* git(cwd, ["checkout", "-b", "feature/ahead-default"]);
+      yield* git(cwd, ["commit", "--allow-empty", "-m", "feature ahead of base"]);
+      yield* git(cwd, ["push", "-u", "origin", "feature/ahead-default"]);
+      spanNames.length = 0;
+      const skippedWithBaselineLookup = yield* driver
+        .statusDetailsRemote(cwd, {
+          refreshUpstream: false,
+          includeUpstreamDivergence: false,
+        })
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(skippedWithBaselineLookup.branch, "feature/ahead-default");
+      assert.equal(skippedWithBaselineLookup.hasUpstream, true);
+      assert.equal(skippedWithBaselineLookup.isDefaultBranch, false);
+      assert.equal(skippedWithBaselineLookup.aheadCount, 0);
+      assert.equal(skippedWithBaselineLookup.behindCount, 0);
+      assert.isFalse(spanNames.includes("GitVcsDriver.statusDetailsRemote.divergence"));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "filters deleted exact fetch refspecs during background status fetch without mutating config",
     () =>

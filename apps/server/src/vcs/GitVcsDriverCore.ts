@@ -4717,6 +4717,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     const includeAheadOfDefault = options.includeAheadOfDefault !== false;
     const requireDivergence = forPush || options.requireUpstreamDivergence === true;
+    const includeUpstreamDivergence =
+      requireDivergence || options.includeUpstreamDivergence !== false;
     // A checkout can change during a fetch. Read the branch after it for push decisions.
     if (requireDivergence && options.refreshUpstream !== false) yield* refreshStatusUpstream(cwd);
     const branchResult = yield* executeGitWithStableDiagnostics(
@@ -4833,33 +4835,35 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let behindCount = 0;
 
     if (upstreamRef) {
-      const divergence = yield* executeGit(
-        "GitVcsDriver.statusDetailsRemote.divergence",
-        cwd,
-        [
-          "rev-list",
-          "--left-right",
-          "--count",
-          statusBranch ? `${headRef}...${statusBranch}@{upstream}` : "HEAD...@{upstream}",
-        ],
-        { allowNonZeroExit: true },
-      );
-      const counts = /^(\d+)\s+(\d+)$/.exec(divergence.stdout.trim());
-      if (divergence.exitCode === 0 && counts) {
-        aheadCount = Number(counts[1]);
-        behindCount = Number(counts[2]);
-      } else if (requireDivergence) {
-        return yield* new GitCommandError({
-          ...gitCommandContext({
-            operation: "GitVcsDriver.statusDetailsRemote.divergence",
-            cwd,
-            args: ["rev-list", "--left-right", "--count"],
-          }),
-          detail: `Could not compare ${branch ?? "HEAD"} with ${upstreamRef}.`,
-          exitCode: divergence.exitCode,
-          stdoutLength: divergence.stdout.length,
-          stderrLength: divergence.stderr.length,
-        });
+      if (includeUpstreamDivergence) {
+        const divergence = yield* executeGit(
+          "GitVcsDriver.statusDetailsRemote.divergence",
+          cwd,
+          [
+            "rev-list",
+            "--left-right",
+            "--count",
+            statusBranch ? `${headRef}...${statusBranch}@{upstream}` : "HEAD...@{upstream}",
+          ],
+          { allowNonZeroExit: true },
+        );
+        const counts = /^(\d+)\s+(\d+)$/.exec(divergence.stdout.trim());
+        if (divergence.exitCode === 0 && counts) {
+          aheadCount = Number(counts[1]);
+          behindCount = Number(counts[2]);
+        } else if (requireDivergence) {
+          return yield* new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.statusDetailsRemote.divergence",
+              cwd,
+              args: ["rev-list", "--left-right", "--count"],
+            }),
+            detail: `Could not compare ${branch ?? "HEAD"} with ${upstreamRef}.`,
+            exitCode: divergence.exitCode,
+            stdoutLength: divergence.stdout.length,
+            stderrLength: divergence.stderr.length,
+          });
+        }
       }
     } else if (branch && (includeAheadOfDefault || forPush)) {
       // Pushing without an upstream still needs this count to tell whether there is anything to push.
