@@ -42,7 +42,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "vite-plus/test";
 
 import {
@@ -64,7 +64,10 @@ import {
 } from "./skills.ts";
 import {
   createSkillSyncBridgeCoordinator,
+  deriveSkillsBridgeTriggerKey,
   generateSkillTransferId,
+  isConvergedSkillsBridgeSubsetShrink,
+  parseSkillsBridgeTriggerKey,
   runSkillSyncBridgeReconciliation,
   type SkillSyncBridgeTransport,
 } from "./skillsSync.ts";
@@ -2622,6 +2625,119 @@ describe("runSkillSyncBridgeReconciliation", () => {
         );
       }),
   );
+
+  it.effect(
+    "probes eligible environments' syncSummary concurrently while recording failures deterministically",
+    () =>
+      Effect.gen(function* () {
+        const startedA = yield* Deferred.make<void>();
+        const startedB = yield* Deferred.make<void>();
+        const releaseAll = yield* Deferred.make<void>();
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) => {
+            if (envId === envCoreA) {
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(startedA, undefined);
+                yield* Deferred.await(releaseAll);
+                return {
+                  environmentId: envCoreA,
+                  items: [],
+                  skillSyncBridgeOptIn: true,
+                };
+              });
+            }
+            if (envId === envEdgeB) {
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(startedB, undefined);
+                yield* Deferred.await(releaseAll);
+                return {
+                  environmentId: envEdgeB,
+                  items: [],
+                  skillSyncBridgeOptIn: true,
+                };
+              });
+            }
+            return Effect.fail(
+              new SkillManagerError({
+                operation: "skills.syncSummary",
+                reason: "io",
+                diagnostics: "peer C offline",
+              }),
+            );
+          },
+          syncApply: () => Effect.die("syncApply should not run on empty catalogs"),
+          blobReadChunk: () => Effect.die("blobReadChunk should not run"),
+          blobWriteChunk: () => Effect.die("blobWriteChunk should not run"),
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const fiber = yield* Effect.forkChild(
+          runSkillSyncBridgeReconciliation({
+            environments: [
+              {
+                environmentId: envCoreA,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envCoreA,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+              {
+                environmentId: envEdgeB,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envEdgeB,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+              {
+                environmentId: envEdgeC,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envEdgeC,
+                  definitions: [],
+                  installations: [],
+                  releases: [],
+                },
+              },
+            ],
+            transport,
+            onError: () => Effect.void,
+            now: () => FIXED_TIME,
+          }),
+        );
+
+        // Both A and B must have started before either resolves; a serial loop would deadlock here.
+        yield* Deferred.await(startedA);
+        yield* Deferred.await(startedB);
+        yield* Deferred.succeed(releaseAll, undefined);
+
+        const result = yield* Fiber.join(fiber);
+        assert.deepEqual(result.pendingEnvironmentIds, [envEdgeC]);
+        assert.equal(result.failures.length, 1);
+        assert.equal(result.failures[0]?.stage, "summary");
+        assert.equal(result.failures[0]?.environmentId, envEdgeC);
+        assert.equal(result.environmentReports.get(envCoreA)?.bridgeOptedIn, true);
+        assert.equal(result.environmentReports.get(envEdgeB)?.bridgeOptedIn, true);
+        assert.equal(result.environmentReports.get(envEdgeC)?.bridgeOptedIn, null);
+      }),
+  );
 });
 
 describe("deriveMergedSkillsRegistry", () => {
@@ -4017,4 +4133,124 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
         assert.deepEqual(skillAppliedToB, [trustedDef.id]);
       }),
   );
+
+  it("omits unsettled environments from bridge trigger key and suppresses converged non-legacy disconnect shrinks", () => {
+    const emptyTags = AsyncResult.success<TagRegistrySnapshot>({ tags: [], repositoryTags: [] });
+    const emptySkillsA = AsyncResult.success<SkillSyncedState>({
+      environmentId: envCoreA,
+      definitions: [],
+      installations: [],
+      releases: [],
+    });
+    const emptySkillsB = AsyncResult.success<SkillSyncedState>({
+      environmentId: envEdgeB,
+      definitions: [],
+      installations: [],
+      releases: [],
+    });
+    const emptySkillsC = AsyncResult.success<SkillSyncedState>({
+      environmentId: envEdgeC,
+      definitions: [],
+      installations: [],
+      releases: [],
+    });
+
+    const readyA = {
+      environmentId: envCoreA,
+      configLoaded: true,
+      supportsTags: true,
+      supportsSkills: true,
+      bridgeOptIn: true,
+      tagResult: emptyTags,
+      skillResult: emptySkillsA,
+    };
+    const readyB = {
+      environmentId: envEdgeB,
+      configLoaded: true,
+      supportsTags: true,
+      supportsSkills: true,
+      bridgeOptIn: true,
+      tagResult: emptyTags,
+      skillResult: emptySkillsB,
+    };
+    const readyC = {
+      environmentId: envEdgeC,
+      configLoaded: true,
+      supportsTags: true,
+      supportsSkills: true,
+      bridgeOptIn: true,
+      tagResult: emptyTags,
+      skillResult: emptySkillsC,
+    };
+
+    const twoEnvKey = deriveSkillsBridgeTriggerKey([readyA, readyB]);
+    assert.isNotNull(twoEnvKey);
+
+    // While C is reconnecting (config unloaded or initial tags/skills still pending), the key stays identical to [A, B].
+    assert.equal(
+      deriveSkillsBridgeTriggerKey([
+        readyA,
+        readyB,
+        { ...readyC, configLoaded: false, tagResult: undefined, skillResult: undefined },
+      ]),
+      twoEnvKey,
+    );
+    assert.equal(
+      deriveSkillsBridgeTriggerKey([
+        readyA,
+        readyB,
+        { ...readyC, tagResult: AsyncResult.initial(), skillResult: AsyncResult.initial() },
+      ]),
+      twoEnvKey,
+    );
+    assert.equal(
+      deriveSkillsBridgeTriggerKey([
+        readyA,
+        readyB,
+        { ...readyC, skillResult: AsyncResult.waiting(AsyncResult.initial()) },
+      ]),
+      twoEnvKey,
+    );
+
+    // Once C settles (success or non-waiting failure), the key transitions cleanly in one step.
+    const threeEnvKey = deriveSkillsBridgeTriggerKey([readyA, readyB, readyC]);
+    assert.isNotNull(threeEnvKey);
+    assert.notEqual(threeEnvKey, twoEnvKey);
+    const settledFailureKey = deriveSkillsBridgeTriggerKey([
+      readyA,
+      readyB,
+      { ...readyC, skillResult: AsyncResult.fail("unauthorized") },
+    ]);
+    assert.isNotNull(settledFailureKey);
+    assert.notEqual(settledFailureKey, twoEnvKey);
+
+    // After [A, B, C] converges cleanly, disconnecting non-legacy C is a converged subset shrink...
+    const threeEntries = parseSkillsBridgeTriggerKey(threeEnvKey!);
+    const twoEntries = parseSkillsBridgeTriggerKey(twoEnvKey!);
+    const cleanState = {
+      entries: threeEntries,
+      legacyEnvironmentIds: new Set<EnvironmentId>(),
+    };
+    assert.equal(isConvergedSkillsBridgeSubsetShrink(cleanState, twoEntries), true);
+    // ...but shrinking cleanState to [A, B] means C reconnecting later is NOT suppressed.
+    const shrunkCleanState = {
+      entries: twoEntries,
+      legacyEnvironmentIds: new Set<EnvironmentId>(),
+    };
+    assert.equal(isConvergedSkillsBridgeSubsetShrink(shrunkCleanState, threeEntries), false);
+    // Disconnecting a legacy server is NOT suppressed so legacyEnvironmentIds stays accurate.
+    assert.equal(
+      isConvergedSkillsBridgeSubsetShrink(
+        { entries: threeEntries, legacyEnvironmentIds: new Set([envEdgeC]) },
+        twoEntries,
+      ),
+      false,
+    );
+    // A concurrent mutation on a remaining peer is NOT suppressed either.
+    const mutatedTwoKey = deriveSkillsBridgeTriggerKey([readyA, { ...readyB, bridgeOptIn: false }]);
+    assert.equal(
+      isConvergedSkillsBridgeSubsetShrink(cleanState, parseSkillsBridgeTriggerKey(mutatedTwoKey!)),
+      false,
+    );
+  });
 });

@@ -4,15 +4,15 @@ import {
   awaitSubscriptionAtomValue,
   createSkillAtoms,
   DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS,
+  deriveSkillsBridgeTriggerKey,
+  isConvergedSkillsBridgeSubsetShrink,
+  parseSkillsBridgeTriggerKey,
   type MergedSkillsRegistry,
+  type SkillsBridgeCleanReconcileState,
+  type SkillsBridgeTriggerEnvironmentInput,
   type SkillSyncBridgeStatus,
 } from "@t3tools/client-runtime/state/skills";
-import {
-  AuthAccessReadScope,
-  maxSkillDefinitionClock,
-  sessionGrantsScope,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthAccessReadScope, sessionGrantsScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
@@ -29,9 +29,6 @@ import { useAtomCommand } from "./use-atom-command";
 
 const connectedEnvironmentIdsAtom = environmentSummaries.connectedEnvironmentIdsAtom;
 const AUTO_RECONCILE_DEBOUNCE_MS = 200;
-
-const compareStrings = (left: string, right: string): number =>
-  left < right ? -1 : left > right ? 1 : 0;
 
 /** Connected environments advertising cross-environment skill sync. */
 const skillSyncEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
@@ -195,100 +192,103 @@ const skillsBridgeTriggerKeyAtom = Atom.make((get): string | null => {
   if (connectedEnvIds.length < 2 || skillSyncEnvIds.length === 0) return null;
 
   const skillSyncSet = new Set(skillSyncEnvIds);
-  const sortedConnected = [...connectedEnvIds].sort(compareStrings);
-  const envParts: Array<string> = [];
+  const inputs: Array<SkillsBridgeTriggerEnvironmentInput> = [];
 
-  for (const environmentId of sortedConnected) {
+  for (const environmentId of connectedEnvIds) {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     const caps = config?.environment.capabilities;
     const supportsTags = caps?.repositoryTags === true;
     const supportsSkills = skillSyncSet.has(environmentId);
     const bridgeOptIn =
       get(serverEnvironment.settingsValueAtom(environmentId))?.skillSyncBridgeOptIn === true;
+    // Always read tag/skill atoms so subscriptions stay mounted while waiting for initial frames.
+    const tagResult = supportsTags
+      ? get(tagAtoms.environmentTagsAtom({ environmentId, input: {} }))
+      : undefined;
+    const skillResult = supportsSkills
+      ? get(skillAtoms.environmentSkillSyncAtom({ environmentId, input: {} }))
+      : undefined;
 
-    let tagSig = "na";
-    if (supportsTags) {
-      const tagResult = get(tagAtoms.environmentTagsAtom({ environmentId, input: {} }));
-      if (AsyncResult.isSuccess(tagResult)) {
-        const tagsPart = [...tagResult.value.tags]
-          .sort((left, right) => compareStrings(left.id, right.id))
-          .map(
-            (tag) =>
-              `${tag.id}:${tag.updatedAt}:${tag.deletedAt ?? ""}:${tag.mergedIntoTagId ?? ""}`,
-          )
-          .join(",");
-        const bindingsPart = [...tagResult.value.repositoryTags]
-          .sort((left, right) => {
-            const byRepo = compareStrings(left.repositoryKey, right.repositoryKey);
-            return byRepo !== 0 ? byRepo : compareStrings(left.tagId, right.tagId);
-          })
-          .map(
-            (binding) =>
-              `${binding.repositoryKey}:${binding.tagId}:${binding.updatedAt}:${binding.deletedAt ?? ""}`,
-          )
-          .join(",");
-        tagSig = `ready:${tagsPart}#${bindingsPart}`;
-      } else {
-        tagSig = "pending";
-      }
-    }
-
-    let skillSig = "na";
-    if (supportsSkills) {
-      const skillResult = get(skillAtoms.environmentSkillSyncAtom({ environmentId, input: {} }));
-      if (AsyncResult.isSuccess(skillResult)) {
-        const defsPart = [...skillResult.value.definitions]
-          .sort((left, right) => compareStrings(left.id, right.id))
-          .map((definition) => {
-            const clock = maxSkillDefinitionClock(definition);
-            return `${definition.id}:${clock.physicalMs}:${clock.logical}:${clock.environmentId}:${definition.desiredRelease.value.digest}:${definition.propagation.value.mode}:${definition.deleted.value ?? ""}`;
-          })
-          .join(",");
-        const installsPart = [...skillResult.value.installations]
-          .sort((left, right) => compareStrings(left.skillId, right.skillId))
-          .map(
-            (installation) =>
-              `${installation.skillId}:${installation.status}:${installation.installedDigest ?? ""}`,
-          )
-          .join(",");
-        skillSig = `ready:${defsPart}#${installsPart}`;
-      } else {
-        skillSig = "pending";
-      }
-    }
-
-    envParts.push(
-      `${environmentId}|t=${supportsTags ? 1 : 0}|s=${supportsSkills ? 1 : 0}|opt=${bridgeOptIn ? 1 : 0}|tags=${tagSig}|skills=${skillSig}`,
-    );
+    inputs.push({
+      environmentId,
+      configLoaded: config !== null,
+      supportsTags,
+      supportsSkills,
+      bridgeOptIn,
+      tagResult,
+      skillResult,
+    });
   }
 
-  return envParts.join(";");
+  return deriveSkillsBridgeTriggerKey(inputs);
 }).pipe(Atom.withLabel("web-skills-bridge-trigger-key"));
 
 /**
- * Triggers client-bridge skill & tag reconciliation whenever the connected `skillSync`
- * environment set, tag readiness/revisions, skill sync revisions, or bridge opt-in flags change,
+ * Triggers client-bridge skill & tag reconciliation whenever the settled `skillSync`
+ * environment set, tag revisions, skill sync revisions, or bridge opt-in flags change,
  * coalesced via a short debounce and the single-flight coordinator.
  */
 export function useAutoReconcileSkillsBridge(): void {
   const reconcileTriggerKey = useAtomValue(skillsBridgeTriggerKeyAtom);
   const reconcileNow = useAtomCommand(skillAtoms.reconcileNow, { reportFailure: false });
   const lastTriggeredKeyRef = useRef<string | null>(null);
+  const lastCleanReconcileRef = useRef<SkillsBridgeCleanReconcileState | null>(null);
 
-  const triggerReconcile = useEffectEvent(() => {
-    void reconcileNow(undefined);
-  });
+  const triggerReconcile = useEffectEvent(
+    (key: string, entries: ReadonlyMap<EnvironmentId, string>) => {
+      // Clear any prior converged snapshot while a new run is in flight so a mid-flight peer
+      // disconnect cannot suppress the follow-up run needed to clear pending/error bridge status.
+      lastCleanReconcileRef.current = null;
+      void reconcileNow(undefined)
+        .then((result) => {
+          if (lastTriggeredKeyRef.current !== key) return;
+          if (
+            AsyncResult.isSuccess(result) &&
+            result.value.failures.length === 0 &&
+            result.value.pendingEnvironmentIds.length === 0
+          ) {
+            lastCleanReconcileRef.current = {
+              entries,
+              legacyEnvironmentIds: new Set(result.value.legacyEnvironmentIds),
+            };
+          } else {
+            lastCleanReconcileRef.current = null;
+          }
+        })
+        .catch(() => {
+          if (lastTriggeredKeyRef.current === key) {
+            lastCleanReconcileRef.current = null;
+          }
+        });
+    },
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces cross-environment skill/tag bridge reconciliation when connected environments, tags, skill revisions, or opt-in flags change
   useEffect(() => {
     if (reconcileTriggerKey === null) {
       lastTriggeredKeyRef.current = null;
+      lastCleanReconcileRef.current = null;
       return;
     }
     if (lastTriggeredKeyRef.current === reconcileTriggerKey) return;
-    const timer = globalThis.setTimeout(() => {
+    const nextEntries = parseSkillsBridgeTriggerKey(reconcileTriggerKey);
+    const shrinkIfConverged = (): boolean => {
+      const lastClean = lastCleanReconcileRef.current;
+      if (lastClean === null || !isConvergedSkillsBridgeSubsetShrink(lastClean, nextEntries)) {
+        return false;
+      }
       lastTriggeredKeyRef.current = reconcileTriggerKey;
-      triggerReconcile();
+      lastCleanReconcileRef.current = {
+        entries: nextEntries,
+        legacyEnvironmentIds: lastClean.legacyEnvironmentIds,
+      };
+      return true;
+    };
+    if (shrinkIfConverged()) return;
+    const timer = globalThis.setTimeout(() => {
+      if (shrinkIfConverged()) return;
+      lastTriggeredKeyRef.current = reconcileTriggerKey;
+      triggerReconcile(reconcileTriggerKey, nextEntries);
     }, AUTO_RECONCILE_DEBOUNCE_MS);
     return () => {
       globalThis.clearTimeout(timer);
