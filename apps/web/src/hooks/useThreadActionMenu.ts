@@ -68,6 +68,7 @@ import {
   derivePhysicalProjectKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
@@ -184,6 +185,10 @@ export function useThreadActionMenu(input: {
         : null;
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const threadProject = projects.find(
+      (candidate) =>
+        candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+    );
     const items = buildThreadActionMenuItems(
       {
         canContinueElsewhere:
@@ -209,6 +214,7 @@ export function useThreadActionMenu(input: {
         canShareWithGuest,
         canMoveWorkspace: thread.workspace === undefined && canMoveThreadWorkspace(thread),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        canOpenProjectSettings: threadProject !== undefined && !isMultiRootProject(threadProject),
         botSupervision,
         autoMergeSettle,
         ...(shortcutLabel ? { shortcutLabel } : {}),
@@ -287,7 +293,7 @@ export function useThreadActionMenu(input: {
             (candidate) =>
               candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
           );
-          if (!project) return;
+          if (!project || isMultiRootProject(project)) return;
           const projectKey =
             logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(project)) ??
             deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings);

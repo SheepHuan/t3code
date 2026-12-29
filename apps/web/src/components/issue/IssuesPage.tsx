@@ -42,6 +42,10 @@ import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "~/lib/globalEnvironmentFilter";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
 import { useIssueIntentPrefetch } from "~/components/issue/useIssueIntentPrefetch";
 import {
@@ -89,6 +93,7 @@ import {
 import { useAtomCommand } from "~/state/use-atom-command";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useProjects } from "~/state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
@@ -290,13 +295,24 @@ export function TrackerIssuesView({
   const localizedProjects = projects.map((project) =>
     project.isScratch ? { ...project, title: gt`No project` } : project,
   );
-  const capableEnvironments = environments.filter(
+  const { excludedEnvironmentIds, clearEnvironmentFilter } = useGlobalEnvironmentFilter(
+    environments.map((environment) => environment.environmentId),
+  );
+  const allCapableEnvironments = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
+  const capableEnvironments = filterVisibleEnvironments(
+    allCapableEnvironments,
+    excludedEnvironmentIds,
+  );
+  const filteredOutByEnvironment =
+    allCapableEnvironments.length > 0 && capableEnvironments.length === 0;
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
   const filterProjects = issueFilterProjects(
-    localizedProjects.filter((project) =>
-      capableEnvironments.some((e) => e.environmentId === project.environmentId),
+    localizedProjects.filter(
+      (project) =>
+        !isMultiRootProject(project) &&
+        capableEnvironments.some((e) => e.environmentId === project.environmentId),
     ),
     environmentLabels,
   );
@@ -495,7 +511,24 @@ export function TrackerIssuesView({
   const showTracker = groups.length > 1;
   const noneAnswered = list.answers.length === 0;
 
-  const listBody: ReactNode = !issuesSupported ? (
+  const listBody: ReactNode = filteredOutByEnvironment ? (
+    <Empty>
+      <EmptyMedia variant="icon">
+        <IssueGlyph.issue />
+      </EmptyMedia>
+      <EmptyHeader>
+        <EmptyTitle>{gt`No environments selected`}</EmptyTitle>
+        <EmptyDescription>
+          {gt`Clear the environment filter to view issues from all environments.`}
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button variant="outline" onClick={clearEnvironmentFilter}>
+          {gt`Show all environments`}
+        </Button>
+      </EmptyContent>
+    </Empty>
+  ) : !issuesSupported ? (
     <PullRequestsUnavailableState
       title={t("Issues unavailable")}
       error={t("Update this environment's T3 Code server to browse issues.")}

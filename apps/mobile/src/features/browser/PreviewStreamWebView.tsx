@@ -290,6 +290,7 @@ function PreviewStreamDocumentView({
   const [gone, setGone] = useState(false);
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
+  const controlRef = useRef<PreviewStreamControl | null>(null);
   const dialogRef = useRef<PreviewStreamControl["dialog"]>(null);
   const [promptText, setPromptText] = useState("");
   const [password, setPassword] = useState("");
@@ -326,6 +327,13 @@ function PreviewStreamDocumentView({
       },
       () => Dialog.alert(t("Could not read the clipboard")),
     );
+  const clearControlSessionState = () => {
+    dialogRef.current = null;
+    setPromptText("");
+    setPassword("");
+    setFileChooser(null);
+    setSelectMenu(null);
+  };
   const clearBootstrapTimer = () => {
     if (bootstrapTimer.current === null) return;
     clearTimeout(bootstrapTimer.current);
@@ -337,9 +345,9 @@ function PreviewStreamDocumentView({
     clearBootstrapTimer();
     webView.current?.injectJavaScript("window.T3PreviewStream?.stop(); true;");
     onStreamingChange?.(false);
+    controlRef.current = null;
     setControl(null);
-    setFileChooser(null);
-    setSelectMenu(null);
+    clearControlSessionState();
     onControl?.(null);
     setError(message);
     setStatus("error");
@@ -444,12 +452,28 @@ function PreviewStreamDocumentView({
             if (message === null) return;
             switch (message.type) {
               case "control": {
+                const previous = controlRef.current;
+                controlRef.current = message;
                 setControl(message);
-                if (message.controller !== "you") setSelectMenu(null);
-                const previousDialog = dialogRef.current;
-                dialogRef.current = message.dialog;
-                setPromptText((draft) => previewPromptText(previousDialog, message.dialog, draft));
-                setPassword((draft) => previewPromptText(previousDialog, message.dialog, draft));
+                const controlSwitched =
+                  message.controller !== "you" ||
+                  (previous !== null &&
+                    previous.controller === "you" &&
+                    previous.generation !== message.generation);
+                if (controlSwitched) {
+                  clearControlSessionState();
+                  if (message.controller === "you") {
+                    dialogRef.current = message.dialog;
+                    setPromptText(message.dialog?.defaultValue ?? "");
+                  }
+                } else {
+                  const previousDialog = dialogRef.current;
+                  dialogRef.current = message.dialog;
+                  setPromptText((draft) =>
+                    previewPromptText(previousDialog, message.dialog, draft),
+                  );
+                  setPassword((draft) => previewPromptText(previousDialog, message.dialog, draft));
+                }
                 onControl?.(message);
                 return;
               }
@@ -479,6 +503,7 @@ function PreviewStreamDocumentView({
                 onScrollDirection?.(message.direction);
                 return;
               case "clipboard":
+                if (controlRef.current?.controller !== "you") return;
                 void Clipboard.setStringAsync(message.text).catch(() => undefined);
                 return;
               case "download":
@@ -502,8 +527,9 @@ function PreviewStreamDocumentView({
                 setStatus(message.status);
                 if (message.status === "connecting") {
                   // Dialogs may have closed and reopened while this viewer was disconnected.
-                  dialogRef.current = null;
+                  controlRef.current = null;
                   setControl(null);
+                  clearControlSessionState();
                   onControl?.(null);
                 }
                 onStreamingChange?.(message.status === "streaming");
@@ -574,7 +600,13 @@ function PreviewStreamDocumentView({
       ) : null}
       {!compact && control?.dialog ? (
         <View className="absolute inset-x-3 top-16 gap-3 rounded-xl border border-secondary-border bg-secondary p-4">
-          <AppText className="text-sm text-secondary-foreground">{control.dialog.message}</AppText>
+          <AppText className="text-sm text-secondary-foreground">
+            {control.controller === "you" || control.dialog.message.length > 0
+              ? control.dialog.message
+              : control.dialog.type === "auth"
+                ? gt`This page is asking for sign-in credentials.`
+                : gt`A browser dialog is waiting on this page.`}
+          </AppText>
           {control.controller === "you" ? (
             <>
               {control.dialog.type === "prompt" ? (

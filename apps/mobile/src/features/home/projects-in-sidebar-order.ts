@@ -32,22 +32,24 @@ const sameProjectOrder = (previous: ProjectOrder, next: ProjectOrder) =>
 // Thread shells change on every agent tick, but the sidebar order they decide rarely does. The
 // equality check keeps screens that list projects from re-rendering on each tick.
 const sidebarProjectOrderFamily = Atom.family((mode: SidebarProjectGroupingMode) =>
-  Atom.make((get) =>
-    sortHomeProjectScopes({
+  Atom.make((get) => {
+    const allProjects = get(environmentProjects.projectsAtom);
+    return sortHomeProjectScopes({
       scopes: buildHomeProjectScopes({
-        projects: get(environmentProjects.projectsAtom),
+        projects: allProjects,
         environmentId: null,
         projectGroupingMode: mode,
       }),
       threads: get(environmentThreadShells.threadShellsAtom),
       pendingTasks: [],
       projectSortOrder: "updated_at",
+      allProjects,
     }).map((scope) => ({
       memberProjectRefs: scope.projectRefs,
       pinned: scope.pinned,
       archived: scope.archived,
-    })),
-  ).pipe(Atom.withEquality(sameProjectOrder)),
+    }));
+  }).pipe(Atom.withEquality(sameProjectOrder)),
 );
 
 export function useProjectsInSidebarOrder<Project extends { id: string; environmentId: string }>(

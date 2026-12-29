@@ -28,6 +28,7 @@ import React, { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { commandForProjectScript, primaryProjectScript } from "~/projectScripts";
+import { useMeituanReleaseAction, type MeituanReleaseTarget } from "./MeituanReleaseAction";
 import { textDirection } from "~/textDirection";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { serverEnvironment } from "~/state/server";
@@ -80,6 +81,7 @@ interface ProjectScriptsControlProps {
   presentation?: "toolbar" | "menu";
   onRequestMenuClose?: () => void;
   environmentId: EnvironmentId;
+  releaseTarget?: MeituanReleaseTarget | undefined;
   repositories?: Parameters<typeof ProjectScriptEditorDialog>[0]["repositories"];
   scripts: ReadonlyArray<ProjectScript>;
   fileScripts?: ReadonlyArray<T3ProjectFileScript>;
@@ -105,6 +107,7 @@ export default function ProjectScriptsControl({
   presentation = "toolbar",
   onRequestMenuClose,
   environmentId,
+  releaseTarget,
   scripts,
   repositories,
   fileScripts = NO_FILE_SCRIPTS,
@@ -122,14 +125,19 @@ export default function ProjectScriptsControl({
   const isPanel = displayMode === "panel";
   const ActionGroup = isPanel ? "div" : Group;
   const panelAnchorRef = React.useRef<HTMLDivElement | null>(null);
-  const keybindings =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
-    DEFAULT_RESOLVED_KEYBINDINGS;
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const keybindings = config?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const [actionsMenuOpen, setActionsMenuOpen] = useState({
     presentation,
     scripts: false,
     imports: false,
   });
+  const release = useMeituanReleaseAction(
+    environmentId,
+    config,
+    releaseTarget,
+    !overflow || actionsMenuOpen.scripts,
+  );
   if (actionsMenuOpen.presentation !== presentation) {
     setActionsMenuOpen({ presentation, scripts: false, imports: false });
   }
@@ -229,6 +237,7 @@ export default function ProjectScriptsControl({
     </>
   );
 
+  const hasActions = scripts.length > 0 || importableScripts.length > 0 || !!release.menuItem;
   const scriptItems = (
     <>
       {scripts.map((script) => {
@@ -295,6 +304,7 @@ export default function ProjectScriptsControl({
         );
       })}
       {importMenuItems}
+      {!overflow && release.menuItem}
       {overflow && (scripts.length > 0 || importableScripts.length > 0) && <MenuSeparator />}
       <MenuItem density={presentation === "menu" ? "touch" : "default"} onClick={openAddDialog}>
         <PlusIcon className="size-4" />
@@ -314,6 +324,7 @@ export default function ProjectScriptsControl({
           chooseLabel={t("Script actions")}
           open={actionsMenuOpen.scripts}
           onOpenChange={(open) => openActionsMenu({ scripts: open, imports: false })}
+          footer={release.menuItem}
           primary={
             primaryScript && (
               <MenuItem
@@ -344,7 +355,7 @@ export default function ProjectScriptsControl({
               </MenuShortcut>
             </MenuItem>
           )}
-          {scripts.length > 0 || importableScripts.length > 0 ? (
+          {hasActions ? (
             <MenuSub
               open={actionsMenuOpen.scripts}
               onOpenChange={(open) => openActionsMenu({ scripts: open, imports: false })}
@@ -448,7 +459,7 @@ export default function ProjectScriptsControl({
             </MenuPopup>
           </Menu>
         </ActionGroup>
-      ) : scripts.length > 0 || importableScripts.length > 0 ? (
+      ) : hasActions ? (
         isPanel ? (
           <div
             role="group"
@@ -538,6 +549,7 @@ export default function ProjectScriptsControl({
         </SharedTooltipTrigger>
       )}
 
+      {release.dialog}
       <ProjectScriptEditorDialog
         environmentId={environmentId}
         request={editorRequest}

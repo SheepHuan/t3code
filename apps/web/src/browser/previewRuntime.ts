@@ -6,6 +6,7 @@ import {
   type PreviewSessionSnapshot,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
+import { type M, msg } from "gt-react";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { isElectron } from "~/env";
@@ -81,6 +82,23 @@ export function rendersServerTabNatively(
     primaryEnvironmentId !== null &&
     environmentId === primaryEnvironmentId
   );
+}
+
+const BACKEND_LABELS = {
+  extension: msg("Extension"),
+  "external-cdp": msg("External Chrome"),
+  desktop: msg("Desktop browser"),
+  headless: msg("Headless browser"),
+} as const;
+
+export function previewBackendLabel(
+  snapshot: Pick<PreviewSessionSnapshot, "backendKind" | "headless"> | null | undefined,
+  resolve: M,
+): string | null {
+  if (!snapshot) return null;
+  if (snapshot.backendKind !== undefined) return resolve(BACKEND_LABELS[snapshot.backendKind]);
+  if (snapshot.headless) return resolve(BACKEND_LABELS.headless);
+  return null;
 }
 
 export function useRendersServerTabNatively(

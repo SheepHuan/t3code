@@ -28,8 +28,10 @@ import IconArrowsMinimize from "@tabler/icons-react-native/IconArrowsMinimize";
 import IconBan from "@tabler/icons-react-native/IconBan";
 import IconBellRinging from "@tabler/icons-react-native/IconBellRinging";
 import IconBolt from "@tabler/icons-react-native/IconBolt";
+import IconBook from "@tabler/icons-react-native/IconBook";
 import IconBox from "@tabler/icons-react-native/IconBox";
 import IconBrain from "@tabler/icons-react-native/IconBrain";
+import IconBriefcase from "@tabler/icons-react-native/IconBriefcase";
 import IconBug from "@tabler/icons-react-native/IconBug";
 import IconCamera from "@tabler/icons-react-native/IconCamera";
 import IconCar from "@tabler/icons-react-native/IconCar";
@@ -37,6 +39,7 @@ import IconCat from "@tabler/icons-react-native/IconCat";
 import IconChartBar from "@tabler/icons-react-native/IconChartBar";
 import IconCheck from "@tabler/icons-react-native/IconCheck";
 import IconCloud from "@tabler/icons-react-native/IconCloud";
+import IconCompass from "@tabler/icons-react-native/IconCompass";
 import IconChevronDown from "@tabler/icons-react-native/IconChevronDown";
 import IconChevronLeft from "@tabler/icons-react-native/IconChevronLeft";
 import IconChevronRight from "@tabler/icons-react-native/IconChevronRight";
@@ -88,6 +91,7 @@ import IconGitBranch from "@tabler/icons-react-native/IconGitBranch";
 import IconGitMerge from "@tabler/icons-react-native/IconGitMerge";
 import IconGitPullRequest from "@tabler/icons-react-native/IconGitPullRequest";
 import IconHammer from "@tabler/icons-react-native/IconHammer";
+import IconHash from "@tabler/icons-react-native/IconHash";
 import IconHelpCircleFilled from "@tabler/icons-react-native/IconHelpCircleFilled";
 import IconHome from "@tabler/icons-react-native/IconHome";
 import IconInfoCircle from "@tabler/icons-react-native/IconInfoCircle";
@@ -130,6 +134,7 @@ import IconQrcode from "@tabler/icons-react-native/IconQrcode";
 import IconQuote from "@tabler/icons-react-native/IconQuote";
 import IconRefresh from "@tabler/icons-react-native/IconRefresh";
 import IconRobot from "@tabler/icons-react-native/IconRobot";
+import IconRocket from "@tabler/icons-react-native/IconRocket";
 import IconSearch from "@tabler/icons-react-native/IconSearch";
 import IconShare from "@tabler/icons-react-native/IconShare";
 import IconServer from "@tabler/icons-react-native/IconServer";
@@ -220,9 +225,12 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "archivebox.fill": IconArchive,
   "bell.badge": IconBellRinging,
   bird: IconFeather,
+  bolt: IconBolt,
   "bolt.circle": IconBolt,
   "bolt.horizontal.circle": IconBolt,
+  book: IconBook,
   brain: IconBrain,
+  briefcase: IconBriefcase,
   "cable.connector": IconPlug,
   camera: IconCamera,
   car: IconCar,
@@ -263,6 +271,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "file.diff": IconFileDiff,
   ellipsis: IconDots,
   moon: IconMoon,
+  number: IconHash,
   "ellipsis.circle": IconDotsCircleHorizontal,
   "envelope.badge": IconMail,
   "exclamationmark.triangle": IconAlertTriangle,
@@ -356,6 +365,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "plus.bubble": IconMessagePlus,
   "ellipsis.bubble": IconMessageDots,
   robot: IconRobot,
+  "tag.compass": IconCompass,
+  "tag.layers": IconStack2,
+  "tag.rocket": IconRocket,
   "user.exclamation": IconUserExclamation,
   // The iOS Bot menu uses `cpu` for the custom "robot" glyph; Android falls back to the same icon.
   cpu: IconRobot,
@@ -382,6 +394,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
     | "git.issue"
     | "file.diff"
     | "robot"
+    | "tag.compass"
+    | "tag.layers"
+    | "tag.rocket"
     | "user.exclamation",
     Icon
   >
@@ -395,6 +410,9 @@ const SF_ICON_LOOKUP: Partial<
     | "git.issue"
     | "file.diff"
     | "robot"
+    | "tag.compass"
+    | "tag.layers"
+    | "tag.rocket"
     | "user.exclamation",
     Icon
   >

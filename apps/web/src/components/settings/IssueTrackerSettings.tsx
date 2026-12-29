@@ -22,6 +22,7 @@ import type {
 import { useEnvironmentQuery } from "../../state/query";
 import { issueTrackerEnvironment } from "../../state/issueTrackers";
 import { useProjects, useServerConfigs } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { LinearIcon } from "../Icons";
 import { cn } from "~/lib/utils";
@@ -294,7 +295,9 @@ function ProjectBindings({
   readonly refreshFailed: boolean;
 }) {
   const gt = useGT();
-  const projects = useProjects().filter((project) => project.environmentId === environmentId);
+  const environmentProjects = useProjects().filter(
+    (project) => project.environmentId === environmentId,
+  );
   const bind = useAtomCommand(issueTrackerEnvironment.bindProject, {
     label: `bind project to ${tracker.displayName}`,
   });
@@ -305,6 +308,9 @@ function ProjectBindings({
   const busy = saving || (held && refreshing);
   const bound = (projectId: ProjectId) =>
     picks[projectId] ?? boundIssueTrackerScopes(tracker, bindings[projectId]);
+  const projects = environmentProjects.filter(
+    (project) => !isMultiRootProject(project) || bound(project.id).length > 0,
+  );
   if (projects.length === 0 || !hasIssueTrackerTeams(tracker, bindings)) return null;
 
   const change = async (projectId: ProjectId, scopes: ReadonlyArray<string>) => {

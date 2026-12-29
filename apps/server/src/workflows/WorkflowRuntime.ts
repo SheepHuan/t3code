@@ -39,6 +39,7 @@ import { PublishWorkflowHooks } from "./hookDirectory.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
+import * as MeituanRelease from "./MeituanRelease.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
@@ -341,6 +342,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   >,
   where: string,
   kept: Effect.Effect<boolean>,
+  builtins: ReadonlyArray<WorkflowDefinition> = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -371,6 +373,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   /** The last version of each file that loaded, which runs while a newer one does not. */
   const good = new Map<string, ReadonlyArray<WorkflowDefinition>>();
+  if (builtins.length > 0) good.set("<built-in>", builtins);
   /** Files that loaded or went away since, kept apart until the change as a whole is taken. */
   const pending = new Map<string, ReadonlyArray<WorkflowDefinition> | null>();
   const broken = new Map<string, WorkflowDefinitionProblem>();
@@ -642,7 +645,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
 
   yield* lock.withPermits(1)(reload());
   // No file defines anything yet, though runs kept from before may still be read.
-  if (!(yield* Deferred.isDone(ready))) yield* boot([]);
+  if (!(yield* Deferred.isDone(ready))) yield* boot(builtins);
 
   // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
   // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
@@ -938,9 +941,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
   let scope: Scope.Closeable | undefined;
   const turns = yield* SubscriptionRef.make(0);
 
+  let registered = false;
   const turn = Effect.fn("WorkflowRuntime.turn")(
-    function* (on: boolean) {
-      if (on === (scope !== undefined)) return;
+    function* (on: boolean, includeMeituan = false) {
+      if (on === (scope !== undefined) && (!on || registered === includeMeituan)) return;
+      registered = includeMeituan;
       const next =
         Deferred.makeUnsafe<Context.Context<Workflows.Workflows | WorkflowDefinitions>>();
       ready = next;
@@ -1074,33 +1079,33 @@ export const layer = Layer.effectContext(
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
+    const release = yield* MeituanRelease.MeituanRelease;
     const gated = yield* gate(
-      make(
-        Effect.map(
-          Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
-          (engine) => (definitions) =>
-            engine
-              .layer(definitions)
-              .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
-        ),
-        where,
-        sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
-          Effect.map((rows) => rows.length > 0),
-          Effect.orElseSucceed(() => true),
+      Effect.flatMap(settings.getSettings, (current) =>
+        make(
+          Effect.map(
+            Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
+            (engine) => (definitions) =>
+              engine
+                .layer(definitions)
+                .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
+          ),
+          where,
+          sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.orElseSucceed(() => true),
+          ),
+          MeituanRelease.enabled(current) ? [release.definition] : [],
         ),
       ),
       where,
     );
-    const enabled = yield* settings.getSettings.pipe(
-      Effect.map((current) => current.workflowsEnabled),
-      Effect.orElseSucceed(() => false),
+    const refresh = (current: Parameters<typeof MeituanRelease.enabled>[0]) =>
+      gated.turn(current.workflowsEnabled, MeituanRelease.enabled(current));
+    yield* settings.getSettings.pipe(
+      Effect.matchEffect({ onFailure: () => gated.turn(false), onSuccess: refresh }),
     );
-    yield* gated.turn(enabled);
-    yield* changes.pipe(
-      Stream.map((current) => current.workflowsEnabled),
-      Stream.runForEach(gated.turn),
-      Effect.forkScoped,
-    );
+    yield* changes.pipe(Stream.runForEach(refresh), Effect.forkScoped);
     return gated.context;
   }),
 );

@@ -18,7 +18,7 @@ const SidebarPreferences = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
-  shortcuts: ["pullRequests", "requirements", "usage", "skills"],
+  shortcuts: ["pullRequests", "requirements", "skills"],
 };
 
 export const SIDEBAR_SHELF_VISIBILITY_KEY = "t3code:sidebar:shelf-visibility";
@@ -30,7 +30,7 @@ const SidebarShelfVisibilitySchema = Schema.Struct({
 export type SidebarShelfVisibility = typeof SidebarShelfVisibilitySchema.Type;
 export const DEFAULT_SIDEBAR_SHELF_VISIBILITY: SidebarShelfVisibility = {
   snoozed: true,
-  settled: true,
+  settled: false,
   archived: false,
 };
 

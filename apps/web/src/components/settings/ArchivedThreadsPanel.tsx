@@ -7,6 +7,7 @@ import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { Spinner } from "~/components/ui/spinner";
 import { ArchiveIcon, ArchiveX, CheckCheckIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { createThreadProjectScopeMatcher } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -119,30 +120,19 @@ export function ArchivedThreadsPanel() {
   } = useArchivedThreadSnapshots(scope.environmentIds);
 
   const { groups: archivedGroups, hasMultipleEnvironments } = (() => {
-    const selectedProjectKeys =
+    const allArchivedProjects = archivedSnapshots.flatMap(({ environmentId, snapshot }) =>
+      snapshot.projects.map((project) => ({
+        ...project,
+        environmentId,
+        searchPath: projectSearchPathTerm(project.workspaceRoot),
+      })),
+    );
+    const matchesProjectScope =
       scope.kind === "project" || scope.kind === "checkout"
-        ? new Set(scope.members.map((member) => `${member.environmentId}:${member.id}`))
+        ? createThreadProjectScopeMatcher(scope.members, allArchivedProjects)
         : null;
     const projectsByEnvironmentAndId = new Map(
-      archivedSnapshots.flatMap(({ environmentId, snapshot }) =>
-        snapshot.projects
-          .filter(
-            (project) =>
-              selectedProjectKeys === null ||
-              selectedProjectKeys.has(`${environmentId}:${project.id}`),
-          )
-          .map(
-            (project) =>
-              [
-                `${environmentId}:${project.id}`,
-                {
-                  ...project,
-                  environmentId,
-                  searchPath: projectSearchPathTerm(project.workspaceRoot),
-                },
-              ] as const,
-          ),
-      ),
+      allArchivedProjects.map((project) => [`${project.environmentId}:${project.id}`, project]),
     );
     const environmentLabels = new Map(
       environments.map((environment) => {
@@ -154,6 +144,17 @@ export function ArchivedThreadsPanel() {
       snapshot.threads.flatMap((thread) => {
         const project = projectsByEnvironmentAndId.get(`${environmentId}:${thread.projectId}`);
         if (!project) return [];
+        if (
+          matchesProjectScope &&
+          !matchesProjectScope({
+            environmentId,
+            projectId: thread.projectId,
+            workspace: thread.workspace,
+            workspaceConfiguration: thread.workspaceConfiguration,
+          })
+        ) {
+          return [];
+        }
         return [
           {
             ...presentThreadShell(environmentId, thread),

@@ -5,6 +5,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMemo, useCallback, type Dispatch, type SetStateAction } from "react";
 
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadFamilies } from "../../state/threads";
 import { createDraft, scheduledTaskDefaultModel } from "./scheduledTaskDraft";
@@ -60,7 +61,7 @@ export function useScheduledTaskEditor() {
   const draftForEnvironment = useCallback(
     (environmentId: EnvironmentId) => {
       const environmentProjects = projects.filter(
-        (project) => project.environmentId === environmentId,
+        (project) => project.environmentId === environmentId && !isMultiRootProject(project),
       );
       const project =
         environmentProjects.find((project) =>

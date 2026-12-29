@@ -3,11 +3,19 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  WorkspaceRootId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildHomeProjectScopes,
+  expandHomeProjectFilterRefs,
+  homeProjectDisplayNamesByKey,
   homeProjectSearchScope,
   resolveHomeProjectFilterSelection,
   shouldBatchThreadUpdates,
@@ -287,5 +295,64 @@ describe("home project scopes", () => {
         projectGroupingMode: "repository",
       }),
     ).toHaveLength(2);
+  });
+
+  it("hides multi-root containers from filter scopes while matching their threads via constituent repos", () => {
+    const environmentId = EnvironmentId.make("environment-1");
+    const alpha = makeProject({
+      environmentId,
+      id: ProjectId.make("project-alpha"),
+      title: "alpha",
+      workspaceRoot: "/code/alpha",
+    });
+    const beta = makeProject({
+      environmentId,
+      id: ProjectId.make("project-beta"),
+      title: "beta",
+      workspaceRoot: "/code/beta",
+    });
+    const combo = makeProject({
+      environmentId,
+      id: ProjectId.make("project-combo"),
+      title: "alpha + beta",
+      workspaceRoot: "/state/workspaces/projects/project-combo",
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "alpha",
+            sourcePath: "/code/alpha",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "beta",
+            sourcePath: "/code/beta",
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    });
+    const allProjects = [alpha, beta, combo];
+    const scopes = buildHomeProjectScopes({
+      projects: allProjects,
+      environmentId: null,
+      projectGroupingMode: "repository",
+    });
+
+    expect(scopes.map((scope) => scope.title)).toEqual(["alpha", "beta"]);
+    expect(
+      homeProjectDisplayNamesByKey(allProjects, scopes).get(`${environmentId}:${combo.id}`),
+    ).toBe("alpha + beta");
+    const alphaScope = scopes.find((scope) => scope.title === "alpha")!;
+    expect(expandHomeProjectFilterRefs([alphaScope], allProjects)).toEqual([
+      { environmentId, projectId: alpha.id },
+      { environmentId, projectId: combo.id },
+    ]);
   });
 });

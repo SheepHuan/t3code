@@ -67,7 +67,11 @@ it.effect.each([
     expect(sessions).toHaveLength(1);
     // An automation owner would show the tab as held by an agent and isolate its cookies.
     expect(sessions[0]).not.toHaveProperty("automationOwner");
-    expect(sessions[0]).toMatchObject({ runtime: "server", reveal: true });
+    expect(sessions[0]).toMatchObject({
+      runtime: "server",
+      reveal: true,
+      revealRequest: expect.objectContaining({ force: true, surface: "panel" }),
+    });
     expect(sessions[0]?.navStatus).toMatchObject({ _tag: "Loading", url });
   }).pipe(Effect.provide(layerFor(mode))),
 );

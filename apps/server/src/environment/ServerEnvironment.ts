@@ -312,6 +312,7 @@ export const make = Effect.gen(function* () {
       serverResolvedCommandContext: true,
       threadStop: true,
       threadTerminalCleanup: true,
+      meituanRelease: true,
       meituanIntegration: true,
       meituanOidcAuth: true,
       meituanDaxiangToggle: true,

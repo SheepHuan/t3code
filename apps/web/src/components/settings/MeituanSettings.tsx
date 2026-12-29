@@ -50,6 +50,7 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { MeituanIntegrationBetaRow } from "./LabsSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { MeituanCodeSettings, MeituanCodeAuthorizationObserver } from "./MeituanCodeSettings";
+import { MeituanReleaseSettings } from "./MeituanReleaseSettings";
 import { DaxiangSettings } from "./DaxiangSettings";
 import { CloudSandboxSettings } from "./CloudSandboxSettings";
 import { SourceControlToolControls, SourceControlToolStatus } from "./SourceControlToolControls";
@@ -894,7 +895,7 @@ function EnvironmentMeituanSettings({
           ) : null}
         </SettingsSection>
       ) : active === "code" ? (
-        <div className="min-w-0">
+        <div className="grid min-w-0 gap-6">
           <MeituanCodeSettings
             environmentId={environmentId}
             enabled={activeEnabled}
@@ -902,6 +903,14 @@ function EnvironmentMeituanSettings({
             {...(item ? { item } : {})}
             onChanged={discovery.refresh}
           />
+          {capabilities.meituanRelease === true && (
+            <MeituanReleaseSettings
+              key={environmentId}
+              environmentId={environmentId}
+              defaults={settings.meituanReleaseDefaults}
+              disabled={!activeEnabled || !allowed}
+            />
+          )}
         </div>
       ) : (
         <fieldset

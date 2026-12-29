@@ -25,6 +25,7 @@ import {
   previewNavStatus,
   previewStateAtom,
   previewThreadRefsAtom,
+  readThreadPreviewState,
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
@@ -41,37 +42,111 @@ import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
 import { environmentServerConfigsAtom } from "../../state/server";
 
+const MAX_CONSUMED_REVEALS_PER_THREAD = 64;
+const MAX_CONSUMED_REVEAL_THREADS = 128;
+const consumedRevealIdsByThread = new Map<
+  string,
+  { serverEpoch: string | null; ids: Set<string> }
+>();
+
+function consumeRevealRequest(
+  threadKey: string,
+  serverEpoch: string | null,
+  revealId: string,
+): boolean {
+  let entry = consumedRevealIdsByThread.get(threadKey);
+  if (!entry || entry.serverEpoch !== serverEpoch) {
+    entry = { serverEpoch, ids: new Set() };
+  } else {
+    consumedRevealIdsByThread.delete(threadKey);
+  }
+  consumedRevealIdsByThread.set(threadKey, entry);
+  if (consumedRevealIdsByThread.size > MAX_CONSUMED_REVEAL_THREADS) {
+    const oldestThread = consumedRevealIdsByThread.keys().next().value;
+    if (oldestThread !== undefined) consumedRevealIdsByThread.delete(oldestThread);
+  }
+  if (entry.ids.has(revealId)) return false;
+  entry.ids.add(revealId);
+  if (entry.ids.size > MAX_CONSUMED_REVEALS_PER_THREAD) {
+    const oldest = entry.ids.values().next().value;
+    if (oldest !== undefined) entry.ids.delete(oldest);
+  }
+  return true;
+}
+
 /**
- * Shows browsers an agent or another client revealed for a thread: floating
- * over chat unless the open panel already has the tab, or focusing an existing
- * panel tab when the reveal is forced.
+ * Shows browsers an agent or another client revealed for a thread according to
+ * the reveal surface intent, floating preview preference, and layout mode.
  */
 export function revealServerTabs(
   threadRef: ScopedThreadRef,
   sessions: ReadonlyArray<PreviewSessionSnapshot>,
-  options: { readonly autoShowFloatingPreview: boolean },
+  options: {
+    readonly autoShowFloatingPreview: boolean;
+    readonly sheetLayout?: boolean;
+    readonly serverEpoch?: string | null;
+  },
 ): void {
   if (!readEnvironmentSupportsServerBrowser(threadRef.environmentId)) return;
   const hostRef = rightPanelHostRef(threadRef);
+  const threadKey = scopedThreadKey(threadRef);
+  const sheetLayout =
+    options.sheetLayout ??
+    (typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches);
+  const serverEpoch = options.serverEpoch ?? readThreadPreviewState(threadRef).serverEpoch;
+
   for (const session of sessions) {
-    const force = session.revealRequest?.force === true;
-    if (!options.autoShowFloatingPreview && !force) continue;
-    if (hostRef !== threadRef) {
+    const revealRequest = session.revealRequest;
+    if (revealRequest && !consumeRevealRequest(threadKey, serverEpoch, revealRequest.id)) {
+      continue;
+    }
+    const surfaceIntent = revealRequest?.surface ?? "auto";
+    if (scopedThreadKey(hostRef) !== threadKey) {
       // The host's panel cannot hold another thread's browser, so the tab floats over its chat.
       usePreviewMiniPlayerStore
         .getState()
-        .open(hostRef, browserMiniPlayerSource(session.tabId, threadRef.threadId));
+        .open(hostRef, browserMiniPlayerSource(session.tabId, threadRef));
       continue;
     }
-    const panel = useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)];
-    const surface = panel?.surfaces.find(
+    if (sheetLayout) {
+      usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(session.tabId));
+      continue;
+    }
+    const panel = useRightPanelStore.getState().byThreadKey[threadKey];
+    const existingSurface = panel?.surfaces.find(
       (surface) => surface.kind === "preview" && surface.resourceId === session.tabId,
     );
-    if (surface && force) {
-      useRightPanelStore.getState().revealSurface(threadRef, surface.id);
+    const openInPanel = () => {
+      if (existingSurface) {
+        useRightPanelStore.getState().revealSurface(threadRef, existingSurface.id);
+      } else {
+        useRightPanelStore.getState().openBrowser(threadRef, session.tabId, true);
+      }
       setActivePreviewTab(threadRef, session.tabId);
       dockFloatingPreviewInPanel(threadRef);
-    } else if (!surface || !panel?.isOpen) {
+    };
+
+    if (surfaceIntent === "panel") {
+      openInPanel();
+      continue;
+    }
+    if (surfaceIntent === "float") {
+      const showingInOpenPanel =
+        panel?.isOpen === true &&
+        existingSurface !== undefined &&
+        panel.activeSurfaceId === existingSurface.id;
+      if (!showingInOpenPanel) {
+        usePreviewMiniPlayerStore
+          .getState()
+          .open(threadRef, browserMiniPlayerSource(session.tabId));
+      }
+      continue;
+    }
+    if (!options.autoShowFloatingPreview || panel?.isOpen === true) {
+      openInPanel();
+    } else {
       usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(session.tabId));
     }
   }
@@ -138,16 +213,21 @@ export function followPreviewSessions(
       setActivePreviewTab(threadRef, next.resourceId);
   }
   const hostRef = rightPanelHostRef(threadRef);
-  for (const floatRef of hostRef === threadRef ? [threadRef] : [threadRef, hostRef]) {
+  const threadKey = scopedThreadKey(threadRef);
+  for (const floatRef of scopedThreadKey(hostRef) === threadKey
+    ? [threadRef]
+    : [threadRef, hostRef]) {
     const miniPlayer = usePreviewMiniPlayerStore.getState();
     const source = miniPlayer.byThreadKey[scopedThreadKey(floatRef)]?.source;
     if (source?.kind !== "browser") continue;
-    if (previewMiniPlayerSourceThreadRef(floatRef, source).threadId !== threadRef.threadId)
-      continue;
+    if (scopedThreadKey(previewMiniPlayerSourceThreadRef(floatRef, source)) !== threadKey) continue;
     if (state.sessions[source.tabId]) continue;
     const openerTabId = openerTabIds.get(source.tabId);
     if (openerTabId)
-      miniPlayer.open(floatRef, browserMiniPlayerSource(openerTabId, source.threadId));
+      miniPlayer.open(
+        floatRef,
+        browserMiniPlayerSource(openerTabId, source.threadId !== undefined ? threadRef : undefined),
+      );
     else miniPlayer.close(floatRef);
   }
   dockFloatingPreviewInPanel(threadRef);
@@ -163,14 +243,45 @@ function freshlyRevealedServerTabs(
   previous: ThreadPreviewState,
   next: ThreadPreviewState,
 ): ReadonlyArray<PreviewSessionSnapshot> {
-  if (!previous.listLoaded || previous.sessions === next.sessions) return [];
-  return Object.values(next.sessions).filter((session) => {
-    if (session.runtime !== "server" || session.reveal !== true) return false;
-    if (previous.suppressedTabIds.has(session.tabId)) return false;
-    const before = previous.sessions[session.tabId];
-    const requested = session.revealRequest;
-    return requested ? before?.revealRequest?.id !== requested.id : before === undefined;
-  });
+  if (!next.listLoaded) return [];
+  if (!previous.listLoaded) {
+    if (next.pendingRevealIds.size === 0) return [];
+    return Object.values(next.sessions).filter((session) => {
+      if (session.runtime !== "server" || session.reveal !== true) return false;
+      if (previous.suppressedTabIds.has(session.tabId)) return false;
+      const pendingId = next.pendingRevealIds.get(session.tabId);
+      return pendingId !== undefined && session.revealRequest?.id === pendingId;
+    });
+  }
+  const revealed = new Map<string, PreviewSessionSnapshot>();
+  if (previous.pendingRevealIds !== next.pendingRevealIds) {
+    for (const [tabId, pendingId] of next.pendingRevealIds) {
+      if (previous.pendingRevealIds.get(tabId) === pendingId) continue;
+      if (previous.suppressedTabIds.has(tabId)) continue;
+      const session = next.sessions[tabId];
+      if (
+        session &&
+        session.runtime === "server" &&
+        session.reveal === true &&
+        session.revealRequest?.id === pendingId
+      ) {
+        revealed.set(tabId, session);
+      }
+    }
+  }
+  if (previous.sessions !== next.sessions) {
+    for (const session of Object.values(next.sessions)) {
+      if (revealed.has(session.tabId)) continue;
+      if (session.runtime !== "server" || session.reveal !== true) continue;
+      if (previous.suppressedTabIds.has(session.tabId)) continue;
+      const before = previous.sessions[session.tabId];
+      const requested = session.revealRequest;
+      if (requested ? before?.revealRequest?.id !== requested.id : before === undefined) {
+        revealed.set(session.tabId, session);
+      }
+    }
+  }
+  return [...revealed.values()];
 }
 
 function followThread(threadKey: string, threadRef: ScopedThreadRef): () => void {
@@ -179,19 +290,20 @@ function followThread(threadKey: string, threadRef: ScopedThreadRef): () => void
   return appAtomRegistry.subscribe(atom, (next) => {
     const before = previous;
     previous = next;
-    // Reveals run first so a revealed tab floats before it gains a panel tab.
-    const revealed = freshlyRevealedServerTabs(before, next);
-    if (revealed.length > 0) {
-      revealServerTabs(threadRef, revealed, {
-        autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
-      });
-    }
+    // Reconcile panel surfaces first so revealServerTabs can activate the browser tab in place.
     if (
       before.sessions !== next.sessions ||
       before.listLoaded !== next.listLoaded ||
       before.closingTabIds !== next.closingTabIds
     ) {
       followPreviewSessions(threadRef, next, before);
+    }
+    const revealed = freshlyRevealedServerTabs(before, next);
+    if (revealed.length > 0) {
+      revealServerTabs(threadRef, revealed, {
+        autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
+        serverEpoch: next.serverEpoch,
+      });
     }
   });
 }
@@ -378,6 +490,7 @@ export function floatPanelSurfaceOnClose(
 export function resetDeviceSessionBaselinesForTests(): void {
   deviceSessionBaselines.clear();
   userDeviceOpens.clear();
+  consumedRevealIdsByThread.clear();
 }
 
 export function shouldWatchEnvironmentDevices(
@@ -514,6 +627,7 @@ export function startAgentOpenedPreviews(): () => void {
       if (refs.has(threadKey)) continue;
       stop();
       followed.delete(threadKey);
+      consumedRevealIdsByThread.delete(threadKey);
     }
     for (const [threadKey, threadRef] of refs) {
       if (!followed.has(threadKey)) followed.set(threadKey, followThread(threadKey, threadRef));

@@ -17,6 +17,7 @@ export interface ChatCanvasPreview {
 
 const GAP = 12;
 export const DETAILS_CARD_CLEARANCE = 32;
+const WIDE_TABLE_MAX_WIDTH = 1440;
 
 export function resolveChatCanvasLayout({
   container,
@@ -207,5 +208,22 @@ export function resolveChatCanvasLayout({
           width: htmlPreviewWidth,
         }
       : { left: chat.left, width: chat.width };
-  return { chat, htmlPreview, frame, overlapsChat, overlapsDetailsCard };
+  // Keep inline wide tables inside the timeline row's paint box (padding + chat insets),
+  // so LegendList's `contain: content` never clips the expanded border.
+  const wideTableStart = Math.max(laneStart, padding + chat.insetStart);
+  const wideTableEnd = Math.min(laneEnd, container.width - padding - chat.insetEnd);
+  const wideTableWidth = overlapsChat
+    ? 0
+    : Math.min(WIDE_TABLE_MAX_WIDTH, Math.max(0, wideTableEnd - wideTableStart));
+  const wideTable =
+    wideTableWidth > chat.width
+      ? {
+          left: Math.max(
+            wideTableStart,
+            Math.min(chat.left + (chat.width - wideTableWidth) / 2, wideTableEnd - wideTableWidth),
+          ),
+          width: wideTableWidth,
+        }
+      : { left: chat.left, width: chat.width };
+  return { chat, htmlPreview, wideTable, frame, overlapsChat, overlapsDetailsCard };
 }

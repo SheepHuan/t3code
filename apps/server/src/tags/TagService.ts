@@ -4,6 +4,7 @@ import {
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   mergeTagRegistries,
   normalizeTagDraftScopeDefault,
+  normalizeTagIconName,
   normalizeTagName,
   type ProjectIconColor,
   type RepositoryTagBinding,
@@ -15,6 +16,7 @@ import {
   type TagDraftScopeDefault,
   type TagEntity,
   TagError,
+  type TagIconName,
   TagId,
   type TagName,
   type TagRegistrySnapshot,
@@ -81,6 +83,7 @@ export class TagService extends Context.Service<
       readonly id?: TagId | undefined;
       readonly name: TagName;
       readonly color?: ProjectIconColor | undefined;
+      readonly icon?: TagIconName | null | undefined;
       readonly sortOrder?: number | undefined;
       readonly pinned?: boolean | undefined;
       readonly updatedAt?: IsoDateTime | undefined;
@@ -278,6 +281,10 @@ const make = Effect.gen(function* () {
             name: input.name,
             normalizedName,
             color: input.color,
+            icon:
+              input.icon === undefined
+                ? (existingById.icon ?? null)
+                : normalizeTagIconName(input.icon),
             sortOrder: input.sortOrder ?? existingById.sortOrder,
             pinnedAt: input.pinnedAt !== undefined ? input.pinnedAt : existingById.pinnedAt,
             draftScopeDefault:
@@ -313,6 +320,7 @@ const make = Effect.gen(function* () {
           name: input.name,
           normalizedName,
           color: input.color,
+          icon: normalizeTagIconName(input.icon),
           sortOrder: Math.trunc(nextSortOrder),
           pinnedAt: input.pinnedAt ?? null,
           draftScopeDefault: nextDraftScopeDefault ?? null,
@@ -372,6 +380,8 @@ const make = Effect.gen(function* () {
           name: nextName,
           normalizedName: nextNormalizedName,
           color: input.color ?? existing.color,
+          icon:
+            input.icon === undefined ? (existing.icon ?? null) : normalizeTagIconName(input.icon),
           sortOrder:
             input.sortOrder === undefined ? existing.sortOrder : Math.trunc(input.sortOrder),
           pinnedAt: input.pinnedAt === undefined ? existing.pinnedAt : input.pinnedAt,
@@ -463,6 +473,8 @@ const make = Effect.gen(function* () {
             name: input.name,
             normalizedName,
             color: input.color ?? existing.color,
+            icon:
+              input.icon === undefined ? (existing.icon ?? null) : normalizeTagIconName(input.icon),
             sortOrder:
               input.sortOrder === undefined ? existing.sortOrder : Math.trunc(input.sortOrder),
             pinnedAt:
@@ -509,6 +521,7 @@ const make = Effect.gen(function* () {
           name: input.name,
           normalizedName,
           color,
+          icon: normalizeTagIconName(input.icon),
           sortOrder: Math.trunc(nextSortOrder),
           pinnedAt: input.pinned ? timestamp : null,
           draftScopeDefault: null,

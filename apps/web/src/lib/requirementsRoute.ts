@@ -12,6 +12,10 @@ import {
 import { environmentSummaries } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { resolveBotTarget } from "./bot";
+import {
+  filterVisibleEnvironmentIds,
+  readGlobalExcludedEnvironmentIds,
+} from "./globalEnvironmentFilter";
 
 export interface RequirementsServerConfig {
   readonly settings: ServerSettings;
@@ -32,17 +36,18 @@ export type RequirementsDestination =
 
 /**
  * Carries every requirements field onto the Bot ledger untouched, so issue filters, open detail
- * surfaces and the issues list survive the redirect. `mode=issues` opens the issues sub-tab.
+ * surfaces and the issues list survive the redirect. `mode=issues` opens the issue browser.
  */
 export function requirementsSearchToBotLedgerSearch(
   search: RequirementsSearch,
   environmentId: EnvironmentId,
 ): BotSearch {
-  const { mode, view: _view, ...rest } = search;
+  const { mode, view: ledgerLayout, ...rest } = search;
   return {
     ...rest,
     env: environmentId,
     view: "ledger",
+    ...(ledgerLayout ? { ledgerLayout } : {}),
     ...(mode === "issues" ? { ledgerTab: "issues" as const } : {}),
   };
 }
@@ -59,19 +64,11 @@ export function resolveRequirementsDestination(
     input.visibleEnvironmentIds != null
       ? input.connectedEnvironmentIds.filter((id) => input.visibleEnvironmentIds!.includes(id))
       : input.connectedEnvironmentIds;
-  const botTarget =
-    resolveBotTarget({
-      connectedEnvironmentIds: visibleConnectedEnvironmentIds,
-      serverConfigs: input.serverConfigs,
-      preferredEnvironmentId: input.preferredEnvironmentId,
-    }) ??
-    (input.visibleEnvironmentIds != null
-      ? resolveBotTarget({
-          connectedEnvironmentIds: input.connectedEnvironmentIds,
-          serverConfigs: input.serverConfigs,
-          preferredEnvironmentId: input.preferredEnvironmentId,
-        })
-      : null);
+  const botTarget = resolveBotTarget({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+    serverConfigs: input.serverConfigs,
+    preferredEnvironmentId: input.preferredEnvironmentId,
+  });
   if (botTarget !== null) {
     return {
       to: "/bot",
@@ -86,10 +83,19 @@ export function resolveRequirementsDestinationNow(
   search: RequirementsSearch,
   preferredEnvironmentId: EnvironmentId | null = readPrimaryEnvironmentId(),
 ): RequirementsDestination {
+  const connectedEnvironmentIds = appAtomRegistry.get(
+    environmentSummaries.connectedEnvironmentIdsAtom,
+  );
+  const excludedIds = readGlobalExcludedEnvironmentIds(connectedEnvironmentIds);
+  const visibleEnvironmentIds =
+    excludedIds.size > 0
+      ? filterVisibleEnvironmentIds(connectedEnvironmentIds, excludedIds)
+      : undefined;
   return resolveRequirementsDestination({
-    connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+    connectedEnvironmentIds,
     serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
     preferredEnvironmentId,
+    visibleEnvironmentIds,
     search,
   });
 }

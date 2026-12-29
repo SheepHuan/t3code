@@ -69,15 +69,15 @@ async function openSearchApp(
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
+  const search = screen.getByRole("combobox", { name: "Search threads" });
   if (options.expandSearch !== false) {
-    // The search input is collapsed behind its icon button until the user expands it.
-    await screen.getByRole("button", { name: "Search threads", exact: true }).click();
-    await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
+    await search.click();
+    await expect.element(search).toHaveFocus();
   }
   return {
     app: stack.move(),
     router,
-    search: screen.getByRole("combobox", { name: "Search threads" }),
+    search,
     results: screen.getByRole("listbox", { name: "Thread search results" }),
     recent: screen.getByRole("button", { name: "Recent searches" }),
     clearSearch: screen.getByRole("button", { name: "Clear thread search" }),
@@ -196,18 +196,20 @@ it("widens the header icon buttons' touch targets without covering each other", 
   };
   await touch(true);
   await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
-  const { app } = await openSearchApp([], { expandSearch: false });
+  const { app, search: searchLocator } = await openSearchApp([], { expandSearch: false });
   await using _app = app;
-  const projectsLocator = page.getByRole("combobox", { name: "All projects", exact: true });
-  await expect.element(projectsLocator).toBeVisible();
-  const projects = projectsLocator.element();
-  const search = page.getByRole("button", { name: "Search threads" }).element();
-  const create = page.getByRole("button", { name: "New thread or project" }).element();
-  const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button");
+  const filterLocator = page.getByRole("combobox", { name: "Filter threads", exact: true });
+  await expect.element(filterLocator).toBeVisible();
+  const filter = filterLocator.element();
+  const create = page.getByRole("button", { name: "New thread", exact: true }).element();
+  const search = searchLocator.element();
+  const hitButton = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button");
   const createBox = create.getBoundingClientRect();
-  expect(hit(createBox.left + createBox.width / 2, createBox.bottom + 8)).toBe(create);
+  expect(hitButton(createBox.left + createBox.width / 2, createBox.bottom + 8)).toBe(create);
+  const filterBox = filter.getBoundingClientRect();
+  expect(hitButton(filterBox.left + filterBox.width / 2, filterBox.bottom + 8)).toBe(filter);
   const searchBox = search.getBoundingClientRect();
-  expect(hit(searchBox.left + searchBox.width / 2, searchBox.bottom + 8)).toBe(search);
-  const edge = projects.getBoundingClientRect();
-  expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
+  expect(document.elementFromPoint(searchBox.right - 2, searchBox.top + searchBox.height / 2)).toBe(
+    search,
+  );
 });

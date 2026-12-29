@@ -18,6 +18,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { listBotTargets, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
+import {
+  filterVisibleEnvironmentIds,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import {
@@ -47,6 +51,8 @@ export interface AllEnvironmentsBotData {
   readonly visualState: BotPetVisualState;
   readonly aggregated: MultiEnvBotInboxAggregation;
   readonly totalWorkingCount: number;
+  readonly hiddenByEnvironmentFilter?: boolean;
+  readonly clearEnvironmentFilter?: () => void;
   readonly refreshAll: () => void;
   readonly refreshEnvironment: (environmentId: EnvironmentId) => void;
 }
@@ -109,6 +115,18 @@ export function useAllEnvironmentsBotData(options?: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const serverConfigs = useServerConfigs();
+  const knownEnvironmentIds = [
+    ...new Set([
+      ...environments.map((environment) => environment.environmentId),
+      ...connectedEnvironmentIds,
+    ]),
+  ];
+  const { excludedEnvironmentIds, clearEnvironmentFilter } =
+    useGlobalEnvironmentFilter(knownEnvironmentIds);
+  const visibleConnectedEnvironmentIds = filterVisibleEnvironmentIds(
+    connectedEnvironmentIds,
+    excludedEnvironmentIds,
+  );
   const visibleThreads = useQuietThreadShells();
   const clientPetStyleOverride = useClientSettings((settings) => settings.botPetStyleOverride);
   const clientPetStyleOverridesByEnv = useClientSettings(
@@ -116,10 +134,15 @@ export function useAllEnvironmentsBotData(options?: {
   );
   const overviewByEnv = useAtomValue(allConnectedBotOverviewsAtom);
 
-  const botTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
+  const allBotTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
+  const botTargets = listBotTargets({
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+    serverConfigs,
+  });
+  const hiddenByEnvironmentFilter = allBotTargets.length > 0 && botTargets.length === 0;
   const preferredId = options?.preferredEnvironmentId ?? primaryEnvironmentId;
   const resolvedPrimary = resolveBotTarget({
-    connectedEnvironmentIds,
+    connectedEnvironmentIds: visibleConnectedEnvironmentIds,
     serverConfigs,
     preferredEnvironmentId: preferredId,
   });
@@ -220,6 +243,8 @@ export function useAllEnvironmentsBotData(options?: {
     visualState,
     aggregated,
     totalWorkingCount,
+    hiddenByEnvironmentFilter,
+    clearEnvironmentFilter,
     refreshAll,
     refreshEnvironment,
   };

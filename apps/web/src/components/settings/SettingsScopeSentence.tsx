@@ -54,8 +54,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { resolveApplicationTransferEnvironment } from "./ConfigurationSettings";
-import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
-import { ProjectTypeFilterControl } from "./ProjectTypeFilterControl";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { isConnectedWithConfig } from "./scopedSettings";
 import { PickerRowContent } from "../ui/picker-row-content";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
@@ -758,16 +757,9 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const t = useUiTranslation();
-  const { projectTypeFilter } = useSettingsScope();
-  const filterLabel = t(
-    projectTypeFilter === "repo"
-      ? "Projects"
-      : projectTypeFilter === "group"
-        ? "Groups"
-        : "All projects",
-  );
+  const filterLabel = t("All projects");
   const selected = groups.find((group) => group.projectKey === value.project);
-  const filteredGroups = projectScopeMenuGroups(groups, value, projectTypeFilter);
+  const filteredGroups = projectScopeMenuGroups(groups, value);
   return (
     <ScopeMenu
       ariaLabel={t("Project scope")}
@@ -786,7 +778,6 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel={t("Search projects")}
       searchable
-      header={<ProjectTypeFilterControl />}
       allOption={{ value: ALL_PROJECTS_VALUE, label: filterLabel }}
       optionValues={filteredGroups.map((group) => group.projectKey)}
       getOptions={() => {

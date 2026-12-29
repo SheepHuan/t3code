@@ -12,7 +12,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
-import { tagDotClassName } from "./tagColors";
+import { TagGlyph } from "./TagGlyph";
 
 const STATUS_DOT_CLASS_NAME: Record<SidebarGroupDot, string> = {
   attention: "bg-warning-foreground",
@@ -123,11 +123,7 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
       {tag !== null ? (
-        <View
-          accessibilityElementsHidden
-          importantForAccessibility="no"
-          className={cn("size-2.5 shrink-0 rounded-full", tagDotClassName(tag.color))}
-        />
+        <TagGlyph icon={tag.icon} size={14} tintColorClassName={mutedTint} />
       ) : props.kind === "scratch" ? (
         <SymbolView name="text.bubble" size={14} tintColorClassName={mutedTint} type="monochrome" />
       ) : (

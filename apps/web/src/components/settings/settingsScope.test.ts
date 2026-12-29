@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, WorkspaceRootId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type {
@@ -62,62 +62,11 @@ function group(
 const groups = [group("t3code", [first, second, third]), group("other", [other])];
 
 describe("settings scope resolution", () => {
-  it("combines project type and environment filters without treating repository checkouts as groups", () => {
-    const firstRootId = WorkspaceRootId.make("first-root");
-    const secondRootId = WorkspaceRootId.make("second-root");
-    const singleRootGroup: SidebarProjectSnapshot = {
-      ...groups[0]!,
-      workspaceConfig: {
-        version: 1,
-        roots: [
-          {
-            id: firstRootId,
-            alias: "first",
-            sourcePath: first.workspaceRoot,
-            description: "",
-            accessIntent: "write",
-            defaultSelected: true,
-          },
-        ],
-      },
-    };
-    const configuredGroups: readonly SidebarProjectSnapshot[] = [
-      singleRootGroup,
-      {
-        ...groups[1]!,
-        workspaceConfig: {
-          version: 1,
-          roots: [
-            {
-              id: firstRootId,
-              alias: "other",
-              sourcePath: other.workspaceRoot,
-              description: "",
-              accessIntent: "write",
-              defaultSelected: true,
-            },
-            {
-              id: secondRootId,
-              alias: "other-api",
-              sourcePath: "/repos/other-api",
-              description: "",
-              accessIntent: "write",
-              defaultSelected: true,
-            },
-          ],
-        },
-      },
-    ];
-    expect(projectScopeMenuGroups(configuredGroups, {}, "all")).toEqual(configuredGroups);
-    expect(projectScopeMenuGroups(configuredGroups, {}, "repo")).toEqual([configuredGroups[0]]);
-    expect(projectScopeMenuGroups(configuredGroups, {}, "group")).toEqual([configuredGroups[1]]);
-    expect(projectScopeMenuGroups(configuredGroups, { machine: laptopId }, "group")).toEqual([]);
-    expect(projectScopeMenuGroups(configuredGroups, { machine: serverId }, "repo")).toEqual([
-      configuredGroups[0],
-    ]);
-    expect(
-      resolveSettingsScope({ project: "t3code" }, configuredGroups, environments),
-    ).toMatchObject({
+  it("filters project menu groups by environment", () => {
+    expect(projectScopeMenuGroups(groups, {})).toEqual(groups);
+    expect(projectScopeMenuGroups(groups, { machine: laptopId })).toEqual([groups[0]]);
+    expect(projectScopeMenuGroups(groups, { machine: serverId })).toEqual(groups);
+    expect(resolveSettingsScope({ project: "t3code" }, groups, environments)).toMatchObject({
       kind: "project",
       members: [first, second, third],
     });

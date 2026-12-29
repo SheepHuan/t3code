@@ -5,6 +5,7 @@ import {
 import {
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
   normalizeTagDraftScopeDefault,
+  normalizeTagIconName,
   normalizeTagName,
   resolveTagDraftScopeDefault,
   TrimmedNonEmptyString,
@@ -12,8 +13,9 @@ import {
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
+  type TagIconName,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -23,7 +25,7 @@ import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
-import { nextDefaultTagColor, TAG_COLOR_OPTIONS, tagDotClassName } from "./tagColors";
+import { TAG_ICON_OPTIONS, TagGlyph } from "./TagGlyph";
 
 type TagDraftDefaultMode = TagDraftScopeDefault["mode"];
 
@@ -37,14 +39,17 @@ export function TagEditorSheet(props: {
   readonly onSubmit: (input: {
     readonly name: string;
     readonly color: ProjectIconColor;
+    readonly icon: TagIconName | null;
     readonly draftScopeDefault: TagDraftScopeDefault | null;
   }) => Promise<boolean>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const initialDefault = resolveTagDraftScopeDefault(props.initialTag);
   const [name, setName] = useState(props.initialTag?.name ?? "");
-  const [color, setColor] = useState<ProjectIconColor>(
-    props.initialTag?.color ?? nextDefaultTagColor(props.existingTags.length),
+  const persistedColor: ProjectIconColor = props.initialTag?.color ?? "gray";
+  const [icon, setIcon] = useState<TagIconName | null>(
+    normalizeTagIconName(props.initialTag?.icon),
   );
   const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
   const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(
@@ -109,7 +114,8 @@ export function TagEditorSheet(props: {
     setError(null);
     const ok = await props.onSubmit({
       name: trimmed,
-      color,
+      color: persistedColor,
+      icon,
       draftScopeDefault: buildDraftScopeDefault(),
     });
     setSaving(false);
@@ -168,38 +174,42 @@ export function TagEditorSheet(props: {
         </View>
 
         <View className="gap-2">
-          <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Color`}</Text>
-          <View className="flex-row flex-wrap gap-2.5">
-            {TAG_COLOR_OPTIONS.map((option) => {
-              const selected = option === color;
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Icon`}</Text>
+            <View className="max-w-[180px] flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-2.5 py-0.5">
+              <TagGlyph icon={icon} size={12} tintColorClassName="accent-foreground-muted" />
+              <Text className="shrink text-xs font-t3-medium text-foreground" numberOfLines={1}>
+                {trimmed || gt`Tag`}
+              </Text>
+            </View>
+          </View>
+          <View className="flex-row flex-wrap gap-2">
+            {TAG_ICON_OPTIONS.map((option) => {
+              const selected =
+                (option.value === null && icon === null) ||
+                (option.value !== null && icon === option.value);
               return (
                 <Pressable
-                  key={option}
+                  key={option.value ?? "default-hash"}
                   accessibilityRole="radio"
-                  accessibilityLabel={option}
+                  accessibilityLabel={m(option.label)}
                   accessibilityState={{ checked: selected }}
-                  onPress={() => setColor(option)}
+                  onPress={() =>
+                    setIcon(option.value === null ? null : normalizeTagIconName(option.value))
+                  }
                   className={cn(
-                    "size-9 items-center justify-center rounded-full border-2",
-                    selected ? "border-foreground" : "border-transparent",
+                    "size-10 items-center justify-center rounded-xl border",
+                    selected
+                      ? "border-foreground/40 bg-subtle"
+                      : "border-transparent bg-grouped-card",
                   )}
                 >
-                  <View
-                    className={cn(
-                      "size-6 items-center justify-center rounded-full",
-                      tagDotClassName(option),
-                    )}
-                  >
-                    {selected ? (
-                      <SymbolView
-                        name="checkmark"
-                        size={12}
-                        tintColorClassName="accent-white"
-                        type="monochrome"
-                        weight="bold"
-                      />
-                    ) : null}
-                  </View>
+                  <SymbolView
+                    name={option.symbol}
+                    size={16}
+                    tintColorClassName={selected ? "accent-foreground" : "accent-icon-muted"}
+                    type="monochrome"
+                  />
                 </Pressable>
               );
             })}

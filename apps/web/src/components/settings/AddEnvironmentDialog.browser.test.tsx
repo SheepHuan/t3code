@@ -5,7 +5,7 @@ import { useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render, stubGlobal } from "../../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
 vi.mock(import("../../hooks/useUiTranslation"), async () => {
@@ -898,13 +898,17 @@ it("blocks submission during the 320ms probe debounce window", async () => {
   await using _screen = await render(<Owner />);
   await openDialogOnSsh();
   const hostInput = page.getByPlaceholder("Search hosts or type devbox");
-  await userEvent.fill(hostInput, "192.0.2.10");
+  await userEvent.click(hostInput);
+  // Vitest advances fake timers during locator actions such as fill and click.
+  using _timers = fakeTimers();
+  await userEvent.keyboard("192.0.2.10");
   const addButton = page.getByRole("dialog").getByRole("button", { name: "Add environment" });
   await expect.element(addButton).toBeDisabled();
-  await userEvent.click(hostInput);
   await userEvent.keyboard("{Enter}");
+  expect(probeSshTarget).not.toHaveBeenCalled();
   expect(mocks.connectSshEnvironment).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(probeSshTarget).toHaveBeenCalledOnce());
+  await act(() => vi.advanceTimersByTimeAsync(320));
+  expect(probeSshTarget).toHaveBeenCalledOnce();
   await expect.element(page.getByText("Passwordless SSH key ready.")).toBeVisible();
   await expect.element(addButton).toBeEnabled();
   await userEvent.click(addButton);

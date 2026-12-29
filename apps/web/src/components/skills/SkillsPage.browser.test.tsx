@@ -27,6 +27,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { useUiStateStore } from "../../uiStateStore";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { SyncedEnvironmentSkillsSettings } from "../settings/SkillsSettings";
 import { SidebarNavigationRail } from "../sidebar/SidebarChrome";
@@ -1314,4 +1315,41 @@ it("handles mixed tag scopes, LWW-safe tag saves, null-detail RPC failures, skip
       title: "Tags updated for writable definitions",
     }),
   );
+});
+
+it("applies the global rail environment filter to visible skills and restores them on reset", async () => {
+  using stack = new DisposableStack();
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const previousUiState = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(previousUiState, true));
+  useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [ENV_MAC] });
+
+  const { overrides } = buildWorkbenchFixture({ includeConflict: false });
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <SkillsPage overrides={overrides} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  // MacBook-only local skill is hidden while ENV_MAC is excluded by the global environment filter.
+  expect(
+    screen.container.querySelector('[data-skill-row="local:env-mac:sk-local-only"]'),
+  ).toBeNull();
+  expect(screen.container.querySelector('[data-skill-row="shared:sk-healthy"]')).not.toBeNull();
+
+  // Excluding every environment shows the filtered empty state, and Clear filters restores all.
+  useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [ENV_MAC, ENV_LINUX] });
+  await expect.element(screen.getByRole("button", { name: "Clear filters" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+  await expect
+    .element(
+      screen.container.querySelector<HTMLElement>(
+        '[data-skill-row="local:env-mac:sk-local-only"]',
+      )!,
+    )
+    .toBeVisible();
 });

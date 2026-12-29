@@ -54,6 +54,8 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
+import { MEITUAN_RELEASE_WINDOW, parseMeituanReleaseWindow } from "@t3tools/contracts";
+import { MeituanReleaseWindow } from "./MeituanReleaseWindow";
 import { Input } from "../ui/input";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -1980,6 +1982,7 @@ function WorkflowQuestionCard({
 }) {
   const gt = useGT();
   const view = readWorkflowQuestion(question);
+  const isWindow = question.kind === MEITUAN_RELEASE_WINDOW;
   const drafts = useContext(AnswerDrafts);
   const [ownReason, setOwnReason] = useState<string | null>(null);
   const draftKey = `${question.runId}:${question.name}:${question.askedAt}`;
@@ -2057,13 +2060,24 @@ function WorkflowQuestionCard({
           ))}
         </div>
       )}
+      {isWindow && (
+        <MeituanReleaseWindow
+          value={reason ?? ""}
+          onChange={setReason}
+          disabled={busy || !canAnswer}
+        />
+      )}
       <div className="mt-2.5 flex flex-wrap items-start gap-2">
         {view.choices.map((choice, index) => (
           <div key={choice.value} className="flex flex-col items-start gap-1">
             <Button
               size="sm"
               variant={index === 0 ? "default" : "outline"}
-              disabled={busy || !canAnswer}
+              disabled={
+                busy ||
+                !canAnswer ||
+                (isWindow && choice.requireReason && !parseMeituanReleaseWindow(reason ?? ""))
+              }
               onClick={() => void choose(choice)}
             >
               {choice.value}
@@ -2074,9 +2088,9 @@ function WorkflowQuestionCard({
           </div>
         ))}
       </div>
-      {reason === null || (question.thread !== null && reachable) ? (
+      {(!isWindow && reason === null) || (question.thread !== null && reachable) ? (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          {reason === null ? (
+          {!isWindow && reason === null ? (
             <button
               type="button"
               disabled={busy}
@@ -2097,7 +2111,7 @@ function WorkflowQuestionCard({
           )}
         </div>
       ) : null}
-      {reason === null ? null : (
+      {isWindow || reason === null ? null : (
         <div className="mt-2">
           <Input
             size="sm"

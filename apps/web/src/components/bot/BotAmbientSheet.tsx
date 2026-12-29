@@ -61,6 +61,7 @@ import {
   useBotBrainMachineState,
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
+import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
 import { BotPetIcon } from "./BotPetIcon";
 import { formatBotAmbientMicroBriefSummary } from "./botSuperAgent.logic";
 import {
@@ -107,7 +108,8 @@ export function BotAmbientSheet() {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const viewportStyle: CSSProperties = {
-    paddingTop: `max(1rem, 6vh, ${nativeTitlebarHeight + 8}px)`,
+    paddingTop: `max(1.5rem, ${nativeTitlebarHeight + 12}px)`,
+    paddingBottom: `max(1.5rem, ${nativeTitlebarHeight + 12}px)`,
   };
 
   return (
@@ -125,7 +127,7 @@ export function BotAmbientSheet() {
         />
         <DialogPrimitive.Viewport
           style={viewportStyle}
-          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 pb-6 [-webkit-app-region:no-drag]"
+          className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center justify-center px-4 [-webkit-app-region:no-drag]"
         >
           <DialogPrimitive.Popup
             data-bot-ambient-sheet
@@ -214,6 +216,11 @@ export function BotAmbientPanelContent({
   const botData = useAllEnvironmentsBotData({
     preferredEnvironmentId: ambient.filterEnvironmentId ?? liveContext?.environmentId ?? undefined,
     celebrating,
+  });
+
+  const handoffImages = useBotHandoffImages({
+    enableWindowPaste: botData.targets.length > 0,
+    focusInputRef: inputRef,
   });
 
   const validFilterEnvId =
@@ -355,9 +362,16 @@ export function BotAmbientPanelContent({
   const showEnvironmentMeta = botData.targets.length > 1;
   const primaryBotName = dispatchTarget?.botName ?? botData.activeTarget?.botName ?? "Bot";
 
+  const canSubmitCommand =
+    (draft.trim().length > 0 || handoffImages.images.length > 0) &&
+    handoffImages.preparingCount === 0 &&
+    dispatchTarget !== null;
+
   const submitCommand = () => {
     const trimmed = draft.trim();
-    if (trimmed.length === 0 || dispatchTarget === null) return;
+    if (handoffImages.preparingCount > 0 || dispatchTarget === null) return;
+    if (trimmed.length === 0 && handoffImages.images.length === 0) return;
+    const images = handoffImages.takeImages();
     const contextParts: string[] = [];
     if (liveContext !== null && !contextDetached) {
       if (liveContext.projectTitle) contextParts.push(`Project: ${liveContext.projectTitle}`);
@@ -366,8 +380,16 @@ export function BotAmbientPanelContent({
       if (liveContext.threadId) contextParts.push(`Thread id: ${liveContext.threadId}`);
     }
     const handoffPrompt =
-      contextParts.length > 0 ? `[Context: ${contextParts.join(" · ")}]\n${trimmed}` : trimmed;
-    queueBotHandoff(dispatchTarget.environmentId, handoffPrompt);
+      contextParts.length > 0
+        ? trimmed.length > 0
+          ? `[Context: ${contextParts.join(" · ")}]\n${trimmed}`
+          : `[Context: ${contextParts.join(" · ")}]`
+        : trimmed;
+    queueBotHandoff(
+      dispatchTarget.environmentId,
+      handoffPrompt,
+      images.length > 0 ? { images } : undefined,
+    );
     setDraft("");
     prepareForNavigation();
     void navigate({
@@ -379,7 +401,7 @@ export function BotAmbientPanelContent({
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
-      if (draft.trim().length > 0 && dispatchTarget !== null) {
+      if (canSubmitCommand) {
         event.preventDefault();
         submitCommand();
       }
@@ -481,22 +503,34 @@ export function BotAmbientPanelContent({
         <div className="flex flex-col items-center gap-4 px-6 py-10 text-center">
           <BotPetIcon visualState="offline" iconClassName="size-8" />
           <div className="flex max-w-sm flex-col gap-1">
-            <p className="text-sm font-semibold text-foreground">{gt`Bot is turned off`}</p>
+            <p className="text-sm font-semibold text-foreground">
+              {botData.hiddenByEnvironmentFilter
+                ? gt`No Bot-enabled environments selected`
+                : gt`Bot is turned off`}
+            </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {gt`Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.`}
+              {botData.hiddenByEnvironmentFilter
+                ? gt`Clear the environment filter to view Bot across all connected environments.`
+                : gt`Enable Bot in Labs settings on a connected machine to review approvals and coordinate threads here.`}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="default"
-              onClick={() => {
-                prepareForNavigation();
-                void navigate({ to: "/settings/labs", hash: "bot-beta" });
-              }}
-            >
-              {gt`Open Labs settings`}
-            </Button>
+            {botData.hiddenByEnvironmentFilter && botData.clearEnvironmentFilter ? (
+              <Button size="sm" variant="default" onClick={botData.clearEnvironmentFilter}>
+                {gt`Show all environments`}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="default"
+                onClick={() => {
+                  prepareForNavigation();
+                  void navigate({ to: "/settings/labs", hash: "bot-beta" });
+                }}
+              >
+                {gt`Open Labs settings`}
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={onClose}>
               {gt`Close`}
             </Button>
@@ -504,72 +538,87 @@ export function BotAmbientPanelContent({
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2.5 border-b border-border/65 px-4 py-3">
-            {!isCompanion ? (
-              <BotPetIcon
-                petStyle={dispatchTarget?.effectivePetStyle}
-                environmentId={dispatchTarget?.environmentId}
-                visualState={botData.visualState}
-                iconClassName="size-4"
-              />
-            ) : null}
-            <input
-              ref={inputRef}
-              type="text"
-              value={draft}
-              data-bot-ambient-input
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                dispatchTarget !== null && showEnvironmentMeta
-                  ? gt`Hand off to ${{ name: primaryBotName }} on ${{ machine: dispatchTarget.label }}…`
-                  : gt`Hand off a task or question to ${{ name: primaryBotName }}…`
-              }
-              aria-label={gt`Command for ${{ name: primaryBotName }}`}
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-            />
-            {draft.trim().length > 0 && dispatchTarget !== null ? (
-              <Button
-                size="xs"
-                variant="default"
-                onClick={submitCommand}
-                aria-label={gt`Send to ${{ name: primaryBotName }}`}
-              >
-                <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
-                {gt`Send`}
-              </Button>
-            ) : null}
-            {canPopOutCompanion ? (
-              <SharedTooltipTrigger
-                label={gt`Pop out companion window`}
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={gt`Pop out companion window`}
-                    onClick={launchBotCompanionPopout}
-                  />
+          <div
+            onPaste={handoffImages.handlePaste}
+            {...handoffImages.dragHandlers}
+            className={cn(
+              "flex flex-col border-b border-border/65 transition-colors",
+              handoffImages.isDragOver && "bg-accent/35 ring-1 ring-inset ring-ring",
+            )}
+          >
+            <div className="flex items-center gap-2.5 px-4 py-3">
+              {!isCompanion ? (
+                <BotPetIcon
+                  petStyle={dispatchTarget?.effectivePetStyle}
+                  environmentId={dispatchTarget?.environmentId}
+                  visualState={botData.visualState}
+                  iconClassName="size-4"
+                />
+              ) : null}
+              <input
+                ref={inputRef}
+                type="text"
+                value={draft}
+                data-bot-ambient-input
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={handleInputKeyDown}
+                placeholder={
+                  dispatchTarget !== null && showEnvironmentMeta
+                    ? gt`Hand off to ${{ name: primaryBotName }} on ${{ machine: dispatchTarget.label }}…`
+                    : gt`Hand off a task or question to ${{ name: primaryBotName }}…`
                 }
-              >
-                <PictureInPicture2Icon aria-hidden strokeWidth={1.5} className="size-3.5" />
-              </SharedTooltipTrigger>
-            ) : null}
-            {!isCompanion ? (
-              <>
-                <Button size="xs" variant="ghost" onClick={openBrief}>
-                  {gt`Open brief`}
-                  <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-                </Button>
+                aria-label={gt`Command for ${{ name: primaryBotName }}`}
+                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+              />
+              {canSubmitCommand ? (
                 <Button
                   size="xs"
-                  variant="ghost-muted"
-                  onClick={onClose}
-                  aria-label={gt`Close floating panel`}
+                  variant="default"
+                  onClick={submitCommand}
+                  aria-label={gt`Send to ${{ name: primaryBotName }}`}
                 >
-                  <Kbd variant="subtle">Esc</Kbd>
+                  <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
+                  {gt`Send`}
                 </Button>
-              </>
-            ) : null}
+              ) : null}
+              {canPopOutCompanion ? (
+                <SharedTooltipTrigger
+                  label={gt`Pop out companion window`}
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={gt`Pop out companion window`}
+                      onClick={launchBotCompanionPopout}
+                    />
+                  }
+                >
+                  <PictureInPicture2Icon aria-hidden strokeWidth={1.5} className="size-3.5" />
+                </SharedTooltipTrigger>
+              ) : null}
+              {!isCompanion ? (
+                <>
+                  <Button size="xs" variant="ghost" onClick={openBrief}>
+                    {gt`Open brief`}
+                    <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={onClose}
+                    aria-label={gt`Close floating panel`}
+                  >
+                    <Kbd variant="subtle">Esc</Kbd>
+                  </Button>
+                </>
+              ) : null}
+            </div>
+            <BotHandoffImageStrip
+              images={handoffImages.images}
+              preparingCount={handoffImages.preparingCount}
+              onRemove={handoffImages.removeImage}
+              className="px-4 pb-3"
+            />
           </div>
 
           {liveContext !== null || botData.targets.length > 0 ? (

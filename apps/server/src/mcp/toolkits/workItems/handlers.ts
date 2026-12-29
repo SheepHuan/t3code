@@ -35,11 +35,11 @@ const mutate = Effect.fn("WorkItemMcp.mutate")(function* (input: WorkItemCommand
   }
   // The Bot coordinates tasks across projects; a coding thread stays confined to its own.
   if (context.caller !== undefined && !isBotCaller(context.scope)) {
-    const target =
-      input.type === "create"
-        ? undefined
-        : yield* service.get(input.id).pipe(Effect.mapError(unavailable));
-    const projectId = input.type === "create" ? input.projectId : target?.projectId;
+    const creating = input.type === "create" || input.type === "start_delivery";
+    const target = creating
+      ? undefined
+      : yield* service.get(input.id).pipe(Effect.mapError(unavailable));
+    const projectId = creating ? input.projectId : target?.projectId;
     if (
       projectId !== context.caller.projectId &&
       !target?.sources.some((source) => source.threadId === context.scope.thread?.threadId)

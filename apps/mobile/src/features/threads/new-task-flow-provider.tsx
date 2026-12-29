@@ -339,6 +339,7 @@ export function NewTaskFlowProvider(
     threads,
     pendingTasks: [],
     projectSortOrder: "updated_at",
+    allProjects: rawProjects,
   });
 
   const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;

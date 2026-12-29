@@ -61,6 +61,8 @@ import {
   useBotBrainMachineState,
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
+import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
+import { useBotAmbientState } from "./botAmbientStore";
 import { BotMemoryInstructionsPanel } from "./BotMemoryInstructionsPanel";
 import { BotPetIcon } from "./BotPetIcon";
 import { applyBotBriefHandoffSelection, formatBotBriefMastheadLead } from "./botSuperAgent.logic";
@@ -153,6 +155,7 @@ export function BotBriefView({
     preferredEnvironmentId,
   );
   const [handoffDraft, setHandoffDraft] = useState("");
+  const handoffInputRef = useRef<HTMLInputElement | null>(null);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [memoryEnvironmentId, setMemoryEnvironmentId] = useState<EnvironmentId | null>(null);
   const [celebrating, setCelebrating] = useState(false);
@@ -161,6 +164,12 @@ export function BotBriefView({
   const botData = useAllEnvironmentsBotData({
     preferredEnvironmentId: filterEnvironmentId ?? handoffEnvironmentId ?? preferredEnvironmentId,
     celebrating,
+  });
+
+  const ambientOpen = useBotAmbientState().open;
+  const handoffImages = useBotHandoffImages({
+    enableWindowPaste: botData.targets.length > 0 && memoryEnvironmentId === null && !ambientOpen,
+    focusInputRef: handoffInputRef,
   });
 
   const validFilterEnvId =
@@ -316,10 +325,21 @@ export function BotBriefView({
           )}`
         : (dispatchTarget?.label ?? "");
 
+  const canSubmitHandoff =
+    (handoffDraft.trim().length > 0 || handoffImages.images.length > 0) &&
+    handoffImages.preparingCount === 0 &&
+    dispatchTarget !== null;
+
   const submitHandoff = () => {
     const trimmed = handoffDraft.trim();
-    if (trimmed.length === 0 || dispatchTarget === null) return;
-    queueBotHandoff(dispatchTarget.environmentId, trimmed);
+    if (handoffImages.preparingCount > 0 || dispatchTarget === null) return;
+    if (trimmed.length === 0 && handoffImages.images.length === 0) return;
+    const images = handoffImages.takeImages();
+    queueBotHandoff(
+      dispatchTarget.environmentId,
+      trimmed,
+      images.length > 0 ? { images } : undefined,
+    );
     setHandoffDraft("");
     onOpenRouter(dispatchTarget.environmentId);
   };
@@ -327,7 +347,7 @@ export function BotBriefView({
   const handleHandoffKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
-      if (handoffDraft.trim().length > 0 && dispatchTarget !== null) {
+      if (canSubmitHandoff) {
         event.preventDefault();
         submitHandoff();
       }
@@ -1065,23 +1085,39 @@ export function BotBriefView({
               </Menu>
             ) : null}
 
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-input bg-background px-3 py-1.5 focus-within:border-ring">
-              <input
-                type="text"
-                value={handoffDraft}
-                data-bot-brief-handoff-input
-                onChange={(event) => setHandoffDraft(event.target.value)}
-                onKeyDown={handleHandoffKeyDown}
-                placeholder={gt`Assign a note or task to ${{ name: dispatchTarget.botName }}…`}
-                aria-label={gt`Assign a task to ${{ name: dispatchTarget.botName }}`}
-                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+            <div
+              onPaste={handoffImages.handlePaste}
+              {...handoffImages.dragHandlers}
+              className={cn(
+                "flex min-w-0 flex-1 flex-col gap-2 rounded-xl border border-input bg-background px-3 py-1.5 transition-colors focus-within:border-ring",
+                handoffImages.isDragOver && "border-ring bg-accent/25",
+              )}
+            >
+              <BotHandoffImageStrip
+                images={handoffImages.images}
+                preparingCount={handoffImages.preparingCount}
+                onRemove={handoffImages.removeImage}
+                className="pt-1"
               />
-              {handoffDraft.trim().length > 0 ? (
-                <Button size="xs" variant="default" onClick={submitHandoff}>
-                  <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
-                  {gt`Send`}
-                </Button>
-              ) : null}
+              <div className="flex min-w-0 items-center gap-2">
+                <input
+                  ref={handoffInputRef}
+                  type="text"
+                  value={handoffDraft}
+                  data-bot-brief-handoff-input
+                  onChange={(event) => setHandoffDraft(event.target.value)}
+                  onKeyDown={handleHandoffKeyDown}
+                  placeholder={gt`Assign a note or task to ${{ name: dispatchTarget.botName }}…`}
+                  aria-label={gt`Assign a task to ${{ name: dispatchTarget.botName }}`}
+                  className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+                />
+                {canSubmitHandoff ? (
+                  <Button size="xs" variant="default" onClick={submitHandoff}>
+                    <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
+                    {gt`Send`}
+                  </Button>
+                ) : null}
+              </div>
             </div>
 
             <Button

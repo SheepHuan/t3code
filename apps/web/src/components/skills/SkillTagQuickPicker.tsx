@@ -11,8 +11,8 @@ import { CheckIcon, SearchIcon, TagIcon } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 
 import { cn } from "../../lib/utils";
-import { projectIconSwatchClassName } from "../../projectIconColors";
 import { useSkillActions } from "../../state/skills";
+import { TagGlyph } from "../TagGlyph";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -354,13 +354,7 @@ export function SkillTagQuickPicker({
                       selected && "bg-accent/70 font-medium text-foreground",
                     )}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        entity ? projectIconSwatchClassName(entity.color) : "bg-muted-foreground",
-                      )}
-                    />
+                    <TagGlyph icon={entity?.icon} className="size-3 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     {selected ? (
                       <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />

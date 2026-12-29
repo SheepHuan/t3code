@@ -78,6 +78,7 @@ import { useHardwareBack } from "../../lib/backHandler";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useProjects, useThreadShell, useEnvironmentServerConfig } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -233,6 +234,13 @@ function UnifiedRequirementBoard({
   const projects = allProjects.filter((project) =>
     visibleEnvironments.some((environment) => environment.environmentId === project.environmentId),
   );
+  const selectableProjects = projects.filter(
+    (project) =>
+      !isMultiRootProject(project) ||
+      (projectFilter?.projectId === project.id &&
+        projectFilter.environmentId === project.environmentId),
+  );
+  const createProjects = projects.filter((project) => !isMultiRootProject(project));
   const environmentLabel = (id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id)?.label ?? id;
   const sourceThread = useThreadShell(
@@ -594,7 +602,7 @@ function UnifiedRequirementBoard({
       title: t("All projects"),
       state: projectFilter === null ? ("on" as const) : ("off" as const),
     },
-    ...projects.map((project) => ({
+    ...selectableProjects.map((project) => ({
       id: `project:${projectKey(project)}`,
       title: `${environmentLabel(project.environmentId)} · ${project.title}`,
       state:
@@ -1044,12 +1052,14 @@ function UnifiedRequirementBoard({
       )}
       {createSheetOpen ? (
         <RequirementCreateSheet
-          projects={projects}
+          projects={createProjects}
           environmentLabel={environmentLabel}
           defaultProject={
-            selectedProject ??
-            projects.find((project) => project.environmentId === environmentId) ??
-            projects[0]
+            (selectedProject && !isMultiRootProject(selectedProject)
+              ? selectedProject
+              : undefined) ??
+            createProjects.find((project) => project.environmentId === environmentId) ??
+            createProjects[0]
           }
           defaultSource={source === "all" ? "local" : source}
           busy={busy}
@@ -1587,7 +1597,10 @@ function IssueCreateFormBody({
   const uiLanguage = useUiLanguage();
   const [selectedSourceKey, setSelectedSourceKey] = useState<string | null>(null);
   const projects = useProjects().filter(
-    (project) => project.environmentId === environmentId && !project.isScratch,
+    (project) =>
+      project.environmentId === environmentId &&
+      !project.isScratch &&
+      (!isMultiRootProject(project) || project.id === initialProjectId),
   );
   const [projectId, setProjectId] = useState(initialProjectId);
   const [selectedProvider, setProvider] = useState<IssueProvider | null>(

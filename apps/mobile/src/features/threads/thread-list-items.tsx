@@ -32,7 +32,7 @@ import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { ScratchThreadTagSheet } from "../tags/ScratchThreadTagSheet";
 import { TagGroupHeader } from "../tags/TagGroupHeader";
-import type { ProjectIconColor, TagEntity, TagId } from "@t3tools/contracts";
+import type { TagEntity, TagIconName, TagId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -138,7 +138,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { projectDisplayKind } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -199,7 +198,7 @@ import {
   threadListRowAccessibilityLabel,
   type ThreadListStatus,
 } from "./threadList";
-import { tagDotClassName } from "../tags/tagColors";
+import { TagGlyph } from "../tags/TagGlyph";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -1061,11 +1060,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 
   const projectPresentation = useProjectPresentation();
-  const showProjectIcon =
-    props.project != null &&
-    (projectDisplayKind(props.project) === "group"
-      ? projectPresentation.showGroupIcons
-      : projectPresentation.showRepositoryIcons);
+  const showProjectIcon = props.project != null && projectPresentation.showRepositoryIcons;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: pendingTask.environmentId,
     title: pendingTask.title,
@@ -1237,7 +1232,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly secondaryTags?: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
-    readonly color: ProjectIconColor;
+    readonly icon?: TagIconName | null | undefined;
   }>;
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
@@ -2241,11 +2236,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ),
     project: props.project,
     projectDisplayName: props.projectDisplayName ?? props.project?.title ?? null,
-    showProjectIcon:
-      props.project != null &&
-      (projectDisplayKind(props.project) === "group"
-        ? projectPresentation.showGroupIcons
-        : projectPresentation.showRepositoryIcons),
+    showProjectIcon: props.project != null && projectPresentation.showRepositoryIcons,
     projectIconFallbacks,
     branch:
       thread.branch ||
@@ -2370,7 +2361,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       <View className="mt-0.5 flex-row flex-wrap items-center gap-1.5">
         {props.secondaryTags.map((tag) => (
           <View key={tag.id} className="flex-row items-center gap-1">
-            <View className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))} />
+            <TagGlyph
+              icon={tag.icon}
+              size={10}
+              tintColorClassName={selected ? "accent-foreground-muted" : "accent-icon-muted"}
+            />
             <Text
               className={cn(
                 "text-2xs",
@@ -2380,7 +2375,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               )}
               numberOfLines={1}
             >
-              #{tag.name}
+              {tag.name}
             </Text>
           </View>
         ))}

@@ -155,7 +155,6 @@ export interface Preferences {
   readonly branchIssuesShowEmpty?: boolean;
   readonly branchIssuesSeparate?: boolean;
   readonly showRepositoryIcons?: boolean;
-  readonly showGroupIcons?: boolean;
   readonly capitalizeProjectNames?: boolean;
   readonly uiLanguage?: "en" | "zh-CN" | "system";
   readonly navigationTabOrder?: readonly string[];
@@ -301,7 +300,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     branchIssuesShowEmpty?: boolean;
     branchIssuesSeparate?: boolean;
     showRepositoryIcons?: boolean;
-    showGroupIcons?: boolean;
     capitalizeProjectNames?: boolean;
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
@@ -466,8 +464,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.branchIssuesShowEmpty = parsed.branchIssuesShowEmpty;
   if (typeof parsed.branchIssuesSeparate === "boolean")
     preferences.branchIssuesSeparate = parsed.branchIssuesSeparate;
-  if (typeof parsed.showGroupIcons === "boolean")
-    preferences.showGroupIcons = parsed.showGroupIcons;
   if (typeof parsed.capitalizeProjectNames === "boolean")
     preferences.capitalizeProjectNames = parsed.capitalizeProjectNames;
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {

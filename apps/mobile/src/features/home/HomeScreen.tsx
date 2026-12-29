@@ -123,6 +123,8 @@ import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
+  createHomeProjectFilterMatcher,
+  expandHomeProjectFilterRefs,
   homeProjectDisplayNamesByKey,
   homeProjectIconFallbacksByKey,
   type HomeProjectScope,
@@ -449,11 +451,12 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const { selectedProjectScopes } = props;
   const projectRefs = useMemo(
-    () =>
-      selectedProjectScopes.length === 0
-        ? null
-        : selectedProjectScopes.flatMap((scope) => scope.projectRefs),
-    [selectedProjectScopes],
+    () => expandHomeProjectFilterRefs(selectedProjectScopes, projects, props.threads),
+    [selectedProjectScopes, projects, props.threads],
+  );
+  const matchesProjectScope = useMemo(
+    () => createHomeProjectFilterMatcher(selectedProjectScopes, projects),
+    [selectedProjectScopes, projects],
   );
   // One selected project scope drives folder grouping; several selections show every folder.
   const v2ScopedProjectGroup =
@@ -606,6 +609,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs,
+    matchesProjectScope,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -894,7 +898,7 @@ export function HomeScreen(props: HomeScreenProps) {
           item.item.secondaryTagIds.length > 0
             ? item.item.secondaryTagIds.flatMap((id) => {
                 const tag = tagRegistry.activeTagsById.get(id);
-                return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+                return tag ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }] : [];
               })
             : undefined
         }
@@ -1278,11 +1282,12 @@ export function HomeScreen(props: HomeScreenProps) {
           })}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
-          onSubmit={async ({ name, color, draftScopeDefault }) => {
+          onSubmit={async ({ name, color, icon, draftScopeDefault }) => {
             const res = await updateTag({
               id: editingTag.id,
               name,
               color,
+              icon,
               draftScopeDefault,
             });
             return res._tag === "Success";

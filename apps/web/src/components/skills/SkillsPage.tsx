@@ -25,7 +25,11 @@ import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { projectIconSwatchClassName } from "../../projectIconColors";
+import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "../../lib/globalEnvironmentFilter";
+import { TagGlyph } from "../TagGlyph";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -457,7 +461,7 @@ function SkillsPageContent() {
     new Map<EnvironmentId, string>(
       environments.map((env) => [env.environmentId, env.label] as const),
     );
-  const connectedSkillSyncEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
+  const allConnectedSkillSyncEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
     overrides?.environments ??
     environments
       .filter(
@@ -470,18 +474,42 @@ function SkillsPageContent() {
         label: env.label,
         connected: true,
       }));
-  const fallbackRegistryEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
-    connectedSkillSyncEnvironments.length > 0
-      ? connectedSkillSyncEnvironments
+  const allFallbackRegistryEnvironments: ReadonlyArray<SkillWorkbenchEnvironment> =
+    allConnectedSkillSyncEnvironments.length > 0
+      ? allConnectedSkillSyncEnvironments
       : registry.connectedEnvironmentIds.map((environmentId) => ({
           environmentId,
           label: environmentLabels.get(environmentId) ?? environmentId,
           connected: true,
         }));
-
-  const legacyEnvironmentLabels = Array.from(registry.legacyEnvironmentIds).map(
-    (environmentId) => environmentLabels.get(environmentId) ?? environmentId,
+  const knownSkillEnvironmentIds = [
+    ...new Set([
+      ...environments.map((env) => env.environmentId),
+      ...allFallbackRegistryEnvironments.map((env) => env.environmentId),
+      ...registry.connectedEnvironmentIds,
+    ]),
+  ];
+  const {
+    excludedEnvironmentIds: globalExcludedEnvironmentIds,
+    hasActiveFilter: hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter: clearGlobalEnvironmentFilter,
+  } = useGlobalEnvironmentFilter(knownSkillEnvironmentIds);
+  const fallbackRegistryEnvironments = filterVisibleEnvironments(
+    allFallbackRegistryEnvironments,
+    globalExcludedEnvironmentIds,
   );
+  const allowedEnvironmentIds = hasGlobalEnvironmentFilter
+    ? new Set(fallbackRegistryEnvironments.map((env) => env.environmentId))
+    : null;
+  const effectiveEnvironmentFilter =
+    environmentFilter !== null &&
+    (allowedEnvironmentIds === null || allowedEnvironmentIds.has(environmentFilter))
+      ? environmentFilter
+      : null;
+
+  const legacyEnvironmentLabels = Array.from(registry.legacyEnvironmentIds)
+    .filter((environmentId) => !globalExcludedEnvironmentIds.has(environmentId))
+    .map((environmentId) => environmentLabels.get(environmentId) ?? environmentId);
 
   const fallbackEnvIds = fallbackRegistryEnvironments.map((env) => env.environmentId);
   const allItems = buildWorkbenchSkillItems(registry);
@@ -489,13 +517,27 @@ function SkillsPageContent() {
     connectedEnvironmentIds: fallbackEnvIds,
     tagRegistry,
   });
-  const attentionCount = allGroups.filter((group) => group.status.needsAttention).length;
+  const globallyScopedGroups =
+    allowedEnvironmentIds !== null
+      ? filterWorkbenchSkillGroups(
+          allGroups,
+          {
+            search: "",
+            environmentId: null,
+            allowedEnvironmentIds,
+            tagId: null,
+            onlyAttention: false,
+          },
+          { environmentLabels, tagRegistry },
+        )
+      : allGroups;
+  const attentionCount = globallyScopedGroups.filter((group) => group.status.needsAttention).length;
   const filteredGroups = sortWorkbenchSkillGroups(
     filterWorkbenchSkillGroups(
-      allGroups,
+      globallyScopedGroups,
       {
         search,
-        environmentId: environmentFilter,
+        environmentId: effectiveEnvironmentFilter,
         tagId: tagFilter,
         onlyAttention,
         scopeKind: scopeKindFilter,
@@ -545,7 +587,10 @@ function SkillsPageContent() {
     scopeKindFilter !== "all",
   ].filter(Boolean).length;
   const hasActiveFilters =
-    search.trim().length > 0 || environmentFilter !== null || activeMenuFilterCount > 0;
+    search.trim().length > 0 ||
+    effectiveEnvironmentFilter !== null ||
+    hasGlobalEnvironmentFilter ||
+    activeMenuFilterCount > 0;
 
   const clearFilters = () => {
     setSearch("");
@@ -553,6 +598,9 @@ function SkillsPageContent() {
     setTagFilter(null);
     setScopeKindFilter("all");
     setOnlyAttention(false);
+    if (hasGlobalEnvironmentFilter) {
+      clearGlobalEnvironmentFilter();
+    }
   };
 
   const showDesktopDetailPanel =
@@ -602,7 +650,7 @@ function SkillsPageContent() {
             )}
           >
             <SkillsHeaderBar
-              countLabel={allGroups.length > 0 ? allGroups.length : null}
+              countLabel={globallyScopedGroups.length > 0 ? globallyScopedGroups.length : null}
               activeTab={activeTab}
               onSelectTab={(tab) => {
                 setDesktopPanelMaximized(false);
@@ -766,14 +814,11 @@ function SkillsPageContent() {
                               {tagRegistry.tags.map((tag) => (
                                 <MenuRadioItem key={tag.id} value={tag.id}>
                                   <span className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      aria-hidden="true"
-                                      className={cn(
-                                        "size-2 shrink-0 rounded-full",
-                                        projectIconSwatchClassName(tag.color),
-                                      )}
+                                    <TagGlyph
+                                      icon={tag.icon}
+                                      className="size-3 text-muted-foreground"
                                     />
-                                    <span className="truncate">#{tag.name}</span>
+                                    <span className="truncate">{tag.name}</span>
                                   </span>
                                 </MenuRadioItem>
                               ))}
@@ -796,20 +841,23 @@ function SkillsPageContent() {
                           <Button
                             variant="outline"
                             aria-label={gt`Filter by environment`}
-                            data-privacy={environmentFilter !== null ? "project" : undefined}
+                            data-privacy={
+                              effectiveEnvironmentFilter !== null ? "project" : undefined
+                            }
                           />
                         }
                       >
                         <GlobeIcon className="size-4" />
                         <span className="max-w-28 truncate">
-                          {environmentFilter === null
+                          {effectiveEnvironmentFilter === null
                             ? gt`All`
-                            : (environmentLabels.get(environmentFilter) ?? environmentFilter)}
+                            : (environmentLabels.get(effectiveEnvironmentFilter) ??
+                              effectiveEnvironmentFilter)}
                         </span>
                       </MenuTrigger>
                       <MenuPopup align="end" side="bottom">
                         <MenuRadioGroup
-                          value={environmentFilter ?? "__all__"}
+                          value={effectiveEnvironmentFilter ?? "__all__"}
                           onValueChange={(next) =>
                             setEnvironmentFilter(
                               !next || next === "__all__" ? null : (next as EnvironmentId),
@@ -934,7 +982,7 @@ function SkillsPageContent() {
         <WorkbenchInstallModal
           environments={fallbackRegistryEnvironments}
           writableEnvIds={writableInstallEnvIds}
-          initialEnvironmentId={environmentFilter}
+          initialEnvironmentId={effectiveEnvironmentFilter}
           onClose={() => setInstallOpen(false)}
         />
       ) : null}

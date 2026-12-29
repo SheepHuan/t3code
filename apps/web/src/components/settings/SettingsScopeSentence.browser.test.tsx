@@ -5,7 +5,6 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import type { EnvironmentPresentation } from "../../state/environments";
-import type { ProjectTypeFilter } from "./settingsScopeAxis";
 import type { SettingsScopeSearch } from "./settingsScope";
 
 vi.mock(import("./SettingsScopeContext"), () => ({
@@ -38,12 +37,9 @@ function ScopeHarness({
   singleEnvironment?: boolean;
 }) {
   const [search, selectScope] = useState<SettingsScopeSearch>(initialSearch);
-  const [projectTypeFilter, setProjectTypeFilter] = useState<ProjectTypeFilter>("all");
   const value = {
     search,
     selectScope,
-    projectTypeFilter,
-    setProjectTypeFilter,
     singleEnvironment,
     groups: [],
     scope: search.machine
@@ -75,24 +71,23 @@ const sampleEnvironments = [
   },
 ] as unknown as EnvironmentPresentation[];
 
-it("keeps the project scope label in sync with the type filter", async () => {
+it("shows All projects in the project scope menu without a legacy Groups filter", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   await using screen = await render(<ScopeHarness pathname="/settings/projects" />, {
     router: "/settings/projects",
   });
 
-  for (const [buttonLabel, optionLabel] of [
-    ["Groups", "Groups"],
-    ["Projects", "Projects"],
-    ["All", "All projects"],
-  ] as const) {
-    await screen.getByRole("combobox", { name: /^Project scope:/ }).click();
-    await screen.getByRole("button", { name: buttonLabel, exact: true }).click();
-    await screen.getByRole("option", { name: optionLabel, exact: true }).click();
-    await expect
-      .element(screen.getByRole("combobox", { name: `Project scope: ${optionLabel}`, exact: true }))
-      .toBeVisible();
-  }
+  await screen.getByRole("combobox", { name: /^Project scope:/ }).click();
+  await expect
+    .element(screen.getByRole("option", { name: "All projects", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Groups", exact: true }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("option", { name: "All projects", exact: true }).click();
+  await expect
+    .element(screen.getByRole("combobox", { name: "Project scope: All projects", exact: true }))
+    .toBeVisible();
 });
 
 it("shows environment and project controls on scoped pages, environment-only on machine pages, and hides on pure device pages", async () => {

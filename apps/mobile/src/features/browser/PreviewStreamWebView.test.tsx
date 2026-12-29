@@ -3,6 +3,10 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const clipboardMocks = vi.hoisted(() => ({
+  setStringAsync: vi.fn(async () => undefined),
+}));
+
 vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
@@ -71,6 +75,7 @@ vi.mock("react-native-webview", () => ({
                 data: JSON.stringify({
                   type: "control",
                   controller,
+                  generation: 1,
                   canOperate: true,
                   dialog: null,
                 }),
@@ -81,6 +86,36 @@ vi.mock("react-native-webview", () => ({
           control-{controller}
         </button>
       ))}
+      <button
+        data-redacted-auth
+        onClick={() =>
+          onMessage({
+            nativeEvent: {
+              data: JSON.stringify({
+                type: "control",
+                controller: "another-viewer",
+                generation: 2,
+                canOperate: true,
+                dialog: { dialogId: "d1", type: "auth", message: "", defaultValue: "" },
+              }),
+            },
+          })
+        }
+      >
+        redacted-auth
+      </button>
+      <button
+        data-clipboard
+        onClick={() =>
+          onMessage({
+            nativeEvent: {
+              data: JSON.stringify({ type: "clipboard", text: "secret-from-page" }),
+            },
+          })
+        }
+      >
+        clipboard
+      </button>
       {["connecting", "streaming"].map((status) => (
         <button
           key={status}
@@ -95,7 +130,7 @@ vi.mock("react-native-webview", () => ({
     </div>
   ),
 }));
-vi.mock("expo-clipboard", () => ({}));
+vi.mock("expo-clipboard", () => ({ setStringAsync: clipboardMocks.setStringAsync }));
 // composerImages pulls uuid, whose expo-crypto import boots the native expo runtime.
 vi.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000000000000" }));
 vi.mock("../../components/PdfPreview", () => ({ PdfPreview: () => null }));
@@ -192,6 +227,43 @@ it("keeps the takeover bar single-line, mounted on takeover, and disables the hi
     );
     expect(container.querySelector('[data-accessibility="no-hide-descendants"]')).toBe(bar);
     expect(takeControlButton()?.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("guards clipboard writes to the active controller and renders fallback text for redacted dialogs", async () => {
+  clipboardMocks.setStringAsync.mockClear();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <PreviewStreamWebView
+          environmentId={EnvironmentId.make("preview-test")}
+          threadId="thread"
+          tabId="tab"
+          interactive
+          background="black"
+        />,
+      ),
+    );
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>("[data-redacted-auth]")!.click(),
+    );
+    expect(container.textContent).toContain("This page is asking for sign-in credentials.");
+
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-clipboard]")!.click());
+    expect(clipboardMocks.setStringAsync).not.toHaveBeenCalled();
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-control="you"]')!.click(),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-clipboard]")!.click());
+    expect(clipboardMocks.setStringAsync).toHaveBeenCalledWith("secret-from-page");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

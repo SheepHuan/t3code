@@ -389,7 +389,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     if (record?.manualReviewers !== null && record !== null && record.manualReviewers.length > 0) {
       return;
     }
-    if (record !== null && record.autoReviewers.length > 0) {
+    if (record !== null && (record.syncedAt !== null || record.autoReviewers.length > 0)) {
       const nowMs = yield* Clock.currentTimeMillis;
       const syncedAtMs = record.syncedAt === null ? Number.NaN : Date.parse(record.syncedAt);
       const ttlMs = policy.autoSyncIntervalHours * HOUR_MS;
@@ -446,18 +446,23 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       };
     }
 
-    if (record !== null && record.autoReviewers.length > 0) {
-      const syncedAtMs = record.syncedAt === null ? Number.NaN : Date.parse(record.syncedAt);
+    if (record !== null && record.syncedAt !== null) {
+      const syncedAtMs = Date.parse(record.syncedAt);
       const ttlMs = policy.autoSyncIntervalHours * HOUR_MS;
       const expired = !Number.isFinite(syncedAtMs) || nowMs - syncedAtMs >= ttlMs;
-      if (triggerBackgroundSync && expired && policy.autoSync) {
+      if (!expired || record.autoReviewers.length > 0) {
+        if (expired && triggerBackgroundSync && policy.autoSync) {
+          triggerBackgroundRefresh(project);
+        }
+        return {
+          reviewers: normalizeReviewersList(record.autoReviewers, excludeLogins),
+          ignoredChecks,
+          record,
+        };
+      }
+      if (triggerBackgroundSync && options?.allowRemoteFallback !== true && policy.autoSync) {
         triggerBackgroundRefresh(project);
       }
-      return {
-        reviewers: normalizeReviewersList(record.autoReviewers, excludeLogins),
-        ignoredChecks,
-        record,
-      };
     }
 
     if (options?.allowRemoteFallback === true && project.api.listRepositoryDefaultReviewers) {
@@ -901,11 +906,16 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
             allowRemoteFallback: false,
             triggerBackgroundSync: false,
           }));
-        if (
-          resolved.reviewers.length === 0 &&
-          project.api.listRepositoryDefaultReviewers === undefined
-        ) {
-          return false;
+        if (resolved.reviewers.length === 0) {
+          const coldStartFallback =
+            project.api.listRepositoryDefaultReviewers !== undefined &&
+            policy.autoSync &&
+            resolved.record?.syncedAt == null &&
+            resolved.record?.lastError == null &&
+            (resolved.record?.manualReviewers == null ||
+              resolved.record.manualReviewers.length === 0) &&
+            (resolved.record?.autoReviewers.length ?? 0) === 0;
+          if (!coldStartFallback) return false;
         }
         const checkEval = evaluateChecksForAutoAssign(detail.checks, resolved.ignoredChecks);
         if (!checkEval.ready) return false;

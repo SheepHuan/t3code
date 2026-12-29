@@ -18,7 +18,7 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { tagDotClassName } from "./tagColors";
+import { TagGlyph } from "./TagGlyph";
 
 function TagMultiSelectSheet(props: {
   readonly initialTagIds: ReadonlyArray<TagId>;
@@ -78,9 +78,7 @@ function TagMultiSelectSheet(props: {
                     checked ? "bg-subtle" : "active:bg-subtle",
                   )}
                 >
-                  <View
-                    className={cn("size-2.5 shrink-0 rounded-full", tagDotClassName(tag.color))}
-                  />
+                  <TagGlyph icon={tag.icon} size={15} tintColorClassName="accent-icon-muted" />
                   <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
                     {tag.name}
                   </Text>

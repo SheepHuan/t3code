@@ -9,8 +9,10 @@ import {
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
+  type PreviewAppearancePreference,
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
+  type PreviewZoomFactor,
 } from "@t3tools/contracts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -78,6 +80,13 @@ export type PreviewStreamInput =
       readonly password?: string;
     }
   | { readonly type: "viewport"; readonly setting: PreviewViewportSetting }
+  | {
+      readonly type: "adjust";
+      readonly colorScheme?: PreviewAppearancePreference | undefined;
+      readonly zoomFactor?: PreviewZoomFactor | undefined;
+      readonly hardReload?: boolean | undefined;
+      readonly clear?: "cookies" | "cache" | undefined;
+    }
   | {
       readonly type: "mouse";
       readonly action: "move" | "down" | "up";
@@ -228,6 +237,8 @@ export interface PreviewStreamTarget {
   readonly maxHeight: number;
   /** Passive viewers reduce their own access, including automatic control grants. */
   readonly interactive?: boolean;
+  /** When false, attaching does not automatically take control of an unclaimed tab. */
+  readonly autoControl?: boolean;
   /** Starts with frame streaming paused while keeping viewer presence attached. */
   readonly paused?: boolean;
 }
@@ -283,6 +294,7 @@ export function createPreviewStreamClient(
       maxHeight: String(maxHeight),
     });
     if (target.interactive === false) query.set("interactive", "false");
+    if (target.autoControl === false) query.set("autoControl", "false");
     if (paused) query.set("paused", "true");
     return withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
   };

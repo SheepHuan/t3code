@@ -67,6 +67,7 @@ export interface WorkbenchSkillStatusSummary {
 export interface WorkbenchSkillFilters {
   readonly search: string;
   readonly environmentId: EnvironmentId | null;
+  readonly allowedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
   readonly tagId: TagId | null;
   readonly onlyAttention: boolean;
   readonly scopeKind?: "all" | "synced" | "local" | undefined;
@@ -705,6 +706,25 @@ export function filterWorkbenchSkillGroups(
     }
     if (scopeKind === "synced" && !group.hasSharedVariant) {
       return false;
+    }
+    if (filters.allowedEnvironmentIds != null) {
+      const allowed = filters.allowedEnvironmentIds;
+      const matchesAnyAllowed = group.variants.some((item) => {
+        if (item.kind === "local-only") {
+          return allowed.has(item.originEnvironmentId);
+        }
+        const envScope = item.definition.scope.value.environments;
+        const inTargetScope = Array.from(allowed).some(
+          (envId) =>
+            isEnvironmentPropagated(item, envId) &&
+            (envScope.mode === "all" || envScope.ids.includes(envId)),
+        );
+        const installedOrDefinedOnAllowed =
+          [...item.installations.keys()].some((id) => allowed.has(id)) ||
+          [...item.definitionEnvironmentIds].some((id) => allowed.has(id));
+        return inTargetScope || installedOrDefinedOnAllowed;
+      });
+      if (!matchesAnyAllowed) return false;
     }
     if (filters.environmentId !== null) {
       const envId = filters.environmentId;

@@ -1,3 +1,7 @@
+import { useAssetResourceRefresher, useAssetUrls } from "../../assets/assetUrls";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import { buildExpandedImagePreview, type ExpandedImagePreview } from "../chat/ExpandedImagePreview";
+import { AttachmentImage } from "../media/AttachmentImage";
 import { useAtomValue } from "@effect/atom-react";
 import { RequirementDeliveryPanel } from "../requirements/RequirementDeliveryPanel";
 import { DraftFillButton } from "../requirements/DraftFillButton";
@@ -363,6 +367,57 @@ export function WorkItemEditor({
   );
 }
 
+function WorkItemImages({
+  environmentId,
+  images,
+}: {
+  environmentId: EnvironmentId;
+  images: NonNullable<WorkItem["images"]>;
+}) {
+  const t = useUiTranslation();
+  const [preview, setPreview] = useState<ExpandedImagePreview | null>(null);
+  const resources = images.map((image) => ({
+    _tag: "attachment" as const,
+    attachmentId: image.id,
+  }));
+  const urls = useAssetUrls(environmentId, resources);
+  const refresh = useAssetResourceRefresher(environmentId);
+  const thumbnails = images.map((image, index) => ({
+    ...image,
+    ...(urls[index] ? { previewUrl: urls[index] } : {}),
+  }));
+  return (
+    <div data-privacy="message" className="flex flex-wrap gap-2">
+      {thumbnails.map((image) => (
+        <button
+          type="button"
+          key={image.id}
+          aria-label={t("Preview {name}", { name: image.name })}
+          disabled={!image.previewUrl}
+          onClick={() => setPreview(buildExpandedImagePreview(thumbnails, image.id))}
+          className="size-24 overflow-hidden rounded-lg border border-border bg-muted/40 outline-none enabled:cursor-zoom-in focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {image.previewUrl ? (
+            <AttachmentImage
+              src={image.previewUrl}
+              name={image.name}
+              alt={image.name}
+              mimeType={image.mimeType}
+              className="size-full object-cover"
+              onRefreshSrc={() => refresh({ _tag: "attachment", attachmentId: image.id })}
+            />
+          ) : (
+            <span className="line-clamp-2 text-xs wrap-anywhere text-muted-foreground">
+              {image.name}
+            </span>
+          )}
+        </button>
+      ))}
+      {preview ? <ExpandedImageDialog preview={preview} onClose={() => setPreview(null)} /> : null}
+    </div>
+  );
+}
+
 function WorkItemDetails({
   item,
   deliverySummary,
@@ -502,10 +557,18 @@ function WorkItemDetails({
           </MenuPopup>
         </Menu>
       </div>
-      <details className="border-t border-border/60 pt-3">
+      {item.images?.length ? (
+        <WorkItemImages environmentId={environmentId} images={item.images} />
+      ) : null}
+      <details
+        open={!item.delivery && !!item.description}
+        className="border-t border-border/60 pt-3"
+      >
         <summary className="cursor-pointer text-xs font-medium">{t("Goal")}</summary>
         <div className="mt-3 space-y-4">
-          <p className="whitespace-pre-wrap text-sm">{item.description}</p>
+          <p data-privacy="message" className="whitespace-pre-wrap text-sm wrap-anywhere">
+            {item.description}
+          </p>
           {item.constraints.length ? (
             <div>
               <h3 className="mb-2 text-sm font-medium">{t("Constraints")}</h3>

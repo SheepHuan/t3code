@@ -736,10 +736,10 @@ describe("RepositoryScopePicker", () => {
     );
 
     await expect
-      .element(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap1" }))
+      .element(page.getByRole("button", { name: "LongCategoryNameForTestingWrap1" }))
       .toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: "#OverflowActiveTag9" }))
+      .element(page.getByRole("button", { name: "OverflowActiveTag9" }))
       .not.toBeInTheDocument();
     const toggleBtn = page.getByTestId("repository-picker-tags-toggle");
     await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
@@ -748,12 +748,12 @@ describe("RepositoryScopePicker", () => {
     // Expand to pick an overflow tag, then collapse and verify it stays inside the visible single-row strip.
     await userEvent.click(toggleBtn);
     await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(page.getByRole("button", { name: "#OverflowActiveTag9" }));
+    await userEvent.click(page.getByRole("button", { name: "OverflowActiveTag9" }));
     await expect.element(page.getByText("beidou-fe")).toBeVisible();
 
     await userEvent.click(toggleBtn);
     await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
-    const activeTagBtn = page.getByRole("button", { name: "#OverflowActiveTag9" });
+    const activeTagBtn = page.getByRole("button", { name: "OverflowActiveTag9" });
     const allBtn = page.getByRole("button", { name: "All", exact: true });
     const tagRow = page.getByTestId("repository-picker-tag-filters").element();
     const scrollStrip = tagRow.firstElementChild as HTMLElement;
@@ -770,10 +770,10 @@ describe("RepositoryScopePicker", () => {
     // Expanding and selecting the 4th long tag also promotes it within visible bounds when collapsed.
     await userEvent.click(toggleBtn);
     await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" }));
+    await userEvent.click(page.getByRole("button", { name: "LongCategoryNameForTestingWrap4" }));
     await userEvent.click(toggleBtn);
     await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
-    const fourthBtn = page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" });
+    const fourthBtn = page.getByRole("button", { name: "LongCategoryNameForTestingWrap4" });
     const fourthStrip = page.getByTestId("repository-picker-tag-filters").element()
       .firstElementChild as HTMLElement;
     const fourthStripRect = fourthStrip.getBoundingClientRect();
@@ -829,12 +829,12 @@ describe("RepositoryScopePicker", () => {
     const strip = page.getByTestId("repository-picker-tag-filters").element()
       .firstElementChild as HTMLElement;
     strip.scrollLeft = strip.scrollWidth;
-    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameFourTag4" }));
+    await userEvent.click(page.getByRole("button", { name: "LongCategoryNameFourTag4" }));
     await expect.element(page.getByText("beidou-fe")).toBeVisible();
 
     expect(strip.scrollLeft).toBe(0);
     const activeRect = page
-      .getByRole("button", { name: "#LongCategoryNameFourTag4" })
+      .getByRole("button", { name: "LongCategoryNameFourTag4" })
       .element()
       .getBoundingClientRect();
     const stripRect = strip.getBoundingClientRect();

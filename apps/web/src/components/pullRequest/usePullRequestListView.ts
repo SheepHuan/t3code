@@ -20,6 +20,10 @@ import { useEffect, useState } from "react";
 import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
+  filterVisibleEnvironments,
+  useGlobalEnvironmentFilter,
+} from "~/lib/globalEnvironmentFilter";
+import {
   applyPullRequestOverrides,
   findProjectForRepository,
   findScopedProject,
@@ -48,6 +52,7 @@ import {
   type PullRequestHostAvailability,
 } from "./pullRequestProjectAssignment.logic";
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 
@@ -81,9 +86,20 @@ export function usePullRequestScope(
   const { environments } = useEnvironments();
   const allProjects = useProjects();
   const projectsKnown = useAllEnvironmentShellsBootstrapped();
-  const capableEnvironments = environments
+  const {
+    excludedEnvironmentIds,
+    hasActiveFilter: hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter,
+  } = useGlobalEnvironmentFilter(environments.map((environment) => environment.environmentId));
+  const allCapableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
+  const capableEnvironments = filterVisibleEnvironments(
+    allCapableEnvironments,
+    excludedEnvironmentIds,
+  );
+  const filteredOutByEnvironment =
+    allCapableEnvironments.length > 0 && capableEnvironments.length === 0;
   const scopedEnvironmentId =
     capableEnvironments.find((environment) => environment.environmentId === search.environmentId)
       ?.environmentId ?? null;
@@ -111,7 +127,18 @@ export function usePullRequestScope(
   );
   const scopedProjectId = resolveProjectScope(search.projectId, projects, projectsKnown);
   const scopedProject = findScopedProject(projects, scopedEnvironmentId, scopedProjectId);
-  const scopedProjects = pullRequestFilterProjects(projects, environmentLabels, scopedProject);
+  const filterableProjects = projects.filter(
+    (project) =>
+      !isMultiRootProject(project) ||
+      (scopedProject !== undefined &&
+        project.id === scopedProject.id &&
+        project.environmentId === scopedProject.environmentId),
+  );
+  const scopedProjects = pullRequestFilterProjects(
+    filterableProjects,
+    environmentLabels,
+    scopedProject,
+  );
 
   const selectedHost = search.selectedHost ?? search.host;
   // A named server still connecting is kept named rather than falling back: falling back while it
@@ -217,6 +244,9 @@ export function usePullRequestScope(
   return {
     capableEnvironments,
     capableProjects,
+    filteredOutByEnvironment,
+    hasGlobalEnvironmentFilter,
+    clearEnvironmentFilter,
     scopedEnvironmentId,
     environmentKey,
     capabilityKnown,

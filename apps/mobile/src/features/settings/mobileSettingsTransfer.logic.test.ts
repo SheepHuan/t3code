@@ -11,7 +11,6 @@ import {
 it("transfers presentation preferences without including device state", () => {
   const preferences = {
     showRepositoryIcons: false,
-    showGroupIcons: false,
     capitalizeProjectNames: false,
     uiLanguage: "zh-CN" as const,
     mathRenderingEnabled: true,
@@ -37,6 +36,9 @@ it("transfers presentation preferences without including device state", () => {
   expect(decodeMobileTransferPreferences(JSON.parse(JSON.stringify(exported)))).toEqual(
     preferences,
   );
+  expect(decodeMobileTransferPreferences({ ...exported, showGroupIcons: false })).toEqual(
+    preferences,
+  );
   expect(decodeMobileTransferPreferences({})).toEqual({});
   expect(() => decodeMobileTransferPreferences({ showRepositoryIcons: "false" })).toThrow();
   const common = mobileClientSettingsForExport({
@@ -47,7 +49,6 @@ it("transfers presentation preferences without including device state", () => {
   });
   expect(common).toEqual({
     showRepositoryIcons: false,
-    showGroupIcons: false,
     capitalizeProjectNames: false,
     uiLanguage: "zh-CN",
     mathRenderingEnabled: true,

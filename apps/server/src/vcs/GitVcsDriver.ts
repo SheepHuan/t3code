@@ -54,6 +54,7 @@ import {
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
+export { readCurrentBranchFromMetadata } from "./GitVcsDriverCore.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
@@ -387,6 +388,8 @@ export interface GitRemoteStatusOptions {
   readonly refreshUpstreamOnlyOnDefaultBranch?: boolean;
   /** False skips the base-branch lookups and reports `aheadOfDefaultCount`, and `aheadCount` without an upstream, as 0. */
   readonly includeAheadOfDefault?: boolean;
+  /** False skips the upstream divergence count and reports `aheadCount` and `behindCount` as 0. */
+  readonly includeUpstreamDivergence?: boolean;
   /** Fail if Git cannot compare a tracked branch, so a failed read cannot suppress a push. */
   readonly requireUpstreamDivergence?: boolean;
 }

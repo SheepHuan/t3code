@@ -1,6 +1,5 @@
 import { ArrowLeftIcon, Trash2Icon } from "lucide-react";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import { WorkspaceRepositoriesSettings } from "./WorkspaceRepositoriesSettings";
 import { ProjectConfigurationSettings } from "./ConfigurationSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
@@ -54,7 +53,7 @@ import {
   projectGroupTitleNeedsUpdate,
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
+import { useAllSettingsProjectGroups } from "./useSettingsProjectGroups";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { CheckIcon } from "lucide-react";
 import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
@@ -62,9 +61,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { projectIconSwatchClassName } from "../../projectIconColors";
+import { TagGlyph } from "../TagGlyph";
 import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../../state/tags";
-import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipPath } from "../ui/tooltip";
 
@@ -187,7 +185,7 @@ export function ProjectSettingsPanel({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const groups = useSettingsProjectGroups();
+  const groups = useAllSettingsProjectGroups();
   const pathname = useLocation({ select: (location) => location.pathname });
 
   const selected = groups.find((group) => group.projectKey === projectKey) ?? null;
@@ -557,14 +555,11 @@ function ProjectDetail({
                             });
                           }}
                         >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "size-2 shrink-0 rounded-full",
-                              projectIconSwatchClassName(tag.color),
-                            )}
+                          <TagGlyph
+                            icon={tag.icon}
+                            className="size-3 shrink-0 text-muted-foreground"
                           />
-                          <span>#{tag.name}</span>
+                          <span>{tag.name}</span>
                           {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}
                         </Button>
                       );
@@ -719,17 +714,6 @@ function ProjectDetail({
             </>
           ) : null}
         </SettingsSection>
-        {group.memberProjects
-          .filter(
-            (member) =>
-              member.workspaceConfig !== undefined || (member.trackedFolders?.length ?? 0) === 0,
-          )
-          .map((member) => (
-            <WorkspaceRepositoriesSettings
-              key={`${member.environmentId}:${member.id}`}
-              project={member}
-            />
-          ))}
         <ProjectDefaultsSettings category="project" />
         <ProjectActionsSettings />
         {group.memberProjects.map((member) => {

@@ -3,6 +3,7 @@ import type { EnvironmentId, IssueProvider, ProjectId } from "@t3tools/contracts
 import { PlusIcon } from "lucide-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -36,13 +37,14 @@ export function RequirementCreateMenu({
   environments,
   projectId,
   includeLocal = true,
+  todo,
   open,
   onOpenChange,
   ...actions
 }: CreateActions & {
   environments: ReadonlyArray<EnvironmentPresentation>;
   projectId?: ProjectId;
-  /** The ledger's primary create entry only files external issues; local specs live elsewhere. */
+  todo?: { label: string; onClick: () => void } | undefined;
   includeLocal?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -59,6 +61,7 @@ export function RequirementCreateMenu({
         }
       />
       <MenuPopup align="end">
+        {todo ? <MenuItem onClick={todo.onClick}>{todo.label}</MenuItem> : null}
         {environments.map((environment) =>
           environments.length === 1 ? (
             <EnvironmentCreateItems
@@ -105,6 +108,7 @@ function EnvironmentCreateItems({
       project.environmentId === environmentId &&
       !project.isScratch &&
       project.archivedAt === null &&
+      (!isMultiRootProject(project) || project.id === projectId) &&
       (!projectId || project.id === projectId),
   );
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));

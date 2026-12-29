@@ -142,6 +142,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** False for hidden legacy multi-root container projects. */
+  readonly canOpenProjectSettings?: boolean;
   /** Scratch threads (0 bound repositories) support manual tag assignment. */
   readonly canChangeScratchTags?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -734,7 +736,9 @@ export function buildThreadActionMenuItems(
       icon: "copy",
       children: copyChildren(state.branch, t),
     },
-    { id: "project-settings", label: t("Project settings"), icon: "settings" },
+    ...(state.canOpenProjectSettings !== false
+      ? [{ id: "project-settings" as const, label: t("Project settings"), icon: "settings" }]
+      : []),
     {
       id: "archive",
       label: t("Archive thread"),

@@ -81,6 +81,7 @@ import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { useProjects, useEnvironmentServerConfig } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
@@ -782,6 +783,9 @@ function TaskForm({
     .filter(
       (project) =>
         project.environmentId === environmentId &&
+        (!isMultiRootProject(project) ||
+          project.id === draft.projectId ||
+          project.id === draft.task?.projectId) &&
         (project.archivedAt == null ||
           project.id === draft.projectId ||
           project.id === draft.task?.projectId),

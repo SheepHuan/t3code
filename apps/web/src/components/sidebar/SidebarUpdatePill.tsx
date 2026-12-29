@@ -328,7 +328,7 @@ function ManualUpdateNotice({
 }: {
   version: string;
   channel: DesktopUpdateState["channel"];
-  placement?: "footer" | "rail" | "both";
+  placement?: "footer" | "rail" | "header" | "both";
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -336,39 +336,50 @@ function ManualUpdateNotice({
   if (dismissed === version) return null;
   const title = gt`Update ${{ version }} available`;
   const popoverSide = placement === "rail" ? "right" : placement === "footer" ? "top" : "bottom";
+  const popoverAlign = placement === "header" ? "start" : "end";
+  const content = (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="warning-outline"
+            size="icon-sm"
+            aria-label={gt`Manual update required`}
+          />
+        }
+      >
+        <ArrowUpCircleIcon />
+      </PopoverTrigger>
+      <PopoverPopup side={popoverSide} align={popoverAlign} width="md">
+        <PopoverTitle>{title}</PopoverTitle>
+        <p className="mt-2 text-sm text-muted-foreground">{messages(manualUpdateGuidance)}</p>
+        <div className="mt-3 flex justify-end gap-2">
+          <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
+            <T>Dismiss</T>
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void ensureLocalApi().shell.openExternal(desktopDownloadPage(channel))}
+          >
+            <T>Open downloads</T>
+          </Button>
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+  if (placement === "header") {
+    return (
+      <div data-sidebar-update="" className="shrink-0 [-webkit-app-region:no-drag]">
+        {content}
+      </div>
+    );
+  }
   return (
     <SidebarMenuItem
       data-sidebar-update=""
       className={cn("shrink-0", placement !== "rail" && "ms-auto")}
     >
-      <Popover>
-        <PopoverTrigger
-          render={
-            <Button
-              variant="warning-outline"
-              size="icon-sm"
-              aria-label={gt`Manual update required`}
-            />
-          }
-        >
-          <ArrowUpCircleIcon />
-        </PopoverTrigger>
-        <PopoverPopup side={popoverSide} align="end" width="md">
-          <PopoverTitle>{title}</PopoverTitle>
-          <p className="mt-2 text-sm text-muted-foreground">{messages(manualUpdateGuidance)}</p>
-          <div className="mt-3 flex justify-end gap-2">
-            <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
-              <T>Dismiss</T>
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => void ensureLocalApi().shell.openExternal(desktopDownloadPage(channel))}
-            >
-              <T>Open downloads</T>
-            </Button>
-          </div>
-        </PopoverPopup>
-      </Popover>
+      {content}
     </SidebarMenuItem>
   );
 }
@@ -376,13 +387,17 @@ function ManualUpdateNotice({
 export function SidebarUpdatePill({
   placement = "both",
 }: {
-  /** `footer`: bottom toolbar icon or active-run capsule; `rail`: vertical left rail slot; `both`: standalone default. */
-  readonly placement?: "footer" | "rail" | "both";
+  /** `footer`: bottom toolbar icon or active-run capsule; `rail`: vertical left rail slot; `header`: inline beside brand name; `both`: standalone default. */
+  readonly placement?: "footer" | "rail" | "header" | "both";
 } = {}) {
   return <SidebarUpdateControl placement={placement} />;
 }
 
-function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "rail" | "both" }) {
+function SidebarUpdateControl({
+  placement,
+}: {
+  readonly placement: "footer" | "rail" | "header" | "both";
+}) {
   const state = useDesktopUpdateState();
   const gt = useGT();
   const messages = useMessages();
@@ -683,8 +698,12 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "r
           data-sidebar-update=""
           data-sidebar-update-capsule=""
           className={cn(
-            "@container/sidebar-update flex min-w-8",
-            placement === "rail" ? "shrink-0 justify-center" : "ml-auto flex-1",
+            "@container/sidebar-update flex min-w-7",
+            placement === "header"
+              ? "shrink-0 [-webkit-app-region:no-drag]"
+              : placement === "rail"
+                ? "shrink-0 justify-center"
+                : "ml-auto flex-1",
           )}
         >
           <SidebarUpdateCapsule
@@ -725,7 +744,8 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "r
           }
           aria-disabled={isInteractionDisabled || undefined}
           className={cn(
-            "relative inline-flex size-8 items-center justify-center rounded-(--control-radius) outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+            "relative inline-flex items-center justify-center rounded-(--control-radius) outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+            placement === "header" ? "size-7" : "size-8",
             isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
             showUpdateIconState
               ? cn(
@@ -767,7 +787,10 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "r
           {showUpdateIconState && !isDownloading ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary ring-2 ring-sidebar"
+              className={cn(
+                "pointer-events-none absolute size-1.5 rounded-full bg-primary ring-2 ring-sidebar",
+                placement === "header" ? "top-1 right-1" : "top-1.5 right-1.5",
+              )}
             />
           ) : null}
         </button>
@@ -779,7 +802,11 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "r
           data-sidebar-update=""
           className={cn(
             "shrink-0",
-            placement === "rail" ? "" : "ml-auto [[data-sidebar-update]+&]:ml-0",
+            placement === "header"
+              ? "[-webkit-app-region:no-drag]"
+              : placement === "rail"
+                ? ""
+                : "ml-auto [[data-sidebar-update]+&]:ml-0",
           )}
         >
           <Popover
