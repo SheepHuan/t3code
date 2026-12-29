@@ -6,6 +6,7 @@ import {
   type PullRequestAutoMergeStopReason,
   type PullRequestComment,
   type PullRequestDetail,
+  type PullRequestMergeability,
   type PullRequestRef,
   type PullRequestThreadCommentsResult,
   type ThreadPullRequestAutoMergeOutcome,
@@ -148,11 +149,13 @@ interface LastRead {
   readonly at: number;
   readonly fingerprint: string;
   readonly inFlight: boolean;
+  readonly mergeabilityInFlight: boolean;
   readonly awaitingApproval: boolean;
   readonly remarksComplete: boolean;
   readonly remarksUnavailable?: boolean;
   readonly watches: ReadonlySet<string>;
   readonly status: string | null;
+  readonly mergeability: PullRequestMergeability | null;
   readonly remarks: string | null;
 }
 
@@ -221,6 +224,14 @@ const snapshotFingerprint = ({ link }: WatchTarget) => {
       ].join(" ");
 };
 
+const mergeabilityChanged = (
+  last: LastRead,
+  fingerprint: ProviderChangeRequestWatchFingerprint,
+): boolean =>
+  fingerprint.mergeability !== undefined &&
+  fingerprint.mergeability !== "unknown" &&
+  last.mergeability !== fingerprint.mergeability;
+
 function planRead(
   group: WatchGroup,
   last: LastRead | undefined,
@@ -242,6 +253,7 @@ function planRead(
   if (fingerprint === null) {
     const read =
       last.inFlight ||
+      last.mergeabilityInFlight ||
       last.awaitingApproval ||
       autoMergeArmed ||
       !last.remarksComplete ||
@@ -254,11 +266,17 @@ function planRead(
     (last.remarks !== fingerprint.remarks ||
       !last.remarksComplete ||
       now - last.at >= FINGERPRINT_REREAD_MS);
+  const mergeabilityNeedsPoll =
+    last.mergeabilityInFlight &&
+    fingerprint.mergeability === undefined &&
+    fingerprint.coversDetail !== true;
   return {
     detail:
       activity ||
       checksDue ||
       last.status !== fingerprint.status ||
+      mergeabilityChanged(last, fingerprint) ||
+      mergeabilityNeedsPoll ||
       last.awaitingApproval ||
       autoMergeArmed ||
       (last.inFlight && fingerprint.coversDetail !== true),
@@ -1076,11 +1094,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
-      inFlight:
-        // Meituan reports unknown while a pull request is not mergeable yet, including while it
-        // awaits approval, which is a lasting state rather than a pending computation.
-        (detail.provider !== "meituan" && detail.mergeability === "unknown") ||
-        detail.checks.some((check) => check.status === "pending"),
+      inFlight: detail.checks.some((check) => check.status === "pending"),
+      // Meituan reports unknown while a pull request is not mergeable yet, including while it
+      // awaits approval, which is a lasting state rather than a pending computation.
+      mergeabilityInFlight: detail.provider !== "meituan" && detail.mergeability === "unknown",
       // GitHub's rollup can miss approval changes until the workflow creates jobs.
       awaitingApproval: detail.checks.some(
         (check) => check.status === "action-required" && !check.placeholder,
@@ -1089,6 +1106,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ...(remarksUnavailable && { remarksUnavailable: true }),
       watches: new Set(targets.map(watchKey)),
       status: fingerprint?.status ?? null,
+      mergeability:
+        fingerprint?.mergeability === undefined
+          ? null
+          : detail.mergeability !== "unknown"
+            ? detail.mergeability
+            : last?.status === fingerprint.status
+              ? (last.mergeability ?? detail.mergeability)
+              : detail.mergeability,
       remarks: fingerprint?.remarks ?? null,
     });
     const remarksVerified = plan.activity
@@ -1220,6 +1245,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
                 fingerprint !== "paused" &&
                 (last === undefined ||
                   last.status !== fingerprint.status ||
+                  mergeabilityChanged(last, fingerprint) ||
                   last.remarks !== fingerprint.remarks)
                 ? pullRequests.invalidate(
                     { reference: referenceOf(group) },

@@ -3169,6 +3169,115 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       }),
   );
 
+  it.effect(
+    "skips redundant detail reads during transient unknown mergeability in fingerprint and reads once settled differently",
+    () =>
+      Effect.gen(function* () {
+        const { threadId } = yield* createWatchedThread("transient-unknown-mergeability");
+        const projectId = ProjectId.make(`${threadId}-project`);
+        let detailReads = 0;
+        let headSha = "sha1";
+        let fingerprintMergeability: "mergeable" | "conflicting" | "unknown" = "unknown";
+        let detailMergeability: "mergeable" | "conflicting" | "unknown" = "mergeable";
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                watchFingerprint: (input) =>
+                  Effect.succeed(
+                    input.projectId === projectId
+                      ? {
+                          status: `OPEN ${headSha} SUCCESS:1  0`,
+                          remarks: "0  0  0",
+                          coversDetail: false,
+                          mergeability: fingerprintMergeability,
+                        }
+                      : { status: "steady", remarks: "" },
+                  ),
+                detail: (input) =>
+                  Effect.sync(() => {
+                    if (input.projectId === projectId) detailReads += 1;
+                    return {
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      headSha: input.projectId === projectId ? headSha : "sha1",
+                      mergeability:
+                        input.projectId === projectId ? detailMergeability : "mergeable",
+                      checks: [{ name: "ci", status: "success", description: null, url: null }],
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+
+        // Initial read reconciles the fingerprint's transient "unknown" with detail's settled "mergeable".
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        // Next sweep sees "mergeable" matching detail's settled state -> no redundant detail read.
+        fingerprintMergeability = "mergeable";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        // A base-branch push transiently resets GitHub mergeable to "unknown", then back to "mergeable".
+        fingerprintMergeability = "unknown";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        fingerprintMergeability = "mergeable";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 1);
+
+        // When recomputation settles to "conflicting", detail is read immediately.
+        fingerprintMergeability = "conflicting";
+        detailMergeability = "conflicting";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 2);
+
+        // Another transient "unknown" while conflicting does not trigger a detail read,
+        // and settling back to "mergeable" triggers one detail read to clear conflict state.
+        fingerprintMergeability = "unknown";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 2);
+
+        fingerprintMergeability = "mergeable";
+        detailMergeability = "mergeable";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 3);
+
+        // A head push whose detail is still "unknown" does not keep polling detail while
+        // fingerprint reports "unknown", then reads once mergeability settles to "conflicting".
+        headSha = "sha2";
+        fingerprintMergeability = "unknown";
+        detailMergeability = "unknown";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 4);
+
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 4);
+
+        fingerprintMergeability = "conflicting";
+        detailMergeability = "conflicting";
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.strictEqual(detailReads, 5);
+      }),
+  );
+
   it.effect("uses background process lanes on sweeps and host-change reads", () =>
     Effect.gen(function* () {
       const { threadId, key } = yield* createWatchedThread("background-lanes");

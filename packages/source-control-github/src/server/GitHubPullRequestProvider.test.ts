@@ -649,9 +649,10 @@ it.effect(
               Effect.succeed({
                 status:
                   detailState === "open"
-                    ? `OPEN MERGEABLE ${detailHeadSha}   0`
-                    : `MERGED MERGEABLE ${detailHeadSha}   0`,
+                    ? `OPEN ${detailHeadSha}   0`
+                    : `MERGED ${detailHeadSha}   0`,
                 remarks: "0  0  0",
+                mergeability: "mergeable" as const,
               }),
             getPullRequestDetail: () =>
               Effect.gen(function* () {
@@ -797,8 +798,9 @@ it.effect(
             revalidateChecks: (_input, read) => read,
             getPullRequestWatchFingerprint: () =>
               Effect.succeed({
-                status: "OPEN MERGEABLE abc123   0",
+                status: "OPEN abc123   0",
                 remarks: "0  0  0",
+                mergeability: "mergeable" as const,
               }),
             getPullRequestDetail: () =>
               Effect.succeed({
