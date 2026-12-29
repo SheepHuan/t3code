@@ -212,7 +212,7 @@ overrides:
   "ws@^8": "catalog:"
   vite: "catalog:"
   vite-plus: "catalog:"
-  # Oxfmt 0.84 reformats every Astro page. Drop this to take it in a change of its own.
+  # Pin oxfmt at 0.81.0 to avoid unrelated formatting churn during this sync.
   "vite-plus>oxfmt": 0.81.0
   yaml: "catalog:"
   # @vercel/routing-utils pins exactly 6.1.0, which has a ReDoS advisory (GHSA-9wv6-86v2-598j).

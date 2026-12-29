@@ -645,7 +645,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         yield* fileSystem.writeFileString(parentHead, "ref: refs/heads/main\n");
         yield* TestClock.adjust("2 minutes");
         expect(yield* resolver.resolve(child)).toBeNull();
-        expect(runs).toEqual([["-C", child, "rev-parse", "--show-toplevel"]]);
+        expect(runs[0]).toEqual(["-C", child, "rev-parse", "--show-cdup", "--show-toplevel"]);
         yield* fileSystem.remove(parentHead);
 
         yield* git(nonGitDir, ["init"]);

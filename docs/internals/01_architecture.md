@@ -73,8 +73,8 @@ from local clocks or PR caches.
 Native capabilities that can crash or stall (such as accessibility or window-capture helpers) run in
 isolated child processes or workers with deadlines. The Electron main process loads native modules
 itself only through dynamic imports, never top-level ones, and anything it loads during startup can
-delay or crash the launch. Keep that to short system calls startup needs, such as the Windows
-registry reads through `ffi-rs` and `koffi` before the first window. Clerk's bridge also loads
+delay or crash the launch. Keep that to short system calls startup needs, such as X11 startup
+notification through `ffi-rs` before the first window. Clerk's bridge also loads
 `@clerk/electron-passkeys` there, before Electron is ready.
 
 See the [glossary](./00_glossary.md) for shared terms and the

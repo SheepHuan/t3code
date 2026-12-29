@@ -198,8 +198,7 @@ function pickPrimaryRemote(
 }
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
-  const [host = "", ...segments] = canonicalKey.split("/");
-  const canonicalPath = segments.join("/");
+  const canonicalPath = canonicalKey.split("/").slice(1).join("/");
   const displayPath = repositoryPathFromRemoteUrl(remoteUrl);
   if (displayPath === null) return canonicalPath;
   const scp = isScpLikeCloneUrl(remoteUrl);
@@ -208,7 +207,7 @@ function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
   return (
     [displayPath, `${displayPath}.git`].find(
       (path) =>
-        (scp ? canonicalScpRepositoryPath(host, path) : canonicalRepositoryPath(path)) === expected,
+        (scp ? canonicalScpRepositoryPath(path) : canonicalRepositoryPath(path)) === expected,
     ) ?? canonicalPath
   );
 }

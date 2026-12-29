@@ -204,11 +204,9 @@ export function canonicalRepositoryPath(path: string): string {
   return path.split("/").map(canonicalPathSegment).join("/");
 }
 
-export function canonicalScpRepositoryPath(host: string, path: string): string {
-  // Git sends SCP paths literally, but Azure's v3 clone addresses use URL escapes for names.
-  const azureV3 =
-    (host === "ssh.dev.azure.com" || host === "vs-ssh.visualstudio.com") && path.startsWith("v3/");
-  return canonicalRepositoryPath(azureV3 ? path : path.replaceAll("%", "%25"));
+export function canonicalScpRepositoryPath(path: string): string {
+  // Git sends SCP paths literally, so preserve literal percent signs before normalizing escapes.
+  return canonicalRepositoryPath(path.replaceAll("%", "%25"));
 }
 
 /** Git's `<helper>::<address>` remote form, which names a transport helper rather than a host. */
@@ -270,9 +268,10 @@ export function parseGitRemoteRepository(
   const scpHost = scpStyleHostAndPath?.[1];
   const scpPath = scpStyleHostAndPath?.[2];
   if (!scpHost || !scpPath) return null;
-  const path = dropSuffix(
-    canonicalScpRepositoryPath(scpHost, scpPath.replace(/\/+/g, "/")),
-  ).replace(/\/+$/, "");
+  const path = dropSuffix(canonicalScpRepositoryPath(scpPath.replace(/\/+/g, "/"))).replace(
+    /\/+$/,
+    "",
+  );
   if (!scpHost.startsWith("[")) return { host: asciiHost(scpHost), path };
   try {
     // Spell an IPv6 host as the URL branch does, so `[::1]:a/b` and `ssh://[::1]/a/b` share a key.
