@@ -36,17 +36,18 @@ export type RequirementsDestination =
 
 /**
  * Carries every requirements field onto the Bot ledger untouched, so issue filters, open detail
- * surfaces and the issues list survive the redirect. `mode=issues` opens the issues sub-tab.
+ * surfaces and the issues list survive the redirect. `mode=issues` opens the issue browser.
  */
 export function requirementsSearchToBotLedgerSearch(
   search: RequirementsSearch,
   environmentId: EnvironmentId,
 ): BotSearch {
-  const { mode, view: _view, ...rest } = search;
+  const { mode, view: ledgerLayout, ...rest } = search;
   return {
     ...rest,
     env: environmentId,
     view: "ledger",
+    ...(ledgerLayout ? { ledgerLayout } : {}),
     ...(mode === "issues" ? { ledgerTab: "issues" as const } : {}),
   };
 }

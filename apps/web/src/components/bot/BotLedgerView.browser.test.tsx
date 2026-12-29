@@ -5,6 +5,7 @@ import {
   WorkItemId,
   type DeliverySummary,
 } from "@t3tools/contracts";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import type * as React from "react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -15,6 +16,7 @@ const WORK_ITEM_ID = WorkItemId.make("wi-ones-plan");
 const MCM_THREAD = ThreadId.make("thread:mcm");
 
 const queryState = vi.hoisted(() => ({
+  issues: null as null | ReadonlyArray<unknown>,
   isPending: true,
   items: null as ReadonlyArray<unknown> | null,
   error: null as string | null,
@@ -53,6 +55,12 @@ vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
         meituanIntegrationEnabled: queryState.meituanEnabled,
         meituanRequirementsEnabled: true,
       };
+    if (queryState.issues && Atom.isAtom(atom)) {
+      const registry = AtomRegistry.make();
+      const value = registry.get(atom);
+      registry.dispose();
+      return value;
+    }
     return false;
   }) as never,
 }));
@@ -60,12 +68,19 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useProjects: (() => []) as never,
   useQuietThreadShells: (() => []) as never,
-  useServerConfigs: (() => new Map()) as never,
+  useServerConfigs: (() =>
+    queryState.issues
+      ? new Map([
+          [ENV, { settings: {}, requirementIssueTrackers: true, workItemLedgerActions: true }],
+        ])
+      : new Map()) as never,
 }));
 vi.mock(import("../../state/environments"), async (importOriginal) => ({
   ...(await importOriginal()),
   useConnectedEnvironmentIds: (() => [ENV, OTHER_ENV]) as never,
-  useEnvironments: (() => ({ environments: [] })) as never,
+  useEnvironments: (() => ({
+    environments: queryState.issues ? [{ environmentId: ENV }] : [],
+  })) as never,
 }));
 vi.mock(import("../../state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -79,10 +94,25 @@ vi.mock(import("../../state/query"), async (importOriginal) => ({
     refresh: queryState.refresh,
   })) as never,
 }));
+vi.mock(import("../../state/issues"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  issueEnvironment: {
+    list: () =>
+      Atom.make(
+        AsyncResult.success({
+          entries: queryState.issues,
+          trackers: [],
+          errors: [],
+          nextCursors: {},
+        }),
+      ),
+  } as never,
+}));
 vi.mock(import("../../state/server"), async (importOriginal) => ({
   ...(await importOriginal()),
   primaryServerKeybindingsAtom: {} as never,
   serverEnvironment: {
+    issueWorkItems: () => Atom.make(new Map()),
     workItemsLive: () => ({ kind: "workItems" }),
     mutateWorkItem: {
       kind: "mutateWorkItem",
@@ -138,9 +168,6 @@ vi.mock(import("../issue/IssueDetailPanel"), () => ({
 vi.mock(import("../work-items/WorkItemsPage"), () => ({
   WorkItemDetailPanel: () => <div />,
 }));
-vi.mock(import("../issue/IssuesPage"), () => ({
-  TrackerIssuesView: () => <div />,
-}));
 vi.mock(import("../pullRequest/PullRequestDetailPanel"), () => ({
   PullRequestDetailPanel: () => <div />,
 }));
@@ -156,11 +183,17 @@ import { BotLedgerView } from "./BotLedgerView";
 
 function renderLedger(search: BotSearch) {
   return render(
-    <BotLedgerView environmentId={ENV} search={search} updateSearch={noop} onBack={noop} />,
+    <BotLedgerView
+      environmentId={ENV}
+      search={{ ledgerLayout: "list", ...search }}
+      updateSearch={noop}
+      onBack={noop}
+    />,
   );
 }
 
 function resetLedgerState(items?: ReadonlyArray<unknown>) {
+  queryState.issues = null;
   queryState.isPending = items === undefined;
   queryState.items = items ?? null;
   queryState.error = null;
@@ -619,4 +652,47 @@ it("distinguishes superseded MCM, Plus live commit, and skipped releases", async
   await expect.element(page.getByText("Via MCM #222", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Verified live (abcdef1)", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Release skipped", { exact: true })).toBeVisible();
+});
+
+it("keeps a tracked GitHub issue in one column and registers only an untracked issue", async () => {
+  const tracked = deliveryItem({ id: "41", provider: "github", progress: "awaiting_merge" });
+  resetLedgerState([
+    { ...tracked, issue: { ...tracked.issue, url: "https://github.com/Acme/App/issues/41" } },
+  ]);
+  queryState.issues = ["41", "42"].map((key) => ({
+    key,
+    displayKey: `#${key}`,
+    tracker: "github",
+    host: "github.com",
+    scope: "acme/app",
+    projectId: PROJECT,
+    url: `https://github.com/acme/app/issues/${key}`,
+    title: `Requirement ${key}`,
+    updatedAt: tracked.updatedAt,
+    assignees: [],
+    state: { category: "open", name: "Open" },
+  }));
+  queryState.permissions.canCreate = true;
+  const mutate = vi.fn(success);
+  queryState.commands.mutateWorkItem = mutate;
+  await using screen = await renderLedger({ ledgerLayout: "board" });
+  expect(screen.container.textContent).not.toContain("Requirement 41");
+  expect(screen.container.textContent).toContain("github delivery");
+  expect(screen.container.textContent).toContain("Requirement 42");
+  await userEvent.click(page.getByRole("button", { name: "Start delivery" }));
+  expect(mutate).toHaveBeenCalledWith({
+    environmentId: ENV,
+    input: {
+      type: "start_delivery",
+      commandId: expect.any(String),
+      title: "Requirement 42",
+      projectId: PROJECT,
+      issue: {
+        provider: "github",
+        repository: "acme/app",
+        id: "42",
+        url: "https://github.com/acme/app/issues/42",
+      },
+    },
+  });
 });

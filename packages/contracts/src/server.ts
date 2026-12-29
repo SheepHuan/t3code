@@ -1784,6 +1784,7 @@ export const ServerConfig = Schema.Struct({
   workItems: Schema.optionalKey(Schema.Boolean),
   requirementIssueTrackers: Schema.optionalKey(Schema.Boolean),
   workItemDelivery: Schema.optionalKey(Schema.Boolean),
+  workItemLedgerActions: Schema.optionalKey(Schema.Boolean),
   workItemDraftGeneration: Schema.optionalKey(Schema.Boolean),
   workItemAnalysis: Schema.optionalKey(Schema.Boolean),
   threadPredictions: Schema.optionalKey(Schema.Boolean),

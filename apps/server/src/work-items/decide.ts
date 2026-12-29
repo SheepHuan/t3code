@@ -12,7 +12,7 @@ export function executionIsActive(execution: WorkItemExecution): boolean {
 
 export function decideWorkItem(input: {
   item: WorkItem;
-  command: Exclude<WorkItemCommandInput, { type: "create" }>;
+  command: Exclude<WorkItemCommandInput, { type: "create" | "start_delivery" }>;
   now: string;
   executions?: ReadonlyArray<WorkItemExecution>;
 }): WorkItem {
@@ -422,6 +422,19 @@ export function decideWorkItem(input: {
         acceptedAt: command.decision === "accept" ? now : null,
         submission: command.decision === "changes" ? null : item.submission,
         reviewFeedback: command.decision === "changes" ? command.note : "",
+        version: item.version + 1,
+        updatedAt: now,
+      };
+    case "complete_todo":
+      if (item.delivery !== undefined)
+        invalid("This task tracks an external delivery, not a simple Todo.");
+      if (item.status === "done") invalid("This task is already complete.");
+      if (item.status === "in_review" || item.submission || item.executions.length > 0)
+        invalid("Use review to complete tasks with agent results or submissions.");
+      return {
+        ...item,
+        status: "done",
+        acceptedAt: now,
         version: item.version + 1,
         updatedAt: now,
       };

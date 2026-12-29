@@ -128,9 +128,10 @@ describe("WebSocket RPC contracts", () => {
       "release_plans",
     ])
       expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type })).toEqual(both);
-    expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type: "move" })).toEqual([
-      AuthOrchestrationOperateScope,
-    ]);
+    for (const type of ["move", "complete_todo", "start_delivery"])
+      expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type })).toEqual([
+        AuthOrchestrationOperateScope,
+      ]);
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsAssociateIssue, undefined)).toEqual([
       AuthOrchestrationOperateScope,
     ]);

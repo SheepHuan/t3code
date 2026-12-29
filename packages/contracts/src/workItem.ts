@@ -166,6 +166,7 @@ export const WorkItemSummary = Schema.Struct({
   activeExecutionCount: Schema.Int,
   issue: Schema.optional(BranchIssueRef),
   deliverySummary: Schema.optional(DeliverySummary),
+  canDeferDelivery: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;
 export const WorkItemListResult = Schema.Struct({
@@ -336,6 +337,14 @@ export const WorkItemCommandInput = Schema.Union([
     ...Existing,
     expectedVersion: Revision,
     scopeRevision: Revision,
+  }),
+  Schema.Struct({ type: Schema.Literal("complete_todo"), ...Existing, expectedVersion: Revision }),
+  Schema.Struct({
+    type: Schema.Literal("start_delivery"),
+    ...Command,
+    projectId: ProjectId,
+    issue: BranchIssueRef,
+    title: WorkItem.fields.title,
   }),
 ]);
 export type WorkItemCommandInput = typeof WorkItemCommandInput.Type;

@@ -2567,6 +2567,7 @@ export const layerServerConfigWsRpc = (options: {
           workItems: true,
           requirementIssueTrackers: true,
           workItemDelivery: true,
+          workItemLedgerActions: true,
           workItemDraftGeneration: true,
           workItemAnalysis: false,
           threadPredictions: true,

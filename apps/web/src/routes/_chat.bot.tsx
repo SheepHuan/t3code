@@ -22,6 +22,7 @@ export type BotSearch = Omit<RequirementsSearch, "view"> & {
   view?: BotSupervisionView | undefined;
   lane?: ThreadId | undefined;
   item?: string | undefined;
+  ledgerLayout?: "board" | "list" | undefined;
   ledgerTab?: "ledger" | "issues" | undefined;
   includeHistory?: boolean | undefined;
 };
@@ -51,6 +52,9 @@ export const Route = createFileRoute("/_chat/bot")({
       ...(view !== undefined ? { view } : {}),
       ...(lane.length > 0 ? { lane: ThreadId.make(lane) } : {}),
       ...(item.length > 0 ? { item } : {}),
+      ...(raw.ledgerLayout === "board" || raw.ledgerLayout === "list"
+        ? { ledgerLayout: raw.ledgerLayout }
+        : {}),
       ...(ledgerTab !== undefined ? { ledgerTab } : {}),
       ...(includeHistory ? { includeHistory: true } : {}),
     };

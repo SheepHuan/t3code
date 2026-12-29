@@ -154,6 +154,16 @@ const effectiveCallerLimits = (
               : ("default" as const),
         };
 
+const normalizeIssue = (issue: BranchIssueRef) => {
+  const normalized = parseBranchIssueUrl(issue.url);
+  return normalized &&
+    normalized.provider === issue.provider &&
+    normalized.repository === issue.repository &&
+    normalized.id === issue.id
+    ? normalized
+    : null;
+};
+
 const isWorkItemError = Schema.is(WorkItemError);
 const persistenceError = (cause: unknown) =>
   isWorkItemError(cause)
@@ -329,6 +339,14 @@ const make = Effect.gen(function* () {
           ? {}
           : {
               issue: item.delivery.issue,
+              ...(item.sources.length === 0 &&
+              item.executions.length === 0 &&
+              item.delivery.scope.requiredPullRequests.length === 0 &&
+              item.delivery.scope.changedServices.length === 0 &&
+              item.delivery.scope.confirmedRevision === null &&
+              (item.status === "in_progress" || item.status === "todo")
+                ? { canDeferDelivery: true }
+                : {}),
               deliverySummary: summarizeDelivery(item, item.delivery),
             }),
       })),
@@ -1107,6 +1125,56 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const findDeliveryItem = Effect.fn("WorkItemService.findDeliveryItem")(function* (
+    issue: BranchIssueRef,
+  ) {
+    const [existing] = yield* readItems({ issueUrl: issue.url, limit: 1 });
+    if (existing || issue.provider !== "github") return existing;
+    // GitHub repository names ignore case. Keep exact matches on the unique URL index.
+    const [row] = yield* sql<{
+      item_json: string;
+    }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.delivery.issue.url') = ${issue.url} COLLATE NOCASE LIMIT 1`;
+    return row ? yield* decodeItem(row.item_json) : undefined;
+  });
+
+  const newDeliveryItem = Effect.fn("WorkItemService.newDeliveryItem")(function* (
+    projectId: ProjectId,
+    issue: BranchIssueRef,
+    title: string,
+    now: string,
+    threadId?: ThreadId,
+  ) {
+    return {
+      id: WorkItemId.make(yield* randomUuidV4),
+      projectId,
+      title: title.slice(0, 300) || `#${issue.id}`,
+      description: "",
+      constraints: [],
+      acceptanceCriteria: [],
+      priority: "P2",
+      specRevision: 1,
+      version: 1,
+      status: threadId === undefined ? "in_progress" : "todo",
+      archived: false,
+      sources: threadId === undefined ? [] : [{ threadId, title: title.slice(0, 300) }],
+      executions: [],
+      submission: null,
+      acceptedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      delivery: {
+        issue,
+        scope: {
+          revision: 1,
+          confirmedRevision: null,
+          requiredPullRequests: [],
+          changedServices: [],
+        },
+        evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+      },
+    } satisfies WorkItem;
+  });
+
   const mutate = Effect.fn("WorkItemService.mutate")(function* (
     input: WorkItemCommandInput,
     callerThreadId?: ThreadId,
@@ -1145,6 +1213,8 @@ const make = Effect.gen(function* () {
               [
                 "submit",
                 "review",
+                "complete_todo",
+                "start_delivery",
                 "reopen",
                 "archive",
                 "move",
@@ -1170,7 +1240,19 @@ const make = Effect.gen(function* () {
             const now = yield* nowIso;
             let previousItem: WorkItem | undefined;
             let next: WorkItem;
-            if (input.type === "create") {
+            let mutated = true;
+            if (input.type === "start_delivery") {
+              yield* requireProject(input.projectId);
+              const issue = normalizeIssue(input.issue);
+              if (!issue)
+                return yield* new WorkItemError({
+                  code: "invalid_request",
+                  message: "Use a canonical issue identity.",
+                });
+              const existing = yield* findDeliveryItem(issue);
+              mutated = existing === undefined;
+              next = existing ?? (yield* newDeliveryItem(input.projectId, issue, input.title, now));
+            } else if (input.type === "create") {
               yield* requireProject(input.projectId);
               next = {
                 id: WorkItemId.make(yield* randomUuidV4),
@@ -1309,22 +1391,13 @@ const make = Effect.gen(function* () {
                 }
             }
             if (input.type === "link_issue") {
-              const normalized = parseBranchIssueUrl(input.issue.url);
-              if (
-                normalized === null ||
-                normalized.provider !== input.issue.provider ||
-                normalized.repository !== input.issue.repository ||
-                normalized.id !== input.issue.id ||
-                normalized.url !== input.issue.url
-              )
+              if (normalizeIssue(input.issue)?.url !== input.issue.url)
                 return yield* new WorkItemError({
                   code: "invalid_request",
                   message: "Use a canonical issue identity.",
                 });
-              const duplicates = yield* sql<{
-                id: string;
-              }>`SELECT id FROM work_items WHERE json_extract(item_json, '$.delivery.issue.url') = ${input.issue.url} AND id <> ${next.id}`;
-              if (duplicates.length > 0)
+              const existing = yield* findDeliveryItem(input.issue);
+              if (existing && existing.id !== next.id)
                 return yield* new WorkItemError({
                   code: "conflict",
                   message: "This issue already has a work item. Use its existing record.",
@@ -1348,9 +1421,11 @@ const make = Effect.gen(function* () {
                     message: "Task sources must belong to the same project.",
                   });
               }
-            yield* save(next, input.type);
+            if (mutated) yield* save(next, input.type);
             if (
-              (input.type === "update" ||
+              mutated &&
+              (input.type === "start_delivery" ||
+                input.type === "update" ||
                 input.type === "unlink_issue_thread" ||
                 input.type === "link_issue") &&
               next.delivery
@@ -1370,7 +1445,7 @@ const make = Effect.gen(function* () {
             }
             yield* sql`INSERT INTO work_item_commands (command_id, input_json, result_json) VALUES (${input.commandId}, ${inputJson}, ${yield* encodeItem(next)})`;
             yield* sql`DELETE FROM work_item_commands WHERE command_id NOT LIKE 'delivery:issue:%' AND rowid NOT IN (SELECT rowid FROM work_item_commands WHERE command_id NOT LIKE 'delivery:issue:%' ORDER BY rowid DESC LIMIT 500)`;
-            return { result: { item: next }, mutated: true, hasPendingOutbox: false, previousItem };
+            return { result: { item: next }, mutated, hasPendingOutbox: false, previousItem };
           }),
         ),
       )
@@ -1419,10 +1494,7 @@ const make = Effect.gen(function* () {
                 code: "invalid_request",
                 message: "Unsupported issue link.",
               });
-            const rows = yield* sql<{
-              item_json: string;
-            }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.delivery.issue.url') = ${normalized.url}`;
-            const existing = rows[0] ? yield* decodeItem(rows[0].item_json) : undefined;
+            const existing = yield* findDeliveryItem(normalized);
             if (input.automatic && existing?.delivery?.dismissedThreadIds?.includes(input.threadId))
               return { item: existing, changed: false };
             if (existing?.sources.some((source) => source.threadId === input.threadId))
@@ -1450,35 +1522,13 @@ const make = Effect.gen(function* () {
                   version: existing.version + 1,
                   updatedAt: now,
                 }
-              : {
-                  id: WorkItemId.make(yield* randomUuidV4),
-                  projectId: input.projectId,
-                  title: input.title.slice(0, 300) || `#${normalized.id}`,
-                  description: "",
-                  constraints: [],
-                  acceptanceCriteria: [],
-                  priority: "P2",
-                  specRevision: 1,
-                  version: 1,
-                  status: "todo",
-                  archived: false,
-                  sources: [{ threadId: input.threadId, title: input.title.slice(0, 300) }],
-                  executions: [],
-                  submission: null,
-                  acceptedAt: null,
-                  createdAt: now,
-                  updatedAt: now,
-                  delivery: {
-                    issue: normalized,
-                    scope: {
-                      revision: 1,
-                      confirmedRevision: null,
-                      requiredPullRequests: [],
-                      changedServices: [],
-                    },
-                    evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
-                  },
-                };
+              : yield* newDeliveryItem(
+                  input.projectId,
+                  normalized,
+                  input.title,
+                  now,
+                  input.threadId,
+                );
             yield* save(next, "issue.associated");
             yield* sql`INSERT OR IGNORE INTO work_item_issue_projects (work_item_id, project_id) VALUES (${next.id}, ${input.projectId})`;
             return { item: next, changed: true };
