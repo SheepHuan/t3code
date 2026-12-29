@@ -16,6 +16,7 @@ const actions = (): PreviewMoreMenuActions => ({
 });
 
 const menu = (overrides: {
+  readonly enabled?: boolean;
   readonly canResize?: boolean;
   readonly canSetColorScheme?: boolean;
 }) => (
@@ -57,5 +58,20 @@ describe("PreviewMoreMenu capabilities", () => {
 
     await expect.element(page.getByRole("menuitem", { name: "Show device toolbar" })).toBeVisible();
     expect(page.getByRole("menuitem", { name: "Appearance" }).query()).toBeNull();
+  });
+
+  it("disables site data and page mutations when enabled is false", async () => {
+    await using _screen = await render(menu({ enabled: false }));
+    await openMenu();
+
+    await expect
+      .element(page.getByRole("menuitem", { name: "Hard reload" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Clear cookies" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Clear cache" }))
+      .toHaveAttribute("aria-disabled", "true");
   });
 });

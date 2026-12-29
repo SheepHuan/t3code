@@ -44,7 +44,7 @@ export function useOpenInSystemBrowser(
   const environment = useEnvironment(environmentId);
   const forwardable =
     useEnvironmentScope(environmentId, AuthTerminalOperateScope) &&
-    environment?.connection.phase === "connected" &&
+    environment?.connection?.phase === "connected" &&
     canForwardPorts(environment);
   const locality = useForwardLocality(forwardable ? environmentId : null);
   return async (url) => {
@@ -72,7 +72,7 @@ export function useOpenInSystemBrowser(
       await api.shell.openExternal(reachable);
       return;
     }
-    if (locality === "local" || !tunnelsEnvironmentLoopback(environment?.entry.target)) {
+    if (locality === "local" || !tunnelsEnvironmentLoopback(environment?.entry?.target)) {
       await api.shell.openExternal(url);
       return;
     }

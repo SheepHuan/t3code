@@ -58,6 +58,7 @@ const make = Effect.gen(function* () {
       url: input.url,
       runtime: "server",
       reveal: true,
+      revealSurface: "panel",
     });
     return target;
   });

@@ -56,19 +56,25 @@ export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  canControl,
+  onAdjust,
+  onViewport,
   onPaste,
   onReleaseControl,
 }: {
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly canControl: boolean;
+  readonly onAdjust?:
+    | ((change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => void)
+    | undefined;
+  readonly onViewport?: ((setting: PreviewViewportSetting) => void) | undefined;
   readonly onPaste?: (() => void) | undefined;
   readonly onReleaseControl?: (() => void) | undefined;
 }) {
   const openLocalPreview = useOpenLocalPreview();
   const tunnelOff = useEnvironmentPreviewTunnelOff(environmentId);
-  const adjust = useAtomCommand(previewEnvironment.adjust, "browser tab change");
-  const resize = useAtomCommand(previewEnvironment.resize, "browser viewport change");
   const close = useAtomCommand(previewEnvironment.close, "browser tab close");
   const canClose = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
   const gt = useGT();
@@ -154,9 +160,9 @@ export function BrowserTabMenu({
     closeAction,
   ];
 
-  const run = async (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => {
-    const result = await adjust({ environmentId, input: { ...target, ...change } });
-    if (result._tag === "Failure") Dialog.alert(gt`Could not change this browser tab`);
+  const run = (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => {
+    if (!canControl) return;
+    onAdjust?.(change);
   };
 
   const onAction = (id: string) => {
@@ -171,37 +177,34 @@ export function BrowserTabMenu({
     }
     if (id === "paste") return onPaste?.();
     if (id === "release-control") return onReleaseControl?.();
-    if (id === "hard-reload") return void run({ hardReload: true });
-    if (id === "zoom:in") return void run({ zoomFactor: zoomTo(1) });
-    if (id === "zoom:out") return void run({ zoomFactor: zoomTo(-1) });
-    if (id === "zoom:reset") return void run({ zoomFactor: DEFAULT_PREVIEW_ZOOM_FACTOR });
-    if (id === "clear:cookies") return void run({ clear: "cookies" });
-    if (id === "clear:cache") return void run({ clear: "cache" });
+    if (id === "hard-reload") return run({ hardReload: true });
+    if (id === "zoom:in") return run({ zoomFactor: zoomTo(1) });
+    if (id === "zoom:out") return run({ zoomFactor: zoomTo(-1) });
+    if (id === "zoom:reset") return run({ zoomFactor: DEFAULT_PREVIEW_ZOOM_FACTOR });
+    if (id === "clear:cookies") return run({ clear: "cookies" });
+    if (id === "clear:cache") return run({ clear: "cache" });
     if (id.startsWith("appearance:")) {
       const option = APPEARANCES.find((candidate) => `appearance:${candidate.id}` === id);
-      if (option) void run({ colorScheme: option.id });
+      if (option) run({ colorScheme: option.id });
       return;
     }
     if (id.startsWith("viewport:")) {
+      if (!canControl) return;
       const option = VIEWPORTS.find((candidate) => `viewport:${candidate.id}` === id);
       if (!option) return;
-      void resize({ environmentId, input: { ...target, viewport: option.setting } }).then(
-        (result) => {
-          if (result._tag === "Failure") Dialog.alert(gt`Could not change the viewport`);
-        },
-      );
+      onViewport?.(option.setting);
     }
   };
 
   return (
     <Menu
-      // Remount when streaming changes, so an open menu never keeps offering
-      // the other state's actions.
-      key={streaming ? "streaming" : "idle"}
+      // Remount when streaming or control changes, so an open menu never keeps offering
+      // actions from the other state.
+      key={`${streaming ? "streaming" : "idle"}:${canControl ? "control" : "watch"}`}
       accessible
       accessibilityLabel={gt`Browser tab options`}
       accessibilityRole="button"
-      actions={streaming ? actions : [...openOnDevice, closeAction]}
+      actions={streaming && canControl ? actions : [...openOnDevice, closeAction]}
       onPressAction={({ nativeEvent }) => onAction(nativeEvent.event)}
     >
       <ControlPill icon="ellipsis" accessibilityLabel={gt`Browser tab options`} />

@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { DevicePlatform, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { DevicePlatform, EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { create } from "zustand";
 
 export interface PreviewMiniPlayerPosition {
@@ -18,6 +18,7 @@ export type PreviewMiniPlayerSource =
       readonly tabId: string;
       /** A side chat's tab floating over the chat whose panel hosts that side chat. */
       readonly threadId?: ThreadId;
+      readonly environmentId?: EnvironmentId;
     }
   | {
       readonly kind: "device";
@@ -53,18 +54,25 @@ interface PreviewMiniPlayerStoreState {
 }
 
 export function previewMiniPlayerSourceKey(source: PreviewMiniPlayerSource): string {
-  return source.kind === "browser"
-    ? `browser:${source.tabId}`
-    : `device:${encodeURIComponent(source.hostId)}:${encodeURIComponent(source.deviceId)}`;
+  if (source.kind === "browser") {
+    const scope =
+      source.threadId !== undefined
+        ? `:${encodeURIComponent(source.environmentId ?? "")}:${encodeURIComponent(source.threadId)}`
+        : "";
+    return `browser:${source.tabId}${scope}`;
+  }
+  return `device:${encodeURIComponent(source.hostId)}:${encodeURIComponent(source.deviceId)}`;
 }
 
 export const browserMiniPlayerSource = (
   tabId: string,
-  threadId?: ThreadId,
+  sourceRef?: ScopedThreadRef,
 ): PreviewMiniPlayerSource => ({
   kind: "browser",
   tabId,
-  ...(threadId === undefined ? {} : { threadId }),
+  ...(sourceRef === undefined
+    ? {}
+    : { environmentId: sourceRef.environmentId, threadId: sourceRef.threadId }),
 });
 
 /** The thread whose preview state backs a floating source shown over `ref`'s chat. */
@@ -73,7 +81,7 @@ export function previewMiniPlayerSourceThreadRef(
   source: PreviewMiniPlayerSource,
 ): ScopedThreadRef {
   return source.kind === "browser" && source.threadId !== undefined
-    ? scopeThreadRef(ref.environmentId, source.threadId)
+    ? scopeThreadRef(source.environmentId ?? ref.environmentId, source.threadId)
     : ref;
 }
 

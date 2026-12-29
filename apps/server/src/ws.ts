@@ -5513,8 +5513,18 @@ const layerWsRpc = (
             }
             return yield* previewManager.open(input);
           }),
-          [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
-          [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
+          [WS_METHODS.previewResize]: Effect.fn("preview.resize")(function* (input) {
+            const serverControlled =
+              currentSession.subject === "desktop-bootstrap" &&
+              (yield* serverBrowser.allowsNativeDesktopControl(input.threadId, input.tabId));
+            return yield* previewManager.resize({ ...input, serverControlled });
+          }),
+          [WS_METHODS.previewAdjust]: Effect.fn("preview.adjust")(function* (input) {
+            const serverControlled =
+              currentSession.subject === "desktop-bootstrap" &&
+              (yield* serverBrowser.allowsNativeDesktopControl(input.threadId, input.tabId));
+            return yield* previewManager.adjust({ ...input, serverControlled });
+          }),
           [WS_METHODS.previewClose]: (input) => previewManager.close(input),
           [WS_METHODS.previewList]: (input) => previewManager.list(input),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),

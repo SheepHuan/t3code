@@ -83,7 +83,7 @@ const EnvironmentPortTarget = BrowserNavigationTarget.members[1];
 const PreviewOpenTool = browserTool(
   Tool.make("preview_open", {
     description:
-      "Open/show a preview tab here; dev server: use `target`, not `url`. `open=false`: background. Reuses current tab unless `tabId` or `reuseExistingTab=false`. Parallel subagents sharing a session each need `reuseExistingTab=false`, then their returned `tabId`.",
+      "Open/show a preview tab here; dev server: use `target`, not `url`. `open=false`: background. `surface='panel'`: open in the side panel when asked (default `'auto'`). Reuses current tab unless `tabId` or `reuseExistingTab=false`. Parallel subagents sharing a session each need `reuseExistingTab=false`, then their returned `tabId`.",
     parameters: PreviewAutomationOpenInput.mapFields(
       (fields) => ({ ...fields, target: Schema.optional(EnvironmentPortTarget) }),
       { unsafePreserveChecks: true },

@@ -8,6 +8,7 @@ import {
   PreviewHandoffKind,
   PreviewHandoffState,
   PreviewRenderedViewportSize,
+  PreviewRevealSurface,
   PreviewTabId,
   PreviewViewportPresetId,
   PreviewViewportSetting,
@@ -206,6 +207,11 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   show: Schema.optional(
     Schema.Boolean.annotate({
       description: "Old alias for `open`.",
+    }),
+  ),
+  surface: Schema.optional(
+    PreviewRevealSurface.annotate({
+      description: "Where to show the tab: 'panel', 'float', or 'auto' (default).",
     }),
   ),
   reuseExistingTab: Schema.optional(

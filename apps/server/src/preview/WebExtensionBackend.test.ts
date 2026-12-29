@@ -44,20 +44,39 @@ const environment = Layer.mock(ServerEnvironment.ServerEnvironment, {
 
 let handoffStarted = Promise.withResolvers<void>();
 const closedTabs: Array<{ readonly threadId: string; readonly tabId: string }> = [];
+const openInputs: Array<{ readonly reveal?: boolean }> = [];
+const revealRequests: Array<{
+  readonly threadId: string;
+  readonly tabId: string;
+  readonly force: boolean;
+  readonly surface?: string;
+}> = [];
 
 const manager = Layer.mock(PreviewManager.PreviewManager, {
   open: (input) =>
-    Effect.succeed({
-      threadId: input.threadId,
-      tabId: "tab-1",
-      navStatus: input.url
-        ? { _tag: "Loading" as const, url: input.url, title: "" }
-        : { _tag: "Idle" as const },
-      canGoBack: false,
-      canGoForward: false,
-      updatedAt: "2026-01-01T00:00:00.000Z",
+    Effect.sync(() => {
+      openInputs.push(input.reveal === undefined ? {} : { reveal: input.reveal });
+      return {
+        threadId: input.threadId,
+        tabId: "tab-1",
+        navStatus: input.url
+          ? { _tag: "Loading" as const, url: input.url, title: "" }
+          : { _tag: "Idle" as const },
+        canGoBack: false,
+        canGoForward: false,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
     }),
   markBackend: () => Effect.void,
+  requestReveal: (input) =>
+    Effect.sync(() => {
+      revealRequests.push({
+        threadId: input.threadId,
+        tabId: input.tabId,
+        force: input.force,
+        ...(input.surface === undefined ? {} : { surface: input.surface }),
+      });
+    }),
   reportStatus: () => Effect.void,
   setHandoff: (input) =>
     Effect.sync(() => {
@@ -172,6 +191,8 @@ describe("WebExtensionBackend", () => {
   it.effect("opens a tab, maps the container, and marks the manager session", () =>
     program(
       Effect.gen(function* () {
+        openInputs.length = 0;
+        revealRequests.length = 0;
         const { status } = yield* openExtensionTab;
         expect(status.backendId).toBe("ext:zen");
         expect(status.backendKind).toBe("extension");
@@ -179,6 +200,38 @@ describe("WebExtensionBackend", () => {
         expect(status.url).toBe("https://example.com");
         expect(status.profiles).toEqual([{ id: "ext:zen/work", name: "Zen · Work" }]);
         expect(status.tabs?.[0]?.profileId).toBe("ext:zen/work");
+        expect(openInputs).toEqual([{ reveal: false }]);
+        expect(revealRequests).toEqual([
+          { threadId, tabId: "tab-1", force: false, surface: "auto" },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps reveal=false on manager.open and skips requestReveal when reveal is false", () =>
+    program(
+      Effect.gen(function* () {
+        openInputs.length = 0;
+        revealRequests.length = 0;
+        const backend = yield* WebExtensionBackend.WebExtensionBackend;
+        const registration = yield* backend.register(hello());
+        const pending = yield* backend
+          .openTab({
+            threadId,
+            url: "https://example.com/hidden",
+            profileId: "ext:zen/work",
+            agentSessionId: "agent-1",
+            reveal: false,
+          })
+          .pipe(Effect.forkChild);
+        const req = yield* takeMessage(registration, "bridge.request");
+        yield* respond(registration, req.requestId, {
+          url: "https://example.com/hidden",
+          title: "Hidden",
+        });
+        yield* Fiber.join(pending);
+        expect(openInputs).toEqual([{ reveal: false }]);
+        expect(revealRequests).toEqual([]);
       }),
     ),
   );

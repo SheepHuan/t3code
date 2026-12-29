@@ -448,6 +448,7 @@
   "067beea7d8f6e2c9": "Show all environments",
   "067ec108d8962996": "Replace key and continue",
   "06862a1f626f2db3": "Could not send the files to the page",
+  "67287dc43398c14f": "Unencrypted HTTP",
   "068936885f990c0e": "Review dismissed",
   "069b6cfcc5f09a83": "Manage skills",
   "06a651fec1e45057": ["Could not check T3 Connect: ", ["detail"]],
@@ -2331,6 +2332,8 @@
   "1ef62094cb3f667b": "Could not switch backend off",
   "1f04bb13e0cc55da": "Tool",
   "1f05d83c5885d069": "Choose file",
+  "52cf408700e71af8": "This page is asking for sign-in credentials.",
+  "92a0d721788f2ea9": "A browser dialog is waiting on this page.",
   "1f0b4e11d0f21fc5": "Failed to pin project",
   "1f0fe4c400e5f57d": ["Turn on: ", ["agent"]],
   "1f18ce565b54190e": [
@@ -3705,6 +3708,7 @@
   "2f7cc468e7ae06d8": ["Changed ", ["fileName"]],
   "2f83677044ff3a39": ["Queued for ", ["pool"]],
   "2f9542c477979901": "Unable to change the browser tab",
+  "467ecdc38048ae6f": "Unable to reopen in isolated browser",
   "2f99392641dd648d": "Open fork in this chat",
   "2fa3191da06ef7ad": "Reset glass opacity to default",
   "2fa4416f4c4c6ccf": "Decrease idle host power interval",
@@ -11489,6 +11493,11 @@
     },
     "."
   ],
+  "cd0bcb47cd81d417": "Could not open in system browser",
+  "179b9ff0fd5f1c79": "Extension",
+  "268cc43d611950cb": "External Chrome",
+  "a70ae1067b6a9822": "Desktop browser",
+  "1c4d550e88b14b3d": "Headless browser",
   "932382623564401f": "Paste the full pull request URL; this thread has no repository to resolve the number against.",
   "932e463812a5ab62": "Agent identifier from the official ACP Registry, for example 'devin'.",
   "932e49c46f8e0f81": "Separate fonts",
@@ -14474,6 +14483,7 @@
   "b8a547298ca974a4": "Find a machine",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "b8ba763621bcdd70": "The server's browser loaded this page but is not drawing it. Try reloading, or open the page in a browser on this computer.",
+  "ed91dafcd7687415": "Reopen in isolated browser",
   "b8ba96d6ea8437bd": [
     [
       "count",

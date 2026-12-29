@@ -101,7 +101,15 @@ export function useBrowserMiniPlayerSource(
           layoutZoomFactor,
         );
   const sourceSize: PreviewMiniPlayerSourceSize = { ...pageSize, barHeight };
-  return { serverEpoch: previewState.serverEpoch, snapshot, desktopOverlay, serverTab, sourceSize };
+  const locallyOpened = tabId !== null && (previewState.locallyOpenedTabIds?.has(tabId) ?? false);
+  return {
+    serverEpoch: previewState.serverEpoch,
+    snapshot,
+    desktopOverlay,
+    serverTab,
+    locallyOpened,
+    sourceSize,
+  };
 }
 
 /** The mini player as the chat canvas lays it out; null when no player renders. */

@@ -18,9 +18,12 @@ import {
 } from "@t3tools/client-runtime/preview/server-browser-stream";
 import type {
   EnvironmentId,
+  PreviewAdjustInput,
   PreviewStreamHostSetup,
   PreviewViewportSetting,
 } from "@t3tools/contracts";
+import { isLoopbackHost } from "@t3tools/shared/preview";
+import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -57,6 +60,7 @@ export interface ServerBrowserHandle {
   readonly reload: (options?: { readonly ignoreCache?: boolean }) => void;
   readonly stopLoading: () => void;
   readonly viewport: (setting: PreviewViewportSetting) => void;
+  readonly adjust: (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => void;
   readonly canvas: () => HTMLCanvasElement | null;
 }
 
@@ -192,13 +196,32 @@ function offerDownload(download: PreviewStreamDownload, m: M) {
   });
 }
 
+const isPlainRemoteWs = (access: DeviceHubAccess | null): boolean => {
+  if (!access || access.encrypted === true) return false;
+  try {
+    const parsed = new URL(access.wsBase);
+    return parsed.protocol === "ws:" && !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+};
+
 export function ServerBrowserSurface(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: string;
   readonly tabId: string;
   readonly visible: boolean;
   readonly followSize?: boolean;
+  readonly autoControl?: boolean;
   readonly controlPosition?: "top" | "bottom";
+  /** Trusted host label from the local environment catalog; never page-supplied. */
+  readonly remoteHostLabel?: string | null;
+  /** Trusted browser engine label (e.g. Desktop browser, Headless browser, Extension). */
+  readonly backendLabel?: string | null;
+  /** Explicit override for flagging an unencrypted remote transport. */
+  readonly insecureTransport?: boolean;
+  /** User-triggered recovery action that opens a fresh isolated server tab. */
+  readonly onReopenIsolated?: () => void;
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
@@ -218,7 +241,12 @@ export function ServerBrowserSurface(props: {
     tabId,
     visible,
     followSize = true,
+    autoControl = true,
     controlPosition = "top",
+    remoteHostLabel = null,
+    backendLabel = null,
+    insecureTransport: insecureTransportProp,
+    onReopenIsolated,
     onFirstFrame,
     onNoFrames,
     onViewport,
@@ -280,6 +308,8 @@ export function ServerBrowserSurface(props: {
     getServerDocumentHidden,
   );
   const access = usePreviewStreamAccess(environmentId, { retry: visible && !accessDenied });
+  const insecureTransport =
+    insecureTransportProp ?? (remoteHostLabel !== null && isPlainRemoteWs(access));
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const pendingMoveRef = useRef<MouseInput | null>(null);
@@ -462,6 +492,7 @@ export function ServerBrowserSurface(props: {
         send({ type: "reload", ...(options?.ignoreCache ? { ignoreCache: true } : {}) }),
       stopLoading: () => send({ type: "stopLoading" }),
       viewport: (setting) => send({ type: "viewport", setting }),
+      adjust: (change) => send({ type: "adjust", ...change }),
       canvas: () => (!pdfUrl && hasFrameRef.current ? canvasRef.current : null),
     }),
     [pdfUrl, send],
@@ -546,6 +577,14 @@ export function ServerBrowserSurface(props: {
     )
       return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearControlSessionState = () => {
+      dialogIdentityRef.current = null;
+      setPromptText("");
+      setPassword("");
+      setFileChooser(null);
+      setSelectMenu(null);
+      clearInput();
+    };
     const painter = createPreviewFramePainter(canvas, () => {
       if (hasFrameRef.current) return;
       hasFrameRef.current = true;
@@ -560,6 +599,7 @@ export function ServerBrowserSurface(props: {
         tabId,
         maxWidth: cap.width,
         maxHeight: cap.height,
+        ...(autoControl === false ? { autoControl: false } : {}),
         paused: getDocumentHidden(),
       },
       {
@@ -583,7 +623,10 @@ export function ServerBrowserSurface(props: {
           const placed = placeAgentCursor(pointer, canvasRef.current, viewportRef.current);
           if (placed) setAgentCursor(placed);
         },
-        onClipboard: (text) => void copyPageText(text),
+        onClipboard: (text) => {
+          if (controlRef.current?.controller !== "you") return;
+          void copyPageText(text);
+        },
         onDownload: (download) => downloadReady(download),
         onPopup: popupOpened,
         onGone: tabGone,
@@ -598,6 +641,11 @@ export function ServerBrowserSurface(props: {
           controlRef.current = next;
           setControl(next);
           controlChanged(next);
+          const controlSwitched =
+            next.controller !== "you" ||
+            (previous !== null &&
+              previous.controller === "you" &&
+              previous.generation !== next.generation);
           const instanceId = next.dialog?.dialogId ?? next.dialog?.authChallengeId;
           const nextDialogIdentity: DialogIdentity | null =
             next.dialog && instanceId
@@ -608,21 +656,26 @@ export function ServerBrowserSurface(props: {
                   dialogId: instanceId,
                 }
               : null;
-          const sameDialog =
-            next.dialog === null
-              ? dialogIdentityRef.current === null && (previous?.dialog ?? null) === null
-              : nextDialogIdentity !== null
-                ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
-                : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
-          if (!sameDialog) {
-            dialogIdentityRef.current = nextDialogIdentity;
-            setPromptText(next.dialog?.defaultValue ?? "");
-            setPassword("");
+          if (controlSwitched) {
+            clearControlSessionState();
+            if (next.controller === "you") {
+              dialogIdentityRef.current = nextDialogIdentity;
+              setPromptText(next.dialog?.defaultValue ?? "");
+            }
+          } else {
+            const sameDialog =
+              next.dialog === null
+                ? dialogIdentityRef.current === null && (previous?.dialog ?? null) === null
+                : nextDialogIdentity !== null
+                  ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
+                  : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
+            if (!sameDialog) {
+              dialogIdentityRef.current = nextDialogIdentity;
+              setPromptText(next.dialog?.defaultValue ?? "");
+              setPassword("");
+            }
           }
-          if (next.controller !== "you") {
-            setSelectMenu(null);
-            clearInput();
-          } else if (previous?.controller !== "you") {
+          if (next.controller === "you" && previous?.controller !== "you") {
             const size = sizeRef.current;
             if (followSize && size) client.send({ type: "resize", ...size });
           }
@@ -635,11 +688,10 @@ export function ServerBrowserSurface(props: {
             return;
           }
           syncNoFrameTimer(true);
-          setFileChooser(null);
           controlRef.current = null;
           setControl(null);
           controlChanged(null);
-          clearInput();
+          clearControlSessionState();
         },
         onHostSetup: setHostSetup,
         onUnavailable: setUnavailable,
@@ -668,11 +720,12 @@ export function ServerBrowserSurface(props: {
       controlRef.current = null;
       setControl(null);
       controlChanged(null);
-      clearInput();
+      clearControlSessionState();
     };
   }, [
     access,
     accessDenied,
+    autoControl,
     capGeneration,
     clearInput,
     environmentId,
@@ -992,9 +1045,30 @@ export function ServerBrowserSurface(props: {
           controlPosition === "bottom" ? "order-last border-t" : "border-b",
         )}
       >
-        <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
-        </span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {remoteHostLabel ? (
+            <Badge variant="outline" size="sm">
+              <span className="max-w-28 truncate" data-privacy="project">
+                {remoteHostLabel}
+              </span>
+              {backendLabel ? (
+                <span className="text-muted-foreground">· {backendLabel}</span>
+              ) : null}
+            </Badge>
+          ) : backendLabel ? (
+            <Badge variant="outline" size="sm">
+              {backendLabel}
+            </Badge>
+          ) : null}
+          {insecureTransport ? (
+            <Badge variant="warning" size="sm">
+              {gt`Unencrypted HTTP`}
+            </Badge>
+          ) : null}
+          <span role="status" className="truncate text-xs text-muted-foreground">
+            {previewStreamControlLabel(control, resolve)}
+          </span>
+        </div>
         {readOnlyObservation ? (
           <Badge variant="outline" aria-label={gt`Read-only observation`}>
             {gt`Read-only observation`}
@@ -1100,13 +1174,18 @@ export function ServerBrowserSurface(props: {
           </Menu>
         ) : null}
         {visible && framesStalled && !pdfUrl && control?.dialog?.type !== "auth" ? (
-          <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
               <T>
                 The server's browser loaded this page but is not drawing it. Try reloading, or open
                 the page in a browser on this computer.
               </T>
             </p>
+            {onReopenIsolated ? (
+              <Button variant="outline" size="sm" onClick={onReopenIsolated}>
+                <T>Reopen in isolated browser</T>
+              </Button>
+            ) : null}
           </div>
         ) : null}
         {fileChooser && control?.controller === "you" ? (
@@ -1159,7 +1238,15 @@ export function ServerBrowserSurface(props: {
             role="dialog"
             aria-label={gt`Browser dialog`}
           >
-            <p className="break-words text-sm">{control.dialog.message}</p>
+            <p className="break-words text-sm">
+              {control.controller === "you" || control.dialog.message.length > 0 ? (
+                control.dialog.message
+              ) : control.dialog.type === "auth" ? (
+                <T>This page is asking for sign-in credentials.</T>
+              ) : (
+                <T>A browser dialog is waiting on this page.</T>
+              )}
+            </p>
             {control.controller === "you" ? (
               <>
                 {control.dialog.type === "prompt" ? (
@@ -1249,9 +1336,16 @@ export function ServerBrowserSurface(props: {
           <p role="alert" className="max-w-sm text-sm text-muted-foreground">
             {unavailable}
           </p>
-          <Button variant="outline" size="sm" onClick={() => setUnavailable(null)}>
-            <T>Try again</T>
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setUnavailable(null)}>
+              <T>Try again</T>
+            </Button>
+            {onReopenIsolated ? (
+              <Button size="sm" onClick={onReopenIsolated}>
+                <T>Reopen in isolated browser</T>
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {visible && accessDenied ? (
