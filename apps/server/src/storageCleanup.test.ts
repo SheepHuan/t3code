@@ -2926,7 +2926,20 @@ describe("merged local branch cleanup", () => {
         const report = yield* fixture.service.runNow;
         expect(report.counts.failed).toBe(0);
         expect(fixture.fetchCalls()).toBe(0);
-        yield* fixture.command(fixture.repo, ["branch", "new-candidate"]);
+        const candidateCommit = yield* fixture.command(fixture.repo, [
+          "commit-tree",
+          "main^{tree}",
+          "-p",
+          "main",
+          "-m",
+          "wip",
+        ]);
+        yield* fixture.command(fixture.repo, [
+          "branch",
+          "-f",
+          "new-candidate",
+          candidateCommit.stdout.trim(),
+        ]);
         expect((yield* fixture.service.runNow).counts.failed).toBe(1);
       }),
     ),
@@ -10007,6 +10020,9 @@ it.effect(
           "origin",
           `${fixture.repo}/missing-remote`,
         ]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
 
         const release = yield* Deferred.make<void>();
         const delivered = yield* Deferred.make<void>();
@@ -13704,12 +13720,24 @@ it.effect(
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
 
-        // Once all candidate branches are merged into local main, branch cleanup skips pullRequests.list.
-        fixture.setBeforeGitExecute(undefined);
+        // Once all candidate branches are merged into local main, branch cleanup skips pullRequests.list
+        // and remote main-branch discovery entirely.
+        let mainBranchesCalls = 0;
+        let remoteMainRefsCalls = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mainBranches") mainBranchesCalls += 1;
+            if (input.operation === "StorageCleanup.remoteMainRefs") remoteMainRefsCalls += 1;
+          }),
+        );
         fixture.setOnPullRequestList(Effect.void);
+        const primaryRemoteCallsBefore = fixture.primaryRemoteCalls();
         yield* fixture.command(fixture.repo, ["merge", "--ff-only", "feature"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(0);
+        expect(remoteMainRefsCalls).toBe(0);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore);
 
         // An unmerged branch checked out in the project root must not trigger speculative PR listing.
         yield* fixture.command(fixture.repo, ["checkout", "-b", "project-root-wip"]);
@@ -13718,12 +13746,17 @@ it.effect(
         yield* fixture.command(fixture.repo, ["commit", "-m", "root wip"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(0);
+        expect(remoteMainRefsCalls).toBe(0);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore);
 
-        // A repository without main or master must not trigger speculative PR listing either.
+        // A repository without main or master must still inspect the remote without speculative PR listing.
         yield* fixture.command(fixture.repo, ["branch", "-m", "main", "develop"]);
         yield* fixture.command(fixture.repo, ["branch", "unmerged-only", "HEAD"]);
         yield* fixture.service.runNow;
         expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(mainBranchesCalls).toBe(1);
+        expect(fixture.primaryRemoteCalls()).toBe(primaryRemoteCallsBefore + 1);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
@@ -14164,6 +14197,224 @@ it.effect(
         yield* Deferred.await(mergeDelivered);
         yield* fixture.service.drain;
         expect(fixture.pullRequestListCalls()).toBe(3);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "scopes PR cache invalidation by canonical repository key when a non-Git project handles a merge event",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const bareA = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-bare-a-" }),
+        );
+        yield* fixture.command(bareA, ["init", "--bare", "-b", "main"]);
+        yield* fixture.command(fixture.repo, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/owner/repo-a.git",
+        ]);
+        yield* fixture.command(fixture.repo, [
+          "config",
+          `url.${bareA}.insteadOf`,
+          "https://github.com/owner/repo-a.git",
+        ]);
+        yield* fixture.command(fixture.repo, ["push", "origin", "main"]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+
+        const bareB = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-bare-b-" }),
+        );
+        yield* fixture.command(bareB, ["init", "--bare", "-b", "main"]);
+        const repoB = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-repo-b-" }),
+        );
+        yield* fixture.command(repoB, ["init", "-b", "main"]);
+        yield* fixture.command(repoB, ["config", "user.email", "cleanup@example.test"]);
+        yield* fixture.command(repoB, ["config", "user.name", "Cleanup test"]);
+        yield* fixture.fs.writeFileString(`${repoB}/tracked.txt`, "original\n");
+        yield* fixture.command(repoB, ["add", "."]);
+        yield* fixture.command(repoB, ["commit", "-m", "initial"]);
+        yield* fixture.command(repoB, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/owner/repo-b.git",
+        ]);
+        yield* fixture.command(repoB, [
+          "config",
+          `url.${bareB}.insteadOf`,
+          "https://github.com/owner/repo-b.git",
+        ]);
+        yield* fixture.command(repoB, ["push", "origin", "main"]);
+        const worktreeB = `${fixture.config.worktreesDir}/feature-b`;
+        yield* fixture.command(repoB, ["worktree", "add", "-b", "feature-b", worktreeB]);
+        yield* fixture.fs.writeFileString(`${worktreeB}/feature-b.txt`, "wip\n");
+        yield* fixture.command(worktreeB, ["add", "."]);
+        yield* fixture.command(worktreeB, ["commit", "-m", "wip"]);
+
+        const bareC = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-bare-c-" }),
+        );
+        yield* fixture.command(bareC, ["init", "--bare", "-b", "main"]);
+        const repoC = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-repo-c-" }),
+        );
+        yield* fixture.command(repoC, ["init", "-b", "main"]);
+        yield* fixture.command(repoC, ["config", "user.email", "cleanup@example.test"]);
+        yield* fixture.command(repoC, ["config", "user.name", "Cleanup test"]);
+        yield* fixture.fs.writeFileString(`${repoC}/tracked.txt`, "original\n");
+        yield* fixture.command(repoC, ["add", "."]);
+        yield* fixture.command(repoC, ["commit", "-m", "initial"]);
+        yield* fixture.command(repoC, ["remote", "add", "origin", bareC]);
+        yield* fixture.command(repoC, ["push", "origin", "main"]);
+        const worktreeC = `${fixture.config.worktreesDir}/feature-c`;
+        yield* fixture.command(repoC, ["worktree", "add", "-b", "feature-c", worktreeC]);
+        yield* fixture.fs.writeFileString(`${worktreeC}/feature-c.txt`, "wip\n");
+        yield* fixture.command(worktreeC, ["add", "."]);
+        yield* fixture.command(worktreeC, ["commit", "-m", "wip"]);
+
+        const scratch = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" }),
+        );
+        fixture.setProjectRoots([fixture.repo, repoB, repoC, scratch]);
+        fixture.setPullRequestListResult(mergedPullRequestList([], true));
+
+        const mainBranchesByCwd = new Map<string, number>();
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mainBranches")
+              mainBranchesByCwd.set(input.cwd, (mainBranchesByCwd.get(input.cwd) ?? 0) + 1);
+          }),
+        );
+        const mainBranchesCount = (cwd: string) => mainBranchesByCwd.get(cwd) ?? 0;
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        const mergeQueue = yield* Queue.unbounded<{
+          readonly event: PullRequestService.PullRequestMergeEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerFullSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:non-git-merge-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(0),
+              payload: { projectId: undefined },
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
+        const handleMerge = (merge: PullRequestService.PullRequestMergeEvent) =>
+          Effect.gen(function* () {
+            const delivered = yield* Deferred.make<void>();
+            yield* Queue.offer(mergeQueue, { event: merge, delivered });
+            yield* Deferred.await(delivered);
+            yield* fixture.service.drain;
+          });
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+          Stream.fromQueue(mergeQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.pullRequestListCalls()).toBe(3);
+        expect(mainBranchesCount(fixture.repo)).toBe(1);
+        expect(mainBranchesCount(repoB)).toBe(1);
+        expect(mainBranchesCount(repoC)).toBe(1);
+        expect(
+          fixture
+            .branchPullRequestCalls()
+            .map((call) => call.branch)
+            .sort(),
+        ).toEqual(["feature", "feature-b", "feature-c"]);
+
+        // A merge event on the non-Git project invalidates repo-a plus conservative null-key
+        // entries, leaving repo-b on its quiet cache.
+        yield* TestClock.adjust("30 seconds");
+        yield* handleMerge({
+          projectId: ProjectId.make("project-4"),
+          repository: "owner/repo-a",
+          url: "https://github.com/owner/repo-a/pull/7",
+          number: 7,
+          baseBranch: "main",
+          headBranch: "feature",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* triggerFullSweep;
+        expect(fixture.pullRequestListCalls()).toBe(5);
+        expect(mainBranchesCount(fixture.repo)).toBe(2);
+        expect(mainBranchesCount(repoB)).toBe(1);
+        expect(mainBranchesCount(repoC)).toBe(2);
+        expect(
+          fixture
+            .branchPullRequestCalls()
+            .map((call) => call.branch)
+            .sort(),
+        ).toEqual(["feature", "feature", "feature-b", "feature-c"]);
+
+        // Without a canonical repository key the merge falls back to clearing every repository cache.
+        yield* TestClock.adjust("30 seconds");
+        yield* handleMerge({
+          projectId: ProjectId.make("project-4"),
+          repository: "unknown",
+          url: "not-a-url",
+          number: 101,
+          baseBranch: "main",
+          headBranch: "feature",
+          mergedAt: DateTime.formatIso(at(0)),
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* triggerFullSweep;
+        expect(fixture.pullRequestListCalls()).toBe(8);
+        expect(mainBranchesCount(fixture.repo)).toBe(3);
+        expect(mainBranchesCount(repoB)).toBe(2);
+        expect(mainBranchesCount(repoC)).toBe(3);
+        expect(
+          fixture
+            .branchPullRequestCalls()
+            .map((call) => call.branch)
+            .sort(),
+        ).toEqual(["feature", "feature", "feature", "feature-b", "feature-c"]);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );

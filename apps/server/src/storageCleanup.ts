@@ -661,6 +661,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly branch: string;
       readonly checkedAt: number;
@@ -723,6 +724,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly defaultHead: string | undefined;
       readonly remoteHeads: ReadonlyMap<string, string | null>;
@@ -5666,9 +5668,92 @@ const make = Effect.gen(function* () {
             }
             return;
           }
-          const remote = yield* git
-            .resolvePrimaryRemoteName(cwd)
-            .pipe(Effect.orElseSucceed(() => null));
+          const baseSet = new Set<string>();
+          for (const branch of branches) {
+            if ((branch.name === "main" || branch.name === "master") && branch.sha) {
+              baseSet.add(branch.sha);
+            }
+          }
+          const mergedShasByBranch = new Map<string, Set<string>>();
+          const fallbackBases: string[] = [];
+          const inspectedBases = new Set<string>();
+          type BaseMergedRefs = {
+            readonly mergedCommits: Set<string>;
+            readonly mergedByBranch: Map<string, Set<string>>;
+          };
+          const precheckedTrackingBySha = new Map<string, BaseMergedRefs>();
+          const readMergedRefsForBase = Effect.fnUntraced(function* (base: string) {
+            const mergedResult = yield* git
+              .execute({
+                operation: "StorageCleanup.mergedBranches",
+                cwd,
+                args: [
+                  "for-each-ref",
+                  `--merged=${base}`,
+                  "--format=%(objectname)%00%(refname:strip=2)%00",
+                  "refs/heads/",
+                ],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.option);
+            if (
+              Option.isNone(mergedResult) ||
+              mergedResult.value.exitCode !== 0 ||
+              mergedResult.value.stdoutTruncated
+            ) {
+              return null;
+            }
+            const mergedCommits = new Set<string>();
+            const mergedByBranch = new Map<string, Set<string>>();
+            const fields = mergedResult.value.stdout.split("\0");
+            for (let index = 0; index + 1 < fields.length; index += 2) {
+              const sha = fields[index]!.trim();
+              const name = fields[index + 1]!.trim();
+              if (!sha || !name) continue;
+              mergedCommits.add(sha);
+              const shas = mergedByBranch.get(name) ?? new Set<string>();
+              shas.add(sha);
+              mergedByBranch.set(name, shas);
+            }
+            return { mergedCommits, mergedByBranch } satisfies BaseMergedRefs;
+          });
+          const inspectMergedIntoBase = Effect.fnUntraced(function* (base: string) {
+            if (inspectedBases.has(base)) return;
+            inspectedBases.add(base);
+            const read = precheckedTrackingBySha.get(base) ?? (yield* readMergedRefsForBase(base));
+            if (read === null) {
+              fallbackBases.push(base);
+              return;
+            }
+            // Pair each merged ref name with the exact commit SHA proven merged so a branch moved to
+            // an unmerged commit before `readBranches` can never inherit an earlier merge proof.
+            for (const [name, shas] of read.mergedByBranch) {
+              const existing = mergedShasByBranch.get(name) ?? new Set<string>();
+              for (const sha of shas) existing.add(sha);
+              mergedShasByBranch.set(name, existing);
+            }
+            for (const targetCwd of cwds) {
+              sweepMergedCommitsByBase.set(`${pathKey(targetCwd)}\0${base}`, read.mergedCommits);
+            }
+          });
+          for (const base of baseSet) {
+            yield* inspectMergedIntoBase(base);
+          }
+          const unmergedCandidates: Array<(typeof candidates)[number]> = [];
+          if (baseSet.size > 0 && fallbackBases.length === 0) {
+            for (const branch of candidates) {
+              if (mergedShasByBranch.get(branch.name)?.has(branch.sha) === true) continue;
+              if (yield* isProjectRootCandidate(branch)) continue;
+              unmergedCandidates.push(branch);
+            }
+          }
+          // Once local main/master proves every candidate merged, remote main discovery and
+          // PR listings cannot change any branch outcome.
+          const needsRemoteInspection =
+            baseSet.size === 0 || fallbackBases.length > 0 || unmergedCandidates.length > 0;
+          const remote = needsRemoteInspection
+            ? yield* git.resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null))
+            : null;
           // Batch the repository's merged pull requests once so branches missing from the list
           // need no per-branch lookup. A truncated list cannot prove absence across sweeps.
           let mergedPrBranches: ReadonlySet<string> | null = null;
@@ -5799,77 +5884,6 @@ const make = Effect.gen(function* () {
               ),
             );
           });
-          const baseSet = new Set<string>();
-          for (const branch of branches) {
-            if ((branch.name === "main" || branch.name === "master") && branch.sha) {
-              baseSet.add(branch.sha);
-            }
-          }
-          const mergedShasByBranch = new Map<string, Set<string>>();
-          const fallbackBases: string[] = [];
-          const inspectedBases = new Set<string>();
-          type BaseMergedRefs = {
-            readonly mergedCommits: Set<string>;
-            readonly mergedByBranch: Map<string, Set<string>>;
-          };
-          const precheckedTrackingBySha = new Map<string, BaseMergedRefs>();
-          const readMergedRefsForBase = Effect.fnUntraced(function* (base: string) {
-            const mergedResult = yield* git
-              .execute({
-                operation: "StorageCleanup.mergedBranches",
-                cwd,
-                args: [
-                  "for-each-ref",
-                  `--merged=${base}`,
-                  "--format=%(objectname)%00%(refname:strip=2)%00",
-                  "refs/heads/",
-                ],
-                allowNonZeroExit: true,
-              })
-              .pipe(Effect.option);
-            if (
-              Option.isNone(mergedResult) ||
-              mergedResult.value.exitCode !== 0 ||
-              mergedResult.value.stdoutTruncated
-            ) {
-              return null;
-            }
-            const mergedCommits = new Set<string>();
-            const mergedByBranch = new Map<string, Set<string>>();
-            const fields = mergedResult.value.stdout.split("\0");
-            for (let index = 0; index + 1 < fields.length; index += 2) {
-              const sha = fields[index]!.trim();
-              const name = fields[index + 1]!.trim();
-              if (!sha || !name) continue;
-              mergedCommits.add(sha);
-              const shas = mergedByBranch.get(name) ?? new Set<string>();
-              shas.add(sha);
-              mergedByBranch.set(name, shas);
-            }
-            return { mergedCommits, mergedByBranch } satisfies BaseMergedRefs;
-          });
-          const inspectMergedIntoBase = Effect.fnUntraced(function* (base: string) {
-            if (inspectedBases.has(base)) return;
-            inspectedBases.add(base);
-            const read = precheckedTrackingBySha.get(base) ?? (yield* readMergedRefsForBase(base));
-            if (read === null) {
-              fallbackBases.push(base);
-              return;
-            }
-            // Pair each merged ref name with the exact commit SHA proven merged so a branch moved to
-            // an unmerged commit before `readBranches` can never inherit an earlier merge proof.
-            for (const [name, shas] of read.mergedByBranch) {
-              const existing = mergedShasByBranch.get(name) ?? new Set<string>();
-              for (const sha of shas) existing.add(sha);
-              mergedShasByBranch.set(name, existing);
-            }
-            for (const targetCwd of cwds) {
-              sweepMergedCommitsByBase.set(`${pathKey(targetCwd)}\0${base}`, read.mergedCommits);
-            }
-          });
-          for (const base of baseSet) {
-            yield* inspectMergedIntoBase(base);
-          }
           const baseRefs: string[] = [];
           if (remote !== null) {
             const remoteHeadsKey = `${pathKey(common)}\0${remote}`;
@@ -5922,41 +5936,33 @@ const make = Effect.gen(function* () {
             });
             let precheckedTrackingRefs: ReadonlyMap<string, string> | undefined;
             let preloadMergedPrBranches = false;
-            if (cachedHeads === undefined && baseSet.size > 0) {
-              const unmergedCandidates: Array<(typeof candidates)[number]> = [];
-              for (const branch of candidates) {
-                if (mergedShasByBranch.get(branch.name)?.has(branch.sha) === true) continue;
-                if (yield* isProjectRootCandidate(branch)) continue;
-                unmergedCandidates.push(branch);
-              }
-              if (unmergedCandidates.length > 0) {
-                // Local main/master often lags refs/remotes/<remote>/main|master in worktree
-                // repos; precheck tracking refs locally before speculating on a merged-PR list.
-                const trackingRefs = (["main", "master"] as const).map(
-                  (name) => `refs/remotes/${remote}/${name}`,
-                );
-                precheckedTrackingRefs = yield* readTrackingCommitShas(trackingRefs);
-                for (const trackingRef of trackingRefs) {
-                  const trackingSha = precheckedTrackingRefs.get(trackingRef);
-                  if (trackingSha === undefined) continue;
-                  if (inspectedBases.has(trackingSha) || precheckedTrackingBySha.has(trackingSha)) {
-                    continue;
-                  }
-                  const read = yield* readMergedRefsForBase(trackingSha);
-                  if (read !== null) precheckedTrackingBySha.set(trackingSha, read);
+            if (cachedHeads === undefined && baseSet.size > 0 && unmergedCandidates.length > 0) {
+              // Local main/master often lags refs/remotes/<remote>/main|master in worktree
+              // repos; precheck tracking refs locally before speculating on a merged-PR list.
+              const trackingRefs = (["main", "master"] as const).map(
+                (name) => `refs/remotes/${remote}/${name}`,
+              );
+              precheckedTrackingRefs = yield* readTrackingCommitShas(trackingRefs);
+              for (const trackingRef of trackingRefs) {
+                const trackingSha = precheckedTrackingRefs.get(trackingRef);
+                if (trackingSha === undefined) continue;
+                if (inspectedBases.has(trackingSha) || precheckedTrackingBySha.has(trackingSha)) {
+                  continue;
                 }
-                for (const branch of unmergedCandidates) {
-                  let mergedInTracking = false;
-                  for (const read of precheckedTrackingBySha.values()) {
-                    if (read.mergedByBranch.get(branch.name)?.has(branch.sha) === true) {
-                      mergedInTracking = true;
-                      break;
-                    }
-                  }
-                  if (!mergedInTracking) {
-                    preloadMergedPrBranches = true;
+                const read = yield* readMergedRefsForBase(trackingSha);
+                if (read !== null) precheckedTrackingBySha.set(trackingSha, read);
+              }
+              for (const branch of unmergedCandidates) {
+                let mergedInTracking = false;
+                for (const read of precheckedTrackingBySha.values()) {
+                  if (read.mergedByBranch.get(branch.name)?.has(branch.sha) === true) {
+                    mergedInTracking = true;
                     break;
                   }
+                }
+                if (!mergedInTracking) {
+                  preloadMergedPrBranches = true;
+                  break;
                 }
               }
             }
@@ -6011,6 +6017,7 @@ const make = Effect.gen(function* () {
                   }
                   remoteMainHeadsCache.set(remoteHeadsKey, {
                     common,
+                    canonicalKey: (yield* getMergedPrCacheInfo()).canonicalKey,
                     projectId: project.id,
                     defaultHead,
                     remoteHeads,
@@ -6314,6 +6321,7 @@ const make = Effect.gen(function* () {
                     }
                     unmergedBranchPrCache.set(branchKey, {
                       common,
+                      canonicalKey: (yield* getMergedPrCacheInfo()).canonicalKey,
                       projectId: project.id,
                       branch: branch.name,
                       checkedAt: now,
@@ -8467,8 +8475,47 @@ const make = Effect.gen(function* () {
             projectId: null,
             now,
           });
+          clearPrCachesFallback(mergedBranch);
+          return;
         }
-        clearPrCachesFallback(mergedBranch);
+        for (const [key, entry] of unmergedBranchPrCache) {
+          if (
+            (entry.projectId === merge.projectId ||
+              entry.canonicalKey === null ||
+              entry.canonicalKey === mergedCanonicalKey) &&
+            (mergedBranch === null || entry.branch === mergedBranch)
+          ) {
+            unmergedBranchPrCache.delete(key);
+          }
+        }
+        for (const [key, entry] of unmergedCommitPrCache) {
+          if (
+            entry.common === null ||
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            unmergedCommitPrCache.delete(key);
+          }
+        }
+        for (const [key, entry] of mergedPrBranchesCache) {
+          if (
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            mergedPrBranchesCache.delete(key);
+          }
+        }
+        for (const [key, entry] of remoteMainHeadsCache) {
+          if (
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            remoteMainHeadsCache.delete(key);
+          }
+        }
         return;
       }
       const realCommon = yield* fs
@@ -8487,7 +8534,9 @@ const make = Effect.gen(function* () {
       };
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
-          (matchesCommon(entry.common) || entry.projectId === merge.projectId) &&
+          (matchesCommon(entry.common) ||
+            entry.projectId === merge.projectId ||
+            (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)) &&
           (mergedBranch === null || entry.branch === mergedBranch)
         ) {
           unmergedBranchPrCache.delete(key);
@@ -8513,7 +8562,11 @@ const make = Effect.gen(function* () {
         }
       }
       for (const [key, entry] of remoteMainHeadsCache) {
-        if (matchesCommon(entry.common) || entry.projectId === merge.projectId) {
+        if (
+          matchesCommon(entry.common) ||
+          entry.projectId === merge.projectId ||
+          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+        ) {
           remoteMainHeadsCache.delete(key);
         }
       }
