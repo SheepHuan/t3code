@@ -62,7 +62,7 @@ import * as BotMemoryService from "./BotMemoryService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
-import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
+import { BOT_FOLDER, buildBotAgentsMd, formatBotReplyLanguageDirective } from "./botCharter.ts";
 import {
   isAutoWatchableOpenPullRequest,
   isPostUnwatchConflictCandidate,
@@ -197,6 +197,7 @@ function formatOrphanPrWake(
   items: ReadonlyArray<ActionableOrphanPullRequest>,
   autoRemediate: boolean,
   environmentId: Parameters<typeof formatThreadLink>[0]["environmentId"],
+  replyLanguage: ServerSettings["botReplyLanguage"],
 ): string {
   const guidance = autoRemediate
     ? "Launch or reuse a worktree thread on the PR branch (`t3_thread_launch` / `t3_thread_send`) to inspect and remediate these issues, then report back to the user."
@@ -214,6 +215,7 @@ function formatOrphanPrWake(
     ...lines,
     "",
     guidance,
+    formatBotReplyLanguageDirective(replyLanguage),
   ].join("\n");
 }
 
@@ -221,6 +223,7 @@ function formatStaleRunWake(
   botName: string,
   items: ReadonlyArray<StaleThreadCandidate>,
   environmentId: Parameters<typeof formatThreadLink>[0]["environmentId"],
+  replyLanguage: ServerSettings["botReplyLanguage"],
 ): string {
   const lines = items.map(({ thread, elapsedMinutes }) => {
     const link = formatThreadLink({ environmentId, threadId: thread.id }, thread.title);
@@ -230,6 +233,8 @@ function formatStaleRunWake(
     `${effectiveBotName(botName)} stale run watchdog detected potentially stalled thread(s):`,
     "",
     ...lines,
+    "",
+    formatBotReplyLanguageDirective(replyLanguage),
   ].join("\n");
 }
 
@@ -492,6 +497,7 @@ const make = Effect.gen(function* () {
           autoRemediate: settings.botAutoRemediate,
           customInstructions: settings.botCustomInstructions,
           threadMemoryHandoff: settings.botThreadMemoryHandoff,
+          replyLanguage: settings.botReplyLanguage,
         });
         if (existing === expected) return;
         if (latestCharterSettings !== settings) return;
@@ -1433,6 +1439,7 @@ const make = Effect.gen(function* () {
             actionableOrphanPrs,
             freshWakeSettings.botAutoRemediate,
             environmentId,
+            freshWakeSettings.botReplyLanguage,
           ),
         });
       }
@@ -1533,7 +1540,12 @@ const make = Effect.gen(function* () {
       kind: "stale-runs",
       outcome: "updated",
       summary,
-      text: formatStaleRunWake(settings.botName, newlyStale, environmentId),
+      text: formatStaleRunWake(
+        settings.botName,
+        newlyStale,
+        environmentId,
+        settings.botReplyLanguage,
+      ),
     });
   });
 

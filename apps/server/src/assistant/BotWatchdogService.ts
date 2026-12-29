@@ -69,7 +69,7 @@ import { BotLaneStateStore } from "./BotLaneStateStore.ts";
 import { BotSemanticInspector } from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
 import { BotSupervisionLaneService } from "./BotSupervisionLaneService.ts";
-import { resolveBotWorkspaceDir } from "./botCharter.ts";
+import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
 
 /** 30s–60s zero-token deterministic probe. */
 const WATCHDOG_TIER1_INTERVAL: Duration.Duration = Duration.seconds(45);
@@ -1023,6 +1023,7 @@ const make = Effect.gen(function* () {
                 }),
           ),
         );
+    const languageDirective = formatBotReplyLanguageDirective(settings.botReplyLanguage);
     if (alerts.length === 1) {
       const alert = alerts[0]!;
       const alertKey = (alert.dedupeKey ?? alert.fingerprint).replaceAll("\0", ":");
@@ -1034,7 +1035,7 @@ const make = Effect.gen(function* () {
       yield* send({
         commandId: CommandId.make(`server:bot-watchdog-alert:${boundedIdBase}`),
         messageId: MessageId.make(`bot-watchdog-alert:${boundedIdBase}`),
-        text: alert.text,
+        text: `${alert.text}\n\n${languageDirective}`,
         summary: alert.summary,
       });
       return;
@@ -1051,6 +1052,8 @@ const make = Effect.gen(function* () {
       `${effectiveBotName(settings.botName)} watchdog raised ${alerts.length} alerts across supervised threads.`,
       "",
       ...alerts.map((alert, index) => `## ${index + 1}. ${alert.summary}\n${alert.text}`),
+      "",
+      languageDirective,
     ].join("\n\n");
     yield* send({
       commandId: CommandId.make(`server:bot-watchdog-alert-batch:${batchDigest}`),
@@ -1093,8 +1096,20 @@ const make = Effect.gen(function* () {
         .buildRecoveryAnchor(laneTargetOf(input.threadId))
         .pipe(Effect.orElseSucceed(() => null))) ??
       "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>";
+    const currentSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const isBotOrLaneThread =
+      isBotLaneThreadId(input.threadId) ||
+      (currentSettings?.botThreadId !== null && currentSettings?.botThreadId === input.threadId);
     // The anchor alone is context, not an instruction: always append the resume directive.
-    const text = `${anchor}\n\nThe previous run was interrupted before it settled. Before repeating any action with side effects, check whether it already took effect, then continue from where it stopped and report the outcome.`;
+    const text = [
+      anchor,
+      "The previous run was interrupted before it settled. Before repeating any action with side effects, check whether it already took effect, then continue from where it stopped and report the outcome.",
+      ...(isBotOrLaneThread
+        ? [formatBotReplyLanguageDirective(currentSettings?.botReplyLanguage)]
+        : []),
+    ].join("\n\n");
     const commandId = CommandId.make(
       `server:bot-watchdog-resume:${input.threadId}:${input.runId}:${input.commandKey}`,
     );

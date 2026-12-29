@@ -11,6 +11,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -136,6 +137,9 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   const barOverlap = useBarOverlap();
 
   const targets = useActiveBotTargets();
+  const machineKindByEnvId = new Map(
+    targets.map((target) => [target.environmentId, target.machineKind ?? "server"]),
+  );
   const overviewsByEnv = useAllConnectedBotOverviews();
   const threadShells = useQuietThreadShells();
   const projects = useProjects();
@@ -314,8 +318,13 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
               accessibilityRole="button"
               accessibilityLabel={gt`Switch handoff target: ${{ machine: dispatchTarget.label }}`}
               onPress={cycleHandoffTarget}
-              className="rounded-full border border-border/60 bg-subtle px-2.5 py-1 active:bg-card"
+              className="flex-row items-center gap-1 rounded-md border border-border/60 bg-subtle px-2 py-1 active:bg-card"
             >
+              <EnvironmentMachineSymbol
+                kind={dispatchTarget.machineKind ?? "server"}
+                size={11}
+                tintColorClassName="text-foreground-muted"
+              />
               <Text
                 data-privacy="project"
                 className="text-2xs font-t3-medium text-foreground"
@@ -372,7 +381,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                 accessibilityState={{ selected: validFilterEnvId === null }}
                 onPress={() => setFilterEnvironmentId(null)}
                 className={cn(
-                  "min-h-8 flex-row items-center gap-1.5 rounded-full border px-3 py-1",
+                  "min-h-8 flex-row items-center gap-1.5 rounded-md border px-2.5 py-1",
                   validFilterEnvId === null
                     ? "border-foreground bg-foreground"
                     : "border-border/60 bg-subtle active:bg-card",
@@ -419,17 +428,17 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                       setHandoffEnvironmentId(target.environmentId);
                     }}
                     className={cn(
-                      "min-h-8 flex-row items-center gap-1.5 rounded-full border px-3 py-1",
+                      "min-h-8 flex-row items-center gap-1.5 rounded-md border px-2.5 py-1",
                       selected
                         ? "border-foreground bg-foreground"
                         : "border-border/60 bg-subtle active:bg-card",
                     )}
                   >
-                    {hasDanger ? (
-                      <View className="size-1.5 shrink-0 rounded-full bg-danger-foreground" />
-                    ) : pendingCount > 0 ? (
-                      <View className="size-1.5 shrink-0 rounded-full bg-warning-foreground" />
-                    ) : null}
+                    <EnvironmentMachineSymbol
+                      kind={target.machineKind ?? "server"}
+                      size={12}
+                      tintColorClassName={selected ? "text-screen" : "text-foreground-muted"}
+                    />
                     <Text
                       data-privacy="project"
                       className={cn(
@@ -440,6 +449,11 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                     >
                       {target.label}
                     </Text>
+                    {hasDanger ? (
+                      <View className="size-1.5 shrink-0 rounded-full bg-danger-foreground" />
+                    ) : pendingCount > 0 ? (
+                      <View className="size-1.5 shrink-0 rounded-full bg-warning-foreground" />
+                    ) : null}
                     {pendingCount > 0 ? (
                       <Text
                         className={cn(
@@ -511,6 +525,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                       item={entry.item}
                       inbox={inbox.actionsFor(entry)}
                       environmentLabel={showAllMachines ? entry.environmentLabel : null}
+                      environmentMachineKind={machineKindByEnvId.get(entry.environmentId)}
                       onOpenThread={(threadId) => openThreadAndClose(threadId, entry.environmentId)}
                     />
                   ))}
@@ -526,6 +541,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                       key={receipt.id}
                       receipt={receipt}
                       showEnvironment={showAllMachines}
+                      environmentMachineKind={machineKindByEnvId.get(receipt.environmentId)}
                     />
                   ))}
                 </View>
@@ -588,13 +604,20 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                         </View>
                         <View className="flex-row flex-wrap items-center gap-1.5 pl-4">
                           {showAllMachines ? (
-                            <Text
-                              data-privacy="project"
-                              className="rounded-full bg-secondary px-2 py-0.5 text-2xs font-t3-medium text-foreground-muted"
-                              numberOfLines={1}
-                            >
-                              {row.environmentLabel}
-                            </Text>
+                            <View className="flex-row items-center gap-1 rounded-md border border-border/60 bg-secondary px-1.5 py-0.5">
+                              <EnvironmentMachineSymbol
+                                kind={row.environmentMachineKind}
+                                size={11}
+                                tintColorClassName="text-foreground-muted"
+                              />
+                              <Text
+                                data-privacy="project"
+                                className="text-2xs font-t3-medium text-foreground-muted"
+                                numberOfLines={1}
+                              >
+                                {row.environmentLabel}
+                              </Text>
+                            </View>
                           ) : null}
                           {row.projectTitle !== null ? (
                             <Text
@@ -639,13 +662,30 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                       className="gap-3 rounded-2xl border border-border/60 bg-card p-3.5"
                     >
                       <View className="flex-row items-center justify-between gap-2">
-                        <Text
-                          data-privacy="project"
-                          className="min-w-0 flex-1 text-xs font-t3-semibold text-foreground"
-                          numberOfLines={1}
-                        >
-                          {showAllMachines ? `${target.label} · ${targetBotName}` : targetBotName}
-                        </Text>
+                        <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                          {showAllMachines ? (
+                            <View className="flex-row items-center gap-1 rounded-md border border-border/60 bg-secondary px-1.5 py-0.5">
+                              <EnvironmentMachineSymbol
+                                kind={target.machineKind ?? "server"}
+                                size={11}
+                                tintColorClassName="text-foreground-muted"
+                              />
+                              <Text
+                                data-privacy="project"
+                                className="text-2xs font-t3-medium text-foreground-muted"
+                                numberOfLines={1}
+                              >
+                                {target.label}
+                              </Text>
+                            </View>
+                          ) : null}
+                          <Text
+                            className="min-w-0 flex-1 text-xs font-t3-semibold text-foreground"
+                            numberOfLines={1}
+                          >
+                            {targetBotName}
+                          </Text>
+                        </View>
                       </View>
                       <View className="flex-row items-center justify-between gap-3">
                         <View className="min-w-0 flex-1">

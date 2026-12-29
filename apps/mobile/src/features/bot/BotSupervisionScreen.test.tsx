@@ -416,6 +416,10 @@ vi.mock("../../state/bot", () => ({
   useAllConnectedBotWorkItems: (enabled = true) =>
     enabled ? mocks.allConnectedWorkItems : new Map(),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- mocks native EnvironmentMachineSymbol in this jsdom test harness.
+vi.mock("../../components/EnvironmentMachineSymbol", () => ({
+  EnvironmentMachineSymbol: ({ kind }: { readonly kind: string }) => <i data-machine-kind={kind} />,
+}));
 
 import { InspectorSheetContext } from "../layout/inspector-sheet-context";
 import { BotMissionInspector, type BotMissionTab } from "./BotMissionInspector";
@@ -1230,16 +1234,21 @@ describe("BotMissionInspector queue tab", () => {
     };
     renderInspector();
 
-    expect(buttonByLabel("Open supervision")).toBeDefined();
+    expect(buttonByLabel("Open thread to handle")).toBeDefined();
     expect(buttonByLabel("Dismiss")).toBeDefined();
-    act(() => buttonByLabel("Open supervision")!.click());
+    expect(menuButton("open_lane")?.textContent?.trim()).toBe("Supervision log");
+    act(() => buttonByLabel("Open thread to handle")!.click());
+    expect(mocks.onOpenThread).toHaveBeenCalledWith(THREAD);
+
+    mocks.onOpenThread.mockClear();
+    act(() => menuButton("open_lane")!.click());
     expect(mocks.onOpenThread).toHaveBeenCalledWith(LANE);
 
     mocks.onOpenThread.mockClear();
     mocks.overview = { ...overview, inboxItems: [laneAttentionItem], lanes: [] };
     renderInspector();
-    expect(buttonByLabel("Open supervision")).toBeUndefined();
-    act(() => buttonByLabel("Open thread")!.click());
+    expect(menuButton("open_lane")).toBeNull();
+    act(() => buttonByLabel("Open thread to handle")!.click());
     expect(mocks.onOpenThread).toHaveBeenCalledWith(THREAD);
   });
 });

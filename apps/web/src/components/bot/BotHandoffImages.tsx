@@ -118,7 +118,7 @@ export interface BotHandoffImagesController {
 
 export function useBotHandoffImages(options?: {
   readonly enableWindowPaste?: boolean;
-  readonly focusInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  readonly focusInputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null> | undefined;
 }): BotHandoffImagesController {
   const m = useMessages();
   const ownerWindow = useOwnerWindow();

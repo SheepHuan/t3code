@@ -1,10 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
   canDismissBotRouterInboxItem,
+  formatBotInboxHeadline,
+  formatBotInboxKindLabel,
   formatBotInboxSummary,
   formatDeliveryPullRequestShortRef,
   formatIssueTrackerLabel,
+  isSafeBotExternalUrl,
+  resolveBotLaneAttention,
 } from "@t3tools/client-runtime/bot-inbox";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -13,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   botLaneTargetThreadId,
+  resolveEnvironmentMachineKind,
   type BotRouterInboxItem,
   type EnvironmentId,
   type ProjectId,
@@ -27,15 +31,13 @@ import {
   CheckIcon,
   ChevronDownIcon,
   EllipsisIcon,
-  GitBranchIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { updateBotSupervision } from "../../lib/botSupervisionUpdates";
 import { cn } from "../../lib/utils";
-import { isSensitiveBranchName } from "../../privacy/privacyMode";
-import { useProjects, useQuietThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
@@ -44,8 +46,9 @@ import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuSeparator, MenuTrigger } 
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { BotEnvironmentTag } from "./botBriefShared";
 import { BotPetIcon } from "./BotPetIcon";
-import { botDecisionQuestionMsg, isBotApprovalPreviewTruncated } from "./botPetState";
+import { isBotApprovalPreviewTruncated } from "./botPetState";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import type { BotInboxActions } from "./useBotInboxActions";
 
@@ -129,6 +132,10 @@ export function BotReviewView({
   const navigate = useNavigate();
   const threads = useQuietThreadShells();
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const environmentMachineKind = resolveEnvironmentMachineKind(
+    serverConfigs.get(environmentId) ?? null,
+  );
   const canManageSupervision = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
@@ -377,7 +384,35 @@ export function BotReviewView({
 
     const primary =
       item.kind === "approval" ? null : inbox.resolvePrimaryAction(item, primaryOptions);
+    const kindLabel = formatBotInboxKindLabel(item, m);
+    const headline = formatBotInboxHeadline(item, m);
     const summaryBody = formatBotInboxSummary(item, m);
+    const showSummaryBody =
+      summaryBody.trim() !== "" &&
+      summaryBody.trim() !== headline.trim() &&
+      summaryBody.trim() !== item.targetTitle.trim();
+    const laneAttention = resolveBotLaneAttention(item);
+    const matchedLanePr =
+      laneAttention !== null && activeThreadShell !== null
+        ? activeThreadShell.pullRequests.find((pr) => {
+            if (
+              laneAttention.prRef !== undefined &&
+              `${pr.repository}#${pr.number}`.toLowerCase() === laneAttention.prRef.toLowerCase()
+            ) {
+              return true;
+            }
+            return laneAttention.prNumber !== undefined && pr.number === laneAttention.prNumber;
+          })
+        : undefined;
+    const resolvedPrRef = (
+      laneAttention?.prRef ??
+      (matchedLanePr !== undefined ? `${matchedLanePr.repository}#${matchedLanePr.number}` : "")
+    ).trim();
+    const resolvedPrUrl = isSafeBotExternalUrl(laneAttention?.prUrl)
+      ? laneAttention.prUrl
+      : isSafeBotExternalUrl(matchedLanePr?.url)
+        ? matchedLanePr.url
+        : null;
     const timeLabel = formatRelativeTimeLabel(item.createdAt, undefined, m);
     const canDismissItem = inbox.permissions.canDismiss && canDismissBotRouterInboxItem(item);
     const canMute = inbox.permissions.canAct && targetThreadId !== null;
@@ -386,7 +421,6 @@ export function BotReviewView({
       delivery.canSkipRelease === true &&
       inbox.permissions.canSkipRelease &&
       inbox.permissions.canRefreshDelivery;
-    const branchName = activeThreadShell?.branch?.trim() ?? "";
 
     const isWatchdogItem =
       item.kind === "watchdog_circuit_open" || item.kind === "watchdog_confirmation";
@@ -396,6 +430,14 @@ export function BotReviewView({
     const deliveryServices = delivery?.services ?? [];
     const issueTrackerLabel =
       issueCreate === undefined ? null : formatIssueTrackerLabel(issueCreate.tracker);
+    const isGenericFallbackKind =
+      item.kind !== "approval" &&
+      quickQuestion === null &&
+      item.kind !== "user_input" &&
+      !isWatchdogItem &&
+      triage === undefined &&
+      !(item.kind === "delivery_attention" && delivery !== undefined) &&
+      item.kind !== "issue_create_confirm";
 
     return (
       <div className="flex h-full min-h-0 flex-col">
@@ -413,18 +455,17 @@ export function BotReviewView({
                 {gt`Queue`}
               </Button>
               <Badge variant={itemBadgeVariant(item)} size="sm">
-                {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+                {kindLabel}
               </Badge>
-              <span data-privacy="project" className="font-medium text-foreground/80">
-                {environmentLabel}
-              </span>
+              <BotEnvironmentTag
+                label={environmentLabel}
+                machineKind={environmentMachineKind}
+                size="xs"
+              />
               {activeProjectTitle !== null ? (
-                <>
-                  <span aria-hidden>·</span>
-                  <span data-privacy="project" className="truncate">
-                    {activeProjectTitle}
-                  </span>
-                </>
+                <span data-privacy="project" className="truncate">
+                  {activeProjectTitle}
+                </span>
               ) : null}
               {timeLabel !== "" ? (
                 <span className="ml-auto shrink-0 tabular-nums text-2xs text-muted-foreground">
@@ -434,30 +475,21 @@ export function BotReviewView({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <h2 className="text-lg font-semibold leading-snug text-foreground">
-                {m(botDecisionQuestionMsg(item))}
-              </h2>
-              <p
-                data-privacy="title"
-                className="text-sm font-medium leading-snug text-foreground/90"
-              >
-                {item.targetTitle}
-              </p>
-              {branchName !== "" ? (
-                <div className="flex items-center gap-1.5 text-2xs font-mono text-muted-foreground">
-                  <GitBranchIcon aria-hidden strokeWidth={1.5} className="size-3 shrink-0" />
-                  <span
-                    data-privacy={isSensitiveBranchName(branchName) ? "title" : undefined}
-                    className="truncate"
-                  >
-                    {branchName}
+              <h2 className="text-lg font-semibold leading-snug text-foreground">{headline}</h2>
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm leading-snug">
+                <span data-privacy="title" className="font-medium text-foreground/85">
+                  {item.targetTitle}
+                </span>
+                {resolvedPrRef !== "" && !item.targetTitle.includes(resolvedPrRef) ? (
+                  <span data-privacy="title" className="font-mono text-xs text-muted-foreground">
+                    {resolvedPrRef}
                   </span>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
 
             <div className="flex flex-col gap-3 rounded-xl bg-muted/45 px-4 py-3.5">
-              {summaryBody.trim() !== "" ? (
+              {showSummaryBody ? (
                 <p
                   data-privacy="message"
                   className="text-sm leading-relaxed whitespace-pre-wrap text-foreground/90"
@@ -969,19 +1001,28 @@ export function BotReviewView({
                     onClick={() => void inbox.dismiss(item)}
                   >
                     {activeAction === "dismiss" ? <Spinner size="xs" /> : null}
-                    {gt`Dismiss`}
+                    {gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
                   </Button>
                 ) : null}
               </>
             ) : (
               <>
-                {laneExists && laneThreadId !== null ? (
+                {openThreadId !== null ? (
+                  <Button size="sm" variant="default" onClick={() => openItemThread(openThreadId)}>
+                    {gt`Open thread to handle`}
+                  </Button>
+                ) : laneExists && laneThreadId !== null ? (
                   <Button size="sm" variant="default" onClick={() => onOpenLane(laneThreadId)}>
                     {gt`Open supervision`}
                   </Button>
-                ) : openThreadId !== null ? (
-                  <Button size="sm" variant="default" onClick={() => openItemThread(openThreadId)}>
-                    {gt`Open thread`}
+                ) : null}
+                {resolvedPrUrl !== null ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    render={<a href={resolvedPrUrl} target="_blank" rel="noopener noreferrer" />}
+                  >
+                    {gt`View PR`}
                     <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
                   </Button>
                 ) : null}
@@ -993,15 +1034,25 @@ export function BotReviewView({
                     onClick={() => void inbox.dismiss(item)}
                   >
                     {activeAction === "dismiss" ? <Spinner size="xs" /> : null}
-                    {gt`Dismiss`}
+                    {gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
                   </Button>
                 ) : null}
               </>
             )}
 
-            {openThreadId !== null &&
-            !(item.kind === "approval" && !canDirectApprove) &&
-            !(item.kind === "user_input" && quickQuestion === null) ? (
+            {isGenericFallbackKind &&
+            openThreadId !== null &&
+            laneExists &&
+            laneThreadId !== null ? (
+              <span className="ml-auto flex shrink-0">
+                <Button size="sm" variant="ghost-muted" onClick={() => onOpenLane(laneThreadId)}>
+                  {gt`Supervision log`}
+                </Button>
+              </span>
+            ) : !isGenericFallbackKind &&
+              openThreadId !== null &&
+              !(item.kind === "approval" && !canDirectApprove) &&
+              !(item.kind === "user_input" && quickQuestion === null) ? (
               <span className="ml-auto flex shrink-0">
                 <Button size="sm" variant="ghost" onClick={() => openItemThread(openThreadId)}>
                   {gt`Open thread`}
@@ -1111,9 +1162,7 @@ export function BotReviewView({
                               aria-hidden
                               className={cn("size-1.5 shrink-0 rounded-full", itemDotClass(item))}
                             />
-                            <span className="truncate">
-                              {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
-                            </span>
+                            <span className="truncate">{formatBotInboxKindLabel(item, m)}</span>
                           </span>
                           {timeLabel !== "" ? (
                             <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">

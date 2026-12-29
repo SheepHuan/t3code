@@ -1,7 +1,7 @@
 import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
   BOT_SUPERVISION_LANE_ERROR_LABEL,
   compareBotSupervisionLanes,
+  formatBotInboxKindLabel,
   formatBotSupervisionLaneHeadline,
   hasBotSupervisionLaneError,
   hasQueueDockContent,
@@ -149,7 +149,7 @@ export function BotQueueDock({
                     className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-foreground/5"
                   >
                     <span className="shrink-0 rounded-md bg-secondary px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                      {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+                      {formatBotInboxKindLabel(item, m)}
                     </span>
                     <button
                       type="button"
