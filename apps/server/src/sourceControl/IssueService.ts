@@ -80,14 +80,26 @@ class DiscoveryKey extends Persistable.Class<{
     return Hash.string(this.key);
   }
 }
+export interface TrackerProjectRoot {
+  readonly cwd: string;
+  readonly identity: OrchestrationProjectShell["repositoryIdentity"];
+}
+
 export class IssueService extends Context.Service<
   IssueService,
   {
     readonly trackerSources: Effect.Effect<
       {
         readonly scratchRoot: Option.Option<string>;
-        readonly forProject: (project: OrchestrationProjectShell) => Effect.Effect<{
+        readonly forProject: (
+          project: OrchestrationProjectShell,
+          options?: {
+            readonly roots?: ReadonlyArray<TrackerProjectRoot>;
+            readonly refreshRepository?: boolean;
+          },
+        ) => Effect.Effect<{
           readonly sources: ReadonlyArray<IssueSource>;
+          readonly provider?: IssueSource["provider"];
           readonly failure?: RequirementIssueError;
         }>;
       },
@@ -144,18 +156,63 @@ export const make = Effect.gen(function* () {
       (cause) => new RequirementIssueError({ operation: "settings", reason: "unavailable", cause }),
     ),
   );
-  const resolveSources = Effect.fn("IssueService.resolveSources")(function* (
+  const extraProjectPaths = (project: OrchestrationProjectShell): ReadonlyArray<string> =>
+    [
+      ...new Set([
+        ...(project.workspaceConfig?.roots ?? []).map((root) => root.sourcePath),
+        ...(project.trackedFolders ?? []).map((folder) => folder.path),
+      ]),
+    ].filter((folderPath) => folderPath !== project.workspaceRoot);
+
+  type ResolvedProjectRoot = {
+    readonly cwd: string;
+    readonly identity: OrchestrationProjectShell["repositoryIdentity"];
+    readonly failure?: RequirementIssueError;
+  };
+
+  const resolveProjectRoots = Effect.fn("IssueService.resolveProjectRoots")(function* (
     project: OrchestrationProjectShell,
-    saved: ServerSettings,
-    refresh = false,
-    refreshRepository = refresh,
+    refreshRepository: boolean,
   ) {
-    const { id: projectId, workspaceRoot: cwd } = project;
-    const manual = saved.issueProjectSources[projectId] ?? [];
+    const primary: ResolvedProjectRoot = {
+      cwd: project.workspaceRoot,
+      identity: project.repositoryIdentity,
+    };
+    const extraPaths = extraProjectPaths(project);
+    if (extraPaths.length === 0) return [primary] as ReadonlyArray<ResolvedProjectRoot>;
+    const extras = yield* Effect.forEach(
+      extraPaths,
+      (folderPath) =>
+        projects.getShell(project.id, folderPath, refreshRepository ? "refresh" : "resolve").pipe(
+          Effect.map((shell): ResolvedProjectRoot => ({
+            cwd: folderPath,
+            identity: Option.isSome(shell) ? shell.value.repositoryIdentity : null,
+          })),
+          Effect.catch((cause) =>
+            Effect.succeed<ResolvedProjectRoot>({
+              cwd: folderPath,
+              identity: null,
+              failure: new RequirementIssueError({
+                operation: "repository",
+                reason: "unavailable",
+                cause,
+              }),
+            }),
+          ),
+        ),
+      { concurrency: 4 },
+    );
+    return [primary, ...extras] as ReadonlyArray<ResolvedProjectRoot>;
+  });
+
+  const resolveRootSources = Effect.fn("IssueService.resolveRootSources")(function* (
+    root: ResolvedProjectRoot,
+    saved: ServerSettings,
+    refresh: boolean,
+    refreshRepository: boolean,
+  ) {
+    const { cwd, identity } = root;
     const automatic: IssueSource[] = [];
-    const scratchRoot = yield* managedFolders.scratchRoot;
-    const isScratch = Option.isSome(scratchRoot) && cwd === scratchRoot.value;
-    const identity = project.repositoryIdentity;
     const originUrl = identity?.origin?.remoteUrl;
     const selected = identity?.issueRepository;
     const remote =
@@ -178,7 +235,7 @@ export const make = Effect.gen(function* () {
           }
         : null;
     const handle =
-      isScratch || identity?.hasLocalOrigin || selected === null
+      root.failure !== undefined || identity?.hasLocalOrigin || selected === null
         ? undefined
         : yield* providers
             .resolveHandle({
@@ -190,7 +247,7 @@ export const make = Effect.gen(function* () {
             })
             .pipe(Effect.result);
     let repository: string | null = null;
-    let failure: RequirementIssueError | undefined;
+    let failure: RequirementIssueError | undefined = root.failure;
     if (handle?._tag === "Success" && handle.success.context) {
       const { provider, context } = handle.success;
       repository =
@@ -242,18 +299,95 @@ export const make = Effect.gen(function* () {
         cause: handle.failure,
       });
     const repositoryKind =
-      projectIssueProvider(repositoryIssueKind(project.repositoryIdentity), []) ??
+      projectIssueProvider(repositoryIssueKind(identity), []) ??
       (handle?._tag === "Success" && handle.success.context
         ? handle.success.provider.kind
         : undefined);
+    return {
+      cwd,
+      repository,
+      repositoryKind,
+      automatic,
+      ...(failure ? { failure } : {}),
+    };
+  });
+
+  const selectProjectIssueProvider = (
+    rootKinds: ReadonlyArray<string | undefined>,
+    manual: readonly IssueSource[],
+    meituanEnabled: boolean,
+  ): string | undefined => {
+    const availableProviders: Array<IssueSource["provider"]> = [];
+    for (const kind of rootKinds) {
+      const provider = projectIssueProvider(kind, []);
+      if (
+        provider !== undefined &&
+        (provider !== "meituan" || meituanEnabled) &&
+        !availableProviders.includes(provider)
+      ) {
+        availableProviders.push(provider);
+      }
+    }
+    if (availableProviders.length > 1) {
+      const configured = manual.find((source) =>
+        availableProviders.includes(source.provider),
+      )?.provider;
+      if (configured !== undefined) return configured;
+    }
+    return availableProviders[0] ?? rootKinds.find((kind) => kind !== undefined);
+  };
+
+  const resolveSources = Effect.fn("IssueService.resolveSources")(function* (
+    project: OrchestrationProjectShell,
+    saved: ServerSettings,
+    refresh = false,
+    refreshRepository = refresh,
+    preResolvedRoots?: ReadonlyArray<ResolvedProjectRoot>,
+  ) {
+    const { id: projectId, workspaceRoot: cwd } = project;
+    const manual = saved.issueProjectSources[projectId] ?? [];
+    const meituanEnabled = isMeituanServiceEnabled(saved, "requirements");
+    const scratchRoot = yield* managedFolders.scratchRoot;
+    const isScratch = Option.isSome(scratchRoot) && cwd === scratchRoot.value;
+    const rootResults = isScratch
+      ? []
+      : yield* Effect.forEach(
+          preResolvedRoots ?? (yield* resolveProjectRoots(project, refreshRepository)),
+          (root) => resolveRootSources(root, saved, refresh, refreshRepository),
+          { concurrency: 4 },
+        );
+    const automatic: IssueSource[] = [];
+    const sourceCwds = new Map<string, string>();
+    for (const root of rootResults) {
+      for (const source of root.automatic) {
+        automatic.push(source);
+        const key = issueSourceKey(source);
+        if (!sourceCwds.has(key)) sourceCwds.set(key, root.cwd);
+      }
+    }
+    const repository = rootResults.find((root) => root.repository !== null)?.repository ?? null;
+    const repositoryKind = selectProjectIssueProvider(
+      rootResults.map((root) => root.repositoryKind),
+      manual,
+      meituanEnabled,
+    );
+    const rootFailures = rootResults.flatMap((root) =>
+      root.failure === undefined ? [] : [{ provider: root.repositoryKind, failure: root.failure }],
+    );
+    const failure = rootFailures[0]?.failure;
+    const effectiveCwd =
+      rootResults.find((root) => root.repository !== null || root.repositoryKind !== undefined)
+        ?.cwd ?? cwd;
     const sources = normalizedSources(
       mergeProjectIssueSources(automatic, manual, repositoryKind).filter(
-        (source) => source.provider !== "meituan" || isMeituanServiceEnabled(saved, "requirements"),
+        (source) => source.provider !== "meituan" || meituanEnabled,
       ),
     );
     const provider = projectIssueProvider(repositoryKind, automatic.length ? automatic : manual);
     return {
-      cwd,
+      cwd: effectiveCwd,
+      sourceCwds,
+      rootFailures,
       projectId,
       repository,
       ...(provider ? { provider } : {}),
@@ -267,17 +401,38 @@ export const make = Effect.gen(function* () {
     refresh = false,
     refreshRepository = refresh,
   ) {
-    const project = yield* projects
+    const saved = yield* savedSettings;
+    const primaryLookup = yield* projects
       .getShell(id, undefined, refreshRepository ? "refresh" : "resolve")
       .pipe(
         Effect.mapError(
           (cause) =>
             new RequirementIssueError({ operation: "repository", reason: "unavailable", cause }),
         ),
+        Effect.result,
       );
-    if (Option.isNone(project))
+    if (primaryLookup._tag === "Failure") {
+      // A multi-root project may still have healthy child roots even if its primary folder moved
+      // or was deleted; fall back to peek so child roots can still be resolved independently.
+      const peeked = yield* projects.getShell(id, undefined, "peek").pipe(Effect.option);
+      if (
+        Option.isSome(peeked) &&
+        Option.isSome(peeked.value) &&
+        extraProjectPaths(peeked.value.value).length > 0
+      ) {
+        const shell = peeked.value.value;
+        const resolvedRoots = yield* resolveProjectRoots(shell, refreshRepository);
+        const roots: ReadonlyArray<ResolvedProjectRoot> = [
+          { cwd: shell.workspaceRoot, identity: null, failure: primaryLookup.failure },
+          ...resolvedRoots.slice(1),
+        ];
+        return yield* resolveSources(shell, saved, refresh, refreshRepository, roots);
+      }
+      return yield* primaryLookup.failure;
+    }
+    if (Option.isNone(primaryLookup.success))
       return yield* new RequirementIssueError({ operation: "project", reason: "invalid-target" });
-    return yield* resolveSources(project.value, yield* savedSettings, refresh, refreshRepository);
+    return yield* resolveSources(primaryLookup.success.value, saved, refresh, refreshRepository);
   });
   const validSource = (source: IssueSource) =>
     source.provider === "meituan"
@@ -306,11 +461,15 @@ export const make = Effect.gen(function* () {
       if (!validSource(source))
         return yield* new RequirementIssueError({ operation: "resolve", reason: "invalid-target" });
     }
-    if (!sources.length)
+    if (!sources.length) {
+      const relevantFailure = resolved.rootFailures.find(
+        (entry) => entry.provider === undefined || entry.provider === input.provider,
+      )?.failure;
       return yield* (
-        resolved.failure ??
+        relevantFailure ??
         new RequirementIssueError({ operation: "resolve", reason: "invalid-target" })
       );
+    }
     const provider = yield* providers
       .get(SourceControlProviderKind.make(input.provider))
       .pipe(
@@ -321,7 +480,11 @@ export const make = Effect.gen(function* () {
       );
     if (!provider.issueBoard)
       return yield* new RequirementIssueError({ operation: "provider", reason: "unsupported" });
-    return sources.map((source) => ({ cwd: resolved.cwd, source, board: provider.issueBoard! }));
+    return sources.map((source) => ({
+      cwd: resolved.sourceCwds.get(issueSourceKey(source)) ?? resolved.cwd,
+      source,
+      board: provider.issueBoard!,
+    }));
   });
   const resolve = Effect.fn("IssueService.resolve")(function* (
     input: IssueTarget,
@@ -340,23 +503,54 @@ export const make = Effect.gen(function* () {
         scratchRoot,
         forProject: Effect.fn("IssueService.trackerSources")(function* (
           project: OrchestrationProjectShell,
+          options?: {
+            readonly roots?: ReadonlyArray<TrackerProjectRoot>;
+            readonly refreshRepository?: boolean;
+          },
         ) {
           const enabled = isMeituanServiceEnabled(saved, "requirements");
-          const kind = repositoryIssueKind(project.repositoryIdentity);
-          const manual = mergeProjectIssueSources(
-            [],
-            saved.issueProjectSources[project.id] ?? [],
-            kind,
-          ).filter((source) => source.provider !== "meituan" || enabled);
+          const refreshRepository = options?.refreshRepository === true;
+          const roots: ReadonlyArray<ResolvedProjectRoot> =
+            options?.roots ?? (yield* resolveProjectRoots(project, refreshRepository));
+          const identities = roots
+            .map((root) => root.identity)
+            .filter((identity) => identity != null);
+          const rawManual = saved.issueProjectSources[project.id] ?? [];
+          const kind = selectProjectIssueProvider(
+            identities.map((identity) => repositoryIssueKind(identity)),
+            rawManual,
+            enabled,
+          );
+          const manual = mergeProjectIssueSources([], rawManual, kind).filter(
+            (source) => source.provider !== "meituan" || enabled,
+          );
+          const selectedProvider = projectIssueProvider(kind, manual);
           const discover =
             !manual.length &&
-            ((enabled && kind === "meituan") ||
-              (kind === "github" && project.repositoryIdentity?.provider !== kind));
-          const resolved = discover ? yield* resolveSources(project, saved) : { sources: manual };
+            ((enabled && selectedProvider === "meituan") ||
+              (selectedProvider === "github" &&
+                identities.some(
+                  (identity) =>
+                    repositoryIssueKind(identity) === "github" && identity.provider !== "github",
+                )));
+          const rootFailure = roots.find((root) => root.failure !== undefined)?.failure;
+          const resolved = discover
+            ? yield* resolveSources(project, saved, false, refreshRepository, roots)
+            : {
+                sources: manual,
+                ...(selectedProvider ? { provider: selectedProvider } : {}),
+                ...(identities.length === 0 && rootFailure !== undefined
+                  ? { failure: rootFailure }
+                  : {}),
+              };
           const valid = resolved.sources.filter(validSource);
+          const provider =
+            "provider" in resolved && resolved.provider !== undefined
+              ? resolved.provider
+              : selectedProvider;
           return {
-            ...resolved,
             sources: normalizedSources(valid),
+            ...(provider !== undefined ? { provider } : {}),
             ...(valid.length !== resolved.sources.length
               ? {
                   failure: new RequirementIssueError({
@@ -364,7 +558,9 @@ export const make = Effect.gen(function* () {
                     reason: "invalid-target",
                   }),
                 }
-              : {}),
+              : "failure" in resolved && resolved.failure !== undefined
+                ? { failure: resolved.failure }
+                : {}),
           };
         }),
       };
@@ -374,10 +570,18 @@ export const make = Effect.gen(function* () {
         [...new Set(input.projectIds)],
         (projectId) =>
           projectSources(projectId, input.refresh).pipe(
-            Effect.map(({ cwd: _cwd, failure, ...result }) => ({
-              ...result,
-              ...(failure ? { error: failure.message } : {}),
-            })),
+            Effect.map(
+              ({
+                cwd: _cwd,
+                sourceCwds: _sourceCwds,
+                rootFailures: _rootFailures,
+                failure,
+                ...result
+              }) => ({
+                ...result,
+                ...(failure ? { error: failure.message } : {}),
+              }),
+            ),
             Effect.catch((error) =>
               Effect.succeed({
                 projectId,
