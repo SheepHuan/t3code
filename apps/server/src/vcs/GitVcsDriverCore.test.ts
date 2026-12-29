@@ -48,7 +48,11 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
-import { isNonRepositoryGitStderr, makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
+import {
+  batchExplicitFetchRefspecs,
+  isNonRepositoryGitStderr,
+  makeGitVcsDriverCore,
+} from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -1611,6 +1615,116 @@ describe("pullCurrentBranch", () => {
         yield* TestClock.adjust("31 seconds");
         yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
         assert.equal(waitFailures, 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "sends surviving fetch refspecs past 16k characters in one batch and splits past the 128k cap",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, remote, remoteHead, initialBranch } = yield* cloneBehindRemote;
+        const extraBranches = Array.from(
+          { length: 60 },
+          (_, index) => `feature/${String(index).padStart(2, "0")}-${"x".repeat(110)}`,
+        );
+        yield* gitWithStdin(
+          remote,
+          ["--git-dir", remote, "update-ref", "--stdin"],
+          `${extraBranches.map((branch) => `create refs/heads/${branch} ${remoteHead}`).join("\n")}\n`,
+        );
+        const deletedRefspec = "+refs/heads/deleted-feature:refs/remotes/origin/deleted-feature";
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        for (const branch of [initialBranch, ...extraBranches]) {
+          yield* git(cwd, [
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+          ]);
+        }
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fetchCommands: Array<ReadonlyArray<string>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+            fetchCommands.push(command.args.map(String));
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        let waitFailures = 0;
+        let statusFetchCalls = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                if (Exit.isFailure(exit)) waitFailures++;
+                end(endTime, exit);
+              };
+            }
+            return span;
+          },
+        });
+        const firstStatus = yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(firstStatus.behindCount, 1);
+        assert.equal(waitFailures, 0);
+        const expectedRefspecs = [initialBranch, ...extraBranches].map(
+          (branch) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+        );
+        const explicitBatches = [
+          ...new Map(
+            fetchCommands
+              .map((args) =>
+                args.slice(args.lastIndexOf("--") + 2).filter((arg) => arg.startsWith("+refs/")),
+              )
+              .filter((refspecs) => refspecs.length > 0)
+              .map((refspecs) => [refspecs.join("\0"), refspecs] as const),
+          ).values(),
+        ];
+        const batchChars = (batch: ReadonlyArray<string>) =>
+          batch.reduce((sum, refspec) => sum + refspec.length + 1, 0);
+        assert.equal(explicitBatches.length, 1);
+        assert.isTrue(batchChars(explicitBatches[0]!) > 16_000);
+        assert.sameMembers(explicitBatches.flat(), expectedRefspecs);
+
+        const fetchesAfterFirst = statusFetchCalls;
+        yield* TestClock.adjust("31 seconds");
+        yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(
+            Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+            Effect.withTracer(tracer),
+          );
+        assert.equal(waitFailures, 0);
+        assert.equal(statusFetchCalls - fetchesAfterFirst, 1);
+
+        const oversizedPositive = Array.from(
+          { length: 500 },
+          (_, index) =>
+            `+refs/heads/feature/${String(index).padStart(3, "0")}-${"x".repeat(120)}:refs/remotes/origin/feature/${String(index).padStart(3, "0")}-${"x".repeat(120)}`,
+        );
+        const negative = ["^refs/heads/archive/*"];
+        const splitBatches = batchExplicitFetchRefspecs(oversizedPositive, negative);
+        assert.isAtLeast(splitBatches.length, 2);
+        for (const batch of splitBatches) {
+          assert.isTrue(batchChars(batch) <= 128_000);
+          assert.equal(batch.at(-1), negative[0]);
+        }
+        assert.deepEqual(
+          splitBatches.flatMap((batch) => batch.slice(0, -1)),
+          oversizedPositive,
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 

@@ -141,12 +141,14 @@ export class MCodeCli extends Context.Service<
     ) => Effect.Effect<void>;
     /** Monotonic revision bumped whenever cached auth state is invalidated. */
     readonly cacheRevision: () => Effect.Effect<number>;
+    /** Revision of cached reads for one repository, or global reads when omitted. */
+    readonly readRevision: (repository?: string) => Effect.Effect<string>;
   }
 >()("@t3tools/source-control-meituan/server/MCodeCli") {}
 
 const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const READ_CACHE_TTL = Duration.seconds(15);
+export const READ_CACHE_TTL = Duration.seconds(15);
 // Authenticated account checks are expensive (MOA token refresh + network) and change rarely.
 const AUTH_READ_CACHE_TTL = Duration.minutes(30);
 const READ_CACHE_CAPACITY = 256;
@@ -474,7 +476,12 @@ const make = Effect.gen(function* () {
       ),
     );
   const cacheRevision = () => Effect.sync(() => authGeneration);
-  return MCodeCli.of({ run, json, invalidate, cacheRevision });
+  const readRevision = (repository?: string) =>
+    Effect.sync(
+      () =>
+        `${globalGeneration}:${repository === undefined ? 0 : (scopeGeneration.get(repositoryScope(repository)) ?? 0)}`,
+    );
+  return MCodeCli.of({ run, json, invalidate, cacheRevision, readRevision });
 });
 
 export const layer = Layer.effect(MCodeCli, make);

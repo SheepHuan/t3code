@@ -3152,6 +3152,124 @@ it.effect("an unchanged checkpoint advances the next turn's commit authorship cu
   }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
+it.effect("checkpoint authorship scans only recently modified remote reflogs", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-recent-reflogs-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* git(["commit", "-am", "baseline"]);
+    const fromCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/recent/from");
+    const toCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/recent/to");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
+
+    yield* fs.writeFileString(path.join(cwd, "imported.txt"), "upstream\n");
+    yield* git(["add", "."]);
+    const tree = (yield* git(["write-tree"])).stdout.trim();
+    const imported = (yield* git([
+      "commit-tree",
+      tree,
+      "-p",
+      "HEAD",
+      "-m",
+      "upstream",
+    ])).stdout.trim();
+    yield* git([
+      "update-ref",
+      "--create-reflog",
+      "-m",
+      "fetch origin: fast-forward",
+      "refs/remotes/origin/main",
+      imported,
+    ]);
+    yield* git([
+      "update-ref",
+      "--create-reflog",
+      "-m",
+      "fetch origin: storing head",
+      "refs/remotes/origin/old",
+      imported,
+    ]);
+    yield* fs.utimes(
+      path.join(cwd, ".git", "logs", "refs", "remotes", "origin", "old"),
+      1_700_000_000,
+      1_700_000_000,
+    );
+    yield* git(["reset", "--hard", imported]);
+    yield* fs.writeFileString(path.join(cwd, "local.txt"), "local\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "local"]);
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd,
+      checkpointRef: toCheckpointRef,
+      previousCheckpointRef: fromCheckpointRef,
+    });
+
+    const refScans: Array<ReadonlyArray<string>> = [];
+    const queryDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (
+            input.args.includes("for-each-ref") ||
+            (input.args.includes("rev-list") && input.args.includes("--parents"))
+          ) {
+            refScans.push(input.args);
+          }
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    assert.deepEqual(
+      yield* queryDriver.checkpoints.listAuthoredPaths({ cwd, fromCheckpointRef, toCheckpointRef }),
+      new Set(["local.txt"]),
+    );
+    const remoteScans = refScans.filter((args) =>
+      args.some((arg) => arg.startsWith("refs/remotes")),
+    );
+    assert.equal(remoteScans.length, 1);
+    assert.deepEqual(
+      remoteScans[0]!.filter((arg) => arg.startsWith("refs/")),
+      ["refs/remotes/origin/main"],
+    );
+
+    refScans.length = 0;
+    const quietCwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-quiet-reflogs-" });
+    const quiet = yield* makeCheckpointFixture(driver, quietCwd);
+    yield* quiet.git(["commit", "-am", "baseline"]);
+    const quietFrom = CheckpointRef.make("refs/t3/checkpoints/quiet/from");
+    const quietTo = CheckpointRef.make("refs/t3/checkpoints/quiet/to");
+    yield* driver.checkpoints.captureCheckpoint({ cwd: quietCwd, checkpointRef: quietFrom });
+    yield* fs.writeFileString(path.join(quietCwd, "local.txt"), "local\n");
+    yield* quiet.git(["add", "."]);
+    const quietTree = (yield* quiet.git(["write-tree"])).stdout.trim();
+    const quietLocal = (yield* quiet.git([
+      "commit-tree",
+      quietTree,
+      "-p",
+      "HEAD",
+      "-m",
+      "local",
+    ])).stdout.trim();
+    yield* quiet.git(["reset", "--hard", quietLocal]);
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd: quietCwd,
+      checkpointRef: quietTo,
+      previousCheckpointRef: quietFrom,
+    });
+    assert.deepEqual(
+      yield* queryDriver.checkpoints.listAuthoredPaths({
+        cwd: quietCwd,
+        fromCheckpointRef: quietFrom,
+        toCheckpointRef: quietTo,
+      }),
+      new Set(["local.txt"]),
+    );
+    assert.isEmpty(refScans);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint authorship works with git that rejects --diff-merges=remerge", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
