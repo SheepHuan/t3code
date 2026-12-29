@@ -15,7 +15,7 @@ import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorksp
 export function DraftThreadHeader(props: {
   readonly environmentLabel?: string | null;
   readonly connectionState?: WorkspaceEnvironment["connectionState"];
-  readonly showsOffline?: boolean;
+  readonly showsOffline: boolean;
   readonly environmentLocked?: boolean;
   readonly onChooseEnvironment?: () => void;
 }) {
@@ -23,7 +23,7 @@ export function DraftThreadHeader(props: {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
   const connected = props.connectionState === "connected";
-  const showsOffline = props.showsOffline ?? !connected;
+  const showsOffline = props.showsOffline;
   const envLabel = props.environmentLabel?.trim() ?? "";
 
   return (
@@ -56,7 +56,7 @@ export function DraftThreadHeader(props: {
                   <View
                     className={cn(
                       "size-2 shrink-0 rounded-full",
-                      connected ? "bg-adaptive-emerald-600-400" : "bg-danger-foreground",
+                      showsOffline ? "bg-danger-foreground" : "bg-adaptive-emerald-600-400",
                     )}
                   />
                 ) : null}

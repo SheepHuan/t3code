@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -8,6 +9,7 @@ import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-co
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -33,6 +35,7 @@ import {
   filterVisibleEnvironments,
   useGlobalEnvironmentFilter,
 } from "../../state/global-environment-filter";
+import { appReturningAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import {
@@ -81,6 +84,8 @@ export function BotBriefHomeScreen() {
   const allTargets = useActiveBotTargets(!headerOnly);
   const defaultBotName = useActiveBotName();
   const activeTarget = useActiveBotTarget();
+  const reconnecting =
+    useAtomValue(appReturningAtom) && allTargets.length === 0 && activeTarget !== null;
   const overviewsByEnv = useAllConnectedBotOverviews(!headerOnly);
   const threadShells = useQuietThreadShells(!headerOnly);
   const projects = useProjects();
@@ -390,7 +395,14 @@ export function BotBriefHomeScreen() {
         </>
       )}
 
-      {allTargets.length === 0 ? (
+      {reconnecting ? (
+        <View
+          className="flex-1 items-center justify-center px-6"
+          style={{ paddingBottom: bottomClearance }}
+        >
+          <AppActivityIndicator colorClassName="accent-icon" />
+        </View>
+      ) : allTargets.length === 0 ? (
         <View
           className="flex-1 items-center justify-center px-6"
           style={{ paddingBottom: bottomClearance }}

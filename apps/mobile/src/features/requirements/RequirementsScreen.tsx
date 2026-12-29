@@ -120,6 +120,7 @@ import { useDebouncedValue } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
+import { appReturningAtom } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   appendComposerDraftText,
@@ -408,10 +409,18 @@ function UnifiedRequirementBoard({
   const onlineEnvironments = environments.filter(
     (environment) => environment.connection.phase === "connected",
   );
+  const visibleConfiguredEnvironments = filterVisibleEnvironments(
+    environments,
+    globalEnvFilter.excludedEnvironmentIds,
+  );
   const visibleEnvironments = filterVisibleEnvironments(
     onlineEnvironments,
     globalEnvFilter.excludedEnvironmentIds,
   );
+  const reconnecting =
+    useAtomValue(appReturningAtom) &&
+    onlineEnvironments.length === 0 &&
+    visibleConfiguredEnvironments.length > 0;
   const multiEnvironment = visibleEnvironments.length > 1;
   const allProjects = useProjects().filter(
     (project) => !project.isScratch && project.archivedAt === null,
@@ -2015,7 +2024,11 @@ function UnifiedRequirementBoard({
                 </Pressable>
               ) : null}
 
-              {visibleEnvironments.length === 0 ? (
+              {reconnecting ? (
+                <View className="items-center py-12">
+                  <AppActivityIndicator colorClassName="accent-icon" />
+                </View>
+              ) : visibleEnvironments.length === 0 ? (
                 <EmptyState
                   variant="plain"
                   icon="server.rack"

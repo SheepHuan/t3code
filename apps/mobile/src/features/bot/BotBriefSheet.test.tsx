@@ -11,6 +11,15 @@ const { mocks } = vi.hoisted(() => ({
     barOverlap: 56,
     bottomClearance: 92,
     keyboardOpen: false,
+    appReturning: false,
+    activeTargetOverride: undefined as
+      | {
+          readonly environmentId: EnvironmentId;
+          readonly label: string;
+          readonly settings: Record<string, unknown>;
+        }
+      | null
+      | undefined,
     targets: [] as ReadonlyArray<{
       readonly environmentId: EnvironmentId;
       readonly label: string;
@@ -132,6 +141,9 @@ vi.mock("@effect/atom-react", () => ({
     const labelEntry = (atom as { readonly label?: readonly [string, unknown] } | null | undefined)
       ?.label;
     const label = Array.isArray(labelEntry) ? labelEntry[0] : "";
+    if (label === "app-returning") {
+      return mocks.appReturning;
+    }
     if (typeof label === "string" && label.startsWith("mobile-bot:multi-env-permissions:")) {
       const raw = label.slice("mobile-bot:multi-env-permissions:".length);
       const ids = raw === "" ? [] : raw.split("\n");
@@ -340,7 +352,10 @@ vi.mock("../../native/v5-workspace-context", async () => {
 });
 vi.mock("../../state/bot", () => ({
   useActiveBotTargets: () => mocks.targets,
-  useActiveBotTarget: () => mocks.targets[0] ?? null,
+  useActiveBotTarget: () =>
+    mocks.activeTargetOverride !== undefined
+      ? mocks.activeTargetOverride
+      : (mocks.targets[0] ?? null),
   useActiveBotName: () => {
     const first = mocks.targets[0];
     return typeof first?.settings.botName === "string" ? first.settings.botName : "Bot";
@@ -401,6 +416,7 @@ vi.mock("../../state/session", () => ({
   environmentSession: {},
 }));
 vi.mock("../../state/threads", () => ({
+  appReturningAtom: { label: ["app-returning"] },
   threadEnvironment: {
     respondToApproval: { kind: "respondApproval" },
     respondToUserInput: { kind: "respondUserInput" },
@@ -467,6 +483,8 @@ beforeEach(() => {
   mocks.barOverlap = 56;
   mocks.bottomClearance = 92;
   mocks.keyboardOpen = false;
+  mocks.appReturning = false;
+  mocks.activeTargetOverride = undefined;
   mocks.excludedEnvironmentIds = new Set();
   mocks.clearEnvironmentFilter.mockClear();
   mocks.targets = [
@@ -863,5 +881,15 @@ describe("BotBriefHomeScreen", () => {
       type: "PUSH",
       payload: { name: "SettingsBot", params: { environmentId: undefined } },
     });
+  });
+
+  it("shows spinner instead of Assistant unavailable during foreground reconnect when a Bot target exists", () => {
+    const existingTarget = mocks.targets[0]!;
+    mocks.appReturning = true;
+    mocks.targets = [];
+    mocks.activeTargetOverride = existingTarget;
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="empty-state"]')).toBeNull();
   });
 });
