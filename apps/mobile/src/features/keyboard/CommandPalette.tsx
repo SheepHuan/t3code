@@ -10,6 +10,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 import {
   foldSearchQuery,
@@ -497,7 +498,7 @@ export function CommandPalette(props: {
     const activeProject = activeThread
       ? projectByKey.get(scopedProjectKey(activeThread.environmentId, activeThread.projectId))
       : null;
-    if (activeProject) {
+    if (activeProject && !isMultiRootProject(activeProject)) {
       actions.unshift({
         key: "newThread",
         kind: "action",
@@ -577,7 +578,7 @@ export function CommandPalette(props: {
       }
     }
     const projectItems: CommandPaletteItem[] = sidebarOrderedProjects
-      .filter((project) => project.archivedAt == null)
+      .filter((project) => project.archivedAt == null && !isMultiRootProject(project))
       .map((project) => {
         const pathTerm = projectSearchPathTerm(project.workspaceRoot);
         return {

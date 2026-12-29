@@ -596,7 +596,10 @@ export function parseSettingsFile(contents: string): SettingsFile {
             Predicate.isObject(raw.clientSettings) &&
             !Array.isArray(raw.clientSettings)
               ? {
-                  clientSettings: Struct.omit(raw.clientSettings, ["agentStatusColors"]),
+                  clientSettings: Struct.omit(raw.clientSettings, [
+                    "agentStatusColors",
+                    "showGroupIcons",
+                  ]),
                 }
               : {}),
           }

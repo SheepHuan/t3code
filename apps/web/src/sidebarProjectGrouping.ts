@@ -12,6 +12,11 @@ import {
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  createThreadProjectScopeMatcher,
+  expandScopedProjectRefsWithMultiRootContainers,
+  type ThreadRepositoryPathInput,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import { selectProjectWithProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { msg, mSource, type Msg } from "gt-react";
 
@@ -146,7 +151,10 @@ export function filterSidebarProjectScopeKeysByEnvironment(input: {
 }
 
 export function resolveSidebarProjectScope(
-  input: Parameters<typeof resolveSidebarProjectScopeKeys>[0],
+  input: Parameters<typeof resolveSidebarProjectScopeKeys>[0] & {
+    readonly allProjects: ReadonlyArray<Project>;
+    readonly loadedThreads?: ReadonlyArray<ThreadRepositoryPathInput>;
+  },
 ) {
   const projectScopeKeys = resolveSidebarProjectScopeKeys(input).filter(
     (key) => !input.groups.some((group) => group.projectKey === key && group.archived),
@@ -154,15 +162,24 @@ export function resolveSidebarProjectScope(
   const projectGroups = pickableProjectGroups(input.groups).filter((group) =>
     projectScopeKeys.includes(group.projectKey),
   );
+  const selectedMembers = projectGroups.flatMap((group) => group.memberProjects);
+  const scopedProjectRefs =
+    projectGroups.length === 0
+      ? []
+      : expandScopedProjectRefsWithMultiRootContainers(
+          selectedMembers,
+          input.allProjects,
+          input.loadedThreads,
+        );
   const scopedProjectKeys =
     projectGroups.length === 0
       ? null
-      : new Set(
-          projectGroups.flatMap((group) =>
-            group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
-          ),
-        );
-  return { projectScopeKeys, projectGroups, scopedProjectKeys };
+      : new Set(scopedProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`));
+  const matchesThread =
+    projectGroups.length === 0
+      ? null
+      : createThreadProjectScopeMatcher(selectedMembers, input.allProjects);
+  return { projectScopeKeys, projectGroups, scopedProjectRefs, scopedProjectKeys, matchesThread };
 }
 
 export function buildPhysicalToLogicalProjectKeyMap(input: {

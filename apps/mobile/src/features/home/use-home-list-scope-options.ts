@@ -64,6 +64,7 @@ export function useHomeListScopeOptions(): HomeListSelection {
           threads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
+          allProjects: projects,
         }),
       ).map((scope) => ({
         key: scope.key,
@@ -71,7 +72,7 @@ export function useHomeListScopeOptions(): HomeListSelection {
           ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
-    [capitalizeProjectNames, gt, projectScopes, threads],
+    [capitalizeProjectNames, gt, projectScopes, projects, threads],
   );
   return {
     environments,

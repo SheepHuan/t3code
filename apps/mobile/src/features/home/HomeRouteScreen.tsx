@@ -226,6 +226,7 @@ export function HomeRouteScreen() {
           threads: visibleThreads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
+          allProjects: visibleProjects,
         }),
       ).map((scope) => ({
         key: scope.key,
@@ -233,7 +234,7 @@ export function HomeRouteScreen() {
           ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
-    [capitalizeProjectNames, gt, projectScopes, visibleThreads],
+    [capitalizeProjectNames, gt, projectScopes, visibleProjects, visibleThreads],
   );
   const { selectedProjectKeys, projectGroupingMode } = listOptions;
   const { selectedProjectScopes, hiddenProjectKeys } = useMemo(

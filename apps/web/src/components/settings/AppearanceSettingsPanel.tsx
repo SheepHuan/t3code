@@ -607,17 +607,6 @@ export function AppearanceSettingsPanel() {
           }
         />
         <SettingsRow
-          {...searchableSetting("group-icons")}
-          description={t("Show icons wherever groups are displayed.")}
-          control={
-            <Switch
-              checked={settings.showGroupIcons}
-              onCheckedChange={(checked) => updateSettings({ showGroupIcons: Boolean(checked) })}
-              aria-label={t("Show group icons")}
-            />
-          }
-        />
-        <SettingsRow
           {...searchableSetting("capitalize-project-names")}
           description={t(
             "Uppercase the first letter for display. Original names and paths are kept.",
@@ -628,7 +617,7 @@ export function AppearanceSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ capitalizeProjectNames: Boolean(checked) })
               }
-              aria-label={t("Capitalize repository and group names")}
+              aria-label={t("Capitalize repository names")}
             />
           }
         />

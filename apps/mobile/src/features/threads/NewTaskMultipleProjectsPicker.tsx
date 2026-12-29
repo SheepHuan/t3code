@@ -139,21 +139,14 @@ export function NewTaskMultipleProjectsPicker(props: {
         >
           {visible.map(({ key, project }) => {
             const checked = selectedKeys.includes(key);
-            const primary = key === selectedKeys[0];
             const environmentLabel = showEnvironments
               ? props.environmentLabels.get(project.environmentId)
               : undefined;
-            const primaryLabel = primary ? gt`Primary project` : undefined;
             return (
               <Pressable
                 key={key}
                 accessibilityRole="checkbox"
-                accessibilityLabel={[
-                  project.title,
-                  project.workspaceRoot,
-                  environmentLabel,
-                  primaryLabel,
-                ]
+                accessibilityLabel={[project.title, project.workspaceRoot, environmentLabel]
                   .filter(Boolean)
                   .join(", ")}
                 accessibilityState={{ checked, disabled: applying }}
@@ -169,9 +162,6 @@ export function NewTaskMultipleProjectsPicker(props: {
                     <Text className="min-w-0 flex-1 text-base font-t3-medium" numberOfLines={1}>
                       {formatProjectDisplayName(project.title, capitalizeProjectNames)}
                     </Text>
-                    {primaryLabel ? (
-                      <Text className="shrink text-xs text-foreground-muted">{primaryLabel}</Text>
-                    ) : null}
                   </View>
                   <Text
                     className="text-xs text-foreground-muted"

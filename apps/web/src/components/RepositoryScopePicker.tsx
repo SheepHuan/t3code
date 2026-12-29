@@ -61,7 +61,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "./ui/dialog";
-import { Input } from "./ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
 import {
   Select,
@@ -75,7 +74,6 @@ import {
 export interface RepositoryScopePickerSelection {
   readonly projectRef: ScopedProjectRef;
   readonly selectedProjectIds: ReadonlyArray<ProjectId> | null;
-  readonly groupTitle?: string | null;
   readonly initialScratchTagIds: ReadonlyArray<TagId> | null;
 }
 
@@ -87,8 +85,6 @@ export interface RepositoryScopePickerProps {
   readonly initialActiveTagFilter?: TagId | null;
   readonly initialTagsExpanded?: boolean;
   readonly initialSelectedKeys?: ReadonlyArray<string>;
-  readonly initialGroupTitle?: string | null;
-  readonly showGroupNameInput?: boolean;
   readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly currentEnvironmentId?: EnvironmentId | null;
@@ -147,8 +143,6 @@ export function RepositoryScopePicker({
   initialActiveTagFilter = null,
   initialTagsExpanded = false,
   initialSelectedKeys,
-  initialGroupTitle = null,
-  showGroupNameInput: showGroupNameInputProp,
   initialEnvironmentScope,
   excludedEnvironmentIds,
   currentEnvironmentId: currentEnvironmentIdProp,
@@ -162,7 +156,6 @@ export function RepositoryScopePicker({
 }: RepositoryScopePickerProps) {
   const gt = useGT();
   const m = useMessages();
-  const showGroupNameInput = showGroupNameInputProp ?? mode === "draft";
   const contextProjects = useProjects();
   const contextThreads = useQuietThreadShells();
   const contextServerConfigs = useServerConfigs();
@@ -308,7 +301,6 @@ export function RepositoryScopePicker({
   const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>(
     initialSelectedKeysNormalized,
   );
-  const [groupTitle, setGroupTitle] = useState(initialGroupTitle ?? "");
   const [searchQuery, setSearchQuery] = useState("");
   const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
 
@@ -318,7 +310,6 @@ export function RepositoryScopePicker({
         initialActiveTagFilter,
         initialTagsExpanded,
         initialSelectedKeysNormalized,
-        initialGroupTitle,
       ])
     : null;
   if (openKey !== lastOpenKey) {
@@ -331,7 +322,6 @@ export function RepositoryScopePicker({
       setShowAllRepositories(effectiveInitialTagFilter === null);
       setTagsExpanded(initialTagsExpanded);
       setSelectedKeys(initialSelectedKeysNormalized);
-      setGroupTitle(initialGroupTitle ?? "");
       setSearchQuery("");
     }
   } else if (
@@ -532,14 +522,10 @@ export function RepositoryScopePicker({
     const firstProject = chosenProjects[0];
     if (!firstProject) return;
 
-    const trimmedGroupTitle = groupTitle.trim();
     onConfirm({
       projectRef: scopeProjectRef(firstProject.environmentId, firstProject.id),
       selectedProjectIds:
         chosenProjects.length >= 2 ? chosenProjects.map((project) => project.id) : null,
-      ...(showGroupNameInput && chosenProjects.length >= 2
-        ? { groupTitle: trimmedGroupTitle.length > 0 ? trimmedGroupTitle : null }
-        : {}),
       initialScratchTagIds: intent.initialScratchTagIds,
     });
     onOpenChange(false);
@@ -1163,29 +1149,6 @@ export function RepositoryScopePicker({
                   </Button>
                 ) : null}
               </div>
-            ) : null}
-            {showGroupNameInput && selectedEntries.length >= 2 ? (
-              <Input
-                size="sm"
-                aria-label={gt`Group name`}
-                placeholder={gt`Group name`}
-                value={groupTitle}
-                maxLength={200}
-                disabled={multiRepoUnavailable}
-                onChange={(event) => setGroupTitle(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229 ||
-                    event.key !== "Enter" ||
-                    !canConfirm
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  void handleConfirm();
-                }}
-              />
             ) : null}
           </div>
         </DialogPanel>

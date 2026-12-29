@@ -206,32 +206,15 @@ it("reuses the repository scope picker dialog on the draft hero for multi-repo s
 
   await page.getByRole("option", { name: /beta/ }).click();
   await expect.element(page.getByRole("textbox", { name: "Search repositories" })).toBeVisible();
-  await expect.element(page.getByRole("textbox", { name: "Group name" })).toBeVisible();
-  expect(
-    useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
-  ).toBeUndefined();
-  await page.getByRole("textbox", { name: "Group name" }).fill("Client and API");
-  expect(page.getByRole("radio").elements()).toHaveLength(0);
-  await expect
-    .element(page.getByRole("textbox", { name: "Group name" }))
-    .toHaveValue("Client and API");
-  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
-    const event = new KeyboardEvent("keydown", {
-      key: "Enter",
-      bubbles: true,
-      cancelable: true,
-      ...composition,
-    });
-    page.getByRole("textbox", { name: "Group name" }).element().dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
-  }
-  await expect.element(page.getByRole("textbox", { name: "Group name" })).toBeVisible();
-  expect(
-    useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
-  ).toBeUndefined();
-  await page.getByRole("textbox", { name: "Group name" }).click();
-  await userEvent.keyboard("{Escape}");
   await expect.element(page.getByRole("textbox", { name: "Group name" })).not.toBeInTheDocument();
+  expect(
+    useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
+  ).toBeUndefined();
+  expect(page.getByRole("radio").elements()).toHaveLength(0);
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("textbox", { name: "Search repositories" }))
+    .not.toBeInTheDocument();
   expect(
     useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
   ).toBeUndefined();
@@ -240,7 +223,6 @@ it("reuses the repository scope picker dialog on the draft hero for multi-repo s
     .element(page.getByRole("option", { name: /beta/ }))
     .toHaveAttribute("aria-selected", "false");
   await page.getByRole("option", { name: /beta/ }).click();
-  await page.getByRole("textbox", { name: "Group name" }).fill("Client and API");
   await page.getByRole("button", { name: "Use 2 repositories", exact: true }).click();
   await vi.waitFor(() =>
     expect(
@@ -255,8 +237,8 @@ it("reuses the repository scope picker dialog on the draft hero for multi-repo s
   expect(session).toMatchObject({
     selectedProjectIds: ["project-beta", PROJECT_ID],
     envMode: "worktree",
-    groupTitle: "Client and API",
   });
+  expect(session?.groupTitle).toBeUndefined();
 
   // Ad hoc combined workspaces derive tags only from flattened roots, omitting tags that belong
   // solely to an individual member's tracked folders.
@@ -1107,42 +1089,14 @@ it("pre-selects saved multi-root repos, updates and clears ad-hoc group titles, 
     .element(page.getByRole("option", { name: /gamma/ }))
     .toHaveAttribute("aria-selected", "false");
 
-  // 2. Adding a 3rd repo without typing a custom group name leaves groupTitle null (auto-derived).
+  // 2. Adding a 3rd repo does not show a legacy Group name input and auto-derives the title.
   await page.getByRole("option", { name: /gamma/ }).click();
-  const groupInput = page.getByRole("textbox", { name: "Group name" });
-  await expect.element(groupInput).toHaveValue("");
+  await expect.element(page.getByRole("textbox", { name: "Group name" })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
 
   await vi.waitFor(() => {
     const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
     expect(trigger?.textContent).toContain("+1");
-  });
-
-  // 3. Typing a custom name applies it, and clearing it reverts back to the auto-derived title.
-  await userEvent.click(
-    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
-  );
-  await page.getByRole("textbox", { name: "Group name" }).fill("Core Stack");
-  await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
-  await vi.waitFor(() => {
-    expect(
-      document
-        .querySelector<HTMLElement>("[data-draft-project-trigger]")
-        ?.getAttribute("aria-label"),
-    ).toBe("Core Stack");
-  });
-
-  await userEvent.click(
-    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!),
-  );
-  await page.getByRole("textbox", { name: "Group name" }).clear();
-  await page.getByRole("button", { name: "Use 3 repositories", exact: true }).click();
-  await vi.waitFor(() => {
-    const label = document
-      .querySelector<HTMLElement>("[data-draft-project-trigger]")
-      ?.getAttribute("aria-label");
-    expect(label).not.toBe("Core Stack");
-    expect(label).toContain("+1");
     expect(document.querySelector("header")?.textContent).toContain("+1");
   });
 });

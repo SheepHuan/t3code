@@ -88,6 +88,8 @@ import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { homeListFilterEnvironments } from "../home/home-list-filter-menu";
 import {
   buildHomeProjectScopes,
+  createHomeProjectFilterMatcher,
+  expandHomeProjectFilterRefs,
   homeProjectDisplayNamesByKey,
   homeProjectIconFallbacksByKey,
   resolveHomeProjectFilterSelection,
@@ -281,6 +283,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       threads,
       pendingTasks: [],
       projectSortOrder: "updated_at",
+      allProjects: projects,
     }),
   ).map((scope) => ({
     key: scope.key,
@@ -320,11 +323,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const selectedProjectKey =
     selectedProjectKeys.length === 1 ? (selectedProjectKeys[0] ?? null) : null;
   const projectRefs = useMemo(
-    () =>
-      selectedProjectScopes.length === 0
-        ? null
-        : selectedProjectScopes.flatMap((scope) => scope.projectRefs),
-    [selectedProjectScopes],
+    () => expandHomeProjectFilterRefs(selectedProjectScopes, projects, threads),
+    [selectedProjectScopes, projects, threads],
+  );
+  const matchesProjectScope = useMemo(
+    () => createHomeProjectFilterMatcher(selectedProjectScopes, projects),
+    [selectedProjectScopes, projects],
   );
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
@@ -487,6 +491,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs,
+    matchesProjectScope,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,

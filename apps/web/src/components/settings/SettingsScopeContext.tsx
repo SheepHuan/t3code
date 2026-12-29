@@ -9,7 +9,7 @@ import { environmentCatalog } from "../../connection/catalog";
 import { type EnvironmentPresentation, useEnvironments } from "../../state/environments";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { getProjectFileQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
+import { useAllSettingsProjectGroups, useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
   applyPendingScopedWrites,
   pendingScopedWritesAtom,
@@ -17,7 +17,7 @@ import {
   selectScopedSettingsEnvironments,
 } from "./scopedSettings";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
-import { selectSingleEnvironmentScope, type ProjectTypeFilter } from "./settingsScopeAxis";
+import { selectSingleEnvironmentScope } from "./settingsScopeAxis";
 
 type ProjectFileMember = readonly [
   environmentId: EnvironmentId,
@@ -65,6 +65,8 @@ function useMemberProjectFiles(scope: ReturnType<typeof resolveSettingsScope>) {
 
 function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, selectEnvironment: boolean) {
   const groups = useSettingsProjectGroups();
+  const allGroups = useAllSettingsProjectGroups();
+  const resolveGroups = rawSearch.project ? allGroups : groups;
   const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;
   const { environments: orderedEnvironments } = useEnvironments();
   const environmentById = new Map(
@@ -83,12 +85,12 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, selectEnvironm
   const search = selectEnvironment
     ? selectSingleEnvironmentScope(
         rawSearch,
-        resolveSettingsScope(rawSearch, groups, availableEnvironments, m),
+        resolveSettingsScope(rawSearch, resolveGroups, availableEnvironments, m),
         availableEnvironments,
         localEnvironmentId,
       )
     : rawSearch;
-  const scope = resolveSettingsScope(search, groups, availableEnvironments, m);
+  const scope = resolveSettingsScope(search, resolveGroups, availableEnvironments, m);
   const projectFiles = useMemberProjectFiles(scope);
   const pendingWrites = useAtomValue(pendingScopedWritesAtom);
   const selected = selectScopedSettingsEnvironments(
@@ -114,8 +116,6 @@ const SettingsScopeContext = createContext<
       deviceOnly: boolean;
       search: SettingsScopeSearch;
       selectScope: (next: SettingsScopeSearch) => void;
-      projectTypeFilter: ProjectTypeFilter;
-      setProjectTypeFilter: (filter: ProjectTypeFilter) => void;
     })
   | null
 >(null);
@@ -148,7 +148,6 @@ export function SettingsScopeProvider({
     effectiveSearch,
     singleEnvironment || defaultEnvironment,
   );
-  const [projectTypeFilter, setProjectTypeFilter] = useState<ProjectTypeFilter>("all");
   const value = {
     ...resolved,
     singleEnvironment,
@@ -157,8 +156,6 @@ export function SettingsScopeProvider({
       if (!next.machine) setHasSelectedAllEnvironments(true);
       onChange(next);
     },
-    projectTypeFilter,
-    setProjectTypeFilter,
   };
   return <SettingsScopeContext value={value}>{children}</SettingsScopeContext>;
 }

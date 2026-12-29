@@ -138,7 +138,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { projectDisplayKind } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -1061,11 +1060,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 
   const projectPresentation = useProjectPresentation();
-  const showProjectIcon =
-    props.project != null &&
-    (projectDisplayKind(props.project) === "group"
-      ? projectPresentation.showGroupIcons
-      : projectPresentation.showRepositoryIcons);
+  const showProjectIcon = props.project != null && projectPresentation.showRepositoryIcons;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: pendingTask.environmentId,
     title: pendingTask.title,
@@ -2241,11 +2236,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ),
     project: props.project,
     projectDisplayName: props.projectDisplayName ?? props.project?.title ?? null,
-    showProjectIcon:
-      props.project != null &&
-      (projectDisplayKind(props.project) === "group"
-        ? projectPresentation.showGroupIcons
-        : projectPresentation.showRepositoryIcons),
+    showProjectIcon: props.project != null && projectPresentation.showRepositoryIcons,
     projectIconFallbacks,
     branch:
       thread.branch ||

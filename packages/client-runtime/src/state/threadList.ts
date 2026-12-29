@@ -37,9 +37,12 @@ export type VisibleThreadListThread = Pick<
   readonly handoff?: EnvironmentThreadShell["handoff"];
 };
 
-export interface FilterVisibleThreadListOptions {
+export interface FilterVisibleThreadListOptions<
+  T extends VisibleThreadListThread = VisibleThreadListThread,
+> {
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly matchesProjectScope?: ((thread: T) => boolean) | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
 }
 
@@ -87,11 +90,12 @@ export function createMemoizedSettledThreadSorter<
  */
 export function filterVisibleThreadListThreads<T extends VisibleThreadListThread>(
   threads: readonly T[],
-  options: FilterVisibleThreadListOptions = {},
+  options: FilterVisibleThreadListOptions<T> = {},
 ): T[] {
   const delegatedUnderParent = options.delegatedUnderParent ?? EMPTY_KEYS;
   const environmentId = options.environmentId ?? null;
   const scopedProjectKeys = options.scopedProjectKeys ?? null;
+  const matchesProjectScope = options.matchesProjectScope ?? null;
   const listed = threads.filter(
     (thread) =>
       thread.archivedAt === null &&
@@ -101,8 +105,10 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
         delegatedUnderParent,
       ) &&
       (environmentId === null || thread.environmentId === environmentId) &&
-      (scopedProjectKeys === null ||
-        scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+      (matchesProjectScope !== null
+        ? matchesProjectScope(thread)
+        : scopedProjectKeys === null ||
+          scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
   );
   // Only a continuation the list shows hides its source; otherwise both would vanish.
   const movedCopies = movedThreadCopyKeys(listed);
@@ -167,6 +173,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly matchesProjectScope?: ((thread: T) => boolean) | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
@@ -201,6 +208,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
     environmentId: input.environmentId,
     scopedProjectKeys: input.scopedProjectKeys,
+    matchesProjectScope: input.matchesProjectScope,
     delegatedUnderParent: input.delegatedUnderParent,
   });
   const workingShelfEnabled = input.workingShelfEnabled === true;

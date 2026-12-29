@@ -439,7 +439,6 @@ const clientSettingsBaseFields = {
   ),
   autoExpandTables: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showRepositoryIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  showGroupIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   capitalizeProjectNames: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showRepositoryTerminalButton: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -3304,7 +3303,6 @@ export const ClientSettingsPatch = Schema.Struct({
   diffCustomColors: Schema.optionalKey(DiffCustomColors),
   chatWidth: Schema.optionalKey(ChatWidth),
   showRepositoryIcons: Schema.optionalKey(Schema.Boolean),
-  showGroupIcons: Schema.optionalKey(Schema.Boolean),
   capitalizeProjectNames: Schema.optionalKey(Schema.Boolean),
   showRepositoryTerminalButton: Schema.optionalKey(Schema.Boolean),
   showTerminalDrawerButton: Schema.optionalKey(Schema.Boolean),

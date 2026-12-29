@@ -485,14 +485,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["repo", "icon", "favicon", "show", "hide"],
   },
   {
-    id: "group-icons",
-    title: msg("Show group icons"),
-    to: "/settings/appearance",
-    searchTerms: ["workspace", "group", "icon", "show", "hide"],
-  },
-  {
     id: "capitalize-project-names",
-    title: msg("Capitalize repository and group names"),
+    title: msg("Capitalize repository names"),
     to: "/settings/appearance",
     searchTerms: ["repo", "workspace", "name", "uppercase", "first letter", "capitalization"],
   },

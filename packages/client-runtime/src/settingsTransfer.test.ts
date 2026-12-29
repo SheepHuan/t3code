@@ -603,12 +603,14 @@ describe("settings transfer", () => {
           ...encoded.clientSettings,
           voiceMicrophone: "old-device-id",
           agentStatusColors: { working: "#22c55e" },
+          showGroupIcons: false,
         },
       }),
     );
     expect(legacyMicrophone).toEqual(file);
     expect(legacyMicrophone).not.toHaveProperty("clientSettings.voiceMicrophone");
     expect(legacyMicrophone).not.toHaveProperty("clientSettings.agentStatusColors");
+    expect(legacyMicrophone).not.toHaveProperty("clientSettings.showGroupIcons");
     expect(file.clientSettings.uiLanguage).toBe("zh-CN");
     expect(file.clientSettings.diffColorScheme).toBe("custom");
     expect(file.clientSettings.diffCustomColors?.conflict).toBe("#a16207");

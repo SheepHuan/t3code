@@ -1,9 +1,14 @@
 import "~/index.css";
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
+import { createThreadProjectScopeMatcher } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   EnvironmentId,
+  ExecutionResourceId,
   ProjectId,
+  RepositoryStoreId,
   ThreadId,
+  WorkspaceRevisionId,
+  WorkspaceRootId,
   type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -68,6 +73,7 @@ function archived(id: string, projectIdForThread = projectId): OrchestrationV2Th
 function Harness({
   query: initialQuery = "",
   projectKeys = null,
+  matchesProjectScope = null,
   environmentScopeLabel = null,
   environmentScopeIsPrivacySensitive = false,
   onClearEnvironmentScope = vi.fn(),
@@ -75,6 +81,9 @@ function Harness({
 }: {
   readonly query?: string;
   readonly projectKeys?: ReadonlySet<string> | null;
+  readonly matchesProjectScope?: Parameters<
+    typeof useSidebarArchivedThreads
+  >[0]["matchesProjectScope"];
   readonly environmentScopeLabel?: string | null;
   readonly environmentScopeIsPrivacySensitive?: boolean;
   readonly onClearEnvironmentScope?: () => void;
@@ -86,6 +95,7 @@ function Harness({
     environmentIds: [environmentId],
     environmentLabelById: new Map([[environmentId, "Local"]]),
     projectKeys,
+    matchesProjectScope,
     scopedProjectNames: projectKeys === null ? "" : "Selected project",
     environmentScopeLabel,
     environmentScopeIsPrivacySensitive,
@@ -273,4 +283,171 @@ it("shows the active environment scope in archived view and clears it from the e
 
   await screen.getByRole("button", { name: "Show all environments" }).click();
   expect(onClearEnvironmentScope).toHaveBeenCalledTimes(2);
+});
+
+it("matches archived multi-repo threads using workspace bindings ahead of workspaceConfiguration", async () => {
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  const repoAId = ProjectId.make("repo-a");
+  const repoBId = ProjectId.make("repo-b");
+  const repoCId = ProjectId.make("repo-c");
+  const containerId = ProjectId.make("multi-container");
+
+  const repoA = project(repoAId, "Repo A");
+  const repoB = project(repoBId, "Repo B");
+  const repoC = project(repoCId, "Repo C");
+  const rootAId = WorkspaceRootId.make("root-a");
+  const rootBId = WorkspaceRootId.make("root-b");
+  const rootCId = WorkspaceRootId.make("root-c");
+  const resourceAId = ExecutionResourceId.make("resource-a");
+  const resourceBId = ExecutionResourceId.make("resource-b");
+  const storeAId = RepositoryStoreId.make("store-a");
+  const storeBId = RepositoryStoreId.make("store-b");
+  const container: OrchestrationProjectShell = {
+    ...project(containerId, "Repo A + Repo C"),
+    workspaceConfig: {
+      version: 1,
+      primaryRootId: rootAId,
+      roots: [
+        {
+          id: rootAId,
+          alias: "repo-a",
+          sourcePath: repoA.workspaceRoot,
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: rootCId,
+          alias: "repo-c",
+          sourcePath: repoC.workspaceRoot,
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+      ],
+    },
+  };
+
+  const historicalArchivedThread: OrchestrationV2ThreadShell = {
+    ...archived("Historical A+B archived", containerId),
+    workspace: {
+      id: WorkspaceRevisionId.make("rev-historical"),
+      projectId: containerId,
+      sourceProjectVersion: 1,
+      previousRevisionId: null,
+      mode: "isolated",
+      primaryRootId: rootAId,
+      containerPath: "/tmp/ws-historical",
+      createdAt: "2026-11-28T00:00:00.000Z",
+      resources: [
+        {
+          id: resourceAId,
+          storeId: storeAId,
+          name: "repo-a",
+          checkoutRoot: "/tmp/ws-historical/repo-a",
+          ownership: "managed",
+          generation: 1,
+          identity: {
+            checkoutRoot: "/tmp/ws-historical/repo-a",
+            gitDir: "/tmp/ws-historical/repo-a/.git",
+            commonDir: "/projects/repo-a/.git",
+            gitDirIdentity: "git-a",
+            commonDirIdentity: "common-a",
+          },
+        },
+        {
+          id: resourceBId,
+          storeId: storeBId,
+          name: "repo-b",
+          checkoutRoot: "/tmp/ws-historical/repo-b",
+          ownership: "managed",
+          generation: 1,
+          identity: {
+            checkoutRoot: "/tmp/ws-historical/repo-b",
+            gitDir: "/tmp/ws-historical/repo-b/.git",
+            commonDir: "/projects/repo-b/.git",
+            gitDirIdentity: "git-b",
+            commonDirIdentity: "common-b",
+          },
+        },
+      ],
+      bindings: [
+        {
+          rootId: rootAId,
+          alias: "repo-a",
+          description: "",
+          accessIntent: "write",
+          resourceId: resourceAId,
+          relativeSubpath: "",
+          sourcePathAtBind: repoA.workspaceRoot,
+          executionPath: "/tmp/ws-historical/repo-a",
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+        {
+          rootId: rootBId,
+          alias: "repo-b",
+          description: "",
+          accessIntent: "write",
+          resourceId: resourceBId,
+          relativeSubpath: "",
+          sourcePathAtBind: repoB.workspaceRoot,
+          executionPath: "/tmp/ws-historical/repo-b",
+          launchBaseRef: null,
+          launchBaseCommit: null,
+          launchBranch: null,
+        },
+      ],
+    },
+    workspaceConfiguration: {
+      version: 1,
+      primaryRootId: rootAId,
+      roots: [
+        {
+          id: rootAId,
+          alias: "repo-a",
+          sourcePath: repoA.workspaceRoot,
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+        {
+          id: rootCId,
+          alias: "repo-c",
+          sourcePath: repoC.workspaceRoot,
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write",
+        },
+      ],
+    },
+  };
+
+  const scopedProjects = [repoA, repoB, repoC, container].map((entry) => ({
+    ...entry,
+    environmentId,
+  }));
+  const matchRepoB = createThreadProjectScopeMatcher([{ ...repoB, environmentId }], scopedProjects);
+  const matchRepoC = createThreadProjectScopeMatcher([{ ...repoC, environmentId }], scopedProjects);
+
+  mockSnapshots([historicalArchivedThread], [repoA, repoB, repoC, container]);
+  {
+    await using screenB = await render(
+      <Harness
+        projectKeys={new Set([scopedProjectKey({ environmentId, projectId: repoBId })])}
+        matchesProjectScope={matchRepoB}
+      />,
+    );
+    await expect.element(screenB.getByText("Historical A+B archived")).toBeVisible();
+  }
+  {
+    await using screenC = await render(
+      <Harness
+        projectKeys={new Set([scopedProjectKey({ environmentId, projectId: repoCId })])}
+        matchesProjectScope={matchRepoC}
+      />,
+    );
+    await expect.element(screenC.getByText("Historical A+B archived")).not.toBeInTheDocument();
+  }
 });

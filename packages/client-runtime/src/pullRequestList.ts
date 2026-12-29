@@ -16,6 +16,8 @@ import {
   resolvePullRequestGroupBy,
 } from "./pullRequestGrouping.ts";
 import { pullRequestFilterProjects } from "./pullRequestProjectFilter.ts";
+import { isMultiRootProject } from "./state/repositoryScopePicker.ts";
+import type { ProjectWorkspaceConfig } from "@t3tools/contracts";
 import { combinePullRequestFilters, parsePullRequestQuery } from "./pullRequestQuery.ts";
 import { SavedViewIdentity } from "./savedViews.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
@@ -69,7 +71,10 @@ export function withoutScratchProjectScope(
 type FilterProject = Parameters<typeof pullRequestFilterProjects>[0][number];
 
 export function pullRequestProjectChoices<
-  Project extends FilterProject & { readonly isScratch?: true },
+  Project extends FilterProject & {
+    readonly isScratch?: true;
+    readonly workspaceConfig?: ProjectWorkspaceConfig | undefined;
+  },
 >(
   projects: readonly Project[],
   input: {
@@ -86,6 +91,7 @@ export function pullRequestProjectChoices<
     projects.filter(
       (project) =>
         !project.isScratch &&
+        (!isMultiRootProject(project) || isSelected(project)) &&
         (input.environmentId === null || project.environmentId === input.environmentId) &&
         (input.servesPullRequests(project.environmentId) || isSelected(project)),
     ),

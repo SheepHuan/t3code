@@ -1,5 +1,4 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { ProjectRepositoriesEditor } from "./components/ProjectRepositoriesEditor";
 import { ProjectConfigurationSettings } from "./ConfigurationSettings";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useGT, plural, part, useMessages } from "gt-react-native";
@@ -466,17 +465,6 @@ function ProjectOverviewContent(props: {
         </View>
       </SettingsSection>
 
-      {props.members
-        .filter(
-          (project) =>
-            project.workspaceConfig !== undefined || (project.trackedFolders?.length ?? 0) === 0,
-        )
-        .map((project) => (
-          <ProjectRepositoriesEditor
-            key={`${project.environmentId}:${project.id}`}
-            project={project}
-          />
-        ))}
       {props.members.map((project) => {
         const environment = props.environments.find(
           (entry) => entry.environmentId === project.environmentId,
