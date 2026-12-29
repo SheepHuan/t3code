@@ -2304,6 +2304,326 @@ describe("checkpoint ref cleanup", () => {
   );
 });
 
+describe("deleted workspace artifact cleanup", () => {
+  it.effect(
+    "scopes workspace baseline cleanup to the swept project and keeps cross-project fork ancestry",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const sql = yield* SqlClient.SqlClient;
+          const fixture = yield* cleanupFixture(disabledCleanup, {}, sql);
+          const { fs, repo, command } = fixture;
+          const repoB = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-baseline-b-" }),
+          );
+          yield* command(repoB, ["init", "-b", "main"]);
+          yield* command(repoB, ["config", "user.email", "cleanup@example.test"]);
+          yield* command(repoB, ["config", "user.name", "Cleanup test"]);
+          yield* fs.writeFileString(`${repoB}/tracked.txt`, "original\n");
+          yield* command(repoB, ["add", "."]);
+          yield* command(repoB, ["commit", "-m", "initial"]);
+          fixture.setProjectRoots([repo, repoB]);
+          const timestamp = DateTime.formatIso(at(0));
+          for (const [projectId, root] of [
+            ["project-1", repo],
+            ["project-2", repoB],
+          ] as const) {
+            yield* sql`
+              INSERT INTO projection_projects ${sql.insert({
+                project_id: projectId,
+                title: projectId,
+                workspace_root: root,
+                scripts_json: "[]",
+                created_at: timestamp,
+                updated_at: timestamp,
+                deleted_at: null,
+              })}
+            `;
+          }
+          const events = yield* Queue.unbounded<{
+            readonly event: OrchestrationV2DomainEvent;
+            readonly delivered: Deferred.Deferred<void>;
+          }>();
+          yield* fixture.activate(
+            Stream.fromQueue(events).pipe(
+              Stream.flatMap(({ event, delivered }) =>
+                Stream.make(event).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                  ),
+                ),
+              ),
+            ),
+          );
+          yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* fixture.service.drain;
+
+          const baseResource = workspaceFixture().resources[0]!;
+          const baseBinding = workspaceFixture().bindings[0]!;
+          const workspaceFor = (
+            revisionId: string,
+            projectId: ProjectId,
+            commonDir: string,
+            checkoutRoot: string,
+          ) => ({
+            ...workspaceFixture(),
+            id: WorkspaceRevisionId.make(revisionId),
+            projectId,
+            resources: [
+              {
+                ...baseResource,
+                checkoutRoot,
+                identity: { ...baseResource.identity, checkoutRoot, commonDir },
+              },
+            ],
+            bindings: [
+              {
+                ...baseBinding,
+                sourcePathAtBind: checkoutRoot,
+                executionPath: checkoutRoot,
+              },
+            ],
+          });
+          const deletedThread = (
+            id: string,
+            projectId: ProjectId,
+            revisionId: string,
+            commonDir: string,
+            checkoutRoot: string,
+          ) =>
+            shell({
+              id: ThreadId.make(id),
+              projectId,
+              workspace: workspaceFor(revisionId, projectId, commonDir, checkoutRoot),
+              deletedAt: at(-DAY_MS),
+            });
+          const deletedP1 = deletedThread(
+            "deleted-p1",
+            ProjectId.make("project-1"),
+            "rev-p1",
+            `${repo}/.git`,
+            repo,
+          );
+          const deletedP2 = deletedThread(
+            "deleted-p2",
+            ProjectId.make("project-2"),
+            "rev-p2",
+            `${repoB}/.git`,
+            repoB,
+          );
+          const forkRoot = deletedThread(
+            "fork-root",
+            ProjectId.make("project-1"),
+            "rev-fork",
+            `${repo}/.git`,
+            repo,
+          );
+          const forkChild = shell({
+            id: ThreadId.make("fork-child"),
+            projectId: ProjectId.make("project-2"),
+            forkedFrom: {
+              type: "run",
+              threadId: forkRoot.id,
+              runId: RunId.make("run-fork"),
+            },
+          });
+          const insertThread = (
+            thread: OrchestrationV2ThreadShell,
+            deletedAt: string | null,
+          ) => sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, deleted_at, payload_json
+            ) VALUES (
+              ${thread.id}, ${thread.projectId}, ${thread.title}, 'codex', 'full-access', 'default',
+              '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ${deletedAt},
+              ${JSON.stringify(thread)}
+            )
+          `;
+          yield* insertThread(deletedP1, "2026-06-02T00:00:00.000Z");
+          yield* insertThread(deletedP2, "2026-06-02T00:00:00.000Z");
+          yield* insertThread(forkRoot, "2026-06-02T00:00:00.000Z");
+          yield* insertThread(forkChild, null);
+          fixture.setThreads([forkChild]);
+          yield* command(repo, ["update-ref", "refs/t3/workspace-baselines/rev-p1/0", "HEAD"]);
+          yield* command(repo, ["update-ref", "refs/t3/workspace-baselines/rev-fork/0", "HEAD"]);
+          yield* command(repoB, ["update-ref", "refs/t3/workspace-baselines/rev-p2/0", "HEAD"]);
+          const gitOps: Array<{ readonly operation: string; readonly cwd: string }> = [];
+          fixture.setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              gitOps.push({ operation: input.operation, cwd: input.cwd });
+            }),
+          );
+          const delivered = yield* Deferred.make<void>();
+          yield* Queue.offer(events, {
+            event: {
+              id: EventId.make("event-deleted-p1"),
+              type: "thread.deleted",
+              threadId: deletedP1.id,
+              occurredAt: at(0),
+              payload: shell({ id: deletedP1.id, projectId: deletedP1.projectId }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+
+          const refExists = (cwd: string, refName: string) =>
+            command(cwd, ["show-ref", "--verify", refName]).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+          expect(yield* refExists(repo, "refs/t3/workspace-baselines/rev-p1/0")).toBe(false);
+          expect(yield* refExists(repo, "refs/t3/workspace-baselines/rev-fork/0")).toBe(true);
+          expect(yield* refExists(repoB, "refs/t3/workspace-baselines/rev-p2/0")).toBe(true);
+          expect(gitOps.filter((op) => op.cwd === repoB || op.cwd.startsWith(`${repoB}/`))).toEqual(
+            [],
+          );
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+
+  it.effect(
+    "skips already-cleaned workspace baseline prefixes on later automatic sweeps and rechecks on manual run",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const sql = yield* SqlClient.SqlClient;
+          const fixture = yield* cleanupFixture(disabledCleanup, {}, sql);
+          const { repo, command, service } = fixture;
+          const timestamp = DateTime.formatIso(at(0));
+          yield* sql`
+            INSERT INTO projection_projects ${sql.insert({
+              project_id: "project-1",
+              title: "Project 1",
+              workspace_root: repo,
+              scripts_json: "[]",
+              created_at: timestamp,
+              updated_at: timestamp,
+              deleted_at: null,
+            })}
+          `;
+          const events = yield* Queue.unbounded<{
+            readonly event: OrchestrationV2DomainEvent;
+            readonly delivered: Deferred.Deferred<void>;
+          }>();
+          yield* fixture.activate(
+            Stream.fromQueue(events).pipe(
+              Stream.flatMap(({ event, delivered }) =>
+                Stream.make(event).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                  ),
+                ),
+              ),
+            ),
+          );
+          yield* fixture.service.reports.pipe(
+            Stream.filter((report) => report !== null),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          yield* fixture.service.drain;
+
+          const baseResource = workspaceFixture().resources[0]!;
+          const baseBinding = workspaceFixture().bindings[0]!;
+          const projectId = ProjectId.make("project-1");
+          const deleted = shell({
+            id: ThreadId.make("deleted-cached"),
+            projectId,
+            workspace: {
+              ...workspaceFixture(),
+              id: WorkspaceRevisionId.make("rev-cached"),
+              projectId,
+              resources: [
+                {
+                  ...baseResource,
+                  checkoutRoot: repo,
+                  identity: {
+                    ...baseResource.identity,
+                    checkoutRoot: repo,
+                    commonDir: `${repo}/.git`,
+                  },
+                },
+              ],
+              bindings: [
+                {
+                  ...baseBinding,
+                  sourcePathAtBind: repo,
+                  executionPath: repo,
+                },
+              ],
+            },
+            deletedAt: at(-DAY_MS),
+          });
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, deleted_at, payload_json
+            ) VALUES (
+              ${deleted.id}, ${projectId}, ${deleted.title}, 'codex', 'full-access', 'default',
+              '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-06-02T00:00:00.000Z',
+              ${JSON.stringify(deleted)}
+            )
+          `;
+          fixture.setThreads([]);
+          yield* command(repo, ["update-ref", "refs/t3/workspace-baselines/rev-cached/0", "HEAD"]);
+          const listOwnedRefCalls: Array<readonly string[]> = [];
+          const refRepositoryCwds: string[] = [];
+          fixture.setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              if (input.operation === "StorageCleanup.listOwnedRefs")
+                listOwnedRefCalls.push(input.args);
+              if (input.operation === "StorageCleanup.refRepository")
+                refRepositoryCwds.push(input.cwd);
+            }),
+          );
+          const emitDeleted = () =>
+            Effect.gen(function* () {
+              const delivered = yield* Deferred.make<void>();
+              yield* Queue.offer(events, {
+                event: {
+                  id: EventId.make("event-deleted-cached"),
+                  type: "thread.deleted",
+                  threadId: deleted.id,
+                  occurredAt: at(0),
+                  payload: shell({ id: deleted.id, projectId }),
+                } as unknown as OrchestrationV2DomainEvent,
+                delivered,
+              });
+              yield* Deferred.await(delivered);
+            });
+          const refExists = (refName: string) =>
+            command(repo, ["show-ref", "--verify", refName]).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+
+          yield* emitDeleted();
+          yield* fixture.service.drain;
+          expect(yield* refExists("refs/t3/workspace-baselines/rev-cached/0")).toBe(false);
+          expect(listOwnedRefCalls).toHaveLength(1);
+          expect(refRepositoryCwds).toEqual([`${repo}/.git`]);
+
+          yield* TestClock.setTime(NOW_MS + 61_000);
+          yield* emitDeleted();
+          yield* fixture.service.drain;
+          expect(listOwnedRefCalls).toHaveLength(1);
+          expect(refRepositoryCwds.every((cwd) => cwd === `${repo}/.git`)).toBe(true);
+
+          yield* service.runNow;
+          expect(listOwnedRefCalls).toHaveLength(2);
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+});
+
 it.live.each(["repository", "uppercase", "bare"] as const)(
   "keeps a worktree holding an ignored nested %s",
   (kind) =>
