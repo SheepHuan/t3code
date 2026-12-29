@@ -269,7 +269,7 @@ export function SidebarEnvironmentRailSwitcher(props: {
                         <span
                           id={statusId}
                           className={cn(
-                            "pointer-fine:col-start-1 pointer-fine:row-start-1 inline-flex shrink-0 items-center gap-1 transition-opacity",
+                            "pointer-fine:col-start-1 pointer-fine:row-start-1 pointer-events-none inline-flex shrink-0 items-center gap-1 transition-opacity",
                             canSolo &&
                               "pointer-fine:group-hover/env-row:opacity-0 pointer-fine:group-focus-within/env-row:opacity-0",
                           )}

@@ -217,7 +217,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
           aria-hidden
           className={cn(
             draftPenClassName,
-            "pointer-fine:col-start-1 pointer-fine:row-start-1 transition-opacity pointer-fine:group-hover/sidebar-row:opacity-0 pointer-fine:group-has-[[data-discard-draft]:focus-visible]/sidebar-row:opacity-0",
+            "pointer-fine:col-start-1 pointer-fine:row-start-1 pointer-events-none transition-opacity pointer-fine:group-hover/sidebar-row:opacity-0 pointer-fine:group-has-[[data-discard-draft]:focus-visible]/sidebar-row:opacity-0",
           )}
         />
         <SharedTooltipTrigger
