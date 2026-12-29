@@ -800,11 +800,15 @@ const make = Effect.gen(function* () {
         resources: snapshotResources,
         checkoutRoot: missingWorktreePath,
       });
+      const savedWorktreeHead = yield* git
+        .findSavedWorktreeHead({ cwd, path: missingWorktreePath })
+        .pipe(Effect.orElseSucceed(() => null));
       return yield* resolveMissingCarryBase({
         sourcePath: cwd,
         defaultBaseRef: undefined,
         verifiedSourceBranches: sourceBranch ? [sourceBranch] : [],
         snapshotResource,
+        savedWorktreeHead,
         git: missingCarryGitOps,
       });
     },
@@ -1289,8 +1293,7 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
           startRef = fallback.baseRef;
           baseRefName = fallback.recordedBaseRef;
-          inheritedSourceBase =
-            fallback.source === "snapshot" || fallback.source === "source-branch";
+          inheritedSourceBase = fallback.source !== "default-fallback";
         }
         const remote =
           !carryChanges &&
