@@ -2,9 +2,6 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
 import type { ResolvedSettingsScope, SettingsScopeSearch } from "./settingsScope";
-import { projectDisplayKind } from "@t3tools/shared/projectPresentation";
-
-export type ProjectTypeFilter = "all" | "repo" | "group";
 
 type ScopeCheckout = SidebarProjectSnapshot["memberProjects"][number];
 type ScopeEnvironment = Pick<EnvironmentPresentation, "environmentId" | "label" | "displayUrl">;
@@ -97,14 +94,12 @@ export function projectAxisValue(search: SettingsScopeSearch): string {
 export function projectScopeMenuGroups(
   groups: readonly SidebarProjectSnapshot[],
   search: Pick<SettingsScopeSearch, "machine">,
-  type: ProjectTypeFilter = "all",
 ) {
   const { machine } = search;
   return groups.filter(
     (group) =>
-      (type === "all" || projectDisplayKind(group) === type) &&
-      (machine === undefined ||
-        group.memberProjects.some((member) => member.environmentId === machine)),
+      machine === undefined ||
+      group.memberProjects.some((member) => member.environmentId === machine),
   );
 }
 

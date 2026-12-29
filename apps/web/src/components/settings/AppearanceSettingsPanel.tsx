@@ -358,6 +358,29 @@ export function AppearanceSettingsPanel() {
             </div>
           }
         />
+        <SettingsRow
+          {...searchableSetting("auto-expand-tables")}
+          description={gt`Automatically widen wide Markdown tables into the space around the chat column when room is available.`}
+          resetAction={
+            settings.autoExpandTables !== DEFAULT_UNIFIED_SETTINGS.autoExpandTables ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset auto-expand wide tables to default`}
+                onClick={() =>
+                  updateSettings({
+                    autoExpandTables: DEFAULT_UNIFIED_SETTINGS.autoExpandTables,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.autoExpandTables}
+              onCheckedChange={(checked) => updateSettings({ autoExpandTables: Boolean(checked) })}
+              aria-label={gt`Auto-expand wide tables`}
+            />
+          }
+        />
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
         <SettingsRow
@@ -584,17 +607,6 @@ export function AppearanceSettingsPanel() {
           }
         />
         <SettingsRow
-          {...searchableSetting("group-icons")}
-          description={t("Show icons wherever groups are displayed.")}
-          control={
-            <Switch
-              checked={settings.showGroupIcons}
-              onCheckedChange={(checked) => updateSettings({ showGroupIcons: Boolean(checked) })}
-              aria-label={t("Show group icons")}
-            />
-          }
-        />
-        <SettingsRow
           {...searchableSetting("capitalize-project-names")}
           description={t(
             "Uppercase the first letter for display. Original names and paths are kept.",
@@ -605,7 +617,7 @@ export function AppearanceSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ capitalizeProjectNames: Boolean(checked) })
               }
-              aria-label={t("Capitalize repository and group names")}
+              aria-label={t("Capitalize repository names")}
             />
           }
         />

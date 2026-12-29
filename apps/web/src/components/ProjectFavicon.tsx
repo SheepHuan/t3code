@@ -15,7 +15,6 @@ import { projectIconColorClassName } from "../projectIconColors";
 import { ProjectMonogram } from "./ProjectMonogram";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { cn } from "~/lib/utils";
-import { projectDisplayKind } from "@t3tools/shared/projectPresentation";
 import { useClientSettings } from "../hooks/useSettings";
 
 // All lucide icons load as one chunk, only once a project uses a lucide override.
@@ -91,11 +90,7 @@ function VisibleProjectFavicon(input: ProjectFaviconProps) {
 }
 
 export function ProjectFavicon(input: ProjectFaviconProps) {
-  const visible = useClientSettings((settings) =>
-    projectDisplayKind(input.project) === "group"
-      ? settings.showGroupIcons
-      : settings.showRepositoryIcons,
-  );
+  const visible = useClientSettings((settings) => settings.showRepositoryIcons);
   return visible ? <VisibleProjectFavicon {...input} /> : null;
 }
 

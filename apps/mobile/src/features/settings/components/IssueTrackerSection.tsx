@@ -29,6 +29,7 @@ import { Button } from "../../../components/ui/Button";
 import { Menu } from "../../../components/ui/Menu";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
 import { useProjects } from "../../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { issueTrackerEnvironment } from "../../../state/issueTrackers";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -224,7 +225,9 @@ export function IssueTrackerProjectRows(props: {
   const bind = useAtomCommand(issueTrackerEnvironment.bindProject, {
     label: `bind project to ${tracker.displayName}`,
   });
-  const projects = useProjects().filter((project) => project.environmentId === environmentId);
+  const environmentProjects = useProjects().filter(
+    (project) => project.environmentId === environmentId,
+  );
   const [picks, setPicks] = useState<Partial<Record<ProjectId, ReadonlyArray<string>>>>({});
   const [saving, setSaving] = useState(false);
   const held = Object.values(picks).some((scopes) => scopes !== undefined);
@@ -232,6 +235,9 @@ export function IssueTrackerProjectRows(props: {
   const busy = saving || (held && props.refreshing);
   const bound = (projectId: ProjectId) =>
     picks[projectId] ?? boundIssueTrackerScopes(tracker, props.bindings[projectId]);
+  const projects = environmentProjects.filter(
+    (project) => !isMultiRootProject(project) || bound(project.id).length > 0,
+  );
   const change = async (projectId: ProjectId, scopes: ReadonlyArray<string>) => {
     if (props.disabled || busy) return;
     const binding = issueTrackerBindingFor(tracker, bound(projectId), scopes);

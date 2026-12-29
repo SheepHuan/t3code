@@ -602,59 +602,45 @@ describe("project settings scope", () => {
   const primaryOption = () => page.getByRole("menuitemradio", { name: /^primary/ });
   const remoteOption = () => page.getByRole("menuitemradio", { name: /^remote/ });
 
-  it.each([undefined, "remote:/work/remote"])(
-    "keeps the selected project after repository configuration changes its grouping key with checkout %s",
-    async (checkout) => {
-      setup();
-      state.projects = [state.projects[1]!];
-      await using screen = await mountSettings({
-        project: projectKey(),
-        machine: remoteId,
-        ...(checkout ? { checkout } : {}),
-      });
-      await expect
-        .element(
-          page.getByText(
-            "New tasks use these repositories. Existing tasks keep their bound group.",
-          ),
-        )
-        .toBeVisible();
-      await expect.element(page.getByRole("textbox", { name: "Project name" })).toBeVisible();
-      state.projects = state.projects.map((project) => ({
-        ...project,
+  it("hides multi-root container projects from the project settings list and omits the legacy repository group editor", async () => {
+    setup();
+    const [primaryProject, remoteProject] = state.projects;
+    state.projects = [
+      primaryProject!,
+      {
+        ...remoteProject!,
+        id: ProjectId.make("project-multi-root"),
+        title: "Legacy combo",
+        workspaceRoot: "/state/workspaces/projects/project-multi-root",
+        repositoryIdentity: null,
         workspaceConfig: {
           version: 1,
-          primaryRootId: WorkspaceRootId.make("frontend"),
           roots: ["frontend", "backend"].map((alias) => ({
             id: WorkspaceRootId.make(alias),
             alias,
-            sourcePath: alias === "frontend" ? project.workspaceRoot : "/work/backend",
+            sourcePath: `/work/${alias}`,
             description: "",
             defaultSelected: true,
             accessIntent: "write" as const,
           })),
         },
-      }));
-      await act(async () => {
-        appAtomRegistry.set(state.projectsRevision!, 1);
-      });
-      await expect
-        .element(
-          page.getByText(
-            "New tasks use these repositories. Existing tasks keep their bound group.",
-          ),
-        )
-        .toBeVisible();
-      await expect.element(page.getByRole("textbox", { name: "Project name" })).toBeVisible();
-      await vi.waitFor(() =>
-        expect(screen.router.state.location.search).toEqual({
-          project: projectKey(),
-          machine: remoteId,
-          ...(checkout ? { checkout: "remote:workspace:project-remote" } : {}),
-        }),
-      );
-    },
-  );
+      },
+    ];
+    await using _screen = await mountSettings({});
+
+    await expect.element(page.getByRole("button", { name: /^Shared repo/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: /^Legacy combo/ }))
+      .not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("button", { name: /^Shared repo/ }));
+    await expect.element(page.getByRole("textbox", { name: "Project name" })).toBeVisible();
+    await expect
+      .element(
+        page.getByText("New tasks use these repositories. Existing tasks keep their bound group."),
+      )
+      .not.toBeInTheDocument();
+  });
 
   it("offers every environment while no project is selected", async () => {
     setup();

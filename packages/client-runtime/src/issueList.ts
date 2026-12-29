@@ -12,7 +12,9 @@ import type {
 } from "@t3tools/contracts";
 
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import type { ProjectWorkspaceConfig } from "@t3tools/contracts";
 import { pullRequestFilterProjects } from "./pullRequestProjectFilter.ts";
+import { isMultiRootProject } from "./state/repositoryScopePicker.ts";
 import { mergeIssueListPage } from "./state/issues.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
@@ -408,7 +410,11 @@ export function issueProjectChoiceKey(environmentId: EnvironmentId, projectId: P
  * One choice per project on an issues-capable environment: projects on one repository can read
  * different Linear or Jira bindings, and scratch projects stay since Settings can bind one.
  */
-export function issueProjectChoices<Project extends IssueFilterProject>(
+export function issueProjectChoices<
+  Project extends IssueFilterProject & {
+    readonly workspaceConfig?: ProjectWorkspaceConfig | undefined;
+  },
+>(
   projects: ReadonlyArray<Project>,
   input: {
     readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
@@ -421,7 +427,11 @@ export function issueProjectChoices<Project extends IssueFilterProject>(
     project.environmentId === input.selected?.environmentId;
   return pullRequestFilterProjects(
     projects
-      .filter((project) => input.servesIssues(project.environmentId) || isSelected(project))
+      .filter(
+        (project) =>
+          (!isMultiRootProject(project) || isSelected(project)) &&
+          (input.servesIssues(project.environmentId) || isSelected(project)),
+      )
       .map((project) => ({ ...project, repositoryIdentity: null })),
     input.environmentLabels,
   );

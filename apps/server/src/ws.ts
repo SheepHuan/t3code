@@ -195,6 +195,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import * as MeituanRelease from "./workflows/MeituanRelease.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -3918,10 +3919,11 @@ const layerWsRpc = (
         const workItems = yield* WorkItems.WorkItemService;
         const deliveryAutomation = yield* DeliveryAutomation.DeliveryAutomationService;
         const deliverySync = yield* DeliverySync.DeliverySyncReactor;
+        const release = yield* MeituanRelease.MeituanRelease;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
-        const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
+        const toWorkflowRequestError = (error: Error) =>
           new WorkflowRequestError({ message: error.message });
         const secretRequests = yield* SecretRequests.SecretRequests;
         const guestShares = yield* GuestShareService.GuestShareService;
@@ -4499,6 +4501,12 @@ const layerWsRpc = (
             ),
           [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
             providerSessionManager.subscribePromptSuggestion(input.threadId),
+          [WS_METHODS.meituanReleasePreview]: (input) =>
+            release
+              .preview(workflows, input.threadId)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.meituanReleaseStart]: (input) =>
+            release.start(workflows, input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsSubscribe]: (input) =>
             input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
@@ -5515,8 +5523,18 @@ const layerWsRpc = (
             }
             return yield* previewManager.open(input);
           }),
-          [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
-          [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
+          [WS_METHODS.previewResize]: Effect.fn("preview.resize")(function* (input) {
+            const serverControlled =
+              currentSession.subject === "desktop-bootstrap" &&
+              (yield* serverBrowser.allowsNativeDesktopControl(input.threadId, input.tabId));
+            return yield* previewManager.resize({ ...input, serverControlled });
+          }),
+          [WS_METHODS.previewAdjust]: Effect.fn("preview.adjust")(function* (input) {
+            const serverControlled =
+              currentSession.subject === "desktop-bootstrap" &&
+              (yield* serverBrowser.allowsNativeDesktopControl(input.threadId, input.tabId));
+            return yield* previewManager.adjust({ ...input, serverControlled });
+          }),
           [WS_METHODS.previewClose]: (input) => previewManager.close(input),
           [WS_METHODS.previewList]: (input) => previewManager.list(input),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),

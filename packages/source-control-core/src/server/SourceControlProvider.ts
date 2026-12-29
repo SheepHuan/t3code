@@ -214,6 +214,8 @@ export class SourceControlProvider extends Context.Service<
         readonly cwd: string;
         readonly branch: string;
         readonly context: SourceControlProviderContext;
+        /** A write depends on this lookup. Fail on missing branches or unreadable associations. */
+        readonly requireCurrent?: boolean;
       }) => Effect.Effect<ReadonlyArray<BranchIssue>, SourceControlProviderError>;
       readonly update?: (input: {
         readonly cwd: string;

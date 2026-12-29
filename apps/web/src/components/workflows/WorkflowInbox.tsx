@@ -50,6 +50,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
+import { MEITUAN_RELEASE_WINDOW, parseMeituanReleaseWindow } from "@t3tools/contracts";
+import { MeituanReleaseWindow } from "./MeituanReleaseWindow";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -681,6 +683,12 @@ export function WorkflowInbox({
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
     const reason = reasonFor(question.key);
+    if (
+      question.kind === MEITUAN_RELEASE_WINDOW &&
+      choice.requireReason &&
+      !parseMeituanReleaseWindow(reason)
+    )
+      return;
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
@@ -752,6 +760,12 @@ export function WorkflowInbox({
     const arm = (toList: boolean) => {
       if (!/^[1-9]$/.test(event.key) || !deciding) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
+      if (
+        ask.kind === MEITUAN_RELEASE_WINDOW &&
+        choice?.requireReason &&
+        !parseMeituanReleaseWindow(reasonFor(ask.key))
+      )
+        return false;
       if (choice === undefined || pending.has(ask.key)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
@@ -1646,6 +1660,7 @@ function InboxPreview({
   const { view } = ask;
   const { run } = row;
   const armedChoice = view.choices.find((choice) => choice.value === armed) ?? null;
+  const isWindow = ask.kind === MEITUAN_RELEASE_WINDOW;
   const needsReason = armedChoice?.requireReason === true && reason.trim() === "";
   const locked = answered !== null || closedElsewhere || pending !== null || !canAnswer;
   if (locked && reasonFocused) setReasonFocused(false);
@@ -1762,6 +1777,9 @@ function InboxPreview({
           </p>
         ) : (
           <>
+            {isWindow && (
+              <MeituanReleaseWindow value={reason} onChange={onReason} disabled={locked} />
+            )}
             <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
@@ -1770,7 +1788,10 @@ function InboxPreview({
                   <button
                     key={choice.value}
                     type="button"
-                    disabled={locked}
+                    disabled={
+                      locked ||
+                      (isWindow && choice.requireReason && !parseMeituanReleaseWindow(reason))
+                    }
                     aria-pressed={isArmed}
                     onClick={() => onSubmit(choice)}
                     className={cn(
@@ -1794,20 +1815,22 @@ function InboxPreview({
                 );
               })}
             </div>
-            <Textarea
-              ref={reasonRef}
-              size="sm"
-              rows={2}
-              className="mt-2"
-              value={reason}
-              dir={textDirection(reason) ?? "auto"}
-              disabled={locked}
-              aria-label={gt`Reason for ${{ title: view.title }}`}
-              placeholder={gt`Reason (r). Goes with whichever answer you pick.`}
-              onFocus={() => setReasonFocused(true)}
-              onBlur={() => setReasonFocused(false)}
-              onChange={(event) => onReason(event.currentTarget.value)}
-            />
+            {!isWindow && (
+              <Textarea
+                ref={reasonRef}
+                size="sm"
+                rows={2}
+                className="mt-2"
+                value={reason}
+                dir={textDirection(reason) ?? "auto"}
+                disabled={locked}
+                aria-label={gt`Reason for ${{ title: view.title }}`}
+                placeholder={gt`Reason (r). Goes with whichever answer you pick.`}
+                onFocus={() => setReasonFocused(true)}
+                onBlur={() => setReasonFocused(false)}
+                onChange={(event) => onReason(event.currentTarget.value)}
+              />
+            )}
             <div className="mt-2 flex min-h-5 items-center gap-2 text-xs" aria-live="polite">
               {pending !== null ? (
                 <span className="text-muted-foreground">

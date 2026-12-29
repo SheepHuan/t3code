@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import { MeituanReleaseDefaults } from "./meituanRelease.ts";
 import { IssueProjectSources } from "./issues.ts";
 import { isManagedSettingPath, type ManagedPolicySummary } from "./managedPolicy.ts";
 import * as Struct from "effect/Struct";
@@ -436,8 +437,8 @@ const clientSettingsBaseFields = {
   htmlPreviewWidth: HtmlPreviewWidth.pipe(
     Schema.withDecodingDefault(Effect.succeed("chat" as const)),
   ),
+  autoExpandTables: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showRepositoryIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  showGroupIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   capitalizeProjectNames: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showRepositoryTerminalButton: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -2200,6 +2201,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   removedProviderInstances: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  meituanReleaseDefaults: MeituanReleaseDefaults.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   meituanIntegrationEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   meituanSourceControlEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -3082,6 +3086,7 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Merges per host, replacing patched fields whole; redaction markers retain secrets, empty secrets remove them. A non-empty token map keeps the saved tokens of hosts it omits; an empty map clears them all. */
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   issueProjectSources: Schema.optionalKey(IssueProjectSources),
+  meituanReleaseDefaults: Schema.optionalKey(MeituanReleaseDefaults),
   meituanIntegrationEnabled: Schema.optionalKey(Schema.Boolean),
   meituanSourceControlEnabled: Schema.optionalKey(Schema.Boolean),
   meituanRequirementsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -3298,11 +3303,11 @@ export const ClientSettingsPatch = Schema.Struct({
   diffCustomColors: Schema.optionalKey(DiffCustomColors),
   chatWidth: Schema.optionalKey(ChatWidth),
   showRepositoryIcons: Schema.optionalKey(Schema.Boolean),
-  showGroupIcons: Schema.optionalKey(Schema.Boolean),
   capitalizeProjectNames: Schema.optionalKey(Schema.Boolean),
   showRepositoryTerminalButton: Schema.optionalKey(Schema.Boolean),
   showTerminalDrawerButton: Schema.optionalKey(Schema.Boolean),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),
+  autoExpandTables: Schema.optionalKey(Schema.Boolean),
   usageLimitsShowUsed: Schema.optionalKey(Schema.Boolean),
   effortDisplay: Schema.optionalKey(EffortDisplay),
   loadBalancingEnabled: Schema.optionalKey(Schema.Boolean),

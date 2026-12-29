@@ -5185,3 +5185,348 @@ it.effect(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.effect("preview_open forwards surface='panel' as a forced panel reveal request", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      yield* Effect.yieldNow;
+      yield* Effect.gen(function* () {
+        let event;
+        do event = yield* PubSub.take(events);
+        while (event.type !== "navigated" || !event.snapshot.revealRequest);
+        yield* browser.attachViewer(viewerInput(event.tabId, false)).pipe(Effect.forkScoped);
+      }).pipe(Effect.forkScoped);
+
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, surface: "panel" },
+      });
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const snapshot = sessions.find((session) => session.tabId === opened.tabId);
+      expect(snapshot?.revealRequest).toMatchObject({ force: true, surface: "panel" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "leaves an unclaimed tab passive when autoControl=false until the viewer explicitly takes control",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+
+        const opened = yield* manager.open({
+          threadId: scope.thread.threadId,
+          url: "http://localhost:5173/watch",
+          runtime: "server",
+        });
+        const viewer = yield* browser.attachViewer({
+          ...viewerInput(opened.tabId, true),
+          autoControl: false,
+        });
+        const initial = (yield* Queue.takeAll(viewer.output)).findLast(
+          (item) => item._tag === "control",
+        );
+        expect(initial).toMatchObject({
+          _tag: "control",
+          canOperate: true,
+          controller: "unclaimed",
+        });
+
+        yield* viewer.input({ type: "takeControl" });
+        const taken = (yield* Queue.takeAll(viewer.output)).findLast(
+          (item) => item._tag === "control",
+        );
+        expect(taken).toMatchObject({
+          _tag: "control",
+          canOperate: true,
+          controller: "you",
+        });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("redacts sensitive dialog fields for non-controlling viewers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const session = contexts[0]!.sessions[0]!;
+      const signedIn = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => signedIn.resolve()));
+      page.goto.mockImplementationOnce(async () => {
+        session.emit("Fetch.authRequired", basicChallenge);
+        await signedIn.promise;
+      });
+      yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "navigate",
+        input: { url: "http://localhost:18914/" },
+      });
+
+      const bystander = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        autoControl: false,
+      });
+      const bystanderControl = (yield* Queue.takeAll(bystander.output)).findLast(
+        (item) => item._tag === "control",
+      );
+      expect(bystanderControl).toMatchObject({
+        _tag: "control",
+        controller: "agent",
+        dialog: {
+          type: "auth",
+          message: "",
+          defaultValue: "",
+        },
+      });
+      if (bystanderControl?._tag === "control") {
+        expect(bystanderControl.dialog?.authChallengeId).toBeUndefined();
+      }
+
+      yield* bystander.input({ type: "takeControl" });
+      const controllerControl = (yield* Queue.takeAll(bystander.output)).findLast(
+        (item) => item._tag === "control",
+      );
+      expect(controllerControl).toMatchObject({
+        _tag: "control",
+        controller: "you",
+        dialog: {
+          type: "auth",
+          message: "http://localhost:18914 asks you to sign in. It says: test",
+          authChallengeId: expect.any(String),
+        },
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("drops in-flight clipboard reads if control changes before the copy resolves", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+
+      const opened = yield* manager.open({
+        threadId: scope.thread.threadId,
+        url: "http://localhost:5173/copy",
+        runtime: "server",
+      });
+      const first = yield* browser.attachViewer(viewerInput(opened.tabId, true));
+      const second = yield* browser.attachViewer({
+        ...viewerInput(opened.tabId, true),
+        autoControl: false,
+      });
+      yield* Queue.clear(first.output);
+      const session = contexts[0]!.sessions[0]!;
+      const copyReadGate = Promise.withResolvers<void>();
+      const copyReadStarted = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => copyReadGate.resolve()));
+      const baseSend = session.send.getMockImplementation()!;
+      session.send.mockImplementation(async (method: string, params?: unknown) => {
+        const expression =
+          typeof params === "object" && params !== null && "expression" in params
+            ? String((params as { expression?: unknown }).expression ?? "")
+            : "";
+        if (method === "Runtime.evaluate" && expression.includes("takeCopy")) {
+          copyReadStarted.resolve();
+          await copyReadGate.promise;
+          return { result: { value: "secret-copy" } };
+        }
+        return baseSend(method, params);
+      });
+
+      const copyKey = yield* first
+        .input({ type: "key", action: "down", key: "c", code: "KeyC", keyCode: 67, modifiers: 2 })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => copyReadStarted.promise);
+      // Release and hand control to the second viewer before takeCopy resolves.
+      yield* first.input({ type: "releaseControl" });
+      yield* second.input({ type: "takeControl" });
+      copyReadGate.resolve();
+      yield* Fiber.join(copyKey);
+
+      const firstItems = yield* Queue.takeAll(first.output);
+      expect(firstItems.some((item) => item._tag === "clipboard")).toBe(false);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("fails closed instead of switching a detached desktop tab to headless Chromium", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      desktopRendersNext = true;
+      const { browser, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const beforeContexts = contexts.length;
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(sessions.find((session) => session.tabId === tabId)?.backendKind).toBe("desktop");
+
+      yield* Effect.promise(() => desktopDetachReady.promise);
+      desktopTabs.delete(tabId);
+      desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId });
+      yield* Effect.promise(() => desktopReleased.promise);
+
+      // Reattaching while desktop stays disconnected must fail with ServerBrowserDesktopUnavailableError
+      // instead of spawning headless Chromium and replaying the tab's URL.
+      const error = yield* browser
+        .attachViewer({ ...viewerInput(tabId, true), autoControl: false })
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("ServerBrowserLaunchError");
+      if (error._tag === "ServerBrowserLaunchError") {
+        expect(error.cause).toBeInstanceOf(ServerBrowser.ServerBrowserDesktopUnavailableError);
+      }
+      expect(contexts.length).toBe(beforeContexts);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "forced headless incognito open bypasses an online desktop and creates distinct isolated contexts",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        desktopRendersNext = true;
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+
+        const first = yield* manager.open({
+          threadId: scope.thread.threadId,
+          url: "http://localhost:5173/iso-1",
+          runtime: "server",
+          headless: true,
+          profileId: "incognito",
+        });
+        const second = yield* manager.open({
+          threadId: scope.thread.threadId,
+          url: "http://localhost:5173/iso-2",
+          runtime: "server",
+          headless: true,
+          profileId: "incognito",
+        });
+        yield* browser.attachViewer({ ...viewerInput(first.tabId, true), autoControl: false });
+        yield* browser.attachViewer({ ...viewerInput(second.tabId, true), autoControl: false });
+
+        expect(desktopTabs.size).toBe(0);
+        expect(contextRequests).toEqual([
+          { profileId: "incognito", isolated: true },
+          { profileId: "incognito", isolated: true },
+        ]);
+        expect(contexts).toHaveLength(2);
+        expect(yield* browser.allowsNativeDesktopControl(scope.thread.threadId, first.tabId)).toBe(
+          false,
+        );
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("ignores viewer adjust inputs while watching and applies them after taking control", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+
+      const opened = yield* manager.open({
+        threadId: scope.thread.threadId,
+        url: "http://localhost:5173/adjust",
+        runtime: "server",
+      });
+      const viewer = yield* browser.attachViewer({
+        ...viewerInput(opened.tabId, true),
+        autoControl: false,
+      });
+      const viewerSession = contexts[0]!.sessions.at(-1)!;
+      viewerSession.send.mockClear();
+
+      yield* viewer.input({ type: "adjust", clear: "cookies", zoomFactor: 1.5 });
+      expect(
+        viewerSession.send.mock.calls.some(([method]) => method === "Network.clearBrowserCookies"),
+      ).toBe(false);
+      expect(
+        (yield* manager.list({ threadId: scope.thread.threadId })).sessions[0]?.zoomFactor,
+      ).toBeUndefined();
+
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "adjust", clear: "cookies", zoomFactor: 1.5 });
+      expect(
+        viewerSession.send.mock.calls.some(([method]) => method === "Network.clearBrowserCookies"),
+      ).toBe(true);
+      expect(
+        (yield* manager.list({ threadId: scope.thread.threadId })).sessions[0]?.zoomFactor,
+      ).toBe(1.5);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "drops a copy read when the same viewer releases and retakes control before dispatch finishes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+
+        const opened = yield* manager.open({
+          threadId: scope.thread.threadId,
+          url: "http://localhost:5173/copy-same-viewer",
+          runtime: "server",
+        });
+        const viewer = yield* browser.attachViewer(viewerInput(opened.tabId, true));
+        yield* Queue.clear(viewer.output);
+        const tabSession = contexts[0]!.sessions[0]!;
+        const viewerSession = contexts[0]!.sessions.at(-1)!;
+        const keyStarted = Promise.withResolvers<void>();
+        const keyGate = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => keyGate.resolve()));
+        const baseViewerSend = viewerSession.send.getMockImplementation()!;
+        viewerSession.send.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === "Input.dispatchKeyEvent") {
+            keyStarted.resolve();
+            await keyGate.promise;
+            return {};
+          }
+          return baseViewerSend(method, params);
+        });
+        const baseTabSend = tabSession.send.getMockImplementation()!;
+        tabSession.send.mockImplementation(async (method: string, params?: unknown) => {
+          const expression =
+            typeof params === "object" && params !== null && "expression" in params
+              ? String((params as { expression?: unknown }).expression ?? "")
+              : "";
+          if (method === "Runtime.evaluate" && expression.includes("takeCopy")) {
+            return { result: { value: "stale-copy" } };
+          }
+          return baseTabSend(method, params);
+        });
+
+        const copyKey = yield* viewer
+          .input({ type: "key", action: "down", key: "c", code: "KeyC", keyCode: 67, modifiers: 2 })
+          .pipe(Effect.forkScoped);
+        yield* Effect.promise(() => keyStarted.promise);
+        // Same viewer releases and retakes control while Input.dispatchKeyEvent is still pending.
+        const release = yield* viewer.input({ type: "releaseControl" }).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        const retake = yield* viewer.input({ type: "takeControl" }).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        keyGate.resolve();
+        yield* Fiber.join(copyKey);
+        yield* Fiber.join(release);
+        yield* Fiber.join(retake);
+
+        const items = yield* Queue.takeAll(viewer.output);
+        expect(items.some((item) => item._tag === "clipboard")).toBe(false);
+      }),
+    ).pipe(Effect.provide(layer)),
+);

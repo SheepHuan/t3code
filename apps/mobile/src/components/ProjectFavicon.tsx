@@ -10,7 +10,6 @@ import type {
   ProjectIconOverride,
   ProjectWorkspaceConfig,
 } from "@t3tools/contracts";
-import { projectDisplayKind } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../lib/useProjectPresentation";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
@@ -57,9 +56,7 @@ interface ProjectFaviconProps {
 
 export const ProjectFavicon = memo(function ProjectFavicon(props: ProjectFaviconProps) {
   const settings = useProjectPresentation();
-  const visible =
-    projectDisplayKind(props) === "group" ? settings.showGroupIcons : settings.showRepositoryIcons;
-  return visible ? <VisibleProjectFavicon {...props} /> : null;
+  return settings.showRepositoryIcons ? <VisibleProjectFavicon {...props} /> : null;
 });
 
 function VisibleProjectFavicon(props: ProjectFaviconProps) {

@@ -485,14 +485,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["repo", "icon", "favicon", "show", "hide"],
   },
   {
-    id: "group-icons",
-    title: msg("Show group icons"),
-    to: "/settings/appearance",
-    searchTerms: ["workspace", "group", "icon", "show", "hide"],
-  },
-  {
     id: "capitalize-project-names",
-    title: msg("Capitalize repository and group names"),
+    title: msg("Capitalize repository names"),
     to: "/settings/appearance",
     searchTerms: ["repo", "workspace", "name", "uppercase", "first letter", "capitalization"],
   },
@@ -507,6 +501,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("HTML preview width"),
     to: "/settings/appearance",
     searchTerms: [msg("wide full width inline page render chart dashboard artifact centered")],
+  },
+  {
+    id: "auto-expand-tables",
+    title: msg("Auto-expand wide tables"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("table wide expand markdown full width columns horizontal scroll"),
+      "表格 宽表格 自动展开 宽屏 展开 markdown",
+    ],
   },
   {
     id: "thread-details-items",

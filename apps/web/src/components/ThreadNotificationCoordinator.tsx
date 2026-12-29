@@ -66,6 +66,10 @@ import { boundedAdd } from "@t3tools/shared/boundedSet";
 import { formatAutoMergeStopReason } from "../hooks/useThreadAutoMergeAction";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  isMultiRootProject,
+  type ThreadRepositoryPathInput,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScope,
 } from "../sidebarProjectGrouping";
@@ -114,10 +118,14 @@ export function startThreadNotifications(
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
   let notificationSequence = 0;
   let scopedProjectKeys: ReadonlySet<string> | null = null;
+  let matchesProjectScope: ((thread: ThreadRepositoryPathInput) => boolean) | null = null;
   let excludedEnvironmentIds: ReadonlySet<EnvironmentId> = new Set();
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
     !excludedEnvironmentIds.has(environmentId) &&
-    (scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`));
+    (matchesProjectScope !== null
+      ? matchesProjectScope(thread)
+      : scopedProjectKeys === null ||
+        scopedProjectKeys.has(`${environmentId}:${thread.projectId}`));
 
   const activeThread = () => {
     const params = (router.state.matches.at(-1)?.params ?? {}) as {
@@ -851,9 +859,10 @@ export function startThreadNotifications(
       uiState.sidebarExcludedEnvironmentIds,
       registry.get(environmentSummaries.environmentIdsAtom),
     );
+    const allProjects = registry.get(environmentProjects.projectsAtom);
     const groups = buildSidebarProjectSnapshots(
       {
-        projects: registry.get(environmentProjects.projectsAtom),
+        projects: allProjects.filter((project) => !isMultiRootProject(project)),
         excludedEnvironmentIds,
         settings,
         groupScratchProjects: true,
@@ -864,10 +873,12 @@ export function startThreadNotifications(
     );
     const scope = resolveSidebarProjectScope({
       groups,
+      allProjects,
       keys: uiState.sidebarProjectScopeKeys,
       settings,
     });
     scopedProjectKeys = scope.scopedProjectKeys;
+    matchesProjectScope = scope.matchesThread;
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {

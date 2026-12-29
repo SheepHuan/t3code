@@ -137,6 +137,7 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly matchesProjectScope?: ((thread: T) => boolean) | null | undefined;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
 }): { readonly pendingKey: string | null; readonly hiddenThread: T | null } {
@@ -146,6 +147,7 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
     routeSourceKey,
     isSearching,
     scopedProjectKeys,
+    matchesProjectScope,
     delegatedUnderParent,
     findThread,
   } = input;
@@ -162,9 +164,12 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
       : findThread(pendingKey);
   const hiddenByScope =
     thread !== undefined &&
-    scopedProjectKeys !== null &&
-    filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
-      0 &&
+    (scopedProjectKeys !== null || matchesProjectScope != null) &&
+    filterVisibleThreadListThreads([thread], {
+      scopedProjectKeys,
+      matchesProjectScope,
+      delegatedUnderParent,
+    }).length === 0 &&
     filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
   return { pendingKey, hiddenThread: hiddenByScope ? thread : null };
 }

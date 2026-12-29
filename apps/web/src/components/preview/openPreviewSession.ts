@@ -15,7 +15,7 @@ import { AsyncResult } from "effect/reactivity";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { BrowserSettingsReadError, isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
-import { applyPreviewServerSnapshot } from "~/previewStateStore";
+import { applyPreviewServerSnapshot, markPreviewTabLocallyOpened } from "~/previewStateStore";
 
 interface OpenPreviewSessionInput<E> {
   openPreview: (input: {
@@ -29,6 +29,7 @@ interface OpenPreviewSessionInput<E> {
   zoomFactor?: PreviewZoomFactor;
   colorScheme?: PreviewAppearancePreference;
   runtime?: PreviewRuntime;
+  headless?: boolean;
 }
 
 export async function openPreviewSession<E>(
@@ -53,6 +54,7 @@ export async function openPreviewSession<E>(
         ? {}
         : {
             runtime,
+            ...(input.headless ? { headless: true } : {}),
             zoomFactor: input.zoomFactor ?? defaults.zoomFactor,
             colorScheme: input.colorScheme ?? defaults.appearance,
           }),
@@ -62,6 +64,7 @@ export async function openPreviewSession<E>(
     return result;
   }
   const snapshot = result.value;
+  markPreviewTabLocallyOpened(input.threadRef, snapshot.tabId);
   applyPreviewServerSnapshot(input.threadRef, snapshot);
   return result;
 }

@@ -4,6 +4,11 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import {
+  isMultiRootProject,
+  resolveThreadRepositoryPaths,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   getThreadSortTimestamp,
@@ -109,9 +114,12 @@ const projectSortRanksAtomFamily = Atom.family(
     return Atom.make((get): ProjectSortRanks => {
       const projects = get(environmentProjects.projectsAtom);
       const fallbackTimestampByKey = new Map<string, number>();
+      const projectByKey = new Map<string, (typeof projects)[number]>();
+      const singleProjectKeyByEnvPath = new Map<string, string>();
       const finiteTimestamps = new Set<number>();
       for (const project of projects) {
         const projectKey = `${project.environmentId}\0${project.id}`;
+        projectByKey.set(projectKey, project);
         const fallback =
           (sortOrder === "created_at"
             ? toSortableTimestamp(project.createdAt)
@@ -119,6 +127,12 @@ const projectSortRanksAtomFamily = Atom.family(
           Number.NEGATIVE_INFINITY;
         fallbackTimestampByKey.set(projectKey, fallback);
         if (Number.isFinite(fallback)) finiteTimestamps.add(fallback);
+        if (!project.isScratch && !isMultiRootProject(project)) {
+          const normalized = normalizeProjectPathForComparison(project.workspaceRoot);
+          if (normalized) {
+            singleProjectKeyByEnvPath.set(`${project.environmentId}:${normalized}`, projectKey);
+          }
+        }
       }
 
       const rawThreads = get(environmentThreadShells.quietThreadShellsAtom);
@@ -134,14 +148,26 @@ const projectSortRanksAtomFamily = Atom.family(
           : rawThreads;
 
       const maxThreadTimestampByKey = new Map<string, number>();
+      const recordThreadTimestamp = (projectKey: string, timestamp: number) => {
+        const existing = maxThreadTimestampByKey.get(projectKey);
+        if (existing === undefined || timestamp > existing) {
+          maxThreadTimestampByKey.set(projectKey, timestamp);
+        }
+      };
       for (const thread of threads) {
         if (thread.archivedAt !== null) continue;
         const projectKey = `${thread.environmentId}\0${thread.projectId}`;
         if (!fallbackTimestampByKey.has(projectKey)) continue;
         const timestamp = getThreadSortTimestamp(thread, sortOrder);
-        const existing = maxThreadTimestampByKey.get(projectKey);
-        if (existing === undefined || timestamp > existing) {
-          maxThreadTimestampByKey.set(projectKey, timestamp);
+        const ownerProject = projectByKey.get(projectKey);
+        if (ownerProject !== undefined && isMultiRootProject(ownerProject)) {
+          const threadPaths = resolveThreadRepositoryPaths(thread, ownerProject);
+          for (const path of threadPaths) {
+            const singleKey = singleProjectKeyByEnvPath.get(`${thread.environmentId}:${path}`);
+            if (singleKey !== undefined) recordThreadTimestamp(singleKey, timestamp);
+          }
+        } else {
+          recordThreadTimestamp(projectKey, timestamp);
         }
       }
       for (const timestamp of maxThreadTimestampByKey.values()) {
@@ -235,8 +261,11 @@ export function useSidebarProjectGroupViews(
   const resolve = useMessages();
   // Bot's fallback workspace can sit inside a real repository. Drop it before grouping, or the
   // two projects merge under one repository name instead of the repository keeping its own.
+  // Multi-root container projects stay hidden so only single repositories appear as sidebar scopes.
   const sidebarProjects = projects.filter(
-    (project) => !isBotStandaloneProject(project, botProjectKeys, nonBotProjectKeys),
+    (project) =>
+      !isBotStandaloneProject(project, botProjectKeys, nonBotProjectKeys) &&
+      !isMultiRootProject(project),
   );
   const orderedProjects = orderItemsByPreferredIds({
     items: sidebarProjects,

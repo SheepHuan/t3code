@@ -141,6 +141,7 @@ export const make = Effect.gen(function* () {
       const repo = SourceControlProvider.repositoryPathFromRemoteUrl(
         input.context.remoteUrl,
       )?.replace(/^scm\//u, "");
+      if (input.requireCurrent && repo) yield* cli.invalidate(repo);
       const result = yield* cli
         .json(
           {
@@ -153,7 +154,9 @@ export const make = Effect.gen(function* () {
         .pipe(
           Effect.catchTags({
             MCodeError: (cause) =>
-              cause.reason === "not-found" ? Effect.succeed({ issues: [] }) : Effect.fail(cause),
+              cause.reason === "not-found" && !input.requireCurrent
+                ? Effect.succeed({ issues: [] })
+                : Effect.fail(cause),
           }),
           Effect.mapError(
             (cause) =>
@@ -166,12 +169,20 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-      return (result.issues ?? []).flatMap((item) => {
+      const links = (result.issues ?? []).flatMap((item) => {
         const ref = parseBranchIssueUrl(item.link);
         return ref
           ? [{ ...ref, title: item.name, state: item.state, association: "remote" as const }]
           : [];
       });
+      if (input.requireCurrent && links.length !== (result.issues?.length ?? 0))
+        return yield* new SourceControlProviderError({
+          provider: definition.kind,
+          cwd: input.cwd,
+          operation: "branchIssues",
+          detail: "The branch has an unreadable issue association.",
+        });
+      return links;
     }),
     update: Effect.fn("MCodeIssues.update")(function* (input) {
       const repo = SourceControlProvider.repositoryPathFromRemoteUrl(

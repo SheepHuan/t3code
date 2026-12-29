@@ -32,8 +32,8 @@ import {
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
-  type ProjectIconColor,
   type ScopedThreadRef,
+  type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
 
@@ -133,8 +133,8 @@ import {
 import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
-import { projectIconSwatchClassName } from "../../projectIconColors";
 import { ProjectLabel } from "../ProjectLabel";
+import { TagGlyph } from "../TagGlyph";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -849,7 +849,7 @@ type SidebarThreadRowProps = {
     | ReadonlyArray<{
         readonly id: TagId;
         readonly name: string;
-        readonly color: ProjectIconColor;
+        readonly icon?: TagIconName | null | undefined;
       }>
     | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
@@ -1753,11 +1753,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             key={tag.id}
             className="inline-flex shrink-0 items-center gap-1 rounded bg-sidebar-row-hover px-1 py-px text-2xs text-sidebar-muted-foreground"
           >
-            <span
-              aria-hidden
-              className={cn("size-1.5 rounded-full", projectIconSwatchClassName(tag.color))}
-            />
-            #{tag.name}
+            <TagGlyph icon={tag.icon} className="size-2.5 text-sidebar-muted-foreground/80" />
+            <span>{tag.name}</span>
           </span>
         ))}
       </span>

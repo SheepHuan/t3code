@@ -12,7 +12,7 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { formatProjectDisplayName, projectDisplayKind } from "@t3tools/shared/projectPresentation";
+import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -64,7 +64,6 @@ interface ChatHeaderProps {
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   activeProjectNameOverride?: string | undefined;
-  activeProjectIsGroupOverride?: boolean | undefined;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
   /** The origin thread, for its own menu. Omitted when the thread came from a workflow run. */
@@ -94,7 +93,6 @@ export const ChatHeader = memo(function ChatHeader({
   isServerThread,
   activeProject,
   activeProjectNameOverride,
-  activeProjectIsGroupOverride = false,
   parentThreadLink,
   onOpenThread,
   originThreadEnvironmentId,
@@ -323,12 +321,6 @@ export const ChatHeader = memo(function ChatHeader({
         showTitle={false}
         variant="cap-aligned"
       />
-      {!activeProject.isScratch &&
-      (activeProjectIsGroupOverride || projectDisplayKind(activeProject) === "group") ? (
-        <Badge variant="secondary" size="sm">
-          {t("group")}
-        </Badge>
-      ) : null}
     </>
   ) : null;
   return (

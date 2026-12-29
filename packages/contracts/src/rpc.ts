@@ -685,6 +685,11 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  MeituanReleasePreviewInput,
+  MeituanReleasePreview,
+  MeituanReleaseStartInput,
+} from "./meituanRelease.ts";
+import {
   WorkflowAnswerInput,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
@@ -1044,6 +1049,8 @@ export const WS_METHODS = {
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
+  meituanReleasePreview: "meituanRelease.preview",
+  meituanReleaseStart: "meituanRelease.start",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
   workflowsGetDefinition: "workflows.getDefinition",
@@ -3739,6 +3746,17 @@ const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsMeituanReleasePreviewRpc = Rpc.make(WS_METHODS.meituanReleasePreview, {
+  payload: MeituanReleasePreviewInput,
+  success: MeituanReleasePreview,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+const WsMeituanReleaseStartRpc = Rpc.make(WS_METHODS.meituanReleaseStart, {
+  payload: MeituanReleaseStartInput,
+  success: Schema.Struct({ runId: Schema.String }),
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsResumeRpc = Rpc.make(WS_METHODS.workflowsResume, {
   payload: WorkflowRunResumeInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -4005,6 +4023,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
+  WsMeituanReleasePreviewRpc,
+  WsMeituanReleaseStartRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
   WsWorkflowsGetDefinitionRpc,

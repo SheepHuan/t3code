@@ -564,6 +564,7 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
           id: tag.id,
           name: tag.name,
           color: tag.color,
+          ...(tag.icon === undefined ? {} : { icon: tag.icon }),
           sortOrder: tag.sortOrder,
           pinnedAt: tag.pinnedAt,
           ...(tag.draftScopeDefault === undefined

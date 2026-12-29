@@ -83,7 +83,7 @@ const EnvironmentPortTarget = BrowserNavigationTarget.members[1];
 const PreviewOpenTool = browserTool(
   Tool.make("preview_open", {
     description:
-      "Open/show a preview tab here; dev server: use `target`, not `url`. `open=false`: background. Reuses current tab unless `tabId` or `reuseExistingTab=false`. Parallel subagents sharing a session each need `reuseExistingTab=false`, then their returned `tabId`.",
+      "Open/show a preview tab; dev server: use `target`, not `url`. `open=false`: background; `surface='panel'`: side panel (default `'auto'`). Reuses current tab unless `tabId` or `reuseExistingTab=false` (parallel subagents need `reuseExistingTab=false`, then their `tabId`).",
     parameters: PreviewAutomationOpenInput.mapFields(
       (fields) => ({ ...fields, target: Schema.optional(EnvironmentPortTarget) }),
       { unsafePreserveChecks: true },
@@ -224,8 +224,7 @@ const PreviewEvaluateTool = browserTool(
 
 const PreviewWaitForTool = readonlyBrowserTool(
   Tool.make("preview_wait_for", {
-    description:
-      "Wait until all given locator, selector, text, and URL conditions match in the chosen tab.",
+    description: "Wait until all locator, selector, text, and URL conditions match.",
     parameters: PreviewAutomationWaitForInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,
@@ -247,7 +246,7 @@ const PreviewRunTool = browserTool(
 const PreviewHandoffTool = browserTool(
   Tool.make("preview_handoff", {
     description:
-      "Pause and ask the user to finish a step in the tab: sign-in, a CAPTCHA, or an approval. `reason` says what they must do. Returns once they take over and the request resolves, or when it times out or is cancelled. Default timeout 60000ms, max 300000.",
+      "Pause for user action in the tab (sign-in, CAPTCHA, approval); `reason` states what to do. Returns on resolution, cancel, or timeout (default 60000ms, max 300000).",
     parameters: PreviewAutomationHandoffInput,
     success: Schema.Struct({ ...PreviewAutomationHandoffResult.fields, ...presentationFields }),
     failure: PreviewToolFailure,
@@ -271,8 +270,7 @@ const PreviewRecordingStartTool = safeBrowserTool(
 
 const PreviewRecordingStopTool = safeBrowserTool(
   Tool.make("preview_recording_stop", {
-    description:
-      "Stop recording the chosen tab. Returns a local path to the recording file (max 50 MiB).",
+    description: "Stop recording the chosen tab; returns local path (max 50 MiB).",
     parameters: PreviewAutomationTabTargetInput,
     success: Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
     failure: PreviewToolFailure,

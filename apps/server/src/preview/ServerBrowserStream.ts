@@ -108,6 +108,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
   const params = url.value.searchParams;
   const canOperate =
     session.scopes.includes(AuthPreviewOperateScope) && params.get("interactive") !== "false";
+  const autoControl = params.get("autoControl") !== "false";
   const paused = params.get("paused") === "true";
   const threadId = params.get("threadId") ?? "";
   const tabId = params.get("tabId") ?? "";
@@ -127,6 +128,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           threadId,
           tabId,
           canOperate,
+          ...(autoControl ? {} : { autoControl: false }),
           ...(isPrivateBrowserThread(threadId) ? { sessionId: session.sessionId } : {}),
           maxWidth: intParam(params, "maxWidth", 1280, MAX_FRAME_WIDTH),
           maxHeight: intParam(params, "maxHeight", 800, MAX_FRAME_HEIGHT),
@@ -340,6 +342,7 @@ const isBrowserUnavailable = Schema.is(
     PreviewBrowser.PreviewBrowserInstallError,
     PreviewBrowser.PreviewBrowserInstallingError,
     PreviewBrowser.PreviewBrowserUnsupportedError,
+    ServerBrowser.ServerBrowserDesktopUnavailableError,
   ]),
 );
 const encodeHostSetup = Schema.encodeSync(Schema.fromJsonString(PreviewStreamHostSetup));

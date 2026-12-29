@@ -1,7 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import {
+  FILL_PREVIEW_VIEWPORT,
+  INCOGNITO_BROWSER_PROFILE_ID,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { previewPdfUrlAtom } from "~/state/assets";
 import { PanelRightIcon, PictureInPicture2, XIcon } from "lucide-react";
 import {
@@ -21,6 +30,7 @@ import {
   useActiveBrowserRecordingTabIds,
 } from "~/browser/browserRecording";
 import type { BrowserViewportResizeDirection } from "~/browser/browserViewportLayout";
+import { previewBackendLabel } from "~/browser/previewRuntime";
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
 import { type ServerBrowserHandle, ServerBrowserSurface } from "~/browser/ServerBrowserSurface";
 import {
@@ -48,9 +58,13 @@ import {
 import { whenPreviewTabKnown } from "~/previewStateStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useDeviceState } from "~/state/device";
+import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
+import { previewEnvironment } from "~/state/preview";
+import { useAtomCommand } from "~/state/use-atom-command";
 
 import { deviceStreamScreenAtom } from "../device/deviceStreamScreen";
 import { DeviceStreamView } from "../device/DeviceStreamView";
+import { openPreviewSession } from "./openPreviewSession";
 import { previewBridge } from "./previewBridge";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { showPreviewPopup } from "./showPreviewPopup";
@@ -102,7 +116,7 @@ export function ThreadPreviewMiniPlayer({ threadRef, miniPlayer }: Props) {
   const { source } = miniPlayer;
   return source.kind === "browser" ? (
     <BrowserMiniPlayer
-      key={source.tabId}
+      key={previewMiniPlayerSourceKey(source)}
       threadRef={threadRef}
       tabId={source.tabId}
       miniPlayer={miniPlayer}
@@ -126,9 +140,15 @@ function BrowserMiniPlayer({
   const t = useUiTranslation();
   const gt = useGT();
   const threadRef = previewMiniPlayerSourceThreadRef(hostRef, miniPlayer.source);
-  const foreign = threadRef !== hostRef;
-  const { serverEpoch, snapshot, desktopOverlay, serverTab, sourceSize } =
+  const foreign = scopedThreadKey(threadRef) !== scopedThreadKey(hostRef);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const isRemoteEnvironment = threadRef.environmentId !== primaryEnvironmentId;
+  const environmentLabel = useEnvironment(threadRef.environmentId)?.label ?? null;
+  const open = useAtomCommand(previewEnvironment.open);
+  const { serverEpoch, snapshot, desktopOverlay, serverTab, locallyOpened, sourceSize } =
     useBrowserMiniPlayerSource(threadRef, tabId);
+  const serverBackendLabel = previewBackendLabel(snapshot, m);
+  const readOnlyObservation = snapshot?.backendKind === "extension";
   const pdfUrl = useAtomValue(
     previewPdfUrlAtom(threadRef.environmentId)(
       serverTab && snapshot?.navStatus._tag === "Success" ? snapshot.navStatus.url : null,
@@ -150,6 +170,33 @@ function BrowserMiniPlayer({
   const openInPanel = () => {
     usePreviewMiniPlayerStore.getState().close(hostRef);
     useRightPanelStore.getState().openBrowser(hostRef, tabId);
+  };
+
+  const handleReopenIsolated = async () => {
+    if (!snapshot) return;
+    const url = snapshot.navStatus._tag === "Idle" ? undefined : snapshot.navStatus.url;
+    const result = await openPreviewSession({
+      openPreview: open,
+      threadRef,
+      ...(url ? { url } : {}),
+      viewport: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
+      profileId: INCOGNITO_BROWSER_PROFILE_ID,
+      runtime: "server",
+      headless: true,
+    });
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to reopen in isolated browser`,
+        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+      });
+      return;
+    }
+    usePreviewMiniPlayerStore
+      .getState()
+      .open(hostRef, browserMiniPlayerSource(result.value.tabId, foreign ? threadRef : undefined));
   };
 
   const toggleNativePictureInPicture = async () => {
@@ -227,6 +274,13 @@ function BrowserMiniPlayer({
               tabId={tabId}
               pdfUrl={pdfUrl}
               visible
+              autoControl={!isRemoteEnvironment || locallyOpened}
+              remoteHostLabel={isRemoteEnvironment ? environmentLabel : null}
+              backendLabel={isRemoteEnvironment ? serverBackendLabel : null}
+              readOnlyObservation={readOnlyObservation}
+              {...(snapshot.backendKind === "desktop"
+                ? { onReopenIsolated: () => void handleReopenIsolated() }
+                : {})}
               followSize={false}
               controlPosition="bottom"
               onViewport={(viewport) =>
@@ -246,7 +300,7 @@ function BrowserMiniPlayer({
                   ? whenPreviewTabKnown(threadRef, popupTabId, () =>
                       usePreviewMiniPlayerStore
                         .getState()
-                        .open(hostRef, browserMiniPlayerSource(popupTabId, threadRef.threadId)),
+                        .open(hostRef, browserMiniPlayerSource(popupTabId, threadRef)),
                     )
                   : showPreviewPopup(threadRef, popupTabId, "floating")
               }

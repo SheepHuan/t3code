@@ -174,6 +174,7 @@ const applicationServerSettingsTransferPolicy = {
   sourceControlHosts: "local",
   issueProjectSources: "local",
   daxiang: "local",
+  meituanReleaseDefaults: "local",
   meituanIntegrationEnabled: "local",
   meituanSourceControlEnabled: "local",
   meituanRequirementsEnabled: "local",
@@ -595,7 +596,10 @@ export function parseSettingsFile(contents: string): SettingsFile {
             Predicate.isObject(raw.clientSettings) &&
             !Array.isArray(raw.clientSettings)
               ? {
-                  clientSettings: Struct.omit(raw.clientSettings, ["agentStatusColors"]),
+                  clientSettings: Struct.omit(raw.clientSettings, [
+                    "agentStatusColors",
+                    "showGroupIcons",
+                  ]),
                 }
               : {}),
           }

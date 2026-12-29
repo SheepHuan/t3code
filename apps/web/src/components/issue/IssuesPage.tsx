@@ -93,6 +93,7 @@ import {
 import { useAtomCommand } from "~/state/use-atom-command";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useProjects } from "~/state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
@@ -308,8 +309,10 @@ export function TrackerIssuesView({
     allCapableEnvironments.length > 0 && capableEnvironments.length === 0;
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
   const filterProjects = issueFilterProjects(
-    localizedProjects.filter((project) =>
-      capableEnvironments.some((e) => e.environmentId === project.environmentId),
+    localizedProjects.filter(
+      (project) =>
+        !isMultiRootProject(project) &&
+        capableEnvironments.some((e) => e.environmentId === project.environmentId),
     ),
     environmentLabels,
   );

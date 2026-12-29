@@ -20,6 +20,8 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 
 const Plan = Schema.Struct({
+  planStartTime: Schema.optional(Schema.NullOr(Schema.String)),
+  planEndTime: Schema.optional(Schema.NullOr(Schema.String)),
   id: Schema.Number,
   status: Schema.Number,
   steps: Schema.Array(
@@ -399,6 +401,15 @@ const mcmPlanMatchesPipeline = (
 export interface McmPlanInspection {
   readonly planId: string;
   readonly status: number;
+  readonly draft?: {
+    readonly start: string;
+    readonly end: string;
+    readonly services: readonly {
+      readonly appkey: string;
+      readonly target: string;
+      readonly prs: readonly string[];
+    }[];
+  };
   readonly cancelled: boolean;
   readonly releases: DeliveryEvidence["releases"];
 }
@@ -545,6 +556,21 @@ export const layer = Layer.effect(
       return {
         planId: String(plan.id),
         status: plan.status,
+        ...(plan.status === 9 && plan.planStartTime && plan.planEndTime
+          ? {
+              draft: {
+                start: plan.planStartTime,
+                end: plan.planEndTime,
+                services: plan.steps.flatMap((step) =>
+                  (step.stepOperation?.items ?? []).map((item) => ({
+                    appkey: item.appKey,
+                    target: normalizeMcmEnv(item.env),
+                    prs: (item.prList ?? []).flatMap((pr) => (pr.link ? [pr.link] : [])),
+                  })),
+                ),
+              },
+            }
+          : {}),
         cancelled: plan.status === 4,
         releases: readDecodedMcmCoverage(plan, services),
       };

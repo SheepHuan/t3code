@@ -2,11 +2,13 @@ import {
   EnvironmentId,
   IsoDateTime,
   normalizeTagDraftScopeDefault,
+  normalizeTagIconName,
   ProjectIconColor,
   type RepositoryTagBinding,
   TagDraftScopeDefault,
   TagError,
   type TagEntity,
+  TagIconName,
   TagId,
   TagName,
   type TagSyncPayload,
@@ -24,6 +26,7 @@ interface TagDbRow {
   readonly name: string;
   readonly normalized_name: string;
   readonly color: string;
+  readonly icon: string | null;
   readonly sort_order: number;
   readonly pinned_at: string | null;
   readonly draft_scope_default_json: string | null;
@@ -43,7 +46,14 @@ interface RepositoryTagDbRow {
 }
 
 const decodeColor = Schema.decodeUnknownSync(ProjectIconColor);
+const decodeIconOption = Schema.decodeUnknownOption(TagIconName);
 const decodeDraftScopeDefaultOption = Schema.decodeUnknownOption(TagDraftScopeDefault);
+
+const parseIcon = (raw: string | null): TagIconName | null => {
+  if (raw === null || raw.trim().length === 0) return null;
+  const decoded = decodeIconOption(raw);
+  return Option.isSome(decoded) ? normalizeTagIconName(decoded.value) : null;
+};
 
 const parseDraftScopeDefault = (raw: string | null): TagDraftScopeDefault | null => {
   if (raw === null || raw.trim().length === 0) return null;
@@ -68,6 +78,7 @@ const toTagEntity = (row: TagDbRow): TagEntity => ({
   name: TagName.make(row.name),
   normalizedName: row.normalized_name,
   color: decodeColor(row.color),
+  icon: parseIcon(row.icon),
   sortOrder: row.sort_order,
   pinnedAt: row.pinned_at === null ? null : IsoDateTime.make(row.pinned_at),
   draftScopeDefault: parseDraftScopeDefault(row.draft_scope_default_json),
@@ -120,6 +131,7 @@ const make = Effect.gen(function* () {
       name,
       normalized_name,
       color,
+      icon,
       sort_order,
       pinned_at,
       draft_scope_default_json,
@@ -154,6 +166,7 @@ const make = Effect.gen(function* () {
       name,
       normalized_name,
       color,
+      icon,
       sort_order,
       pinned_at,
       draft_scope_default_json,
@@ -201,6 +214,7 @@ const make = Effect.gen(function* () {
           name,
           normalized_name,
           color,
+          icon,
           sort_order,
           pinned_at,
           draft_scope_default_json,
@@ -214,6 +228,7 @@ const make = Effect.gen(function* () {
           ${tag.name},
           ${tag.normalizedName},
           ${tag.color},
+          ${normalizeTagIconName(tag.icon)},
           ${tag.sortOrder},
           ${tag.pinnedAt},
           ${serializeDraftScopeDefault(tag.draftScopeDefault)},
@@ -227,6 +242,7 @@ const make = Effect.gen(function* () {
           name = excluded.name,
           normalized_name = excluded.normalized_name,
           color = excluded.color,
+          icon = excluded.icon,
           sort_order = excluded.sort_order,
           pinned_at = excluded.pinned_at,
           draft_scope_default_json = excluded.draft_scope_default_json,

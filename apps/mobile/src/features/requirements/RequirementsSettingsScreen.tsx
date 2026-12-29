@@ -18,6 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -88,7 +89,9 @@ function EnvironmentRequirements({ environment }: { environment: SettingsTarget 
     useAtomValue(serverEnvironment.settingsValueAtom(environmentId)) ?? serverConfig.settings;
   const enabled = isMeituanServiceEnabled(settings, "requirements");
   const allowed = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.isScratch);
+  const projects = useProjects().filter(
+    (p) => p.environmentId === environmentId && !p.isScratch && !isMultiRootProject(p),
+  );
   const query = useEnvironmentQuery(
     projects.length
       ? sourceControlEnvironment.issueSources({

@@ -1,3 +1,4 @@
+import IconCompass from "@tabler/icons-react-native/IconCompass";
 import IconGitBranch from "@tabler/icons-react-native/IconGitBranch";
 import IconGitMerge from "@tabler/icons-react-native/IconGitMerge";
 import IconGitCommit from "@tabler/icons-react-native/IconGitCommit";
@@ -8,6 +9,8 @@ import IconCircleDot from "@tabler/icons-react-native/IconCircleDot";
 import IconGitPullRequest from "@tabler/icons-react-native/IconGitPullRequest";
 import IconFileDiff from "@tabler/icons-react-native/IconFileDiff";
 import IconRobot from "@tabler/icons-react-native/IconRobot";
+import IconRocket from "@tabler/icons-react-native/IconRocket";
+import IconStack2 from "@tabler/icons-react-native/IconStack2";
 import IconUserExclamation from "@tabler/icons-react-native/IconUserExclamation";
 import { SymbolView as ExpoSymbolView } from "expo-symbols";
 import { withUniwind } from "uniwind";
@@ -27,6 +30,9 @@ const CUSTOM_ICONS = {
   "git.commit": IconGitCommit,
   "git.issue": IconCircleDot,
   robot: IconRobot,
+  "tag.compass": IconCompass,
+  "tag.layers": IconStack2,
+  "tag.rocket": IconRocket,
   "user.exclamation": IconUserExclamation,
 };
 

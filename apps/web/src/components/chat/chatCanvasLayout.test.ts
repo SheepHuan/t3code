@@ -111,6 +111,17 @@ describe("html preview lane", () => {
     expect(result.htmlPreview.width).toBeGreaterThan(result.chat.width);
     expect(result.htmlPreview.left).toBeGreaterThanOrEqual(frame.x + frame.width + 12);
   });
+  it("computes a centered wide table lane capped at 1440px and inside the row paint box", () => {
+    expect(wide(1600).wideTable).toEqual({ left: 80, width: 1440 });
+    expect(wide(1200).wideTable).toEqual({ left: 48, width: 1104 });
+    const besideCard = wide(1500, {
+      detailsCard: { left: 1208, right: 1488, bottom: 400 },
+    });
+    expect(besideCard.wideTable).toEqual({ left: 48, width: 1112 });
+    expect(besideCard.wideTable.left + besideCard.wideTable.width).toBeLessThanOrEqual(
+      1500 - 48 - besideCard.chat.insetEnd,
+    );
+  });
 });
 
 describe("workspace card beside chat", () => {

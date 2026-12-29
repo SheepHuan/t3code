@@ -68,6 +68,14 @@ vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useProjects: (() => [
+    {
+      id: ProjectId.make("proj:group"),
+      environmentId: ENV,
+      title: "Legacy group",
+      workspaceConfig: { roots: [{}, {}] },
+      archivedAt: null,
+      isScratch: false,
+    },
     { id: PROJECT, environmentId: ENV, title: "App", archivedAt: null, isScratch: false },
   ]) as never,
   useQuietThreadShells: (() => []) as never,
@@ -746,6 +754,7 @@ it("keeps newlines until explicit submission and lets the user discard a pasted 
     environmentId: ENV,
     input: expect.objectContaining({
       type: "create",
+      projectId: PROJECT,
       title: "First line",
       description: "Step one\nStep two",
     }),

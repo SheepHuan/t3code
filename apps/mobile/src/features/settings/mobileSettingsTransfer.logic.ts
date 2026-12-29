@@ -23,7 +23,6 @@ const MobileTransferPreferences = Schema.Struct({
   branchIssuesShowEmpty: Schema.optionalKey(Schema.Boolean),
   branchIssuesSeparate: Schema.optionalKey(Schema.Boolean),
   showRepositoryIcons: Schema.optionalKey(Schema.Boolean),
-  showGroupIcons: Schema.optionalKey(Schema.Boolean),
   capitalizeProjectNames: Schema.optionalKey(Schema.Boolean),
   uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN", "system"])),
   navigationTabOrder: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -81,7 +80,6 @@ export const exportMobileTransferPreferences = Schema.decodeSync(MobileTransferP
 
 const COMMON_CLIENT_PREFERENCES = [
   "showRepositoryIcons",
-  "showGroupIcons",
   "capitalizeProjectNames",
   "mathRenderingEnabled",
   "followUpBehavior",

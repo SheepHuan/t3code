@@ -202,6 +202,11 @@ function BrowserPreviewScreen({
                   environmentId={environmentId}
                   tab={tab}
                   streaming={streaming}
+                  canControl={ready}
+                  onAdjust={ready ? (change) => command({ type: "adjust", ...change }) : undefined}
+                  onViewport={
+                    ready ? (setting) => command({ type: "viewport", setting }) : undefined
+                  }
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
                   onReleaseControl={ready ? () => command({ type: "releaseControl" }) : undefined}
                 />

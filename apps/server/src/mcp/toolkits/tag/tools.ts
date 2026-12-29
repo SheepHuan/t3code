@@ -4,6 +4,7 @@ import {
   ProjectIconColor,
   ProjectId,
   TagEntity,
+  TagIconName,
   TagId,
   TagName,
   ThreadId,
@@ -33,7 +34,7 @@ const shared = {
 
 const TagListTool = Tool.make("t3_tag_list", {
   ...shared,
-  description: "List active Repo Tags and the repository keys bound to each tag.",
+  description: "List active Repo Tags and bound repository keys.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     includeEmpty: Schema.optional(Schema.Boolean),
@@ -53,12 +54,13 @@ const TagListTool = Tool.make("t3_tag_list", {
 
 const TagUpsertTool = Tool.make("t3_tag_upsert", {
   ...shared,
-  description: "Create or update a Repo Tag (name, color, sortOrder, pinned).",
+  description: "Create or update a Repo Tag.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     tagId: Schema.optional(TagId),
     name: TagName,
     color: Schema.optional(ProjectIconColor),
+    icon: Schema.optional(Schema.NullOr(TagIconName)),
     sortOrder: Schema.optional(Schema.Number),
     pinned: Schema.optional(Schema.Boolean),
   }),

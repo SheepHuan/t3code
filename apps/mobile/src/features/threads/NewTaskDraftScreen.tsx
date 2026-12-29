@@ -83,7 +83,7 @@ import {
 } from "@t3tools/client-runtime/state/tags";
 import type { TagEntity, TagId } from "@t3tools/contracts";
 import { DraftScratchTagSheet } from "../tags/ScratchThreadTagSheet";
-import { tagDotClassName } from "../tags/tagColors";
+import { TagGlyph } from "../tags/TagGlyph";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { useProjectClone } from "../../state/projectClones";
@@ -873,18 +873,17 @@ export function NewTaskDraftScreen(props: {
       <ComposerInlineControl
         accessibilityHint={gt`Opens the tag picker for this thread`}
         accessibilityLabel={
-          scratchTags.length > 0 ? scratchTags.map((tag) => `#${tag.name}`).join(", ") : gt`Add tag`
+          scratchTags.length > 0 ? scratchTags.map((tag) => tag.name).join(", ") : gt`Add tag`
         }
         chevronDirection="right"
         disabled={isComposerInteractionLocked}
         renderIcon={
           scratchTags.length > 0
             ? () => (
-                <View
-                  className={cn(
-                    "size-2 shrink-0 rounded-full",
-                    tagDotClassName(scratchTags[0]!.color),
-                  )}
+                <TagGlyph
+                  icon={scratchTags[0]!.icon}
+                  size={13}
+                  tintColorClassName="accent-foreground-muted"
                 />
               )
             : undefined
@@ -894,7 +893,7 @@ export function NewTaskDraftScreen(props: {
           scratchTags.length > 0
             ? scratchTags
                 .slice(0, 2)
-                .map((tag) => `#${tag.name}`)
+                .map((tag) => tag.name)
                 .join(" · ")
             : gt`Add tag`
         }
@@ -994,16 +993,30 @@ export function NewTaskDraftScreen(props: {
             disabled={isComposerInteractionLocked}
             onPress={() => chooseProject()}
             className={cn(
-              "min-h-[44px] min-w-0 max-w-[250px] justify-center active:opacity-65 android:min-h-[48px]",
-              headingLead.length > 0 && !/\s$/.test(headingLead) && "ml-1",
+              "min-h-[44px] min-w-0 max-w-[260px] justify-center active:opacity-65 android:min-h-[48px]",
+              headingLead.length > 0 && !/\s$/.test(headingLead) && "ml-1.5",
               headingAfter.length > 0 &&
                 !/^(?:\s|[?!.,;:)\]}>"'？！。，、；：）】》」』])/.test(headingAfter) &&
-                "mr-1",
+                "mr-1.5",
             )}
           >
-            <View className="border-b border-foreground-muted pb-0.5">
+            <View className="flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-3.5 py-1">
+              {derivedTags[0] ? (
+                <TagGlyph
+                  icon={derivedTags[0].icon}
+                  size={16}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              ) : (
+                <SymbolView
+                  name="folder"
+                  size={16}
+                  tintColorClassName="accent-foreground-muted"
+                  type="monochrome"
+                />
+              )}
               <Text
-                className="text-2xl font-t3-medium tracking-tight text-foreground"
+                className="min-w-0 shrink text-lg font-t3-medium tracking-tight text-foreground"
                 numberOfLines={1}
               >
                 {selectedProjectLabel ?? selectedProject.title}
@@ -1015,45 +1028,6 @@ export function NewTaskDraftScreen(props: {
           </Text>
         </View>
       </View>
-
-      {derivedTags.length > 0 ? (
-        <View className="max-w-full flex-row flex-wrap items-center justify-center gap-1.5">
-          {derivedTags.slice(0, 2).map((tag) => (
-            <Pressable
-              key={tag.id}
-              accessibilityRole="button"
-              accessibilityLabel={`#${tag.name}`}
-              disabled={isComposerInteractionLocked}
-              onPress={() => chooseProject(tag.id)}
-              className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
-            >
-              <View className={cn("size-2 shrink-0 rounded-full", tagDotClassName(tag.color))} />
-              <Text
-                className="shrink text-xs font-t3-medium text-foreground-muted"
-                numberOfLines={1}
-              >
-                #{tag.name}
-              </Text>
-            </Pressable>
-          ))}
-          {derivedTags.length > 2 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={derivedTags
-                .slice(2)
-                .map((tag) => `#${tag.name}`)
-                .join(", ")}
-              disabled={isComposerInteractionLocked}
-              onPress={() => chooseProject(undefined, true)}
-              className="flex-row items-center rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
-            >
-              <Text className="text-xs font-t3-medium text-foreground-muted">
-                +{derivedTags.length - 2}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
 
       {environmentControl}
       {environmentLockedNotice}

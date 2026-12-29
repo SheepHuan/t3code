@@ -380,7 +380,7 @@ function reserveWaitingCardLane(
   }
   const { width, padding, maxChatWidth } = measurements;
   const lane = waitingCardLane(measurements);
-  const { chat, htmlPreview } = lane.layout;
+  const { chat, htmlPreview, wideTable } = lane.layout;
   const spanThreshold = padding * 2 + maxChatWidth;
   return {
     layout: {
@@ -388,6 +388,10 @@ function reserveWaitingCardLane(
       htmlPreview: {
         left: Math.max(padding, htmlPreview.left - (chat.left - lane.chatLeft)),
         width: htmlPreview.width,
+      },
+      wideTable: {
+        left: Math.max(padding, wideTable.left - (chat.left - lane.chatLeft)),
+        width: wideTable.width,
       },
       chat: {
         left: lane.chatLeft,

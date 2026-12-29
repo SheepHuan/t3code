@@ -1745,7 +1745,10 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
   const activeDraftLogicalProjectKey =
-    !isServerThread && activeProject
+    !isServerThread &&
+    activeProject &&
+    (draftThread?.selectedProjectIds?.length ?? 0) < 2 &&
+    !isMultiRootProject(activeProject)
       ? deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings)
       : undefined;
   const handleOpenDraftProjectSettings = () => {
@@ -4876,7 +4879,6 @@ export default function ChatView(props: ChatViewProps) {
                           undefined)
                         : undefined
                     }
-                    activeProjectIsGroupOverride={isAdhocGroupDraft}
                     parentThreadLink={headerParentThreadLink}
                     onOpenThread={onOpenRelatedThreadStable}
                     originThreadEnvironmentId={activeThread.environmentId}

@@ -200,6 +200,58 @@ function setup() {
 }
 
 describe("WorkflowInbox", () => {
+  it("requires an ordered Beijing release window and sends the selected dates together", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("mcm", "Prepare release")],
+      questions: [
+        {
+          ...question("mcm", 1),
+          kind: "meituan-release-window",
+          request: {
+            title: "Release?",
+            choices: ["Draft", "Skip"],
+            choiceDetails: [{ value: "Draft", requireReason: true }],
+          },
+        },
+      ],
+    };
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+    const create = screen.getByRole("button", { name: /Draft/ });
+    await expect.element(create).toBeDisabled();
+    await screen.getByLabelText("Start time").fill("2099-01-02T18:00");
+    await screen.getByLabelText("End time").fill("2099-01-02T17:00");
+    await expect.element(create).toBeDisabled();
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await screen.getByLabelText("End time").fill("2099-01-02T20:00");
+    await create.click();
+    expect(state.commands).toEqual([
+      {
+        runId: "mcm",
+        name: "triage",
+        choice: "Draft",
+        reason: "2099-01-02T18:00 ~ 2099-01-02T20:00",
+      },
+    ]);
+  });
+
   it("answers only on confirm, stays put on failure, advances on success, and ends clear", async () => {
     setup();
     await using _ = await desktop();

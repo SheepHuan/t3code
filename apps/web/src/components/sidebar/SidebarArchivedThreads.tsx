@@ -30,6 +30,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type { ThreadRepositoryPathInput } from "@t3tools/client-runtime/state/repository-scope-picker";
 
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useEnvironmentScope } from "../../state/session";
@@ -57,6 +58,8 @@ interface ArchivedThreadRowData {
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
+  readonly workspace?: ThreadRepositoryPathInput["workspace"];
+  readonly workspaceConfiguration?: ThreadRepositoryPathInput["workspaceConfiguration"];
   readonly title: string;
   readonly archivedAt: string | null;
   readonly createdAt: string;
@@ -69,6 +72,10 @@ export interface SidebarArchivedViewInput {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly projectKeys: ReadonlySet<string> | null;
+  readonly matchesProjectScope?:
+    | ((thread: ThreadRepositoryPathInput) => boolean)
+    | null
+    | undefined;
   readonly scopedProjectNames: string;
   readonly environmentScopeLabel?: string | null | undefined;
   readonly environmentScopeIsPrivacySensitive?: boolean | undefined;
@@ -86,6 +93,10 @@ export interface SidebarArchivedShelfInput {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly projectKeys: ReadonlySet<string> | null;
+  readonly matchesProjectScope?:
+    | ((thread: ThreadRepositoryPathInput) => boolean)
+    | null
+    | undefined;
   readonly hasEnvironmentFilter: boolean;
   readonly query: string;
   readonly onClearFilters: () => void;
@@ -96,6 +107,7 @@ export interface SidebarArchivedShelfInput {
 function buildArchivedRows(
   snapshots: ReturnType<typeof useArchivedThreadSnapshots>["snapshots"],
   projectKeys: ReadonlySet<string> | null,
+  matchesProjectScope: ((thread: ThreadRepositoryPathInput) => boolean) | null | undefined,
   query: string,
 ): ArchivedThreadRowData[] {
   const projectsByKey = new Map<string, EnvironmentProject>();
@@ -112,6 +124,8 @@ function buildArchivedRows(
         environmentId,
         id: thread.id,
         projectId: thread.projectId,
+        workspace: thread.workspace,
+        workspaceConfiguration: thread.workspaceConfiguration,
         title: thread.title,
         archivedAt: thread.archivedAt === null ? null : DateTime.formatIso(thread.archivedAt),
         createdAt: DateTime.formatIso(thread.createdAt),
@@ -122,13 +136,15 @@ function buildArchivedRows(
     )
     .filter(
       (row) =>
-        (projectKeys === null ||
-          projectKeys.has(
-            scopedProjectKey({
-              environmentId: row.environmentId,
-              projectId: row.projectId,
-            }),
-          )) &&
+        (matchesProjectScope != null
+          ? matchesProjectScope(row)
+          : projectKeys === null ||
+            projectKeys.has(
+              scopedProjectKey({
+                environmentId: row.environmentId,
+                projectId: row.projectId,
+              }),
+            )) &&
         (normalizedQuery.length === 0 ||
           row.title.toLocaleLowerCase().includes(normalizedQuery) ||
           (row.project?.title.toLocaleLowerCase().includes(normalizedQuery) ?? false)),
@@ -244,7 +260,12 @@ export function useSidebarArchivedShelf(input: SidebarArchivedShelfInput): {
     input.enabled ? input.environmentIds : [],
   );
 
-  const rows = buildArchivedRows(snapshots, input.projectKeys, input.query);
+  const rows = buildArchivedRows(
+    snapshots,
+    input.projectKeys,
+    input.matchesProjectScope,
+    input.query,
+  );
   const hasMultipleEnvironments = new Set(rows.map((row) => row.environmentId)).size > 1;
   const count = input.enabled && error === null && !isLoading ? rows.length : undefined;
   const searchRows =
@@ -385,7 +406,12 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
 } {
   const { snapshots, error, isLoading, refresh } = useArchivedThreadSnapshots(input.environmentIds);
 
-  const rows = buildArchivedRows(snapshots, input.projectKeys, input.query);
+  const rows = buildArchivedRows(
+    snapshots,
+    input.projectKeys,
+    input.matchesProjectScope,
+    input.query,
+  );
   const hasMultipleEnvironments = new Set(rows.map((row) => row.environmentId)).size > 1;
   const count = error === null && !isLoading ? rows.length : undefined;
 

@@ -448,6 +448,7 @@
   "067beea7d8f6e2c9": "Show all environments",
   "067ec108d8962996": "Replace key and continue",
   "06862a1f626f2db3": "Could not send the files to the page",
+  "67287dc43398c14f": "Unencrypted HTTP",
   "068936885f990c0e": "Review dismissed",
   "069b6cfcc5f09a83": "Manage skills",
   "06a651fec1e45057": ["Could not check T3 Connect: ", ["detail"]],
@@ -661,6 +662,30 @@
       "v": "v"
     }
   ],
+  "7ead57e0d2616dd1": "Default (#)",
+  "05c3932b114d789b": "Compass",
+  "027a2b5c04443ae5": "Terminal",
+  "fc1fc093cfdea537": "Code",
+  "a8c925c1a2f77515": "Layers",
+  "5750956d515e1511": "Server",
+  "6e93ad3dc7924148": "Database",
+  "75bdd33c846c09e0": "Cloud",
+  "8aaa59d7a5191ccc": "Globe",
+  "d7bb117513823fb2": "Mobile",
+  "511a273acea3c257": "Desktop",
+  "3b862ed1e1f505b3": "Agent",
+  "dcc2d0807458a6f2": "AI",
+  "b8b9d0f9fe3f0cc7": "Launch",
+  "b78d4e1917d8a064": "Package",
+  "c63e5ba7c8465e07": "Tools",
+  "20897544196db709": "Experiments",
+  "004a305b279aff91": "Security",
+  "9178c1029206037f": "Docs",
+  "e44e5e8e3f212371": "Work",
+  "fce0379830e13e38": "Goals",
+  "52184da6597513ae": "Performance",
+  "86cdc1fdbbc65fcd": "Network",
+  "0909639b0bb1be0b": "Core",
   "09afcdf63ff36582": [
     [
       "kind",
@@ -2212,7 +2237,6 @@
   "1d693f240f41851d": "Quote",
   "1d6a28301430f480": "App Skill",
   "1d6c2422201ab3f4": "Send again once its chip resolves.",
-  "1d712cbfb1c36bc6": "Group name",
   "1d71de619ed453a1": "Preparing worktree",
   "1d85c904f3a305fe": [
     [
@@ -2319,6 +2343,8 @@
   "1ef62094cb3f667b": "Could not switch backend off",
   "1f04bb13e0cc55da": "Tool",
   "1f05d83c5885d069": "Choose file",
+  "52cf408700e71af8": "This page is asking for sign-in credentials.",
+  "92a0d721788f2ea9": "A browser dialog is waiting on this page.",
   "1f0b4e11d0f21fc5": "Failed to pin project",
   "1f0fe4c400e5f57d": ["Turn on: ", ["agent"]],
   "1f18ce565b54190e": [
@@ -3684,6 +3710,7 @@
   "2f7cc468e7ae06d8": ["Changed ", ["fileName"]],
   "2f83677044ff3a39": ["Queued for ", ["pool"]],
   "2f9542c477979901": "Unable to change the browser tab",
+  "467ecdc38048ae6f": "Unable to reopen in isolated browser",
   "2f99392641dd648d": "Open fork in this chat",
   "2fa3191da06ef7ad": "Reset glass opacity to default",
   "2fa4416f4c4c6ccf": "Decrease idle host power interval",
@@ -4517,9 +4544,10 @@
   "3a38879cd4d5dac5": "Could not delete custom pet",
   "3a3b9f418d1cb3b9": "Nothing closed yet.",
   "699c2b5e377c0091": "No matching requirements or todos.",
-  "3a417b965a6db8db": "Capitalize repository and group names",
+  "53e58447ce599e58": "Hide history",
   "3a47c1420ef44a91": "All agents",
   "3a52af5873eb6be7": "Tag name",
+  "9eb4c2de6252d332": "Icon",
   "3a54ed70472440d9": "Close companion window",
   "fae13bdbf42a142d": "No Bot-enabled environments selected",
   "3a5a0fec59ad0d3d": "referenced this",
@@ -4825,6 +4853,7 @@
   ],
   "3de25d9875977472": "Source control providers",
   "3de6dca31c580914": "Show repository icons",
+  "0896503a229fa0c7": "Capitalize repository names",
   "3de978c3bdd21ee5": "Cloning",
   "3decdaa66c539b1c": "Pairing needs permission to manage access and connect browser extensions on this environment.",
   "3dee4a71a8960eab": [
@@ -5240,6 +5269,7 @@
   "434454a0d31e8eab": "Failed to start",
   "43585b71a2f6edd2": "Verifying download…",
   "43641551d79f7e37": "wide full width inline page render chart dashboard artifact centered",
+  "097dd0b6e6de7c1f": "table wide expand markdown full width columns horizontal scroll",
   "4366cec76d6e7174": "Could not stop subagent",
   "43679dd7aa6c6db3": "No machine available",
   "436ce3d85585e9bf": "No new or updated cookies",
@@ -5374,6 +5404,7 @@
     ". The run goes on without you."
   ],
   "454cd49db346475a": "Tag",
+  "b647f53a6b1b9128": "Icon",
   "455a49ba1fb24aef": "New Terminal",
   "45694b93a2f11e41": "Allow",
   "457e3363ea87cb16": "This workbook has invalid or too many sheets.",
@@ -6635,6 +6666,17 @@
   "5493cb026f922103": "Wait for the full response",
   "5493cf82a84deb83": ["Removed ", ["item"], "."],
   "54aa046892677e0e": "Try again",
+  "1938a3a97052bc89": "Start workflow",
+  "4d6851557ad60082": "Uncommitted changes",
+  "8d66c3d5012ee554": "Check out a branch with a commit first.",
+  "c072fb08378ce3ce": "No release items found. Deselect this repository to continue with the others.",
+  "a3e4ca67cd878b7c": "Release items",
+  "8c2e5c43a7a00a9d": "Select at least one release item",
+  "5f8c43dce6c9289c": "Filter release items",
+  "cf9498e15d8735bd": "No matching release items",
+  "821c5c9ecfc85730": "Build from",
+  "0a8efa3cf49dc51e": "Latest tag",
+  "70d415636b07377e": "Max automatic CI fixes",
   "54aec45464f14415": [
     [
       "count",
@@ -6672,6 +6714,10 @@
   "551ebfb727b3c9a4": "Prices and mappings apply to all past and future usage on the environments you select.",
   "552052a11ae4c14c": "Idle",
   "5528dc2da8d80128": "Secret",
+  "d6d58a08f67424d9": "Start a release workflow from Project scripts to remember your choices for each repository.",
+  "61f6742efc794908": ["Max automatic CI fixes: ", ["limit"]],
+  "a2967fa232b719e7": "Release items, one per line",
+  "de950bcdb3abe043": "Forget repository",
   "552a5a4cf4c97ef2": "Some previews failed. Only reviewed skills can be adopted.",
   "552e139c0166cffe": "On pace",
   "552e6bb504844616": "Loading projects and threads from the saved environment.",
@@ -9370,7 +9416,6 @@
   "77b6d6c4da179db9": "Git fetch interval in seconds",
   "77b6eadd6d957a32": "Partial diff preview",
   "77c0f975e83753fb": "Issues",
-  "53e58447ce599e58": "Hide history",
   "77c48c3c35e9fdd6": [
     [
       "count",
@@ -11373,8 +11418,6 @@
   "91547f3c1c36c209": "No icons found.",
   "9158eae47c21b730": "Bot model",
   "915c92ecde05b381": "Pending",
-  "36f827ccae19c235": "No pending requirements.",
-  "a31d0797c2861f56": "In delivery",
   "9166fb07e13f1ba7": "When you return",
   "916cac37cfe13e64": "This cannot be undone.",
   "918229b38ab2c831": "Preview tunnel",
@@ -11394,7 +11437,6 @@
   "91cc78b8513ee55c": [["domains"], " and ", ["last"]],
   "91d4bb5c268624f3": "Refresh",
   "f3ea0c990f88ecbf": "Move back to pending",
-  "dfbf0c0b3cd22b82": "PRs merged",
   "91dd9851247de1ac": "this environment",
   "91e4ed7a746704a2": ["Failed to write the theme library to ", ["storageKey"], "."],
   "91e5a2ee6062eb33": [
@@ -11471,6 +11513,11 @@
     },
     "."
   ],
+  "cd0bcb47cd81d417": "Could not open in system browser",
+  "179b9ff0fd5f1c79": "Extension",
+  "268cc43d611950cb": "External Chrome",
+  "a70ae1067b6a9822": "Desktop browser",
+  "1c4d550e88b14b3d": "Headless browser",
   "932382623564401f": "Paste the full pull request URL; this thread has no repository to resolve the number against.",
   "932e463812a5ab62": "Agent identifier from the official ACP Registry, for example 'devin'.",
   "932e49c46f8e0f81": "Separate fonts",
@@ -11734,6 +11781,11 @@
   "962f37a526531b9b": "Could not save the theme.",
   "9632dbc64e5b24b5": [["name"], " at ", ["address"], ", paired ", ["date"], "."],
   "96416bed11a3cdfc": "Show code",
+  "a058403fb19a6312": "Open in full view",
+  "3fdf57009493aa4a": "Collapse table",
+  "9c8472dd435adfb1": "Expand table",
+  "7172eeffaee089bc": "Disable auto-expand wide tables",
+  "d6f03a2fdac9ce52": "Auto-expand wide tables",
   "964dfac8128e3c84": "Low power mode",
   "964f156c62b96440": ["Ask ", ["name"], " to implement"],
   "9650fe80711554d9": "This model can transcribe speech while you record.",
@@ -13168,7 +13220,6 @@
   "a8719ef28bc70f35": "When",
   "a875ca0320fde4a2": "ChatGPT account",
   "a87be252d4ce5239": "Agent",
-  "a87cfd2f85ef0bf6": "Show group icons",
   "a8803e28c879f5a2": [
     "Each request runs the prompt. Use ",
     ["bodyPath"],
@@ -14466,6 +14517,7 @@
   "b8a547298ca974a4": "Find a machine",
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "b8ba763621bcdd70": "The server's browser loaded this page but is not drawing it. Try reloading, or open the page in a browser on this computer.",
+  "ed91dafcd7687415": "Reopen in isolated browser",
   "b8ba96d6ea8437bd": [
     [
       "count",
@@ -15442,6 +15494,10 @@
   "c62b030942233a2e": "Could not load T3 Chat link",
   "c63e9a5eafa16acb": "usage limits bars direction used remaining quota percent",
   "c641e18bae73f231": "90 days",
+  "43703530ef3fcb48": "Release window (Beijing time)",
+  "10cf5f5f0a26c88f": "Start time",
+  "0a32204cd8e54168": "End time",
+  "7725d81e7b10a0f4": "End time must be after start time.",
   "c64204c20545e11c": "Link",
   "c64ab020a8d1c210": "Model",
   "c654435483563cc5": "Use reset",
@@ -15700,6 +15756,8 @@
   "c93735cce1552446": "Could not copy full path",
   "c93c25f45e6809ae": [["environment"], "'s T3 Connect is offline"],
   "c940675f5257fa3a": "Match chat (default)",
+  "5ae36d5959e36fc9": "Automatically widen wide Markdown tables into the space around the chat column when room is available.",
+  "d50ece2523612048": "Reset auto-expand wide tables to default",
   "c944c3df7077dad9": "Diagnosis",
   "c947e10887fc0709": [
     "Save to ",
@@ -16041,7 +16099,6 @@
   "cd68056f0468c456": ["Edit name and color for ", ["provider"]],
   "cd68c58680f1bf16": "Hold",
   "cd6e35cfadc8b1cd": "hide show sidebar tabs pull requests issues usage requirements board 需求看板",
-  "cd71fc7a65b0d7ea": ["Filter repositories by #", ["name"]],
   "cd72b6d8da83827e": "Connection mode",
   "cd762e21e23327b2": "Failed to load desktop server exposure state.",
   "cd79b5cfc9b3a12b": [
@@ -16469,6 +16526,27 @@
   "d1d1a52cef61e4ec": "Standard",
   "d1def024f139f121": "Ready for review",
   "d1e37949be64f38d": "Close",
+  "6549aef4f5cc402d": "Table",
+  "ce637f0195d39368": [
+    [
+      "rows",
+      "plural",
+      {
+        "one": [["rows"], " row"],
+        "other": [["rows"], " rows"]
+      }
+    ],
+    " · ",
+    [
+      "columns",
+      "plural",
+      {
+        "one": [["columns"], " column"],
+        "other": [["columns"], " columns"]
+      }
+    ]
+  ],
+  "0d38fa156995dfee": "Table actions",
   "d1e5de2eda5d830b": "Local device",
   "d1e6755c9ba29266": [
     "That address claims to be ",
@@ -16882,6 +16960,15 @@
   "d714369829c86fd6": "Dismiss notification",
   "d714ff16813afa89": "That Open VSX theme has an invalid checksum.",
   "d71a78d5a0b8045d": "Get help",
+  "9ac1ab75372c42da": "Could not check the repositories.",
+  "011bcb19a17c77a1": "Enable Workflows to prepare a release",
+  "46cfd7b88f3d2be7": "View release progress",
+  "ca72c4d3bf23836d": "Prepare release",
+  "4dc42deefb341f6c": "Could not start the release workflow.",
+  "722840c8d26b5989": "T3 commits and pushes the selected changes, then opens PRs under one existing or new MEP issue. Once reviewers merge all PRs, T3 builds prod packages without deploying them.",
+  "8d9d4ff847f4b72d": "Checking repositories and release items…",
+  "0230d6034deabb99": "A release workflow is already running for this thread.",
+  "c2bcf348a720aa4f": "No Meituan repositories have changes to merge. No workflow will start.",
   "d71cced3cd224ea9": [
     "Undid snooze of ",
     [
@@ -17819,6 +17906,7 @@
     ]
   ],
   "e327ecc8b1eb9cfb": "Needs refresh",
+  "dfbf0c0b3cd22b82": "PRs merged",
   "e339939e626a458a": "Delete confirmation",
   "e339f34bb2e4ad66": "Any",
   "e33b2780c2056117": ["Edited ", ["label"]],
@@ -18897,6 +18985,8 @@
   "ef66392805d6bf9c": "No open todos.",
   "4cc6e429b418c1e4": "Pending requirements",
   "41e24082e8bad9b9": "Pending",
+  "36f827ccae19c235": "No pending requirements.",
+  "a31d0797c2861f56": "In delivery",
   "ef680014dbe0b225": "Objects",
   "ef739f0494c3851b": ["Open thread ", ["title"]],
   "ef7f1a8e77e6e07d": [
@@ -19295,7 +19385,6 @@
   "f5065ffe02812006": "Remote",
   "f50c2c167df8c59e": "Could not load T3 Connect data.",
   "f50dec606ae09c8d": "Diff is only available for server threads in Git repositories.",
-  "f50f070a36dd27e9": "Update this tag's name, color, and default new-thread scope.",
   "f5165a9789473092": "Supervision model",
   "f52752fa2ecef485": "Current",
   "f5293dc1049d47c1": "Composer",
@@ -19347,6 +19436,7 @@
   "f5e82c05eb031bff": [["provider"], " still needs an update"],
   "f5e9ef7cbfee24ea": "Upside down",
   "f5f8c03e18405e44": "New tag",
+  "200a1caec792d442": "Update this tag's name, icon, and default new-thread scope.",
   "f5fb0b0689675a1d": "Backend paired",
   "f5fc4bc69775b43d": "The connected environment did not report any projects.",
   "f60a537cb7fe8969": [

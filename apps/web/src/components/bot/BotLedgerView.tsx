@@ -22,6 +22,7 @@ import {
   MenuCheckboxItem,
 } from "../ui/menu";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -238,7 +239,10 @@ export function BotLedgerView({
 
   const environmentProjects = filterNonBotProjects(projects, threadShells, serverConfigs).filter(
     (project) =>
-      project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
+      project.environmentId === environmentId &&
+      !project.isScratch &&
+      project.archivedAt === null &&
+      (!isMultiRootProject(project) || project.id === projectId),
   );
   const projectNames = new Map(
     projects

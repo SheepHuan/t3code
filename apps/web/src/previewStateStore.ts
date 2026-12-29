@@ -35,6 +35,10 @@ export interface ThreadPreviewState {
   suppressedTabIds: ReadonlySet<string>;
   /** Tabs this client is closing whose page stays mounted until the server confirms. */
   closingTabIds: ReadonlySet<string>;
+  /** Server tabs explicitly opened by this client, allowed to auto-claim viewer control. */
+  locallyOpenedTabIds: ReadonlySet<string>;
+  /** Live reveal request IDs keyed by tabId (explicit `revealRequestId` from live events only). */
+  pendingRevealIds: ReadonlyMap<string, string>;
   activeTabId: string | null;
   desktopOverlay: DesktopPreviewOverlay | null;
   desktopByTabId: Record<string, DesktopPreviewOverlay>;
@@ -43,11 +47,16 @@ export interface ThreadPreviewState {
   serverRevision: number;
 }
 
+const EMPTY_PENDING_REVEAL_IDS: ReadonlyMap<string, string> = new Map();
+const EMPTY_TAB_IDS: ReadonlySet<string> = new Set();
+
 const EMPTY_THREAD_PREVIEW_STATE: ThreadPreviewState = Object.freeze({
   snapshot: null,
   sessions: {},
-  suppressedTabIds: new Set<string>(),
-  closingTabIds: new Set<string>(),
+  suppressedTabIds: EMPTY_TAB_IDS,
+  closingTabIds: EMPTY_TAB_IDS,
+  locallyOpenedTabIds: EMPTY_TAB_IDS,
+  pendingRevealIds: EMPTY_PENDING_REVEAL_IDS,
   activeTabId: null,
   desktopOverlay: null,
   desktopByTabId: {},
@@ -220,11 +229,19 @@ const removeSession = (current: ThreadPreviewState, tabId: string): ThreadPrevie
     ...current,
     sessions,
     desktopByTabId,
+    locallyOpenedTabIds: withoutTabId(current.locallyOpenedTabIds, tabId),
     activeTabId: snapshot?.tabId ?? null,
     snapshot,
     desktopOverlay: snapshot ? (desktopByTabId[snapshot.tabId] ?? null) : null,
   };
 };
+
+export function markPreviewTabLocallyOpened(ref: ScopedThreadRef, tabId: string): void {
+  updateThreadPreviewState(ref, (current) => {
+    if (current.locallyOpenedTabIds.has(tabId)) return current;
+    return { ...current, locallyOpenedTabIds: new Set(current.locallyOpenedTabIds).add(tabId) };
+  });
+}
 
 export function useThreadPreviewState(ref: ScopedThreadRef | null | undefined): ThreadPreviewState {
   const atom = ref ? previewStateAtom(scopedThreadKey(ref)) : emptyPreviewStateAtom;
@@ -243,10 +260,34 @@ export function readThreadPreviewState(ref: ScopedThreadRef): ThreadPreviewState
   return appAtomRegistry.get(previewStateAtom(scopedThreadKey(ref)));
 }
 
-export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEvent): void {
+export function applyPreviewServerEvent(
+  ref: ScopedThreadRef,
+  event: PreviewEvent,
+  options?: { readonly live?: boolean },
+): void {
   updateThreadPreviewState(ref, (current) => {
     if (current.serverEpoch !== null && event.serverEpoch !== current.serverEpoch) return current;
-    if (event.revision < current.serverRevision) return current;
+    const liveRevealId =
+      options?.live === true &&
+      (event.type === "opened" || event.type === "navigated") &&
+      event.revealRequestId !== undefined
+        ? event.revealRequestId
+        : undefined;
+    if (event.revision < current.serverRevision) {
+      // Reverse race: initial `list` already included this tab at a newer revision before its
+      // live reveal event arrived. Keep the newer snapshot, but record the live reveal intent.
+      if (
+        liveRevealId !== undefined &&
+        !current.suppressedTabIds.has(event.tabId) &&
+        current.sessions[event.tabId]?.runtime === "server" &&
+        current.sessions[event.tabId]?.reveal === true &&
+        current.sessions[event.tabId]?.revealRequest?.id === liveRevealId &&
+        current.pendingRevealIds.get(event.tabId) !== liveRevealId
+      ) {
+        return { ...current, pendingRevealIds: new Map([[event.tabId, liveRevealId]]) };
+      }
+      return current;
+    }
     const next = (() => {
       switch (event.type) {
         case "opened":
@@ -257,9 +298,28 @@ export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEven
           const sessions = { ...current.sessions, [snapshot.tabId]: snapshot };
           const activeTabId = event.type === "opened" ? snapshot.tabId : current.activeTabId;
           const activeSnapshot = sessions[activeTabId ?? snapshot.tabId] ?? snapshot;
+          let pendingRevealIds = current.pendingRevealIds;
+          if (
+            liveRevealId !== undefined &&
+            snapshot.runtime === "server" &&
+            snapshot.reveal === true
+          ) {
+            if (!current.listLoaded) {
+              if (pendingRevealIds.get(snapshot.tabId) !== liveRevealId) {
+                const nextPending = new Map(pendingRevealIds);
+                nextPending.set(snapshot.tabId, liveRevealId);
+                pendingRevealIds = nextPending;
+              }
+            } else {
+              pendingRevealIds = new Map([[snapshot.tabId, liveRevealId]]);
+            }
+          } else if (current.listLoaded && pendingRevealIds.size > 0) {
+            pendingRevealIds = EMPTY_PENDING_REVEAL_IDS;
+          }
           return {
             ...current,
             sessions,
+            pendingRevealIds,
             activeTabId: activeTabId ?? snapshot.tabId,
             snapshot: activeSnapshot,
             desktopOverlay: current.desktopByTabId[activeSnapshot.tabId] ?? null,
@@ -291,10 +351,20 @@ export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEven
         }
         case "closed": {
           const closed = removeSession(current, event.tabId);
-          if (!closed.suppressedTabIds.has(event.tabId)) return closed;
+          let pendingRevealIds = closed.pendingRevealIds;
+          if (pendingRevealIds.has(event.tabId)) {
+            const nextPending = new Map(pendingRevealIds);
+            nextPending.delete(event.tabId);
+            pendingRevealIds = nextPending;
+          }
+          if (!closed.suppressedTabIds.has(event.tabId)) {
+            return pendingRevealIds === closed.pendingRevealIds
+              ? closed
+              : { ...closed, pendingRevealIds };
+          }
           const suppressedTabIds = new Set(closed.suppressedTabIds);
           suppressedTabIds.delete(event.tabId);
-          return { ...closed, suppressedTabIds };
+          return { ...closed, suppressedTabIds, pendingRevealIds };
         }
       }
     })();
@@ -395,10 +465,39 @@ export function reconcilePreviewServerSessions(
         snapshots.some((snapshot) => snapshot.tabId === tabId),
       ),
     );
+    const locallyOpenedTabIds = sameServer
+      ? (() => {
+          if (current.locallyOpenedTabIds.size === 0) return EMPTY_TAB_IDS;
+          const retained = [...current.locallyOpenedTabIds].filter(
+            (tabId) => sessions[tabId] !== undefined,
+          );
+          return retained.length === current.locallyOpenedTabIds.size
+            ? current.locallyOpenedTabIds
+            : retained.length > 0
+              ? new Set(retained)
+              : EMPTY_TAB_IDS;
+        })()
+      : EMPTY_TAB_IDS;
+    const pendingRevealIds = (() => {
+      if (current.listLoaded || !sameServer || current.pendingRevealIds.size === 0) {
+        return EMPTY_PENDING_REVEAL_IDS;
+      }
+      const retained = new Map<string, string>();
+      for (const [tabId, revealKey] of current.pendingRevealIds) {
+        const matched = sessions[tabId];
+        if (!matched || matched.runtime !== "server" || matched.reveal !== true) continue;
+        if (matched.revealRequest?.id === revealKey) {
+          retained.set(tabId, revealKey);
+        }
+      }
+      return retained.size > 0 ? retained : EMPTY_PENDING_REVEAL_IDS;
+    })();
     const desktopOverlay = activeTabId ? (desktopByTabId[activeTabId] ?? null) : null;
     if (
       sameServer &&
       current.listLoaded &&
+      current.pendingRevealIds.size === 0 &&
+      current.locallyOpenedTabIds === locallyOpenedTabIds &&
       current.serverRevision === result.revision &&
       current.activeTabId === activeTabId &&
       current.snapshot === snapshot &&
@@ -413,6 +512,8 @@ export function reconcilePreviewServerSessions(
       ...current,
       sessions,
       suppressedTabIds,
+      locallyOpenedTabIds,
+      pendingRevealIds,
       activeTabId,
       snapshot,
       desktopByTabId,

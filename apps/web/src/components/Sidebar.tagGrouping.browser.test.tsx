@@ -288,7 +288,7 @@ describe("Sidebar tag grouping integration", () => {
       />,
     );
 
-    await userEvent.click(page.getByRole("option", { name: "#Beta" }));
+    await userEvent.click(page.getByRole("option", { name: "Beta" }));
     await userEvent.click(page.getByRole("button", { name: "Save tags" }));
     expect(onSave).toHaveBeenCalledWith([TAG_A, TAG_B]);
     void screen;

@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { buildProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { isSettingsScopeConfigPending } from "@t3tools/client-runtime/state/shared-settings";
 import { useLocale, useMessages } from "gt-react-native";
 import {
@@ -58,7 +59,7 @@ function settingsProjectGroups(
     groups = [
       ...buildProjectGroups(
         {
-          projects,
+          projects: projects.filter((project) => !isMultiRootProject(project)),
           settings: {
             sidebarProjectGroupingMode: groupingMode,
             sidebarProjectGroupingOverrides: {},

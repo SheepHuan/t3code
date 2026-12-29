@@ -177,6 +177,16 @@ const MERGED_DETAIL_CACHE_TTL = Duration.minutes(10);
 const detailTimeToLive = (state: PullRequestState | undefined) =>
   state === "merged" ? MERGED_DETAIL_CACHE_TTL : DETAIL_CACHE_TTL;
 const CHECKS_CACHE_TTL = Duration.seconds(15);
+// These providers answer `getChangeRequestChecks` from the same read as `getChangeRequest`, so a
+// detail read can seed the checks cache and an in-flight detail can answer a concurrent checks read.
+const DETAIL_SHARES_CHECKS_PROVIDERS: ReadonlySet<string> = new Set([
+  "github",
+  "meituan",
+  "gitlab",
+]);
+// GitLab detail can come back without checks; keep asking the checks read in that case.
+const detailChecksAreAuthoritative = (provider: string, checks: ReadonlyArray<unknown>) =>
+  DETAIL_SHARES_CHECKS_PROVIDERS.has(provider) && (provider !== "gitlab" || checks.length > 0);
 const REPORTED_STATE_DEDUPE_MS = 5 * 60 * 1_000;
 const DIFF_CACHE_TTL = Duration.seconds(60);
 const EVERY_READ_SCOPE = "all";
@@ -3169,7 +3179,7 @@ const make = Effect.gen(function* () {
 
   const knownSummaryHasReviewers = new Map<string, boolean>();
   const summaryReviewerKey = (project: SupportedProject, number: number, headSha?: string | null) =>
-    `${project.kind}\0${project.host.toLowerCase()}\0${project.repository.toLowerCase()}\0${number}\0${headSha ?? ""}`;
+    `${project.kind}\0${project.host.trim().toLowerCase()}\0${project.repository.trim().toLowerCase()}\0${number}\0${headSha ?? ""}`;
   const rememberSummaryHasReviewers = (
     project: SupportedProject,
     number: number,
@@ -3181,6 +3191,12 @@ const make = Effect.gen(function* () {
     if (knownSummaryHasReviewers.size > 512) {
       const oldest = knownSummaryHasReviewers.keys().next().value;
       if (oldest !== undefined) knownSummaryHasReviewers.delete(oldest);
+    }
+  };
+  const forgetKnownSummaryReviewers = (host: string, repository: string, number: number) => {
+    const marker = `\0${host.trim().toLowerCase()}\0${repository.trim().toLowerCase()}\0${number}\0`;
+    for (const key of knownSummaryHasReviewers.keys()) {
+      if (key.includes(marker)) knownSummaryHasReviewers.delete(key);
     }
   };
 
@@ -5002,7 +5018,7 @@ const make = Effect.gen(function* () {
   const orChecksOfRunningDetail: (kind: string, key: string, read: ChecksRead) => ChecksRead =
     Effect.fn("PullRequestService.orChecksOfRunningDetail")(function* (kind, key, read) {
       if (
-        kind !== "github" ||
+        !DETAIL_SHARES_CHECKS_PROVIDERS.has(kind) ||
         (yield* routingCredential) !== null ||
         Option.isSome(yield* Cache.getSuccess(detailCache, key))
       )
@@ -5011,6 +5027,7 @@ const make = Effect.gen(function* () {
       const detail = yield* Effect.exit(Cache.getOption(detailCache, key));
       if (Exit.isFailure(detail) || Option.isNone(detail.value)) return yield* read;
       const { state, checks, observedAt = askedAt, workflowApprovalsRequired } = detail.value.value;
+      if (!detailChecksAreAuthoritative(kind, checks)) return yield* read;
       return {
         state,
         checks,
@@ -5138,30 +5155,42 @@ const make = Effect.gen(function* () {
   const summaryFromDetail = (
     detail: PullRequestDetail,
     previous: PullRequestSummary | undefined,
-  ): PullRequestSummary => ({
-    // Detail does not carry review/check summaries. Keep the last summary observation.
-    ...previous,
-    provider: detail.provider,
-    projectId: detail.projectId,
-    repository: detail.repository,
-    number: detail.number,
-    title: detail.title,
-    url: detail.url,
-    state: detail.state,
-    isDraft: detail.isDraft,
-    author: detail.author,
-    additions: detail.additions,
-    deletions: detail.deletions,
-    changedFiles: detail.changedFiles,
-    mergeability: detail.mergeability,
-    ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
-    headBranch: detail.headBranch,
-    baseBranch: detail.baseBranch,
-    closedAt: detail.closedAt,
-    mergedAt: detail.mergedAt,
-    updatedAt: detail.updatedAt,
-    observedAt: detail.observedAt,
-  });
+  ): PullRequestSummary => {
+    const headSha = detail.headSha?.trim();
+    const headChanged =
+      previous?.headSha !== undefined && headSha !== undefined && previous.headSha !== headSha;
+    const previousBase =
+      previous === undefined || !headChanged
+        ? previous
+        : (({ checksState: _checksState, ...rest }) => rest)(previous);
+    return {
+      // Detail does not carry check summaries. Keep the last one while it belongs to this head.
+      ...previousBase,
+      provider: detail.provider,
+      projectId: detail.projectId,
+      repository: detail.repository,
+      number: detail.number,
+      title: detail.title,
+      url: detail.url,
+      state: detail.state,
+      isDraft: detail.isDraft,
+      author: detail.author,
+      additions: detail.additions,
+      deletions: detail.deletions,
+      changedFiles: detail.changedFiles,
+      mergeability: detail.mergeability,
+      ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
+      headBranch: detail.headBranch,
+      baseBranch: detail.baseBranch,
+      closedAt: detail.closedAt,
+      mergedAt: detail.mergedAt,
+      updatedAt: detail.updatedAt,
+      observedAt: detail.observedAt,
+      ...(headSha ? { headSha } : {}),
+      ...(detail.mergeCommitSha?.trim() ? { mergeCommitSha: detail.mergeCommitSha.trim() } : {}),
+      ...(detail.reviewDecision === undefined ? {} : { reviewDecision: detail.reviewDecision }),
+    };
+  };
   const shouldReplaceHeldSummary = (key: string, next: PullRequestSummary) =>
     supersedesReading(lastGoodSummary.peek(key), next);
   const detailCache = yield* Cache.makeWith(
@@ -5172,7 +5201,7 @@ const make = Effect.gen(function* () {
         Effect.tap(
           Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
             if (
-              value.provider === "github" &&
+              detailChecksAreAuthoritative(value.provider, value.checks) &&
               value.observedAt !== undefined &&
               !(yield* Cache.has(checksCache, key))
             ) {
@@ -5748,6 +5777,20 @@ const make = Effect.gen(function* () {
       }
     }
     yield* readCache.invalidateMany(readCacheScopes);
+    if (project !== undefined) {
+      forgetKnownSummaryReviewers(project.host, project.repository, ref.number);
+    }
+    if (ref.host !== undefined) {
+      forgetKnownSummaryReviewers(ref.host, ref.repository, ref.number);
+    }
+    for (const repository of repositories) {
+      forgetKnownSummaryReviewers(repository.host, repository.repository, ref.number);
+    }
+    for (const affectedRef of siblingRefs) {
+      if (affectedRef.host !== undefined) {
+        forgetKnownSummaryReviewers(affectedRef.host, affectedRef.repository, affectedRef.number);
+      }
+    }
     if (
       Option.isSome(meituanCache) &&
       (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
@@ -5844,6 +5887,7 @@ const make = Effect.gen(function* () {
     yield* forgetProviderReads();
     yield* readCache.invalidate(EVERY_READ_SCOPE);
     freshChecksDetails.clear();
+    knownSummaryHasReviewers.clear();
     if (Option.isSome(meituanCache)) {
       yield* meituanCache.value.invalidateNonTerminal(["pr", "pr_branch"]);
     }

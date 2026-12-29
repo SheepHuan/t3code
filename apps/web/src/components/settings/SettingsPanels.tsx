@@ -706,6 +706,7 @@ function useSettingsRestore(onRestored: () => void) {
       diffCustomColors: DEFAULT_UNIFIED_SETTINGS.diffCustomColors,
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
+      autoExpandTables: DEFAULT_UNIFIED_SETTINGS.autoExpandTables,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       uiLanguage: DEFAULT_UNIFIED_SETTINGS.uiLanguage,
