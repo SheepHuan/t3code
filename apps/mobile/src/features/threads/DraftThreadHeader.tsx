@@ -15,6 +15,7 @@ import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorksp
 export function DraftThreadHeader(props: {
   readonly environmentLabel?: string | null;
   readonly connectionState?: WorkspaceEnvironment["connectionState"];
+  readonly showsOffline?: boolean;
   readonly environmentLocked?: boolean;
   readonly onChooseEnvironment?: () => void;
 }) {
@@ -22,6 +23,7 @@ export function DraftThreadHeader(props: {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
   const connected = props.connectionState === "connected";
+  const showsOffline = props.showsOffline ?? !connected;
   const envLabel = props.environmentLabel?.trim() ?? "";
 
   return (
@@ -35,9 +37,11 @@ export function DraftThreadHeader(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
-                connected
-                  ? gt`Choose environment, ${{ label: envLabel }}, Connected`
-                  : gt`Choose environment, ${{ label: envLabel }}, Offline`
+                showsOffline
+                  ? gt`Choose environment, ${{ label: envLabel }}, Offline`
+                  : connected
+                    ? gt`Choose environment, ${{ label: envLabel }}, Connected`
+                    : undefined
               }
               accessibilityState={{ disabled: props.environmentLocked }}
               disabled={props.environmentLocked}
@@ -48,12 +52,14 @@ export function DraftThreadHeader(props: {
               )}
             >
               <View className="h-8 flex-row items-center gap-1.5 rounded-lg border border-border bg-subtle px-2.5">
-                <View
-                  className={cn(
-                    "size-2 shrink-0 rounded-full",
-                    connected ? "bg-adaptive-emerald-600-400" : "bg-danger-foreground",
-                  )}
-                />
+                {connected || showsOffline ? (
+                  <View
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      connected ? "bg-adaptive-emerald-600-400" : "bg-danger-foreground",
+                    )}
+                  />
+                ) : null}
                 <Text
                   numberOfLines={1}
                   className="max-w-32 text-xs font-t3-semibold text-foreground"

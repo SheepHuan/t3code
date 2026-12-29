@@ -1414,6 +1414,7 @@ export function NewTaskDraftScreen(props: {
           <DraftThreadHeader
             environmentLabel={selectedEnvironmentLabel}
             connectionState={connectionState}
+            showsOffline={showsOffline}
             environmentLocked={isEnvironmentLocked}
             onChooseEnvironment={() => openContextPicker("NewTaskEnvironment")}
           />
