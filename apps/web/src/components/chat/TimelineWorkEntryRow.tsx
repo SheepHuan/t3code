@@ -50,6 +50,7 @@ import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
 import { BotPetIcon } from "../bot/BotPetIcon";
+import { ContextChip, ContextChipLabel } from "../ContextChip";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -1126,21 +1127,31 @@ function BotMentionReceiptRow(props: {
 }) {
   const gt = useGT();
   const excerpt = props.excerpt.trim();
+  const botLink = (
+    <ContextChip
+      kind="bot"
+      render={
+        <Link to="/bot" search={{ env: props.environmentId, view: "router" }} draggable={false} />
+      }
+      aria-label={gt`Open ${{ name: props.botName }}`}
+      data-bot-mention-chip="true"
+      className="no-underline"
+    >
+      <BotPetIcon environmentId={props.environmentId} hideCornerCue iconClassName="size-[1em]" />
+      <ContextChipLabel dir={textDirection(props.botName)}>{props.botName}</ContextChipLabel>
+    </ContextChip>
+  );
   return (
     <WorkLogRow
       data-v2-item-type="system_notice"
       data-v2-item-visibility={props.visibility}
       wrapLabel
-      icon={
-        <BotPetIcon
-          environmentId={props.environmentId}
-          iconClassName="size-3.5 text-muted-foreground"
-        />
-      }
       label={
-        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">
-            {gt`Sent to ${{ name: props.botName }}`}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 font-medium text-foreground">
+            <T>
+              Sent to <Var>{botLink}</Var>
+            </T>
           </span>
           <span>{gt`Supervision on · not added to this thread`}</span>
           {excerpt.length > 0 ? (
@@ -1149,14 +1160,6 @@ function BotMentionReceiptRow(props: {
             </span>
           ) : null}
         </span>
-      }
-      trailing={
-        <InlineButton
-          render={<Link to="/bot" search={{ env: props.environmentId }} />}
-          aria-label={gt`Open ${{ name: props.botName }}`}
-        >
-          {gt`Open ${{ name: props.botName }}`}
-        </InlineButton>
       }
     />
   );
