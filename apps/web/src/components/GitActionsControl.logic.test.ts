@@ -9,6 +9,7 @@ import {
   resolveLiveThreadBranchUpdate,
   resolveQuickAction,
   getMenuActionDisabledReason,
+  showsInlineCreatePrAction,
 } from "./GitActionsControl.logic";
 
 function status(overrides: Partial<VcsStatusResult> = {}): VcsStatusResult {
@@ -255,6 +256,72 @@ describe("canThreadInitializeGit", () => {
       canThreadInitializeGit({
         lineage: { relationshipToParent: null },
         delegatedFrom: { environmentId: "env-remote", threadId: "parent" },
+      }),
+    );
+  });
+});
+
+describe("showsInlineCreatePrAction", () => {
+  it("hides Create PR when an open PR exists and shows it for unsubmitted changes without an open PR", () => {
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: true,
+          aheadCount: 1,
+          pr: {
+            number: 802,
+            title: "Open PR",
+            url: "https://github.com/org/repo/pull/802",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "open",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isTrue(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: true,
+          pr: {
+            number: 602,
+            title: "Merged PR",
+            url: "https://github.com/org/repo/pull/602",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "merged",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({
+          hasWorkingTreeChanges: false,
+          aheadCount: 0,
+          aheadOfDefaultCount: 0,
+          pr: {
+            number: 602,
+            title: "Merged PR",
+            url: "https://github.com/org/repo/pull/602",
+            baseRef: "main",
+            headRef: "feature/test",
+            state: "merged",
+          },
+        }),
+        canWriteSourceControl: true,
+        pullRequestsEnabled: true,
+      }),
+    );
+    assert.isFalse(
+      showsInlineCreatePrAction({
+        gitStatus: status({ hasWorkingTreeChanges: true }),
+        canWriteSourceControl: false,
+        pullRequestsEnabled: true,
       }),
     );
   });

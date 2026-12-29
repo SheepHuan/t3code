@@ -18564,6 +18564,20 @@
   "ea8581ebb8f9741b": "This name is already used above.",
   "ea8701b3facb4a6f": "This client isn't listed by any connected environment.",
   "ea8f9e590847b239": "Failed to create and switch ref.",
+  "1a3962726749abcc": [
+    "Open ",
+    [
+      "term",
+      "select",
+      {
+        "cr": "change request",
+        "mr": "merge request",
+        "other": "pull request"
+      }
+    ],
+    " #",
+    ["number"]
+  ],
   "ea9332c4741b2afe": "Sync now",
   "ea95b748abde863c": [
     "View stack #",

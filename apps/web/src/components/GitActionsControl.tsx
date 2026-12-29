@@ -76,6 +76,7 @@ import {
   resolveThreadBranchMetadataPatch,
   resolveQuickAction,
   resolveThreadBranchUpdate,
+  showsInlineCreatePrAction,
 } from "./GitActionsControl.logic";
 import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
@@ -1860,10 +1861,14 @@ function CheckoutGitActionsControl({
 
   if (!gitCwd) return null;
 
-  const createPr = gitActionMenuItems.find(
-    (item) => item.id === "pr" && (!item.disabled || quickAction.action === "commit_push_pr"),
-  );
-  const inlinePr = canWriteSourceControl ? createPr : undefined;
+  const inlinePr = showsInlineCreatePrAction({
+    gitStatus: gitStatusForActions,
+    canWriteSourceControl,
+    pullRequestsEnabled,
+    isBusy: isGitActionRunning,
+  })
+    ? gitActionMenuItems.find((item) => item.id === "pr")
+    : undefined;
   const showQuickAction =
     !quickActionDisabledReason &&
     (quickAction.kind === "run_pull" ||

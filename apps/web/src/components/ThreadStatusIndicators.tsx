@@ -1052,10 +1052,12 @@ export function ChangeRequestStatusIcon({
   return <presentation.Icon className={className} />;
 }
 
-function PrStatusTooltipContent({ status }: { status: PrStatusIndicator }) {
+export function PrStatusTooltipContent({ status }: { status: PrStatusIndicator }) {
   return (
     <span className="flex max-w-[min(34rem,calc(100vw-2rem))] items-stretch overflow-hidden whitespace-nowrap">
-      <span className="shrink-0 pr-2 font-medium">{status.tooltipLead}</span>
+      <span data-privacy="title" className="shrink-0 pr-2 font-medium">
+        {status.tooltipLead}
+      </span>
       <span className="min-h-4 shrink-0 border-border/70 border-l" aria-hidden="true" />
       <span
         data-privacy="title"

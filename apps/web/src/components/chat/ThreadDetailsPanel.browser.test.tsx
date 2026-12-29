@@ -43,6 +43,7 @@ const state = vi.hoisted(() => ({
   configLoaded: true,
   hasServerThread: true,
   statusAtom: null as unknown,
+  statusByCwd: {} as Record<string, unknown>,
   refsAtom: null as unknown,
   mainBranchOnly: true,
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
@@ -214,7 +215,10 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
     ...actual,
     vcsEnvironment: {
       ...actual.vcsEnvironment,
-      status: (() => state.statusAtom ?? notARepo) as never,
+      status: ((target?: { input?: { cwd?: string } }) =>
+        (target?.input?.cwd ? state.statusByCwd[target.input.cwd] : undefined) ??
+        state.statusAtom ??
+        notARepo) as never,
       listRefs: (() => state.refsAtom) as never,
       refreshLocalStatusForPicker: {
         ...actual.vcsEnvironment.refreshLocalStatusForPicker,
@@ -314,6 +318,7 @@ function setup(input: {
   state.issues = input.issues ?? [];
   state.hasServerThread = input.hasServerThread ?? true;
   state.mainBranchOnly = true;
+  state.statusByCwd = {};
   state.statusAtom = input.repo
     ? Atom.make(
         AsyncResult.success({
@@ -704,6 +709,9 @@ it.each([false, true])(
     const repo = screen.getByRole("region", { name: "plain" });
     await expect.element(repo.getByRole("combobox")).toBeVisible();
     expect(repo.element().textContent?.match(/#72/g) ?? []).toHaveLength(dismissed ? 0 : 1);
+    await expect
+      .element(repo.getByRole("button", { name: /^Open pull request/ }))
+      .not.toBeInTheDocument();
   },
 );
 
@@ -967,4 +975,144 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
+});
+
+it("shows an inline pull request icon on workspace branch rows and opens the side panel PR on click", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/t3code",
+    folder: "/work/t3code",
+    repo: { currentBranch: "lg/redesign-skills-management-ui", refs: [], github: true },
+  });
+  state.workspace = {
+    id: "revision",
+    resources: [
+      { id: "web", name: "t3code", checkoutRoot: "/work/t3code" },
+      { id: "api", name: "api", checkoutRoot: "/work/api" },
+    ],
+    bindings: [
+      { alias: "t3code", rootId: "web", resourceId: "web", sourcePathAtBind: "/work/t3code" },
+      { alias: "api", rootId: "api", resourceId: "api", sourcePathAtBind: "/work/api" },
+    ],
+  };
+  state.statusByCwd = {
+    "/work/t3code": Atom.make(
+      AsyncResult.success({
+        isRepo: true,
+        hasPrimaryRemote: true,
+        isDefaultRef: false,
+        refName: "lg/redesign-skills-management-ui",
+        sourceControlProvider: { kind: "github" },
+        hasWorkingTreeChanges: false,
+        workingTree: {
+          rootPath: "/work/t3code",
+          files: [],
+          insertions: 0,
+          deletions: 0,
+        },
+        branchChanges: {
+          baseRef: "main",
+          insertions: 6305,
+          deletions: 2811,
+        },
+        hasUpstream: true,
+        aheadCount: 0,
+        behindCount: 0,
+        aheadOfDefaultCount: 3,
+        pr: {
+          state: "open",
+          number: 802,
+          title: "Redesign skills management UI",
+          headRef: "lg/redesign-skills-management-ui",
+          baseRef: "main",
+          url: "https://github.com/uiliugang/t3code/pull/802",
+        },
+      }),
+    ),
+    "/work/api": Atom.make(
+      AsyncResult.success({
+        isRepo: true,
+        hasPrimaryRemote: true,
+        isDefaultRef: false,
+        refName: "lg/redesign-skills-management-ui",
+        sourceControlProvider: { kind: "github" },
+        hasWorkingTreeChanges: false,
+        workingTree: {
+          rootPath: "/work/api",
+          files: [],
+          insertions: 0,
+          deletions: 0,
+        },
+        hasUpstream: true,
+        aheadCount: 0,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        pr: null,
+      }),
+    ),
+  };
+
+  const previousByThreadKey = useRightPanelStore.getState().byThreadKey;
+  useRightPanelStore.setState({ byThreadKey: {} });
+  try {
+    await using screen = await render(<Panel fixture={fixture} isGitRepo showOpenInPicker />);
+    const t3codeRepo = screen.getByRole("region", { name: "t3code" });
+    const apiRepo = screen.getByRole("region", { name: "api" });
+    const prButton = t3codeRepo.getByRole("button", { name: "Open pull request #802" });
+    const openEditorButton = t3codeRepo.getByRole("button", { name: "Open in editor" });
+
+    await expect.element(prButton).toBeVisible();
+    await expect
+      .element(apiRepo.getByRole("button", { name: /^Open pull request/ }))
+      .not.toBeInTheDocument();
+
+    const prRect = prButton.element().getBoundingClientRect();
+    const editorRect = openEditorButton.element().getBoundingClientRect();
+    expect(Math.abs(prRect.right - editorRect.right)).toBeLessThanOrEqual(1);
+
+    await prButton.click();
+
+    const panelState = useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)];
+    expect(panelState?.isOpen).toBe(true);
+    expect(panelState?.surfaces).toContainEqual(
+      expect.objectContaining({
+        kind: "pull-request",
+        repository: "uiliugang/t3code",
+        number: 802,
+        url: "https://github.com/uiliugang/t3code/pull/802",
+      }),
+    );
+  } finally {
+    useRightPanelStore.setState({ byThreadKey: previousByThreadKey });
+  }
+});
+
+it("keeps both Git actions and the inline pull request icon visible when an open PR has uncommitted changes", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/t3code",
+    folder: "/work/t3code",
+    repo: { currentBranch: "lg/redesign-skills-management-ui", refs: [], github: true, pr: 802 },
+    workingTree: { insertions: 12, deletions: 3 },
+  });
+  state.workspace = {
+    id: "revision",
+    resources: [{ id: "web", name: "t3code", checkoutRoot: "/work/t3code" }],
+    bindings: [
+      { alias: "t3code", rootId: "web", resourceId: "web", sourcePathAtBind: "/work/t3code" },
+    ],
+  };
+
+  await using screen = await render(<Panel fixture={fixture} isGitRepo showOpenInPicker />);
+  const t3codeRepo = screen.getByRole("region", { name: "t3code" });
+  const gitActionsButton = t3codeRepo.getByRole("button", { name: "Git actions" });
+  const prButton = t3codeRepo.getByRole("button", { name: "Open pull request #802" });
+  const openEditorButton = t3codeRepo.getByRole("button", { name: "Open in editor" });
+
+  await expect.element(gitActionsButton).toBeVisible();
+  await expect.element(prButton).toBeVisible();
+
+  const gitRect = gitActionsButton.element().getBoundingClientRect();
+  const prRect = prButton.element().getBoundingClientRect();
+  const editorRect = openEditorButton.element().getBoundingClientRect();
+  expect(gitRect.right).toBeLessThanOrEqual(prRect.left);
+  expect(Math.abs(prRect.right - editorRect.right)).toBeLessThanOrEqual(1);
 });
