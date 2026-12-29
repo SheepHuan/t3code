@@ -2167,7 +2167,7 @@ function OpenCommandPaletteDialog(props: {
         "coordinator",
         "pet",
         "fleet",
-        "晨报",
+        "总览",
         "简报",
         "主控",
         "助理",

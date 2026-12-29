@@ -58,7 +58,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { isMainWorktreeBase, worktreeMainBranchError } from "../git/worktreeBranchPolicy.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
-import { BOT_FOLDER } from "./botCharter.ts";
+import { BOT_FOLDER, botReplyLanguageDisplayName } from "./botCharter.ts";
 import {
   canonicalizeIssueUrl,
   matchActiveThreadForIssue,
@@ -792,6 +792,7 @@ const make = Effect.gen(function* () {
           "- recommendedProjectId: one project id from the candidates that best fits the issue, or the first candidate when unsure.",
           "- matchedThreadId: one active thread id only when the issue clearly continues the same work already in that thread (same module, linked issue, title topic, or branch); otherwise null. Never invent ids.",
           "- matchedThreadReason: one short line explaining matchedThreadId, or null.",
+          `- Write problemSummary, missingInfo, clarificationPrompt, and matchedThreadReason in ${botReplyLanguageDisplayName(settings.botReplyLanguage)} (keep file paths, code identifiers, and issue keys unchanged).`,
         ].join("\n");
 
         const request: TextGenerationOperations.Request<typeof TriageReply> = {

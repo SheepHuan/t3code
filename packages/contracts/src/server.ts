@@ -1283,6 +1283,42 @@ export const BotRouterInboxWatchdogPayload = Schema.Struct({
 });
 export type BotRouterInboxWatchdogPayload = typeof BotRouterInboxWatchdogPayload.Type;
 
+export const BotLaneAttentionReason = Schema.Literals([
+  "pr_blocker",
+  "pr_attention",
+  "pr_remediation_paused",
+  "lane_cycle_limit",
+  "lane_unavailable",
+  "run_failed",
+  "lane_blocker",
+]);
+export type BotLaneAttentionReason = typeof BotLaneAttentionReason.Type;
+
+export const BotLaneAttentionPrFaultKind = Schema.Literals([
+  "failing",
+  "conflicting",
+  "changes-requested",
+]);
+export type BotLaneAttentionPrFaultKind = typeof BotLaneAttentionPrFaultKind.Type;
+
+/** Structured cause for `lane_attention` cards so clients localize and offer direct actions. */
+export const BotRouterInboxLaneAttentionPayload = Schema.Struct({
+  reason: BotLaneAttentionReason,
+  prRef: Schema.optional(TrimmedNonEmptyString),
+  prUrl: Schema.optional(TrimmedNonEmptyString),
+  prNumber: Schema.optional(PositiveInt),
+  prFaults: Schema.optional(Schema.Array(BotLaneAttentionPrFaultKind)),
+  detail: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type BotRouterInboxLaneAttentionPayload = typeof BotRouterInboxLaneAttentionPayload.Type;
+
+export const BotRouterInboxRecentMessage = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: TrimmedNonEmptyString,
+  createdAt: Schema.optional(IsoDateTime),
+});
+export type BotRouterInboxRecentMessage = typeof BotRouterInboxRecentMessage.Type;
+
 export const BotRouterInboxItem = Schema.Struct({
   id: Schema.String,
   kind: BotRouterInboxItemKind,
@@ -1296,12 +1332,14 @@ export const BotRouterInboxItem = Schema.Struct({
   createdAt: IsoDateTime,
   resolvedAt: Schema.NullOr(IsoDateTime),
   requestThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  recentMessages: Schema.optional(Schema.Array(BotRouterInboxRecentMessage)),
   approval: Schema.optional(BotRouterInboxApprovalPayload),
   userInput: Schema.optional(BotRouterInboxUserInputPayload),
   delivery: Schema.optional(BotRouterInboxDeliveryPayload),
   issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
   triage: Schema.optional(BotRouterInboxTriagePayload),
   watchdog: Schema.optional(BotRouterInboxWatchdogPayload),
+  laneAttention: Schema.optional(BotRouterInboxLaneAttentionPayload),
 });
 export type BotRouterInboxItem = typeof BotRouterInboxItem.Type;
 
@@ -1871,11 +1909,11 @@ export function expandCompactServerConfig(config: CompactServerConfig): ServerCo
 
 export function resolveEnvironmentMachineKind(
   config: {
-    readonly environment: Pick<ExecutionEnvironmentDescriptor, "platform">;
-    readonly settings?: Pick<ServerSettings, "environmentIcon">;
+    readonly environment?: Pick<ExecutionEnvironmentDescriptor, "platform"> | undefined;
+    readonly settings?: Pick<ServerSettings, "environmentIcon"> | undefined;
   } | null,
 ): EnvironmentMachineKind {
-  return config?.settings?.environmentIcon ?? config?.environment.platform.machine ?? "server";
+  return config?.settings?.environmentIcon ?? config?.environment?.platform?.machine ?? "server";
 }
 
 const ServerUpsertKeybindingReplaceTarget = Schema.Struct({

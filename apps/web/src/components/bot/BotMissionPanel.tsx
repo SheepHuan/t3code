@@ -14,8 +14,8 @@ import {
   type WatchdogTone,
 } from "@t3tools/client-runtime/bot";
 import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
   canDismissBotRouterInboxItem,
+  formatBotInboxKindLabel,
   formatBotInboxSummary,
   formatDeliveryPullRequestShortRef,
   formatIssueTrackerLabel,
@@ -725,7 +725,7 @@ function MissionDecisionCard({
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="flex shrink-0">
           <Badge variant={kindBadgeVariant(item)} size="sm">
-            {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+            {formatBotInboxKindLabel(item, m)}
           </Badge>
         </span>
         {timeLabel !== "" ? (

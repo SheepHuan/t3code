@@ -10,7 +10,6 @@ import type {
 } from "@t3tools/contracts";
 import { wechatStatusMessages } from "@t3tools/shared/wechat";
 import { useNavigate } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import {
   ActivityIcon,
@@ -43,6 +42,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -53,6 +53,7 @@ import { Spinner } from "../ui/spinner";
 import {
   BOT_ACTIVE_ROW_DOT_CLASS,
   BotAutonomyBoundaryRows,
+  BotEnvironmentTag,
   BotMemoryPreviewList,
   collectExistingBotLaneKeys,
   deriveBotSupervisedThreadRows,
@@ -60,6 +61,7 @@ import {
   indexDecisionStreamEntries,
   resolveBotInboxItemMetadata,
   useBotBrainMachineState,
+  workItemsByEnvironmentIdsAtom,
 } from "./botBriefShared";
 import { BotDecisionItem, BotSettledReceiptRow } from "./BotDecisionItem";
 import { BotHandoffImageStrip, useBotHandoffImages } from "./BotHandoffImages";
@@ -80,23 +82,6 @@ import {
 const MAX_MEMORY_PREVIEW = 4;
 const MAX_VISIBLE_DELIVERIES = 6;
 const MAX_VISIBLE_TODOS = 6;
-
-const workItemsByEnvironmentIdsAtom = Atom.family((idsKey: string) => {
-  const ids = idsKey === "" ? [] : (idsKey.split("\n") as EnvironmentId[]);
-  return Atom.make((get): ReadonlyMap<EnvironmentId, readonly WorkItemSummary[]> => {
-    const map = new Map<EnvironmentId, readonly WorkItemSummary[]>();
-    for (const environmentId of ids) {
-      const config = get(serverEnvironment.configValueAtom(environmentId));
-      if (config?.workItems !== true) continue;
-      const result = get(serverEnvironment.workItemsLive({ environmentId, input: { limit: 50 } }));
-      const items = AsyncResult.getOrElse(result, () => null)?.items;
-      if (items !== undefined) {
-        map.set(environmentId, items);
-      }
-    }
-    return map;
-  }).pipe(Atom.withLabel(`web-bot:brief-work-items:${idsKey}`));
-});
 
 function formatPullRequestPill(
   pr: ThreadPullRequestLink,
@@ -300,6 +285,9 @@ export function BotBriefView({
 
   const runningCount = activeThreadRows.filter((row) => row.status === "running").length;
   const showEnvironmentMeta = botData.targets.length > 1;
+  const machineKindByEnvId = new Map(
+    botData.targets.map((target) => [target.environmentId, target.machineKind]),
+  );
   const primaryBotName =
     dispatchTarget?.botName ?? botData.activeTarget?.botName ?? m(DEFAULT_BOT_NAME_MSG);
   const dateLabel = formatEditorialDate(nowMs, locale);
@@ -314,18 +302,18 @@ export function BotBriefView({
     m,
   );
 
-  const connectedSummary =
-    validFilterEnvId !== null && dispatchTarget !== null
-      ? dispatchTarget.label
-      : botData.targets.length > 1
-        ? gt`${plural(
-            { count: botData.targets.length },
-            {
-              one: part`${{ count: botData.targets.length }} machine connected`,
-              other: part`${{ count: botData.targets.length }} machines connected`,
-            },
-          )}`
-        : (dispatchTarget?.label ?? "");
+  const mastheadSingleTarget =
+    validFilterEnvId !== null || botData.targets.length === 1 ? dispatchTarget : null;
+  const connectedMultiSummary =
+    mastheadSingleTarget === null && botData.targets.length > 1
+      ? gt`${plural(
+          { count: botData.targets.length },
+          {
+            one: part`${{ count: botData.targets.length }} machine connected`,
+            other: part`${{ count: botData.targets.length }} machines connected`,
+          },
+        )}`
+      : "";
 
   const canSubmitHandoff =
     (handoffDraft.trim().length > 0 || handoffImages.images.length > 0) &&
@@ -400,17 +388,17 @@ export function BotBriefView({
             <div
               role="group"
               aria-label={gt`Filter by machine`}
-              className="hidden items-center gap-1 ps-1 md:flex"
+              className="hidden items-center gap-1.5 ps-1 md:flex"
             >
               <button
                 type="button"
                 aria-pressed={validFilterEnvId === null}
                 onClick={() => setFilterEnvironmentId(null)}
                 className={cn(
-                  "inline-flex h-6 cursor-pointer items-center rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "inline-flex h-6 cursor-pointer items-center rounded-md border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   validFilterEnvId === null
-                    ? "bg-foreground text-background"
-                    : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
                 )}
               >
                 {gt`All machines`}
@@ -428,20 +416,29 @@ export function BotBriefView({
                       setHandoffEnvironmentId(target.environmentId);
                     }}
                     className={cn(
-                      "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       selected
-                        ? "bg-foreground text-background"
-                        : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
                     )}
                   >
+                    <EnvironmentMachineIcon
+                      aria-hidden
+                      kind={target.machineKind}
+                      strokeWidth={1.5}
+                      className={cn(
+                        "size-3 shrink-0",
+                        selected ? "text-background/80" : "text-muted-foreground",
+                      )}
+                    />
+                    <span data-privacy="project" className="truncate">
+                      {target.label}
+                    </span>
                     {envSummary?.hasDanger ? (
                       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
                     ) : (envSummary?.pendingCount ?? 0) > 0 ? (
                       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
                     ) : null}
-                    <span data-privacy="project" className="truncate">
-                      {target.label}
-                    </span>
                     {(envSummary?.pendingCount ?? 0) > 0 ? (
                       <span className="tabular-nums opacity-80">{envSummary?.pendingCount}</span>
                     ) : null}
@@ -543,10 +540,10 @@ export function BotBriefView({
                 aria-pressed={validFilterEnvId === null}
                 onClick={() => setFilterEnvironmentId(null)}
                 className={cn(
-                  "inline-flex h-6 cursor-pointer items-center rounded-full px-2.5 text-2xs font-medium transition-colors",
+                  "inline-flex h-6 cursor-pointer items-center rounded-md border px-2 text-2xs font-medium transition-colors",
                   validFilterEnvId === null
-                    ? "bg-foreground text-background"
-                    : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
                 )}
               >
                 {gt`All machines`}
@@ -563,12 +560,21 @@ export function BotBriefView({
                       setHandoffEnvironmentId(target.environmentId);
                     }}
                     className={cn(
-                      "inline-flex h-6 max-w-36 cursor-pointer items-center rounded-full px-2.5 text-2xs font-medium transition-colors",
+                      "inline-flex h-6 max-w-36 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium transition-colors",
                       selected
-                        ? "bg-foreground text-background"
-                        : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border/70 bg-muted/45 text-foreground/80 hover:border-border hover:bg-muted/70 hover:text-foreground",
                     )}
                   >
+                    <EnvironmentMachineIcon
+                      aria-hidden
+                      kind={target.machineKind}
+                      strokeWidth={1.5}
+                      className={cn(
+                        "size-3 shrink-0",
+                        selected ? "text-background/80" : "text-muted-foreground",
+                      )}
+                    />
                     <span data-privacy="project" className="truncate">
                       {target.label}
                     </span>
@@ -585,18 +591,16 @@ export function BotBriefView({
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>{dateLabel}</span>
-                {connectedSummary !== "" ? (
+                {mastheadSingleTarget !== null ? (
+                  <BotEnvironmentTag
+                    label={mastheadSingleTarget.label}
+                    machineKind={mastheadSingleTarget.machineKind}
+                    size="xs"
+                  />
+                ) : connectedMultiSummary !== "" ? (
                   <>
                     <span aria-hidden>·</span>
-                    <span
-                      data-privacy={
-                        validFilterEnvId !== null || botData.targets.length === 1
-                          ? "project"
-                          : undefined
-                      }
-                    >
-                      {connectedSummary}
-                    </span>
+                    <span>{connectedMultiSummary}</span>
                   </>
                 ) : null}
               </div>
@@ -664,6 +668,7 @@ export function BotBriefView({
                         key={entry.key}
                         receipt={entry.receipt}
                         showEnvironment={showEnvironmentMeta}
+                        environmentMachineKind={machineKindByEnvId.get(entry.receipt.environmentId)}
                         density="editorial"
                         onOpenThread={
                           entry.receipt.targetThreadId !== null
@@ -681,6 +686,7 @@ export function BotBriefView({
                     environmentId: entry.scopedItem.environmentId,
                     targetThreadId: entry.scopedItem.item.targetThreadId,
                     deliveryProjectId: entry.scopedItem.item.delivery?.projectId,
+                    item: entry.scopedItem.item,
                     visibleThreads,
                     projects,
                   });
@@ -692,8 +698,12 @@ export function BotBriefView({
                       actions={actions}
                       existingLaneKeys={existingLaneKeys}
                       projectTitle={meta.projectTitle}
-                      branch={meta.branch}
+                      pullRequestRef={meta.pullRequestRef}
+                      pullRequestUrl={meta.pullRequestUrl}
                       showEnvironment={showEnvironmentMeta}
+                      environmentMachineKind={machineKindByEnvId.get(
+                        entry.scopedItem.environmentId,
+                      )}
                       density="editorial"
                       inlineReceipt={entry.receipt}
                     />
@@ -752,12 +762,11 @@ export function BotBriefView({
                                 {scopedGroup.group.targetTitle}
                               </span>
                               {showEnvironmentMeta ? (
-                                <span
-                                  data-privacy="project"
-                                  className="shrink-0 text-2xs text-muted-foreground"
-                                >
-                                  {scopedGroup.environmentLabel}
-                                </span>
+                                <BotEnvironmentTag
+                                  label={scopedGroup.environmentLabel}
+                                  machineKind={machineKindByEnvId.get(scopedGroup.environmentId)}
+                                  size="xs"
+                                />
                               ) : null}
                             </span>
                             {summary.trim() !== "" ? (
@@ -868,12 +877,11 @@ export function BotBriefView({
                               </div>
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 ps-3.5 text-xs text-muted-foreground">
                                 {showEnvironmentMeta ? (
-                                  <>
-                                    <span data-privacy="project" className="font-medium">
-                                      {row.environmentLabel}
-                                    </span>
-                                    <span aria-hidden>·</span>
-                                  </>
+                                  <BotEnvironmentTag
+                                    label={row.environmentLabel}
+                                    machineKind={row.environmentMachineKind}
+                                    size="xs"
+                                  />
                                 ) : null}
                                 {row.projectTitle !== null ? (
                                   <span data-privacy="project" className="truncate">
@@ -972,7 +980,11 @@ export function BotBriefView({
                                 </span>
                                 <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                                   {showEnvironmentMeta ? (
-                                    <span data-privacy="project">{entry.environmentLabel}</span>
+                                    <BotEnvironmentTag
+                                      label={entry.environmentLabel}
+                                      machineKind={machineKindByEnvId.get(entry.environmentId)}
+                                      size="xs"
+                                    />
                                   ) : null}
                                   {trackerLabel !== null && issue !== undefined ? (
                                     <span data-privacy="title" className="font-mono text-2xs">
@@ -1018,12 +1030,11 @@ export function BotBriefView({
                               {entry.item.title}
                             </span>
                             {showEnvironmentMeta ? (
-                              <span
-                                data-privacy="project"
-                                className="text-2xs text-muted-foreground"
-                              >
-                                {entry.environmentLabel}
-                              </span>
+                              <BotEnvironmentTag
+                                label={entry.environmentLabel}
+                                machineKind={machineKindByEnvId.get(entry.environmentId)}
+                                size="xs"
+                              />
                             ) : null}
                           </div>
                           <Button
@@ -1060,6 +1071,12 @@ export function BotBriefView({
             {botData.targets.length > 1 ? (
               <Menu>
                 <MenuTrigger render={<Button size="xs" variant="outline" />}>
+                  <EnvironmentMachineIcon
+                    aria-hidden
+                    kind={dispatchTarget.machineKind}
+                    strokeWidth={1.5}
+                    className="size-3 shrink-0 text-muted-foreground"
+                  />
                   <span data-privacy="project" className="max-w-28 truncate">
                     {dispatchTarget.label}
                   </span>
@@ -1080,6 +1097,12 @@ export function BotBriefView({
                         }
                       }}
                     >
+                      <EnvironmentMachineIcon
+                        aria-hidden
+                        kind={target.machineKind}
+                        strokeWidth={1.5}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
                       <span data-privacy="project">{target.label}</span>
                     </MenuItem>
                   ))}
@@ -1115,8 +1138,8 @@ export function BotBriefView({
                 />
                 {canSubmitHandoff ? (
                   <Button size="xs" variant="default" onClick={submitHandoff}>
-                    <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
                     {gt`Send`}
+                    <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
                   </Button>
                 ) : null}
               </div>
@@ -1189,9 +1212,11 @@ function BriefBrainSection({
             )}`}
           </span>
         ) : showEnvironmentLabel && targets[0] !== undefined ? (
-          <span data-privacy="project" className="text-xs text-muted-foreground">
-            {targets[0].label}
-          </span>
+          <BotEnvironmentTag
+            label={targets[0].label}
+            machineKind={targets[0].machineKind}
+            size="xs"
+          />
         ) : null}
       </div>
 
@@ -1257,9 +1282,7 @@ function BriefBrainMachinePanel({
               environmentId={target.environmentId}
               iconClassName="size-4"
             />
-            <span data-privacy="project" className="truncate text-xs font-semibold text-foreground">
-              {target.label}
-            </span>
+            <BotEnvironmentTag label={target.label} machineKind={target.machineKind} size="xs" />
           </div>
           <span className="truncate text-2xs text-muted-foreground">{target.botName}</span>
         </div>

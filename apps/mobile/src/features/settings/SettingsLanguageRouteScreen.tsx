@@ -1,3 +1,4 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
@@ -6,8 +7,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGT } from "gt-react-native";
 import { useLanguagePreference } from "../../i18n/I18nProvider";
 import { nativeLanguageName } from "@t3tools/client-runtime/locales";
-import { SUPPORTED_LOCALES } from "../../i18n/locales";
+import { resolveSavedUiLocale, SUPPORTED_LOCALES } from "../../i18n/locales";
+import { useEnvironments } from "../../state/environments";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { serverEnvironment } from "../../state/server";
+import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsRow } from "./components/SettingsRow";
@@ -35,6 +39,10 @@ export function SettingsLanguageRouteScreen() {
   const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
+  const persistServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const { environments } = useEnvironments();
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
   const language = useLanguagePreference();
   const options = [
@@ -60,14 +68,27 @@ export function SettingsLanguageRouteScreen() {
               separated={index > 0}
               disabled={!preferencesReady}
               onPress={() => {
-                void savePreferences({
-                  uiLanguage:
-                    option.language === "zh"
-                      ? "zh-CN"
-                      : option.language === "system"
-                        ? "system"
-                        : "en",
-                });
+                const nextUiLanguage =
+                  option.language === "zh"
+                    ? ("zh-CN" as const)
+                    : option.language === "system"
+                      ? ("system" as const)
+                      : ("en" as const);
+                void savePreferences({ uiLanguage: nextUiLanguage });
+                const botReplyLanguage = resolveSavedUiLocale(nextUiLanguage);
+                for (const environment of environments) {
+                  if (environment.connection.phase !== "connected") continue;
+                  if (!readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)) {
+                    continue;
+                  }
+                  if (environment.serverConfig?.settings.botReplyLanguage === botReplyLanguage) {
+                    continue;
+                  }
+                  void persistServerSettings({
+                    environmentId: environment.environmentId,
+                    input: { patch: { botReplyLanguage } },
+                  });
+                }
               }}
             />
           ))}

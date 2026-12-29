@@ -36,6 +36,7 @@ import {
   type BotSupervisionLaneSummary,
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   type ServerSettings,
   type ThreadId,
   type ThreadPullRequestLink,
@@ -59,6 +60,7 @@ export function localizedBotName(
 export interface ActiveBotTarget {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly machineKind?: EnvironmentMachineKind | undefined;
   readonly settings: ServerSettings;
 }
 
@@ -559,6 +561,7 @@ export interface MobileBriefActiveThreadRow {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
+  readonly environmentMachineKind: EnvironmentMachineKind;
   readonly threadId: ThreadId;
   readonly title: string;
   readonly projectTitle: string | null;
@@ -617,6 +620,7 @@ export function buildMobileBriefActiveThreads(input: {
         key: `${target.environmentId}:${thread.id}`,
         environmentId: target.environmentId,
         environmentLabel: target.label,
+        environmentMachineKind: target.machineKind ?? "server",
         threadId: thread.id,
         title: thread.title,
         projectTitle: project?.title ?? null,

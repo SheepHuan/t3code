@@ -21,6 +21,7 @@ import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, View } from "react-native";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -201,6 +202,9 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
   const gt = useGT();
   const m = useMessages();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const machineKindByEnvId = new Map(
+    props.visibleTargets.map((target) => [target.environmentId, target.machineKind ?? "server"]),
+  );
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [toggleBusyKey, setToggleBusyKey] = useState<string | null>(null);
   const [optimisticSettings, setOptimisticSettings] = useState<
@@ -273,6 +277,7 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
                 item={entry.item}
                 inbox={props.inbox.actionsFor(entry)}
                 environmentLabel={props.showEnvironmentMeta ? entry.environmentLabel : null}
+                environmentMachineKind={machineKindByEnvId.get(entry.environmentId)}
                 onOpenThread={(threadId) => props.onOpenThread(threadId, entry.environmentId)}
               />
             ))}
@@ -287,6 +292,7 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
                 key={receipt.id}
                 receipt={receipt}
                 showEnvironment={props.showEnvironmentMeta}
+                environmentMachineKind={machineKindByEnvId.get(receipt.environmentId)}
               />
             ))}
           </View>
@@ -454,13 +460,20 @@ export function BotBriefTabBody(props: BotBriefTabBodyProps) {
                   </View>
                   <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1 pl-4">
                     {props.showEnvironmentMeta ? (
-                      <Text
-                        data-privacy="project"
-                        className="text-2xs font-t3-medium text-foreground-muted"
-                        numberOfLines={1}
-                      >
-                        {row.environmentLabel}
-                      </Text>
+                      <View className="flex-row items-center gap-1 rounded-md border border-border/60 bg-secondary px-1.5 py-0.5">
+                        <EnvironmentMachineSymbol
+                          kind={row.environmentMachineKind}
+                          size={11}
+                          tintColorClassName="text-foreground-muted"
+                        />
+                        <Text
+                          data-privacy="project"
+                          className="text-2xs font-t3-medium text-foreground-muted"
+                          numberOfLines={1}
+                        >
+                          {row.environmentLabel}
+                        </Text>
+                      </View>
                     ) : null}
                     {row.projectTitle !== null ? (
                       <Text

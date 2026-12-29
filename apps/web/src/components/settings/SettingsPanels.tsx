@@ -26,6 +26,7 @@ import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
+  AuthSettingsWriteScope,
   type DesktopUpdateChannel,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
@@ -104,7 +105,9 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
-import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { readEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -1135,7 +1138,24 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const { environments } = useEnvironments();
+  const persistServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const languageValue = settings.uiLanguage === "zh-CN" ? "zh" : "en";
+
+  const applyUiLanguage = (nextLanguage: "en" | "zh-CN") => {
+    updateSettings({ uiLanguage: nextLanguage });
+    for (const environment of environments) {
+      if (environment.connection.phase !== "connected") continue;
+      if (!readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)) continue;
+      if (environment.serverConfig?.settings.botReplyLanguage === nextLanguage) continue;
+      void persistServerSettings({
+        environmentId: environment.environmentId,
+        input: { patch: { botReplyLanguage: nextLanguage } },
+      });
+    }
+  };
 
   return (
     <SettingsPageContainer>
@@ -1147,11 +1167,7 @@ export function GeneralSettingsPanel() {
             settings.uiLanguage !== DEFAULT_UNIFIED_SETTINGS.uiLanguage ? (
               <SettingResetButton
                 ariaLabel={gt`Reset language to default`}
-                onClick={() =>
-                  updateSettings({
-                    uiLanguage: DEFAULT_UNIFIED_SETTINGS.uiLanguage,
-                  })
-                }
+                onClick={() => applyUiLanguage(DEFAULT_UNIFIED_SETTINGS.uiLanguage)}
               />
             ) : null
           }
@@ -1160,7 +1176,7 @@ export function GeneralSettingsPanel() {
               value={languageValue}
               onValueChange={(value) => {
                 if (value) {
-                  updateSettings({ uiLanguage: value === "zh" ? "zh-CN" : "en" });
+                  applyUiLanguage(value === "zh" ? "zh-CN" : "en");
                 }
               }}
             >

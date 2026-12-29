@@ -74,15 +74,19 @@ export function useGlobalEnvironmentFilter(
     legacyEnvironmentId: sidebarPreferences.environmentId,
   });
   const hasActiveFilter = environmentIds.some((id) => excludedEnvironmentIds.has(id));
-  const clearEnvironmentFilter = () => {
+  const setExcludedEnvironmentIds = (next: ReadonlySet<EnvironmentId>) => {
     if (sidebarPreferences.environmentId !== undefined) {
       setSidebarPreferences(({ environmentId: _old, ...rest }) => rest);
     }
-    useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] });
+    useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [...next] });
+  };
+  const clearEnvironmentFilter = () => {
+    setExcludedEnvironmentIds(new Set());
   };
   return {
     excludedEnvironmentIds,
     hasActiveFilter,
+    setExcludedEnvironmentIds,
     clearEnvironmentFilter,
   };
 }

@@ -780,7 +780,6 @@
   "0aba2562528266bd": ["This device loses its connection to ", ["environments"], "."],
   "0abec7a49393f0a2": "This transition is no longer available. Refresh the issue.",
   "0ac46648469c172c": [["used"], " / ", ["total"], " used (", ["percent"], "%)"],
-  "0acd6ee8b3fb042c": ["Send to ", ["name"]],
   "0acdabe0cc54abe7": "Follow system",
   "0ad343123a7c449b": "Clipboard API is unavailable while copying Provider sign-in link.",
   "0ad4b4b2e27c9320": "Ignore",
@@ -2327,6 +2326,7 @@
   "1ea9d500ed817f41": ["Delivery sync failed for #", ["issueId"], "."],
   "1ebdd631272d5865": ["Could not load vcs refs: ", ["cause"]],
   "1ebfad3d6d3ac9d7": "Bot floating panel",
+  "61ec95bb505f5206": "Switch environments",
   "1ec7e7bb272d81c4": "Higher values make menus, dialogs, and the composer more solid.",
   "1ecf552066a9867c": ["Send ", ["signal"]],
   "1ed01b9e0ed1f771": "Refresh watchdog",
@@ -2558,16 +2558,6 @@
   "21c4783f565470ea": "Fast Mode",
   "21cbe4a6511da5e3": "Reset default web browser to default",
   "21d0ab2cb7685f9c": "Not now",
-  "21d65e9b758e7d0d": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision waiting for your call"],
-        "other": [["count"], " decisions waiting for your call"]
-      }
-    ]
-  ],
   "21db41cd2ce37666": "Model preferences not saved",
   "21e5f768537773a1": "What the run touched",
   "21e94917129d1ec8": "Added",
@@ -2971,7 +2961,7 @@
     ]
   ],
   "263bbf1f89b24081": ["Installing · ", ["downloaded"], " of ", ["total"], " MB"],
-  "263f480cd1b5950d": ["Hand off to ", ["name"], " on ", ["machine"], "…"],
+  "94ee13339584de1c": ["Hand off a task or question to ", ["name"], "… (Esc to close)"],
   "2644167696e563e0": [["source"], ": ", ["platform"], " not available"],
   "2645be659a9140fb": "Issuer, if not the server's own",
   "26510fdbb3f18bcb": "This thread has not loaded yet.",
@@ -4833,22 +4823,33 @@
   "3cbac41eddac50a5": "Monitor",
   "3cc17a9a8be985ae": ["Install ", ["version"]],
   "3cd02de4e4cc8443": "Add to favorites",
-  "3cd0c3ec69c24550": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " task"],
-        "other": [["count"], " tasks"]
-      }
-    ]
-  ],
   "3cd3193f5c545013": "Summary",
   "3cd914975ce24868": "Set up at least one agent to enable Start, or continue without one.",
   "3cdc82d6554f7846": "Continue",
   "3cef7762c22f5fb1": "Dismiss until provider status changes",
   "3cf2fa389e1d366c": "Filtered by tag",
   "3cf7b570ee237caa": "Automatic recovery requires your confirmation before resuming.",
+  "338d305935fe6937": [
+    "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ",
+    ["prRef"],
+    " directly."
+  ],
+  "75673db86085127b": "Auto-remediation stopped retrying. Open the thread to guide the fix or review the PR.",
+  "b148a4bb2caf6c67": [
+    "Auto-remediation is off. Open the thread to handle ",
+    ["prRef"],
+    ", or inspect the PR directly."
+  ],
+  "5225e898ef2c9f50": "Auto-remediation is off. Open the thread to review and handle this PR.",
+  "404264cb6cdc2d4f": [
+    "The supervision circuit is open for this thread. Open the thread to intervene, or inspect ",
+    ["prRef"],
+    " directly."
+  ],
+  "e18ed52e62c3bbc6": "The supervision circuit is open for this thread. Open the thread to decide how to proceed.",
+  "209f95a7a9e16cea": "Supervision paused after repeated automatic cycles. Open the thread to review progress and guide the next step.",
+  "c3f41e9a71cbd100": "The supervision lane failed to dispatch and events were routed back to the coordinator. Open the thread to check status.",
+  "58ac68d3e3b6a750": "The latest run ended with an error. Open the thread to inspect what failed and decide how to proceed.",
   "3cfa4620b84de811": "Client not supported",
   "3cfff9baf0809826": "Guest request",
   "3d000b56e95f3150": "Release control",
@@ -5018,6 +5019,10 @@
   "3ec2048efef51b7b": "Unit",
   "3ec25100b0f3be83": "Recent Threads",
   "3ec5fb24a1d31358": "Clear",
+  "44b2e4c41804b1f2": "Auto-route",
+  "d350577ea4664029": [["count"], " items"],
+  "b1fbd3b63e44a0b0": [["count"], " threads"],
+  "8b6c619c32833321": "Direct to each thread in its environment",
   "3ec8b826fe5d5456": "Expanded image preview",
   "3ec95125ff90f5aa": [
     "Waiting · ",
@@ -5837,7 +5842,6 @@
   "4a60e1b3c669ce36": "Name branch",
   "4a6cef2560bb9a7d": [["first"], ", ", ["rest"]],
   "4a6f2a7f22f6edd4": "Effort",
-  "4a72f95448f6c722": "Autonomy boundaries",
   "4a823c3b43732ace": "New profile",
   "4a82f0704f16f0fe": "This environment does not support this issue operation.",
   "4a837115df4980bb": "Waking...",
@@ -5994,17 +5998,6 @@
   "4c0ada2e443d6ec8": "Commit or stash local changes before pushing.",
   "4c0c891c91aca1dd": "Could not mark thread unread",
   "4c1d76a3e2ce06ef": "Import from Desktop",
-  "4c21ebf4d0f3f7f3": [
-    "All clear · ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " supervised thread running"],
-        "other": [["count"], " supervised threads running"]
-      }
-    ]
-  ],
   "4c322a734555389a": "Smallest",
   "4c34950054e6bfaf": "Grayscale",
   "4c363d865e9f082e": "Choose a project",
@@ -6447,6 +6440,12 @@
   "518ab3d00c796a64": "Search result",
   "518bcedca1107e81": "Pin project",
   "518e0d32f6cf4bd4": "Bot panel sections",
+  "4ded9a13e5c8fe2a": "Previous decision (←)",
+  "78a7ef9101cbacc3": "Previous decision",
+  "779744ae0efe16b8": "Next decision (→)",
+  "b71578162e0f6904": "Next decision",
+  "80cda1a2ea62a5ac": "Decision display mode",
+  "7c9c998c5cc16bbe": "Single",
   "518effff51bd2a44": ["Delivery sync reported an exception for #", ["issueId"], "."],
   "51919facd0c48c0f": "Custom pet generation style",
   "51922e4821d3a5fd": ["Starting ", ["provider"], " MCP servers"],
@@ -7014,6 +7013,14 @@
   "58d130323d1dea57": "Reasoning",
   "58d242340f308726": "Browse host files, search workspaces, and inspect local changes.",
   "58d2f89f470f1f63": "Dismissed",
+  "5775d33e0ea59ee7": "CI checks failing, merge conflicts, and changes requested",
+  "dac518f993857124": "CI checks failing and merge conflicts",
+  "b3922494528c16de": "CI checks failing and changes requested",
+  "29c6a0da43a68b55": "merge conflicts and changes requested",
+  "0d3b5de62e8a49b1": "CI checks failing",
+  "49b5b0c1bc8af286": "merge conflicts",
+  "ef7acfc281bc1cbb": "changes requested",
+  "f56461b14f584b84": "PR issue",
   "58d90a37cb666e21": "Could not resolve this project's repository. Check that its workspace exists and is a Git repository.",
   "58e23eb01b2ad23a": "Expires",
   "58eacccf4f9beae1": [["retained"], "/", ["scanned"], " retained"],
@@ -7037,6 +7044,8 @@
     ", then retry."
   ],
   "5933fca88a9e6e44": "Context",
+  "3d915c35a8a80f31": "Reply to",
+  "23010467b6ed0fb1": ["Remove ", ["title"]],
   "59380ed34b3c571f": "Voice transcript cleanup",
   "5939640a1b139c05": [
     [
@@ -7359,6 +7368,9 @@
     ]
   ],
   "5d8615847602bb1c": "Approvals, questions, and delivery checks from every connected machine appear here.",
+  "b146e7ef8d40992f": "Quick switch decisions",
+  "5ed75c477c6ad57b": "In multi-reply",
+  "c874efe352001c03": "Multi-reply",
   "5d8b12a8daa36574": "This workbook has no sheets or too many sheets to preview.",
   "5d8d278ff828102d": "All workflows",
   "5d909061745095f6": "nobody answered",
@@ -7893,6 +7905,28 @@
   "6595ad358d877e28": "Filter environments",
   "cefa60396e381dd3": ["Only ", ["environment"]],
   "e86c6be419f326bf": "Only",
+  "77d48d242d128d7d": [["count"], " online"],
+  "7cf37507270d2c1d": [["count"], " offline"],
+  "1438296b09038911": [
+    "Reply to ",
+    ["count"],
+    " selected threads, or @",
+    ["name"],
+    " to route to Bot… (Esc to close)"
+  ],
+  "8b88e733c093e77e": [
+    "Reply to ",
+    ["count"],
+    " selected threads, or @",
+    ["name"],
+    " to route to Bot…"
+  ],
+  "2cabfb3f1796e12b": [
+    "Reply directly to this thread, or @",
+    ["name"],
+    " to route to Bot… (Esc to close)"
+  ],
+  "1ad8c7ef4884ea1c": ["Reply directly to this thread, or @", ["name"], " to route to Bot…"],
   "659c3e2a86becef7": "Check linked issues",
   "659daa565f6092db": "Copy output",
   "65a0c52354e19a48": [
@@ -8003,7 +8037,6 @@
   "667686c3802f6fdc": [["tracker"], " #", ["issueId"]],
   "667cd62d560b4418": "No supervised threads running",
   "667cfc8bcb7590ba": "Open sign-in page",
-  "668de6829b379ad3": ["All clear · ", ["name"], " is standing by"],
   "2068fea2df64e6a0": [
     "Moving ",
     [
@@ -8502,6 +8535,9 @@
     ]
   ],
   "6b9a9acebe42c1e4": "Attach",
+  "09e5daf6d17f0459": "Mention Bot",
+  "f74774abac521e1b": "Route by thread environment",
+  "606625e53d9f770f": ["Reply or message ", ["name"]],
   "6b9d2b7e175ebfa0": "Checking stack membership…",
   "6b9dd889a95fe705": "Muted",
   "6ba7e766f511cbeb": "SSH password (optional)",
@@ -8564,7 +8600,6 @@
   "6c773eaf39965f87": "Discover hosts",
   "6c79046ad1a11f7d": "Reset keep awake while agents work to default",
   "6c7942597907c88b": "Could not copy pairing URL",
-  "6c79ad6f0a56ba14": ["All machines (", ["count"], ")"],
   "6c79cbc8df64475c": [
     "Undid discard of ",
     [
@@ -9318,6 +9353,7 @@
   "74e11fa4858279e7": "Memory",
   "74e3163daa24f352": "Timeline",
   "74e6bbfce3a29f8c": ["Hand off a task or question to ", ["name"], "…"],
+  "2a29610e55669dcd": "Cannot start Bot thread on this environment.",
   "74f297a7ce3240b7": "Could not cancel the run",
   "74f2a3cac928b01b": "Show all",
   "74f5809cf881d8cd": "Only the box you write prompts in. Mono works well here.",
@@ -9365,29 +9401,52 @@
   "75fbeae8ec601c58": "Versions unavailable",
   "760c2489e3f90c53": ["Synced on ", ["synced"], " of ", ["total"], " connected machines"],
   "760d51ddb7f124be": "New mention in this thread",
-  "1ac62e99eb404bf4": [
-    [
-      "runningCount",
-      "plural",
-      {
-        "one": [["runningCount"], " active"],
-        "other": [["runningCount"], " active"]
-      }
-    ],
-    " · ",
-    [
-      "pendingCount",
-      "plural",
-      {
-        "one": [["pendingCount"], " waiting for your call"],
-        "other": [["pendingCount"], " waiting for your call"]
-      }
-    ]
+  "ce332f7146f5a9dd": [
+    "PR #",
+    ["number"],
+    " CI is still failing after auto-remediation. Needs your input."
   ],
+  "9fe4c9f58cd209b3": [
+    "PR #",
+    ["number"],
+    " still has merge conflicts after auto-remediation. Needs your input."
+  ],
+  "029f35543363dc49": [
+    "PR #",
+    ["number"],
+    " still has requested changes after auto-remediation. Needs your input."
+  ],
+  "ae8fed9f6ebf09c2": [
+    "PR #",
+    ["number"],
+    " still needs your input after auto-remediation (",
+    ["issue"],
+    ")"
+  ],
+  "d3b328671473fedc": ["PR #", ["number"], " still needs your input after auto-remediation"],
+  "fca2e2d86bec22cd": "Pull request still needs your input after auto-remediation",
+  "c05605e92ff0805f": ["PR #", ["number"], " CI checks failed. Needs your action."],
+  "fdd1005a0df4b3ca": ["PR #", ["number"], " has merge conflicts. Needs your action."],
+  "e97834e289ba9ae2": ["PR #", ["number"], " has requested changes. Needs your action."],
+  "140b5abc718d8d25": ["PR #", ["number"], " needs attention (", ["issue"], ")"],
+  "d4807f98e3ad8a3e": ["PR #", ["number"], " needs your attention"],
+  "0e4d56e6d2de8960": "Watched pull request needs your attention",
+  "1fb0730086d8a884": [
+    "Auto-remediation paused for PR #",
+    ["number"],
+    " (",
+    ["issue"],
+    "). Decide how to proceed."
+  ],
+  "d41aea262623a6a6": ["Auto-remediation paused for PR #", ["number"], ". Decide how to proceed."],
+  "792e6e1fe5517eb8": "Auto-remediation paused for this PR. Decide how to proceed.",
+  "354257abec56bdca": "Supervision reached its retry limit. Decide the next step.",
+  "ebc38e3bf6ba3efc": "Supervision could not start. Check this thread manually.",
+  "5739c2882253225c": "Run failed. Inspect the error and decide how to proceed.",
+  "eb1048092b149aee": "Supervision hit a blocker and needs your decision",
   "76182af1ca82e194": "Approved",
   "7622fc5f36567f48": "Ask a side question in a new side chat",
   "7629a52e715e3b44": "Add to review",
-  "763a490c5901c32b": "Open in brief",
   "763ad513af5fa9d2": "Sound only",
   "7641e72abc40e6ca": [
     [
@@ -12246,6 +12305,8 @@
   "9b0bc9933df21dd0": "Desktop network access is unavailable.",
   "9b1326a11cfe3308": "No terminal sessions for this thread yet.",
   "9b20686f86e54e54": "Basic check",
+  "aafff7419638bdb2": "You",
+  "a0ad371da6de2f3a": "Agent",
   "9b207e808b17bba9": "Unlink pull requests by state",
   "9b20df3e21a3d401": "Rename",
   "9b2c37550a7641c3": "Upload could not start",
@@ -12586,6 +12647,11 @@
   "9f63780fba436eaf": [["organization"], "'s policy does not allow T3 Connect."],
   "9f69134e21a5865e": "Select an environment to see usage.",
   "9f6c523d5c8281ea": "In progress",
+  "995a592b9944f46c": "To-do list",
+  "e738b9188002146a": ["Route to ", ["count"], " Bots"],
+  "97670aa33d7eeae3": "Route to Bot",
+  "e7487ef7abf06831": ["Send (", ["count"], ")"],
+  "9a726dafca1759f6": "Reply",
   "9f6d295cdaf7958b": "This environment's server does not support reordering pinned threads yet. Update the server to reorder pins.",
   "9f6da3c4955bdd3a": "Pending",
   "9f7c800f44d9f94c": "Continue without project",
@@ -13535,6 +13601,9 @@
   "aa3c0b142e86e0b7": "Changes",
   "aa5f46699bdddcc1": "This connection cannot start supervision.",
   "e02138f738ab034a": "Add a personal todo",
+  "b1a4e18129d23e0e": "No queued todos",
+  "127de7e891513c73": "Personal todos across your selected environments appear here.",
+  "16446d73da148961": "Complete todo",
   "aa7197da5137502b": ["Could not link back: ", ["reason"]],
   "aa7388bbde62cd14": "Uploaded attachment could not be verified. Attach the file again.",
   "aa75934f06ded804": "Summarize my active threads and blockers",
@@ -14532,7 +14601,6 @@
   "b70691c3397cbb6f": ["Repository ", ["repository"]],
   "b708198b57dd1531": "Fast",
   "b7081d2139dc9690": ["Signed in as ", ["account"], " with the access token saved here."],
-  "b7141133b21b574b": "MEMORY.md preview",
   "b71568956ab7ff02": ["Pin ", ["label"]],
   "b71c623f6b725126": "Connect to this environment to view this session’s permissions.",
   "b72837cc5bcc62ce": "Could not create relay environment link challenge:",
@@ -14740,6 +14808,8 @@
   "b9738f9cabe3e03e": "Fill panel",
   "b98758fde5f1896b": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
   "b98ce3351e212423": "Open supervision",
+  "db80931f570b5438": "View PR",
+  "0b2601591f8e171a": "Supervision log",
   "b98f498706dbc6e7": [["host"], " stopped responding for ", ["seconds"], "s."],
   "b99d23b1147d1483": "No relay authorization service is available for the environment request.",
   "b9a03ae631c5fb68": "This message could not be sent",
@@ -14765,6 +14835,8 @@
   "b9c52595a28114dd": "Could not install.",
   "b9c862d60252ffbd": "Update Codex",
   "b9c9d152dd18f43c": "View requirement",
+  "e02c53730a220170": "Dismiss",
+  "acac5c5a5d0e74f5": "Open thread to handle",
   "b9cbbc45b37e385f": [
     "The link asked for ",
     ["model"],
@@ -15314,7 +15386,6 @@
   "c0f31b9d40b4aa85": "Browser URL copied",
   "c0f95819f7b40c4a": "Relay rejected the authenticated request.",
   "c10045b02d70533f": "Remove all entries",
-  "c102ee2a41677577": "Across all connected workspaces",
   "c1063e828b48acfd": "Could not force stop the agent",
   "c11300489c517d29": "T3 Code already has a server with this name.",
   "c11edf3b18611877": "Hourly cost by provider",
@@ -15812,7 +15883,6 @@
       }
     ]
   ],
-  "c8b1f3c9ef3e91f6": "j / k to navigate",
   "c8b24d4dfd6623cf": "Not connected. The last save may have reached it.",
   "c8b252c8b044533a": "Merge stack",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
@@ -16153,6 +16223,13 @@
   "cc423ba542c74378": "Reload",
   "cc4357b6e1673481": "Extension",
   "cc4b5db1a8591d73": ["Could not open ", ["name"], "."],
+  "c5472047ef243c8f": "Could not send message to Bot.",
+  "0acbf320852f7e2b": ["Reply sent to ", ["title"]],
+  "6ad6d409d20d70f7": ["Reply sent to ", ["count"], " threads"],
+  "e0b0e68b3a0fbd38": ["Could not send reply to ", ["count"], " thread(s)"],
+  "7af96766084b0301": ["Routed to ", ["bot"], " on ", ["machine"]],
+  "67c7c57dd380929f": ["Routed to ", ["count"], " Bots"],
+  "add4899474b18335": ["Could not route to ", ["bot"]],
   "cc4f9fbfd2386384": [
     [
       "status",
@@ -17281,7 +17358,6 @@
   "d903e67e2412c53b": "Delivery unknown",
   "d9175a848697d7aa": "Workspace panel",
   "d92270ccb20ba9fd": "Resume agent-owned conversations as T3 threads.",
-  "d9270fb280586be6": "Supervision flagged an item for your review",
   "d931ea4a823c5243": "Machine overloaded",
   "d939d78e94ce6bfa": [
     [
@@ -17559,7 +17635,6 @@
   "dc360738243c759c": "Update a pull request",
   "dc494c6688b58d18": "Best rated",
   "dc4980666a27677e": "All languages",
-  "dc4a285f7683986d": "Brain & routines",
   "dc51df37e4ab575c": "Finish review",
   "dc51ec5b41e61ba0": "Home",
   "dc615616e350315f": "Green",
@@ -18297,6 +18372,9 @@
   "e51036642a853dac": "Couldn't search thread messages.",
   "e516960215bf709e": "Add a project before importing sessions.",
   "e5178e2feb17b236": "Connecting...",
+  "e51b0cbeb3a47ad6": ["Sent to ", ["name"]],
+  "b69b776e2ea82a64": ["Could not send to ", ["name"]],
+  "ba07efb8fa542d44": "Could not send reply",
   "e51c447fc7c634c6": "Idle minutes",
   "e52142cc42fac170": "The earlier edit was saved. Review your newer changes and save again.",
   "e52585cdfcf317cf": "Finish sign-in",
@@ -18421,7 +18499,6 @@
   ],
   "e6a7b5c15491a5bc": "The model is not ready. Try downloading it again.",
   "e6aeb62f76f62ea7": "Repository name incomplete",
-  "e6c49804d4de09e6": "Close floating panel",
   "e6c774f715d65012": "Link date unavailable",
   "e6cda34a73899236": [
     [
@@ -18709,6 +18786,7 @@
   "e9cb2528597b7ea5": "Could not save scheduled task",
   "e9d48e7c2bae2f68": "Force stopping...",
   "e9d859fbe3015402": "Log",
+  "da46cac89c55f7c8": "Add a personal todo…",
   "e9e3ed9c04e0efe7": "Pairing...",
   "e9e59cea46148bff": "Missing",
   "e9f0097131f9f67a": "Setting up...",
@@ -19256,6 +19334,7 @@
   "effd613ec02d2f4c": "Enter your credentials below.",
   "f000b56920d8deae": "Starting",
   "f000d0d8b2ca17c5": "Supervision paused",
+  "cb801a1557564eb7": "Supervision blocker",
   "f00677a25c67c859": "Cancelled",
   "f01602eaa3509e7f": "Arguments",
   "f019762dfe74c117": "Other clients",
@@ -19388,7 +19467,6 @@
   "f1e337dc6545b197": "Clipboard API is unavailable while copying error-message.",
   "f1e5c1be1ac92361": "Approve",
   "f1e633aa8e6549b3": "Waiting for sample",
-  "f1e655aece4f638c": ["Command for ", ["name"]],
   "f1e708f4bc1674c2": "Merge thread context",
   "f1eaa39a17043034": [
     [
