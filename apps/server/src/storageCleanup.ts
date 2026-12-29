@@ -661,6 +661,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly branch: string;
       readonly checkedAt: number;
@@ -723,6 +724,7 @@ const make = Effect.gen(function* () {
     string,
     {
       readonly common: string;
+      readonly canonicalKey: string | null;
       readonly projectId: ProjectId;
       readonly defaultHead: string | undefined;
       readonly remoteHeads: ReadonlyMap<string, string | null>;
@@ -6011,6 +6013,7 @@ const make = Effect.gen(function* () {
                   }
                   remoteMainHeadsCache.set(remoteHeadsKey, {
                     common,
+                    canonicalKey: (yield* getMergedPrCacheInfo()).canonicalKey,
                     projectId: project.id,
                     defaultHead,
                     remoteHeads,
@@ -6314,6 +6317,7 @@ const make = Effect.gen(function* () {
                     }
                     unmergedBranchPrCache.set(branchKey, {
                       common,
+                      canonicalKey: (yield* getMergedPrCacheInfo()).canonicalKey,
                       projectId: project.id,
                       branch: branch.name,
                       checkedAt: now,
@@ -8467,8 +8471,47 @@ const make = Effect.gen(function* () {
             projectId: null,
             now,
           });
+          clearPrCachesFallback(mergedBranch);
+          return;
         }
-        clearPrCachesFallback(mergedBranch);
+        for (const [key, entry] of unmergedBranchPrCache) {
+          if (
+            (entry.projectId === merge.projectId ||
+              entry.canonicalKey === null ||
+              entry.canonicalKey === mergedCanonicalKey) &&
+            (mergedBranch === null || entry.branch === mergedBranch)
+          ) {
+            unmergedBranchPrCache.delete(key);
+          }
+        }
+        for (const [key, entry] of unmergedCommitPrCache) {
+          if (
+            entry.common === null ||
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            unmergedCommitPrCache.delete(key);
+          }
+        }
+        for (const [key, entry] of mergedPrBranchesCache) {
+          if (
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            mergedPrBranchesCache.delete(key);
+          }
+        }
+        for (const [key, entry] of remoteMainHeadsCache) {
+          if (
+            entry.projectId === merge.projectId ||
+            entry.canonicalKey === null ||
+            entry.canonicalKey === mergedCanonicalKey
+          ) {
+            remoteMainHeadsCache.delete(key);
+          }
+        }
         return;
       }
       const realCommon = yield* fs
@@ -8487,7 +8530,9 @@ const make = Effect.gen(function* () {
       };
       for (const [key, entry] of unmergedBranchPrCache) {
         if (
-          (matchesCommon(entry.common) || entry.projectId === merge.projectId) &&
+          (matchesCommon(entry.common) ||
+            entry.projectId === merge.projectId ||
+            (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)) &&
           (mergedBranch === null || entry.branch === mergedBranch)
         ) {
           unmergedBranchPrCache.delete(key);
@@ -8513,7 +8558,11 @@ const make = Effect.gen(function* () {
         }
       }
       for (const [key, entry] of remoteMainHeadsCache) {
-        if (matchesCommon(entry.common) || entry.projectId === merge.projectId) {
+        if (
+          matchesCommon(entry.common) ||
+          entry.projectId === merge.projectId ||
+          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+        ) {
           remoteMainHeadsCache.delete(key);
         }
       }
