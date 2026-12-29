@@ -111,6 +111,8 @@ import { flushSync } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
@@ -410,6 +412,8 @@ export function CommandPaletteDialog(props: {
   );
 }
 
+const createPaletteHighlight = () => createStore<{ value: string | null }>(() => ({ value: null }));
+
 function OpenCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
@@ -472,7 +476,9 @@ function OpenCommandPaletteDialog(props: {
   const [enteredSearch, setEnteredSearch] = useState<typeof searchState | null>(null);
   const deferredQuery = enteredSearch === searchState ? query : lazyQuery;
   const isActionsOnly = deferredQuery.startsWith(">");
-  const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
+  const [highlight] = useState(createPaletteHighlight);
+  const highlightedItemValue = useStore(highlight, (state) => state.value);
+  const setHighlightedItemValue = (value: string | null) => highlight.setState({ value });
   const [interactedSearchQuery, setInteractedSearchQuery] = useState<string | null>(null);
   const resultListRef = useRef<LegendListRef | null>(null);
   // A pushed view drops the typed highlight until the user moves it again.
@@ -3385,6 +3391,7 @@ function OpenCommandPaletteDialog(props: {
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    const currentHighlightedItemValue = highlight.getState().value;
     if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
       // Confirming an IME candidate must not submit a path or select a row.
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
@@ -3396,7 +3403,7 @@ function OpenCommandPaletteDialog(props: {
       context: { modelPickerOpen: false, editableFocus: true },
     });
     if (command === "thread.pin") {
-      const highlightedItem = findActiveItem(highlightedItemValue);
+      const highlightedItem = findActiveItem(currentHighlightedItemValue);
       if (highlightedItem?.kind === "action" && highlightedItem.pin) {
         event.preventDefault();
         event.stopPropagation();
@@ -3580,7 +3587,7 @@ function OpenCommandPaletteDialog(props: {
       if (rowsAreStale) flushSync(() => setEnteredSearch(searchState));
       // The new rows move the highlight to whatever took its position, so look up the row chosen before.
       const highlightedItem =
-        findActiveItem(highlightedItemValue) ?? (rowsAreStale ? findActiveItem(null) : null);
+        findActiveItem(currentHighlightedItemValue) ?? (rowsAreStale ? findActiveItem(null) : null);
       if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();

@@ -510,8 +510,6 @@ export function useRetainedVoiceInputSession(input: {
   );
 }
 
-export function cancelRawRecordingMatching(_matches: (ownerKey: string) => boolean): void {}
-
 const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {
   state: IDLE_VOICE_STATE,
   target: null,

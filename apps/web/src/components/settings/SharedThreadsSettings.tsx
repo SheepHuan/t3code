@@ -1,11 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { useEnvironmentScope } from "~/state/session";
 import { textDirection } from "~/textDirection";
 import { StopSharingButton } from "../chat/GuestShareControls";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -23,10 +24,11 @@ export function SharedThreadsSettings({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.guestShareList === true,
   );
+  const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const { data, error, refresh } = useEnvironmentQuery(
-    supported ? serverEnvironment.guestShares({ environmentId, input: {} }) : null,
+    supported && canRead ? serverEnvironment.guestShares({ environmentId, input: {} }) : null,
   );
-  if (error === null && !data?.shares.length) return null;
+  if (!canRead || (error === null && !data?.shares.length)) return null;
   return (
     <SettingsSection {...searchableSetting("shared-threads")}>
       {error === null ? null : (

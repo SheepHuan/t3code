@@ -1,5 +1,9 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -18,12 +22,13 @@ export function SharedThreadsSection(props: { readonly environmentId: Environmen
   const gt = useGT();
   const supported =
     useEnvironmentServerConfig(environmentId)?.environment.capabilities.guestShareList === true;
+  const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const { data, error, refresh } = useEnvironmentQuery(
-    supported ? serverEnvironment.guestShares({ environmentId, input: {} }) : null,
+    supported && canRead ? serverEnvironment.guestShares({ environmentId, input: {} }) : null,
   );
   const { stopSharing, busy } = useStopGuestSharing(refresh);
-  if (error === null && !data?.shares.length) return null;
+  if (!canRead || (error === null && !data?.shares.length)) return null;
   return (
     <SettingsSection title={gt`Shared threads`}>
       {error === null ? null : <Text className="p-4 text-sm text-danger-foreground">{error}</Text>}

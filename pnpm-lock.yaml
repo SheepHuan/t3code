@@ -1067,7 +1067,7 @@ importers:
   apps/web:
     dependencies:
       '@base-ui/react':
-        specifier: ^1.9.0
+        specifier: 1.9.0
         version: 1.9.0(patch_hash=e830e9a15424f8f82054d6e1a60a297f7a2b855b7d9f9d2637e71327f33a552e)(@date-fns/tz@1.5.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(date-fns@4.4.0)(react-dom@19.3.0(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
       '@betteroffice/docx':
         specifier: 0.6.1

@@ -1770,7 +1770,7 @@ describe("sidebar rename", () => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarGroupBy: "none" });
     const proj = project("t3code");
     const idle = threadShell(proj.id, 0);
     const other = threadShell(proj.id, 1);

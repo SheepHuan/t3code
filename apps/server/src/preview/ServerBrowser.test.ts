@@ -964,7 +964,12 @@ it.effect("a user's desktop tab outlives a stalled setup that an agent stops wai
         if (method === "Network.clearBrowserCookies") cleared.resolve();
         return answer(method, params);
       });
-      yield* manager.adjust({ threadId: scope.thread.threadId, tabId, clear: "cookies" });
+      yield* manager.adjust({
+        threadId: scope.thread.threadId,
+        tabId,
+        clear: "cookies",
+        serverControlled: true,
+      });
       yield* Effect.promise(() => cleared.promise);
     }),
   ).pipe(Effect.provide(layer)),

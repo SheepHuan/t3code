@@ -1215,6 +1215,25 @@ it("comes back at the diff scroll position it left when remounted", async () => 
 
 it("comes back at each commit's own scroll position when switching between loaded commits", async () => {
   const { tab } = setup({ paged: true });
+  // The fork previews one expanded file at a time, so that file carries the scroll here.
+  mocks.tallFirstFile = true;
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    diffFilesCollapsed: false,
+    uiLanguage: "en",
+  });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  // The fork opens the file tree by default; the diff needs its full height to scroll here.
+  window.localStorage.setItem("t3code.pullRequestFileTreeOpen", "false");
+  using _tree = {
+    [Symbol.dispose]() {
+      window.localStorage.removeItem("t3code.pullRequestFileTreeOpen");
+    },
+  };
   const surface = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
   const element = tab(0);
   const at = (selectedCommitOid: string | null) =>

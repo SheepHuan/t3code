@@ -252,7 +252,7 @@ function setup(failedBaseRef: string | null) {
       branchBaseRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
     });
-    useDiffPanelSessionStore.setState({ ignoreWhitespace: null });
+    useDiffPanelSessionStore.setState({ ignoreWhitespace: null, previewPathByScopeKey: {} });
     localStorage.removeItem("t3code.diffFileTreeOpen");
     localStorage.removeItem("t3code.diffHideTestFiles");
     localStorage.removeItem("t3code.diffHideMarkdownFiles");
@@ -1271,7 +1271,8 @@ it("reopens at the line it was left on in a file past the first batch", async ()
       expect(hit?.closest("[data-line]")).toBe(row);
     });
   {
-    await using _screen = await render(panel());
+    await using screen = await render(panel());
+    await userEvent.click(screen.getByRole("button", { name: "file-5.sql", exact: true }));
     await vi.waitFor(() => {
       const offset = lineOffset();
       if (offset === null) scroller().scrollTop = scroller().scrollHeight;

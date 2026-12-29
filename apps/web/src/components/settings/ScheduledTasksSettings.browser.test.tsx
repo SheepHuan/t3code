@@ -503,7 +503,9 @@ describe("ScheduledTasksSettings", () => {
     expect(enabledPicker).toBeNull();
     expect(page.getByRole("button", { name: "High", exact: true }).query()).toBeNull();
     await expect
-      .element(page.getByRole("dialog").getByRole("button", { name: "Bound model", exact: true }))
+      .element(
+        page.getByRole("dialog").getByRole("button", { name: "Model: Bound model", exact: true }),
+      )
       .toBeDisabled();
   });
 

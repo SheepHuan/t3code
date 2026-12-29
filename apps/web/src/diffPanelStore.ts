@@ -355,13 +355,22 @@ interface DiffPanelSessionStoreState {
   // Null follows the diffIgnoreWhitespace setting until the panel toggle is used.
   ignoreWhitespace: boolean | null;
   setIgnoreWhitespace: (ignoreWhitespace: boolean) => void;
+  previewPathByScopeKey: Record<string, string>;
+  setPreviewPath: (scopeKey: string, path: string) => void;
 }
 
-// Session-only so the whitespace toggle survives right-panel switches without
-// changing reload defaults.
+// Session-only so the whitespace toggle and selected preview file survive right-panel switches
+// without changing reload defaults.
 export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((set) => ({
   ignoreWhitespace: null,
   setIgnoreWhitespace: (ignoreWhitespace) => set({ ignoreWhitespace }),
+  previewPathByScopeKey: {},
+  setPreviewPath: (scopeKey, path) =>
+    set((state) =>
+      state.previewPathByScopeKey[scopeKey] === path
+        ? state
+        : { previewPathByScopeKey: { ...state.previewPathByScopeKey, [scopeKey]: path } },
+    ),
 }));
 
 export function selectThreadDiffPanelSelection(

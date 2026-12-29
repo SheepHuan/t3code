@@ -966,7 +966,11 @@ export const make = Effect.gen(function* () {
       );
   }).pipe(
     Effect.catch((error) =>
-      logUpdaterWarning("Could not keep the installed macOS app name.", { errorTag: error._tag }),
+      error._tag === "PlatformError" && error.reason._tag === "NotFound"
+        ? Effect.void
+        : logUpdaterWarning("Could not keep the installed macOS app name.", {
+            errorTag: error._tag,
+          }),
     ),
   );
   const removeUpdateInProgressMarker = fileSystem

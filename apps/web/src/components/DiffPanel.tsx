@@ -1020,10 +1020,16 @@ export default function DiffPanel({
   const isFileShown = (file: FileDiffMetadata) =>
     fileFilters.isFileVisible(resolveFileDiffPath(file), selectedFilePath);
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const rememberedPreviewPath = useDiffPanelSessionStore((state) =>
+    collapseScopeKey !== null ? (state.previewPathByScopeKey[collapseScopeKey] ?? null) : null,
+  );
+  const activePreviewPath =
+    rememberedPreviewPath ??
+    (previewSelection?.scope === collapseScopeKey ? previewSelection.path : null);
   const previewFilePath =
-    previewSelection?.scope === collapseScopeKey &&
-    shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === previewSelection.path)
-      ? previewSelection.path
+    activePreviewPath !== null &&
+    shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === activePreviewPath)
+      ? activePreviewPath
       : shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === selectedFilePath)
         ? selectedFilePath
         : shownFileEntries[0]
@@ -1083,7 +1089,11 @@ export default function DiffPanel({
     );
     const file = renderableFileEntries[index];
     if (!file) return false;
-    setPreviewSelection({ scope: collapseScopeKey, path: filePath });
+    if (collapseScopeKey !== null) {
+      useDiffPanelSessionStore.getState().setPreviewPath(collapseScopeKey, filePath);
+    } else {
+      setPreviewSelection({ scope: collapseScopeKey, path: filePath });
+    }
     codeViewScroll.discard();
     if (lazySource) requestFile(filePath);
     codeViewReveal.request(file.fileKey);
@@ -1434,9 +1444,11 @@ export default function DiffPanel({
                   </DropdownMenuRadioItem>
                 </>
               )}
-              <DropdownMenuRadioItem value="latest" closeOnClick>
-                <span>{t("Latest turn")}</span>
-              </DropdownMenuRadioItem>
+              {latestTurn !== undefined ? (
+                <DropdownMenuRadioItem value="latest" closeOnClick>
+                  <span>{t("Latest turn")}</span>
+                </DropdownMenuRadioItem>
+              ) : null}
             </DropdownMenuRadioGroup>
             {orderedTurnDiffSummaries.length > 0 ? (
               <DropdownMenuSub>

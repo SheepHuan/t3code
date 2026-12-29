@@ -86,6 +86,7 @@ function makeSearchableThreads(count: number) {
   return Array.from({ length: count }, (_, index) =>
     makeThreadFixture({
       id: ThreadId.make(`alpha-${index}`),
+      environmentId: EnvironmentId.make("local"),
       projectId: ProjectId.make("server"),
       title: `alpha ${index}`,
     }),

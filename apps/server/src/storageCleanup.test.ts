@@ -3245,8 +3245,8 @@ describe("merged local branch cleanup", () => {
               .map((row) => row.detail)
               .join("\n");
             expect(plan).toMatch(/SEARCH w USING .*revision_id=\?/);
-            expect(plan).toContain(
-              "SCAN t USING INDEX orchestration_v2_projection_threads_active_workspace_id_idx",
+            expect(plan).toMatch(
+              /SCAN t USING (?:COVERING )?INDEX orchestration_v2_projection_threads_active_workspace_id_idx/,
             );
             expect(plan).toContain("managed_worktree_snapshot_threads");
             expect(plan).toMatch(/SEARCH w USING .*group_id=\?/);
@@ -3446,8 +3446,8 @@ describe("merged local branch cleanup", () => {
         expect(candidatePlan).not.toMatch(/\bSCAN w\b/);
         expect(candidatePlan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
         const removalPlan = yield* explain(removalQuery!);
-        expect(removalPlan).toContain(
-          "SCAN t USING INDEX orchestration_v2_projection_threads_deleted_idx",
+        expect(removalPlan).toMatch(
+          /SCAN t USING (?:COVERING )?INDEX orchestration_v2_projection_threads_deleted_idx/,
         );
         expect(removalPlan).toContain("SEARCH st USING PRIMARY KEY (thread_id=?)");
         expect(removalPlan).toMatch(/SEARCH w USING .*group_id=\?/);

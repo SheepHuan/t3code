@@ -1,4 +1,8 @@
-import { ClientSettingsSchema, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  ClientSettingsSchema,
+  DEFAULT_CLIENT_SETTINGS,
+  SidebarGroupBy,
+} from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
@@ -25,7 +29,9 @@ const SavedClientSettingsBase = Schema.Struct(ClientSettingsSchema.fields).mapFi
 );
 const SavedClientSettingsRaw = SavedClientSettingsBase.mapFields((fields) => ({
   ...fields,
-  sidebarGroupBy: Schema.optionalKey(fields.sidebarGroupBy),
+  sidebarGroupBy: Schema.optionalKey(
+    SidebarGroupBy.pipe(Schema.catchDecoding(() => Effect.succeedNone)),
+  ),
 }));
 /** Reads saved client settings. A value this build cannot read uses its default; the rest load. */
 export const SavedClientSettings = SavedClientSettingsRaw.pipe(

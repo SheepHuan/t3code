@@ -15,25 +15,13 @@ import {
 import { showThreadUndoNotice } from "../hooks/showThreadUndoNotice";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { releaseDraftAttachments } from "./attachmentUploadQueue";
-import { cancelRawRecordingMatching } from "../speech/voiceInputSession";
-
-// A draft may have become a thread since the attachment started preparing.
-function cancelPendingAttachments(target: ComposerThreadTarget, key: string | null) {
-  const targetKey = composerTargetKey(target);
-  cancelPreparingComposerImages(targetKey);
-  if (key !== null && key !== targetKey) cancelPreparingComposerImages(key);
-  cancelRawRecordingMatching((owner) => {
-    if (owner === targetKey || owner === key) return true;
-    const promoted = useComposerDraftStore.getState().promotedDraftRedirects[owner];
-    return promoted !== undefined && composerTargetKey(promoted) === targetKey;
-  });
-}
 
 /** Drops a draft's content now, with no undo; staged uploads were already started, so release them. */
 export function discardComposerDraftContent(target: ComposerThreadTarget): void {
   const store = useComposerDraftStore.getState();
   const key = resolveComposerDraftKey(store, target);
-  cancelPendingAttachments(target, key);
+  cancelPreparingComposerImages(composerTargetKey(target));
+  if (key !== null) cancelPreparingComposerImages(key);
   const draft = store.getComposerDraft(target);
   if (draft) {
     releaseDraftAttachments([...draft.images, ...draft.files]);
@@ -58,7 +46,10 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
 
   const wasFollowUpDraft = isFollowUpDraft(target);
   const claim = ThreadUndo.begin("discard", key);
-  cancelPendingAttachments(target, key);
+  // The composer may key attachments by the target or by its resolved draft id; a late
+  // compression under either would recreate the draft.
+  cancelPreparingComposerImages(composerTargetKey(target));
+  cancelPreparingComposerImages(key);
   if (discardsSession) {
     store.clearDraftThread(target);
   } else {

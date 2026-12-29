@@ -143,7 +143,7 @@ function MultiSelectPicker() {
 
 it("toggles multiple models with Shift, Command, or Control on click and Enter", async () => {
   await using screen = await render(<MultiSelectPicker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Original model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   const selected = screen.getByRole("status", { name: "Selected models" });
   const originalOption = page.getByRole("option", { name: /Original model/ });
@@ -206,7 +206,7 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
   await expect.element(search).not.toBeInTheDocument();
 
   // A disabled model cannot join the multi-selection.
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Target model" }).click();
   await expect.element(search).toBeVisible();
   await search.fill("Disabled");
   await expect.element(disabledOption).toBeVisible();
@@ -316,7 +316,7 @@ it("keeps docked model rows horizontally stable without spurious overflow on 6 r
   }
 
   await using _screen = await render(<DockedPicker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Codex Model 1" }).click();
   const firstCodexOption = page.getByRole("option", { name: /Codex Model 1\b/ });
   await expect.element(firstCodexOption).toBeVisible();
   const listbox = page.getByRole("listbox").element();

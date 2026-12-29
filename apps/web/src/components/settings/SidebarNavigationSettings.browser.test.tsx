@@ -60,7 +60,11 @@ describe("SidebarNavigationSettings", () => {
     await using screen = await render(<SidebarNavigationSettings />);
 
     await expect
-      .element(screen.getByRole("button", { name: "Navigation entries: 3 of 3 on" }))
+      .element(
+        screen.getByRole("button", {
+          name: "Navigation entries: Pull requests, Issues, Usage",
+        }),
+      )
       .toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Show all navigation entries" }))

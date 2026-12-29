@@ -482,6 +482,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         onPointerDown={(event) => {
           openedOnPress.current =
             docked &&
+            props.isComposerOwned !== false &&
             !isMenuOpen &&
             !props.disabled &&
             event.pointerType === "mouse" &&

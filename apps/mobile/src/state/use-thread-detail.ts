@@ -78,11 +78,6 @@ export function useThreadOutline(ref: ScopedThreadRef | null): EnvironmentThread
   );
 }
 
-export function useSelectedThreadOutline(): EnvironmentThreadOutline | null {
-  const { selectedThreadDetailRef } = useThreadSelection();
-  return useThreadOutline(selectedThreadDetailRef);
-}
-
 /** One value of the structure, held while equal. `select` must keep its identity between renders. */
 export function useThreadStructureValue<A>(
   ref: ScopedThreadRef | null,

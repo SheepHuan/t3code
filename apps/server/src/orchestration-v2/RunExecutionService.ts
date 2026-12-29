@@ -2382,16 +2382,11 @@ export const layer: Layer.Layer<
             );
             storedEventCount = stored;
             if (!(yield* ownership)) {
-              // Steering also supersedes an attempt. Only a recorded Stop should end its children.
-              const closeSession =
-                input.session.closeSessionOnStop === true &&
-                (yield* input.loadRunInterruptReason?.() ?? Effect.undefined) !== undefined;
               yield* Effect.gen(function* () {
                 if ((yield* Ref.get(terminalEvent)) !== null) return;
                 yield* input.session.interruptTurn({
                   providerThread: yield* Ref.get(latestProviderThread),
                   providerTurnId: startedRootTurn.id,
-                  ...(closeSession ? { requestRuntimeRestart: true } : {}),
                 });
               }).pipe(
                 // The run is already settled, so another Stop cannot reach this turn.

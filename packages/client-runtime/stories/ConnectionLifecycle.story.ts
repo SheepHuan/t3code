@@ -1498,10 +1498,10 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     });
     const setAppState = (appState: string) =>
       Story.do(`the app becomes ${appState}`, (state) => state.platform.appState.set(appState));
-    const readAloudFrom = (...hosts: ReadonlyArray<typeof box>) =>
-      Story.do(`${hosts.length} hosts read aloud`, () =>
+    const uploadTo = (...hosts: ReadonlyArray<typeof box>) =>
+      Story.do(`${hosts.length} hosts keep background uploads`, () =>
         setBackgroundUse(
-          "read-aloud",
+          "uploads",
           hosts.map((host) => host.environmentId),
         ),
       );
@@ -1548,8 +1548,8 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.advance("1 minute"),
       Connection.expectTransport(box, { socketCountUnchanged: true }),
 
-      // Reading aloud goes on behind the lock screen, and its environment makes each part.
-      readAloudFrom(box),
+      // Pending uploads continue in the background while their environment stays reachable.
+      uploadTo(box),
       Story.advance("100 millis"),
       Story.Client.awaitConnected(box, { minGeneration: 4 }),
       Story.advance("1 minute"),
@@ -1560,7 +1560,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       // The 30 s start over when that work ends, with quick retries whatever failed before.
       Connection.setEndpoint(box, { failSocketOpen: true }),
       ...dropAndWait("10 minutes"),
-      readAloudFrom(),
+      uploadTo(),
       Story.advance("5 seconds"),
       Connection.setEndpoint(box, { failSocketOpen: false }),
       Story.advance("20 seconds"),
