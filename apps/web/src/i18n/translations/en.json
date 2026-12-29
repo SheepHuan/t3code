@@ -2543,6 +2543,13 @@
   "217b8df0fc8e3f8c": "Clipboard API is unavailable while copying MCP URL.",
   "2180c614357e7441": ["Reset ", ["name"]],
   "2188eee8f81b0f51": "Open subagent",
+  "933c4daa7a25d05f": [
+    "Sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2188f8c4a49df39f": "pull request pr guided review guide preferences taste prompt custom",
   "2189dabefce2613a": "Voice transcription failed. Check the destination in Settings → Voice.",
   "21909c9df33e218b": "Actions",
@@ -18080,7 +18087,6 @@
   "e51036642a853dac": "Couldn't search thread messages.",
   "e516960215bf709e": "Add a project before importing sessions.",
   "e5178e2feb17b236": "Connecting...",
-  "e51b0cbeb3a47ad6": ["Sent to ", ["name"]],
   "e51c447fc7c634c6": "Idle minutes",
   "e52142cc42fac170": "The earlier edit was saved. Review your newer changes and save again.",
   "e52585cdfcf317cf": "Finish sign-in",
