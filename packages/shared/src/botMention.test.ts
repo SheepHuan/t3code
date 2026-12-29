@@ -45,6 +45,24 @@ describe("botMention", () => {
       }),
     ).toEqual({ remainder: "" });
 
+    expect(
+      parseLeadingBotMention({
+        text: "@哈基米 看看构建",
+        botName: "Bot",
+        botThreadId: BOT_THREAD_ID,
+        environmentId: ENV_ID,
+      }),
+    ).toEqual({ remainder: "看看构建" });
+
+    expect(
+      messageMentionsBot({
+        text: "请 @哈基米 顺便盯一下 CI",
+        botName: "Bot",
+        botThreadId: BOT_THREAD_ID,
+        environmentId: ENV_ID,
+      }),
+    ).toBe(true);
+
     const chipHref = formatComposerContextHref(
       "thread",
       toKindScopedComposerContextId("thread", BOT_THREAD_ID),

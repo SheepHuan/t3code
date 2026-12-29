@@ -50,6 +50,7 @@ import {
   buildMobileBotSupervisionPatch,
   isMobileBotSupervisionEligible,
   isMobileThreadSupervisedByBot,
+  localizedBotName,
 } from "../bot/bot.logic";
 
 function useBotSupervisionState(
@@ -70,11 +71,13 @@ function useBotSupervisionState(
 }
 
 function useBotDisplayName(environmentId: EnvironmentId | null): string {
-  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+  const m = useMessages();
+  const rawName = useAtomValue(environmentServerConfigsAtom, (configs) => {
     if (environmentId === null) return DEFAULT_BOT_NAME;
     const settings = configs.get(environmentId)?.settings;
     return effectiveBotName(settings?.botName);
   });
+  return localizedBotName(rawName, m);
 }
 
 function useBotMenuIcon(environmentId: EnvironmentId | null): string {

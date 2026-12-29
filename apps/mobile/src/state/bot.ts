@@ -15,8 +15,10 @@ import {
   type WorkItemSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react-native";
 
 import {
+  localizedBotName,
   resolveEffectiveBotPetStyle,
   type ActiveBotTarget,
   type BotEnvironmentSnapshot,
@@ -309,7 +311,8 @@ export function useActiveBotEnabled(): boolean {
 }
 
 export function useActiveBotName(): string {
-  return useAtomValue(activeBotNameAtom);
+  const m = useMessages();
+  return localizedBotName(useAtomValue(activeBotNameAtom), m);
 }
 
 export function useBotPetStyleOverride(): BotPetStyle | null {

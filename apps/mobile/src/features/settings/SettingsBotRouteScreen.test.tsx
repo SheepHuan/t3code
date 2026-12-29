@@ -664,11 +664,12 @@ describe("SettingsBotRouteScreen", () => {
     expect(menuButtons()).toEqual([]);
   });
 
-  it("replaces the legacy 9-icon grid with Dewey and Pixel cat pet styles", () => {
+  it("replaces the legacy 9-icon grid with Hakimi, Dewey, and Pixel cat pet styles", () => {
     mocks.availableTargets = [machineA];
     mocks.selectedTargets = [machineA];
     renderScreen("a");
 
+    expect(iconButton("Hakimi")).not.toBeNull();
     expect(iconButton("Dewey")).not.toBeNull();
     expect(iconButton("Pixel cat")).not.toBeNull();
     for (const legacyLabel of ["Dog", "Fish", "Rabbit", "Turtle", "Robot", "Cat paw"]) {

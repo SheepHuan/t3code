@@ -21,8 +21,10 @@ import {
   customBotPetStyle,
   effectiveBotName,
   isBotPetStyle,
+  isDefaultBotName,
   isSecretReference,
   normalizeBotEntryPlacement,
+  normalizeBotNameForStorage,
   parseCustomBotPetId,
   resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
@@ -68,6 +70,7 @@ import {
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { DEFAULT_BOT_NAME_MSG, localizedBotName } from "../../lib/bot";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import {
   ComposerEffortColumn,
@@ -598,7 +601,7 @@ function BotEnableCard({
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [busy, setBusy] = useState(false);
-  const botName = effectiveBotName(settings.botName);
+  const botName = localizedBotName(settings.botName, m);
 
   const enable = async () => {
     if (!permitted || busy) return;
@@ -868,11 +871,13 @@ function BotAgentSettingsSection({
   const environmentSettings = useEnvironmentSettings(environmentId);
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
 
-  const [nameDraft, setNameDraft] = useState(settings.botName);
-  const [syncedName, setSyncedName] = useState(settings.botName);
-  if (syncedName !== settings.botName) {
-    setSyncedName(settings.botName);
-    setNameDraft(settings.botName);
+  const defaultBotName = m(DEFAULT_BOT_NAME_MSG);
+  const botDisplayName = effectiveBotName(settings.botName, defaultBotName);
+  const [nameDraft, setNameDraft] = useState(botDisplayName);
+  const [syncedName, setSyncedName] = useState(botDisplayName);
+  if (syncedName !== botDisplayName) {
+    setSyncedName(botDisplayName);
+    setNameDraft(botDisplayName);
   }
 
   const [instructionsDraft, setInstructionsDraft] = useState(settings.botCustomInstructions);
@@ -902,10 +907,10 @@ function BotAgentSettingsSection({
   };
 
   const commitName = () => {
-    const normalized = effectiveBotName(nameDraft);
-    setNameDraft(normalized);
-    if (normalized === settings.botName) return;
-    void patchSettings({ botName: normalized });
+    const stored = normalizeBotNameForStorage(nameDraft, defaultBotName);
+    setNameDraft(effectiveBotName(stored, defaultBotName));
+    if (stored === settings.botName) return;
+    void patchSettings({ botName: stored });
   };
 
   const commitInstructions = () => {
@@ -913,7 +918,6 @@ function BotAgentSettingsSection({
     void patchSettings({ botCustomInstructions: instructionsDraft });
   };
 
-  const botDisplayName = effectiveBotName(settings.botName);
   const instructionsDirty = instructionsDraft !== settings.botCustomInstructions;
   const clientPetStyleOverride = useClientSettings((client) => client.botPetStyleOverride);
   const clientPetStyleOverridesByEnv = useClientSettings(
@@ -939,13 +943,14 @@ function BotAgentSettingsSection({
         environmentId);
 
   const labelForPetStyle = (style: BotPetStyle): string => {
+    if (style === "hakimi") return gt`Hakimi`;
     if (style === "dewey") return gt`Dewey`;
     if (style === "pixel_cat") return gt`Pixel cat`;
     const customId = parseCustomBotPetId(style);
     if (customId !== null) {
       return customPetCatalog.activeById.get(customId)?.name ?? customId;
     }
-    return gt`Dewey`;
+    return gt`Hakimi`;
   };
 
   const envPetStyleLabel = labelForPetStyle(settings.botPetStyle);
@@ -1034,11 +1039,11 @@ function BotAgentSettingsSection({
           settingKeys={["botName"]}
           description={gt`Display name shown in navigation shortcuts, headers, and @ mentions (for example, @${{ name: botDisplayName }}).`}
           resetAction={
-            settings.botName !== DEFAULT_BOT_NAME ? (
+            !isDefaultBotName(settings.botName) ? (
               <SettingResetButton
                 ariaLabel={gt`Reset name to default`}
                 onClick={() => {
-                  setNameDraft(DEFAULT_BOT_NAME);
+                  setNameDraft(defaultBotName);
                   void patchSettings({ botName: DEFAULT_BOT_NAME });
                 }}
               />
@@ -1051,7 +1056,7 @@ function BotAgentSettingsSection({
                 size="sm"
                 value={nameDraft}
                 maxLength={80}
-                placeholder={DEFAULT_BOT_NAME}
+                placeholder={defaultBotName}
                 aria-label={gt`Assistant name`}
                 disabled={isSaving("botName") || !permitted}
                 onChange={(event) => setNameDraft(event.target.value)}
@@ -1061,7 +1066,7 @@ function BotAgentSettingsSection({
                     event.preventDefault();
                     commitName();
                   } else if (event.key === "Escape") {
-                    setNameDraft(settings.botName);
+                    setNameDraft(botDisplayName);
                   }
                 }}
               />
@@ -1097,6 +1102,10 @@ function BotAgentSettingsSection({
                   }
                 }}
               >
+                <Toggle value="hakimi" disabled={isSaving("botPetStyle") || !permitted}>
+                  <BotPetIcon petStyle="hakimi" iconClassName="size-4.5" />
+                  {gt`Hakimi`}
+                </Toggle>
                 <Toggle value="dewey" disabled={isSaving("botPetStyle") || !permitted}>
                   <BotPetIcon petStyle="dewey" iconClassName="size-4.5" />
                   {gt`Dewey`}
@@ -1248,6 +1257,12 @@ function BotAgentSettingsSection({
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="follow">{gt`Follow device or environment`}</SelectItem>
+                  <SelectItem value="hakimi">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="hakimi" iconClassName="size-4" />
+                      <span>{gt`Hakimi`}</span>
+                    </span>
+                  </SelectItem>
                   <SelectItem value="dewey">
                     <span className="inline-flex items-center gap-2">
                       <BotPetIcon petStyle="dewey" iconClassName="size-4" />
@@ -1321,6 +1336,12 @@ function BotAgentSettingsSection({
                 <SelectPopup>
                   <SelectItem value="follow">
                     {gt`Follow environment (${{ style: envPetStyleLabel }})`}
+                  </SelectItem>
+                  <SelectItem value="hakimi">
+                    <span className="inline-flex items-center gap-2">
+                      <BotPetIcon petStyle="hakimi" iconClassName="size-4" />
+                      <span>{gt`Hakimi`}</span>
+                    </span>
                   </SelectItem>
                   <SelectItem value="dewey">
                     <span className="inline-flex items-center gap-2">

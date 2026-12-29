@@ -1000,7 +1000,7 @@ describe("native subagent defaults and profile routing", () => {
     expect(defaults.botGlobalSupervision).toBe(false);
     expect(defaults.botWatchdogSemanticInspection).toBe(true);
     expect(defaults.botAutoTriageNewIssues).toBe(true);
-    expect(BOT_PET_STYLES).toEqual(["dewey", "pixel_cat"]);
+    expect(BOT_PET_STYLES).toEqual(["hakimi", "dewey", "pixel_cat"]);
     expect(BOT_ENTRY_PLACEMENTS).toEqual(["topbar_capsule", "composer_pet", "corner_pet"]);
     expect(normalizeBotEntryPlacement("composer_top")).toBe("composer_pet");
     expect(normalizeBotEntryPlacement("sidebar_footer")).toBe("composer_pet");

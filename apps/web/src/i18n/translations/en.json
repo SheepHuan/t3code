@@ -3395,6 +3395,7 @@
   "2b820a4804d61410": "The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting.",
   "2b8428279389cdb2": "Could not connect environment",
   "2b903c50e700cfb4": "bot name nickname display mention",
+  "93e869ba6fd75b7f": "bot pet style hakimi kangaroo dewey pixel cat custom photo upload sync appearance",
   "2b918a120ee107fa": "streaming screen sharing privacy secrets",
   "2b9999cdd82a2860": ["Use ", ["version"], " for full support."],
   "2ba9d34961bf8a86": "Composer: Previous Worktree",
@@ -3905,7 +3906,7 @@
   "3260726e13a6882b": "Install T3 Code on your phone and sign in to T3 Connect to get push notifications and Live Activities.",
   "3265f726f24d1ffb": "Generating 5 pet states…",
   "0ad910f869a8a3f1": "Jump preview",
-  "f44ecf4edbe3075f": "Hover to wave, click to jump, or move your cursor around while idle.",
+  "7a39148bedadad10": "Hover to wave, click to jump, or move your cursor around while idle or working.",
   "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
   "32714b603fb8d007": [
     "Running: ",
@@ -6563,7 +6564,6 @@
   "5366f6bf29b3653b": "Unable to open logs folder.",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "536e6b51857fe979": "Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.",
-  "537374fbc288c481": "bot pet style dewey pixel cat custom photo upload sync appearance",
   "537b13fd9a0e132a": "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
   "537cb48a8fd3a338": "Failed to copy workspace path to the clipboard.",
   "537e46319d96bb6d": [["share"], " of tokens · ", ["cost"]],
@@ -7082,6 +7082,7 @@
   "5a9826a78cce7d62": ["Connected · ", ["count"], " pending · Error"],
   "5a9986463ab5864b": "Arrange the file tree and diff or file preview top to bottom or side by side.",
   "5ab4f7226fc8001a": "bot pet style per environment device override custom",
+  "1a31e9b1cd95cab5": "bot pet style device client local override hakimi kangaroo dewey pixel cat follow environment",
   "5ab61492f25b40ff": [
     [
       "status",
@@ -9768,6 +9769,7 @@
     ]
   ],
   "7ab0d7609f0957f2": "Attachments still uploading",
+  "ea2ea258a89fe292": "Bot",
   "7ab488b03598cc62": [
     "Undid archive of ",
     [
@@ -15444,6 +15446,7 @@
   "c5757f1eaada0f60": "New tag",
   "c57cf74f4032f4ac": "Set on the environment",
   "c5848590b4afbff0": "Provider and model",
+  "d84a7d8cf3a9aa8c": "Hakimi",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
   "c5883735186dbe90": "As a thread",
   "c58b93a7d1fc5b54": "Issue",
@@ -17687,7 +17690,6 @@
   "e08b80d1dd34d864": "Failed to load refs.",
   "e092f36585c645c5": "Type a port number to forward it",
   "e09807e6d18df9b1": "Uploading runtime to the SSH host",
-  "e09b63f6f513fb03": "bot pet style device client local override dewey pixel cat follow environment",
   "e0aa6fd386bfdbbc": "New thread each run",
   "e0b808b15d869b20": "Search matches",
   "e0b83984bb26f730": "Stable",

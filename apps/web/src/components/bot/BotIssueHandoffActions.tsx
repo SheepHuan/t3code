@@ -1,9 +1,10 @@
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import { BotIcon } from "lucide-react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { localizedBotName } from "../../lib/bot";
 import { buildBotIssuePrompt, queueBotHandoff } from "../../lib/botHandoff";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -31,7 +32,7 @@ export function BotIssueHandoffActions({
   const navigate = useNavigate();
   const settings = useEnvironmentSettings(environmentId, (current) => current);
   if (settings.botEnabled !== true) return null;
-  const botName = effectiveBotName(settings.botName);
+  const botName = localizedBotName(settings.botName, m);
 
   const handOff = (intent: "research" | "implement") => {
     const prompt = buildBotIssuePrompt({ title, provider, issueId, url, intent }, m);

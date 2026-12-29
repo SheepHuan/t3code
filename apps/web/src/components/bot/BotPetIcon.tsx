@@ -1,16 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  BOT_PET_SPRITESHEET_COLS,
+  BOT_PET_SPRITESHEET_V2_ROWS,
   isBotPetStyle,
   parseCustomBotPetId,
   resolveEffectiveBotPetStyle,
   type BotPetPackState,
   type BotPetSpriteSheetAnimation,
+  type BotPetSpriteSheetLayout,
   type BotPetStyle,
   type EnvironmentId,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import hakimiIdleUrl from "../../assets/bot-pets/hakimi-idle.webp";
+import hakimiSheetUrl from "../../assets/bot-pets/hakimi-sheet.webp";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { BotIndicatorState } from "../../lib/bot";
 import { cn } from "../../lib/utils";
@@ -19,6 +24,11 @@ import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { BotPetSprite } from "./BotPetSprite";
 import { indicatorToPetVisualState, type BotPetVisualState } from "./botPetState";
+
+const BUILTIN_HAKIMI_SPRITE_LAYOUT: BotPetSpriteSheetLayout = {
+  cols: BOT_PET_SPRITESHEET_COLS,
+  rows: BOT_PET_SPRITESHEET_V2_ROWS,
+};
 
 const EMPTY_SERVER_SETTINGS_ATOM = Atom.make<ServerSettings | null>(null).pipe(
   Atom.withLabel("web-bot:pet-empty-settings"),
@@ -349,10 +359,18 @@ export function BotPetIcon({
   const customPetId = parseCustomBotPetId(resolvedStyle);
   const customPackUrls = useCustomBotPetPackUrls(customPetId);
   const packStateKey: BotPetPackState = resolvedState === "offline" ? "idle" : resolvedState;
-  const customSpriteSheetUrl =
-    animated && customPackUrls?.format === "spritesheet" ? (customPackUrls.sheetUrl ?? null) : null;
-  const customFrameUrl =
-    customPackUrls === null
+  const builtinHakimi = resolvedStyle === "hakimi";
+  const spriteSheetUrl = builtinHakimi
+    ? animated
+      ? hakimiSheetUrl
+      : null
+    : animated && customPackUrls?.format === "spritesheet"
+      ? (customPackUrls.sheetUrl ?? null)
+      : null;
+  const spriteLayout = builtinHakimi ? BUILTIN_HAKIMI_SPRITE_LAYOUT : customPackUrls?.spriteLayout;
+  const staticImageUrl = builtinHakimi
+    ? hakimiIdleUrl
+    : customPackUrls === null
       ? null
       : (customPackUrls.byState[packStateKey] ?? customPackUrls.byState.idle ?? null);
 
@@ -362,19 +380,19 @@ export function BotPetIcon({
       data-bot-pet-style={resolvedStyle}
       className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
     >
-      {customSpriteSheetUrl !== null ? (
+      {spriteSheetUrl !== null ? (
         <BotPetSprite
-          sheetUrl={customSpriteSheetUrl}
-          layout={customPackUrls?.spriteLayout}
+          sheetUrl={spriteSheetUrl}
+          layout={spriteLayout}
           visualState={resolvedState}
           interactive={interactive}
           jumpNonce={jumpNonce}
           overrideAnimation={overrideSpriteAnimation}
           className={spriteIconClassName ?? iconClassName}
         />
-      ) : customFrameUrl !== null ? (
+      ) : staticImageUrl !== null ? (
         <img
-          src={customFrameUrl}
+          src={staticImageUrl}
           alt=""
           aria-hidden="true"
           draggable={false}

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_BOT_NAME, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation } from "@tanstack/react-router";
-import { part, plural, useGT } from "gt-react";
+import { part, plural, useGT, useMessages } from "gt-react";
 import {
   useEffect,
   useRef,
@@ -13,6 +13,7 @@ import {
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
+import { DEFAULT_BOT_NAME_MSG } from "../../lib/bot";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
@@ -98,9 +99,10 @@ export function resolveBotAnchorMicroBubble(
 function resolveBotAnchorSummaryText(
   data: AllEnvironmentsBotData,
   gt: ReturnType<typeof useGT>,
+  defaultBotName: string,
 ): { readonly text: string; readonly sensitive: boolean } {
   const { visualState, aggregated, activeTarget, totalWorkingCount } = data;
-  const botName = activeTarget?.botName ?? DEFAULT_BOT_NAME;
+  const botName = activeTarget?.botName ?? defaultBotName;
   const topTitle = aggregated.needsYou[0]?.item.targetTitle.trim() ?? "";
 
   if (visualState === "stuck") {
@@ -140,8 +142,9 @@ function resolveBotAnchorSummaryText(
 export function resolveBotAnchorAriaLabel(
   data: AllEnvironmentsBotData,
   gt: ReturnType<typeof useGT>,
+  defaultBotName = "Bot",
 ): string {
-  const botName = data.activeTarget?.botName ?? DEFAULT_BOT_NAME;
+  const botName = data.activeTarget?.botName ?? defaultBotName;
   const pendingCount = data.aggregated.totalPendingCount;
   if (pendingCount > 0) {
     return gt`${{ name: botName }} · ${plural(
@@ -290,6 +293,8 @@ function BotTopbarCapsuleActive({
   readonly environmentId?: EnvironmentId | null | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const defaultBotName = m(DEFAULT_BOT_NAME_MSG);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: environmentId });
@@ -299,8 +304,8 @@ function BotTopbarCapsuleActive({
   }
 
   const pendingCount = data.aggregated.totalPendingCount;
-  const summary = resolveBotAnchorSummaryText(data, gt);
-  const ariaLabel = resolveBotAnchorAriaLabel(data, gt);
+  const summary = resolveBotAnchorSummaryText(data, gt, defaultBotName);
+  const ariaLabel = resolveBotAnchorAriaLabel(data, gt, defaultBotName);
   const shortcutLabel = shortcutLabelForCommand(keybindings, "bot.panel.toggle");
   const tooltipLabel = shortcutLabel !== null ? `${ariaLabel} (${shortcutLabel})` : ariaLabel;
 
@@ -389,6 +394,7 @@ function BotCornerPetActive({
   readonly narrowBottomOffset?: number | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const chatWidth = useClientSettings((settings) => settings.chatWidth);
   const ambientState = useBotAmbientState();
   const data = useAllEnvironmentsBotData({ preferredEnvironmentId: environmentId });
@@ -399,7 +405,7 @@ function BotCornerPetActive({
   }
 
   const pendingCount = data.aggregated.totalPendingCount;
-  const ariaLabel = resolveBotAnchorAriaLabel(data, gt);
+  const ariaLabel = resolveBotAnchorAriaLabel(data, gt, m(DEFAULT_BOT_NAME_MSG));
   const microBubble = ambientState.open ? null : resolveBotAnchorMicroBubble(data, gt);
 
   const handleActivate = (event: MouseEvent<HTMLButtonElement>) => {

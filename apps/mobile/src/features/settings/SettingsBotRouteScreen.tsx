@@ -16,12 +16,12 @@ import {
   DEFAULT_BOT_MEMORY_API_EMBEDDING_MODEL,
   DEFAULT_BOT_MEMORY_EMBEDDING_SETTINGS,
   DEFAULT_BOT_MEMORY_LOCAL_EMBEDDING_MODEL,
-  DEFAULT_BOT_NAME,
   DEFAULT_BOT_PET_STYLE,
   customBotPetStyle,
   effectiveBotName,
   isSecretReference,
   normalizeBotEntryPlacement,
+  normalizeBotNameForStorage,
   resolveBotMemoryEmbeddingModelId,
   type BotActivityWindow,
   type BotMemoryEmbeddingMode,
@@ -75,7 +75,11 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import { resolveEffectiveBotPetStyle } from "../bot/bot.logic";
+import {
+  DEFAULT_BOT_NAME_MSG,
+  localizedBotName,
+  resolveEffectiveBotPetStyle,
+} from "../bot/bot.logic";
 import { BotPetCreatorSheet } from "./BotPetCreatorSheet";
 import { WechatSettingsSection } from "./WechatSettingsSection";
 import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
@@ -91,11 +95,13 @@ import {
 import { useSettingsWriter } from "./useSettingsWriter";
 
 const BOT_PET_STYLE_LABELS: Readonly<Record<BuiltInBotPetStyle, string | Msg>> = {
+  hakimi: msg({ context: "bot pet style" })`Hakimi`,
   dewey: msg({ context: "bot pet style" })`Dewey`,
   pixel_cat: msg({ context: "bot pet style" })`Pixel cat`,
 };
 
 const BOT_PET_STYLE_SUBTITLES: Readonly<Record<BuiltInBotPetStyle, string | Msg>> = {
+  hakimi: msg({ context: "bot pet style subtitle" })`Animated kangaroo`,
   dewey: msg({ context: "bot pet style subtitle" })`Mochi cat`,
   pixel_cat: msg({ context: "bot pet style subtitle" })`Pixel art cat`,
 };
@@ -489,28 +495,31 @@ function BotNameField(props: {
   readonly onChange: (value: string) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const defaultBotName = m(DEFAULT_BOT_NAME_MSG);
+  const displayValue = effectiveBotName(props.value, defaultBotName);
   const draft = useRef<{ text: string; over: string } | null>(null);
   const save = useEffectEvent(() => {
     const edit = draft.current;
     draft.current = null;
-    if (edit === null || edit.over !== props.value) return;
-    const next = effectiveBotName(edit.text);
+    if (edit === null || edit.over !== displayValue) return;
+    const next = normalizeBotNameForStorage(edit.text, defaultBotName);
     if (next !== props.value) props.onChange(next);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves an unsent name edit when Android Back unmounts the field without ending editing
   useEffect(() => () => save(), []);
   return (
     <AppTextInput
-      key={props.value}
+      key={displayValue}
       accessibilityLabel={gt`Assistant name`}
-      defaultValue={props.value}
-      placeholder={DEFAULT_BOT_NAME}
+      defaultValue={displayValue}
+      placeholder={defaultBotName}
       editable={!props.disabled}
       maxLength={80}
       returnKeyType="done"
       className="min-h-14 rounded-xl border border-border px-3 py-2.5 text-base text-foreground"
       onChangeText={(text) => {
-        draft.current = { text, over: props.value };
+        draft.current = { text, over: displayValue };
       }}
       onEndEditing={() => save()}
       onSubmitEditing={() => save()}
@@ -931,7 +940,7 @@ export function SettingsBotRouteScreen({
     }));
   };
 
-  const displayBotName = effectiveBotName(scopedTarget?.settings.botName);
+  const displayBotName = localizedBotName(scopedTarget?.settings.botName, m);
   const envPetStyle = optimisticValue(
     "botPetStyle",
     scopedTarget?.settings.botPetStyle ?? DEFAULT_BOT_PET_STYLE,
@@ -960,7 +969,7 @@ export function SettingsBotRouteScreen({
   }));
 
   const petStyleLabel = (style: BotPetStyle): string => {
-    if (style === "dewey" || style === "pixel_cat") {
+    if (style === "hakimi" || style === "dewey" || style === "pixel_cat") {
       return m(BOT_PET_STYLE_LABELS[style]);
     }
     const found = customPetOptions.find((entry) => entry.style === style);
@@ -1111,7 +1120,7 @@ export function SettingsBotRouteScreen({
           items: availableTargets.map((entry) => ({
             id: entry.environmentId,
             title: entry.label,
-            subtitle: effectiveBotName(entry.serverConfig.settings.botName),
+            subtitle: localizedBotName(entry.serverConfig.settings.botName, m),
             selected: entry.environmentId === activeEnvironment.environmentId,
             onPress: () => selectEnvironment(entry.environmentId),
           })),
@@ -1418,11 +1427,13 @@ export function SettingsBotRouteScreen({
                           const accessibilityLabel =
                             option === null
                               ? gt`Follow environment`
-                              : option === "dewey"
-                                ? gt`This device: Dewey`
-                                : option === "pixel_cat"
-                                  ? gt`This device: Pixel cat`
-                                  : gt`This device: ${{ style: label }}`;
+                              : option === "hakimi"
+                                ? gt`This device: Hakimi`
+                                : option === "dewey"
+                                  ? gt`This device: Dewey`
+                                  : option === "pixel_cat"
+                                    ? gt`This device: Pixel cat`
+                                    : gt`This device: ${{ style: label }}`;
                           return (
                             <Pressable
                               key={`device-${option ?? "follow"}`}

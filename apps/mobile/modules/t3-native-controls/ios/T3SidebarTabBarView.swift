@@ -59,7 +59,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   )
   private lazy var iconBundle: Bundle? =
     Bundle(for: Self.self).url(forResource: "T3NativeControlIcons", withExtension: "bundle").flatMap(Bundle.init(url:))
-  var botPetStyle = "dewey" {
+  var botPetStyle = "hakimi" {
     didSet {
       guard botPetStyle != oldValue else { return }
       updateBotItem()
@@ -201,6 +201,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     if let customIcon = decodedCustomBotIcon() {
       item.image = customIcon
       item.selectedImage = customIcon
+    } else if botPetStyle == "hakimi",
+      let rawIcon = UIImage(named: "bot-pet-hakimi", in: iconBundle, compatibleWith: nil)
+    {
+      let originalIcon = tabIcon(rawIcon, renderingMode: .alwaysOriginal)
+      item.image = originalIcon
+      item.selectedImage = originalIcon
     } else {
       let assetName = botPetStyle == "pixel_cat" ? "bot-pet-pixel-cat" : "bot-pet-dewey"
       let rawIcon =
