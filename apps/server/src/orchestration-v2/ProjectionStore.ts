@@ -75,7 +75,6 @@ import type {
   RunAttemptId,
 } from "@t3tools/contracts";
 import {
-  IDLE_COMPACTION_TEXT,
   idleCompactionOf,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
@@ -149,6 +148,10 @@ import {
   REMOTE_DELEGATED_TASK_CONDITION,
 } from "./remoteDelegatedTask.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import {
+  idleCompactionPayloadCondition,
+  nonIdleCompactionPayloadCondition,
+} from "./idleCompactionMessage.ts";
 import {
   isFoldableTurnItemCandidate,
   isFoldableWorkItem,
@@ -12849,22 +12852,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
       )`;
 
-    // Mirror idleCompactionOf, including JavaScript trim whitespace.
-    const isIdleCompactionMessage = (alias: string) => {
-      const payload = sql.literal(`${alias}.payload_json`);
-      return sql`(
-        ${sql.literal(`${alias}.role`)} = 'user'
-        AND lower(${trimmedMessageText(alias)}) = ${IDLE_COMPACTION_TEXT}
-        AND coalesce(json_array_length(${payload}, '$.attachments'), 0) = 0
-        AND (
-          json_extract(${payload}, '$.idleCompaction') IS NOT NULL
-          OR (
-            json_extract(${payload}, '$.createdBy') = 'agent'
-            AND json_extract(${payload}, '$.creationSource') = 'server'
-          )
-        )
-      )`;
-    };
+    // Mirror idleCompactionOf, sharing its SQL with migration 225's partial indexes.
+    const isIdleCompactionMessage = (alias: string) => sql`(
+      ${sql.literal(`${alias}.role`)} = 'user'
+      AND ${sql.literal(idleCompactionPayloadCondition(`${alias}.payload_json`))}
+    )`;
     // Mirrors isSilentRunForShell.
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
@@ -13073,6 +13065,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const latestUserMessage = (authored: boolean) => sql`(
       SELECT message.updated_at
       FROM orchestration_v2_projection_messages message
+      ${
+        authored
+          ? sql`INDEXED BY orchestration_v2_projection_messages_latest_authored_idx`
+          : sql`INDEXED BY orchestration_v2_projection_messages_latest_user_non_idle_idx`
+      }
       WHERE message.thread_id = t.thread_id
         AND message.role = 'user'
         ${
@@ -13082,7 +13079,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL`
             : sql``
         }
-        AND NOT ${isIdleCompactionMessage("message")}
+        AND ${sql.literal(nonIdleCompactionPayloadCondition("message.payload_json"))}
       ORDER BY message.updated_at DESC, message.message_id DESC
       LIMIT 1
     )`;
@@ -13628,7 +13625,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND ${sql.literal(nonIdleCompactionPayloadCondition("message.payload_json"))}
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_message_at,
@@ -13636,7 +13633,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND ${sql.literal(nonIdleCompactionPayloadCondition("message.payload_json"))}
                   AND ${sql.literal(resumingMessageCondition("message.payload_json"))}
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
@@ -13734,7 +13731,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE message.thread_id = t.thread_id AND message.role = 'user'
                       AND json_extract(message.payload_json, '$.createdBy') = 'user'
                       AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                      AND NOT ${isIdleCompactionMessage("message")}
+                      AND ${sql.literal(nonIdleCompactionPayloadCondition("message.payload_json"))}
                       AND message.updated_at > COALESCE(
                         json_extract(link.payload_json, '$.startedAt'), link.updated_at
                       )

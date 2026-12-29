@@ -57,6 +57,7 @@ import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { nonIdleCompactionPayloadCondition } from "./idleCompactionMessage.ts";
 import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
@@ -18516,7 +18517,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           .map((row) => row.detail)
           .join("\n");
         assert.include(unsettledPlan, "orchestration_v2_projection_threads_active_shell_idx");
-        assert.include(unsettledPlan, "orchestration_v2_projection_messages_latest_user_idx");
+        assert.include(
+          unsettledPlan,
+          "orchestration_v2_projection_messages_latest_user_non_idle_idx",
+        );
+        assert.notInclude(unsettledPlan, "orchestration_v2_projection_messages_latest_user_idx");
         assert.include(unsettledPlan, "orchestration_v2_projection_messages_latest_authored_idx");
         const unsettledBytecode = yield* sql.unsafe<{ readonly p4: string | null }>(
           `EXPLAIN ${unsettledQuery}`,
@@ -18526,6 +18531,35 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             (op) =>
               typeof op.p4 === "string" &&
               (op.p4.includes("$.settledAt") || op.p4.includes("$.settledOverride")),
+          ),
+        );
+        const nonIdleLatestUserQuery = `SELECT message.updated_at
+          FROM orchestration_v2_projection_messages message
+            INDEXED BY orchestration_v2_projection_messages_latest_user_non_idle_idx
+          WHERE message.thread_id = 'thread:active-shell'
+            AND message.role = 'user'
+            AND ${nonIdleCompactionPayloadCondition("message.payload_json")}
+          ORDER BY message.updated_at DESC, message.message_id DESC
+          LIMIT 1`;
+        const nonIdleLatestUserPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${nonIdleLatestUserQuery}`,
+        ))
+          .map((row) => row.detail)
+          .join("\n");
+        assert.include(
+          nonIdleLatestUserPlan,
+          "orchestration_v2_projection_messages_latest_user_non_idle_idx",
+        );
+        const nonIdleLatestUserBytecode = yield* sql.unsafe<{ readonly p4: string | null }>(
+          `EXPLAIN ${nonIdleLatestUserQuery}`,
+        );
+        assert.isFalse(
+          nonIdleLatestUserBytecode.some(
+            (op) =>
+              typeof op.p4 === "string" &&
+              (op.p4.includes("json_extract") ||
+                op.p4.includes("$.idleCompaction") ||
+                op.p4.includes("$.text")),
           ),
         );
 
