@@ -1,11 +1,12 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomValue } from "@effect/atom-react";
 import { modelMentionSlugCandidates } from "@t3tools/client-runtime/composer-model-mentions";
-import type { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
+import type { EnvironmentId, PeerModelCatalogEntry, ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
 import { brandProviderInstanceEntries, deriveProviderInstanceEntries } from "~/providerInstances";
+import { usePeerModelCatalog } from "~/state/peerLinks";
 import { serverEnvironment } from "~/state/server";
 import { contextChipAccentWithHueOf } from "~/themePalette";
 import { ContextChipPopover } from "../contextChipParts";
@@ -17,6 +18,7 @@ interface ModelMentionPresentation {
   readonly slug: string;
   readonly label: string;
   readonly providerLabel: string;
+  readonly environmentLabel?: string;
   readonly driverKind: ProviderDriverKind;
   readonly providerDisplayName: string;
   readonly acpRegistryAgentId: string | undefined;
@@ -28,6 +30,7 @@ function presentationsEqual(left: ModelMentionPresentation, right: ModelMentionP
     left.slug === right.slug &&
     left.label === right.label &&
     left.providerLabel === right.providerLabel &&
+    left.environmentLabel === right.environmentLabel &&
     left.driverKind === right.driverKind &&
     left.providerDisplayName === right.providerDisplayName &&
     left.acpRegistryAgentId === right.acpRegistryAgentId &&
@@ -66,8 +69,31 @@ const modelMentionPresentationAtom = Atom.family((key: string) =>
   }).pipe(Atom.withLabel("model-mention-presentation")),
 );
 
-export function modelMentionKey(instanceId: string, model: string): string {
-  return `${instanceId}\u0000${model}`;
+export function modelMentionKey(
+  instanceId: string,
+  model: string,
+  targetEnvironmentId?: string,
+): string {
+  return targetEnvironmentId
+    ? `${targetEnvironmentId}\u0000${instanceId}\u0000${model}`
+    : `${instanceId}\u0000${model}`;
+}
+
+const EMPTY_MODEL_MENTION_KEYS: ReadonlySet<string> = new Set();
+
+export function collectPeerCatalogModelMentionKeys(
+  peerCatalogs: ReadonlyArray<PeerModelCatalogEntry>,
+): ReadonlySet<string> {
+  if (peerCatalogs.length === 0) return EMPTY_MODEL_MENTION_KEYS;
+  const keys = new Set<string>();
+  for (const peer of peerCatalogs) {
+    for (const provider of peer.providers) {
+      for (const model of provider.models) {
+        keys.add(modelMentionKey(provider.providerInstanceId, model.slug, peer.environmentId));
+      }
+    }
+  }
+  return keys.size === 0 ? EMPTY_MODEL_MENTION_KEYS : keys;
 }
 
 // Keeps its identity until the environment's models change, so status pushes don't reconcile the composer.
@@ -93,22 +119,94 @@ function logoAccent(driverKind: ProviderDriverKind): string | undefined {
   return (color && contextChipAccentWithHueOf("model", color)) || undefined;
 }
 
+function remotePresentationFromCatalog(
+  peerCatalogs: ReadonlyArray<PeerModelCatalogEntry>,
+  targetEnvironmentId: string,
+  instanceId: string,
+  model: string,
+): ModelMentionPresentation | null {
+  const peer = peerCatalogs.find((entry) => entry.environmentId === targetEnvironmentId);
+  const provider = peer?.providers.find((entry) => entry.providerInstanceId === instanceId);
+  const slugs = modelMentionSlugCandidates(model);
+  const option = slugs
+    .map((slug) => provider?.models.find((entry) => entry.slug === slug))
+    .find((entry) => entry !== undefined);
+  if (!peer || !provider || !option) return null;
+  const providerDisplayName = provider.displayName?.trim() || provider.providerInstanceId;
+  return {
+    slug: option.slug,
+    label: getDisplayModelName({
+      slug: option.slug,
+      name: option.name,
+      ...(option.shortName ? { shortName: option.shortName } : {}),
+      ...(option.subProvider ? { subProvider: option.subProvider } : {}),
+    }),
+    providerLabel: option.subProvider ?? providerDisplayName,
+    environmentLabel: peer.label,
+    driverKind: provider.driverKind,
+    providerDisplayName,
+    acpRegistryAgentId: undefined,
+    acpRegistryIconUrl: undefined,
+  };
+}
+
 export function ModelMentionChip(props: {
   environmentId: EnvironmentId | null;
+  targetEnvironmentId?: string | undefined;
   instanceId: string;
   model: string;
   source: string;
 }) {
   const t = useUiTranslation();
-  const presentation = useAtomValue(
+  const isRemote =
+    Boolean(props.targetEnvironmentId) && props.targetEnvironmentId !== props.environmentId;
+  const directEnvId = (
+    isRemote ? props.targetEnvironmentId : props.environmentId
+  ) as EnvironmentId | null;
+  const directPresentation = useAtomValue(
     modelMentionPresentationAtom(
-      `${props.environmentId ?? ""}\u0000${modelMentionKey(props.instanceId, props.model)}`,
+      `${directEnvId ?? ""}\u0000${props.instanceId}\u0000${props.model}`,
     ),
   );
+  // Only query the host's cached peer catalog when a remote model mention actually renders.
+  const peerCatalog = usePeerModelCatalog(props.environmentId, isRemote);
+  const remotePresentation =
+    isRemote && props.targetEnvironmentId
+      ? remotePresentationFromCatalog(
+          peerCatalog.environments,
+          props.targetEnvironmentId,
+          props.instanceId,
+          props.model,
+        )
+      : null;
+  const presentation =
+    remotePresentation ??
+    (directPresentation && isRemote && props.targetEnvironmentId
+      ? {
+          ...directPresentation,
+          environmentLabel:
+            peerCatalog.environments.find(
+              (entry) => entry.environmentId === props.targetEnvironmentId,
+            )?.label ?? props.targetEnvironmentId,
+        }
+      : directPresentation);
+
   if (!presentation) return props.source;
   const accent = logoAccent(presentation.driverKind);
   const tail = props.model.slice(presentation.slug.length);
   const source = props.source.slice(0, props.source.length - tail.length);
+  const chipLabelText = presentation.environmentLabel
+    ? `${presentation.label} · ${presentation.environmentLabel}`
+    : presentation.label;
+  const chipLabel = presentation.environmentLabel ? (
+    <>
+      {presentation.label}
+      {" · "}
+      <span data-privacy="project">{presentation.environmentLabel}</span>
+    </>
+  ) : (
+    presentation.label
+  );
   const chip = (
     <ContextChipPopover
       kind="neutral"
@@ -123,15 +221,30 @@ export function ModelMentionChip(props: {
           iconClassName="size-[1em]"
         />
       }
-      label={presentation.label}
-      accessibleLabel={t("Model {name}", { name: presentation.label })}
-      triggerLabel={t("Model {name}. Show details", { name: presentation.label })}
+      label={chipLabel}
+      accessibleLabel={t("Model {name}", { name: chipLabelText })}
+      triggerLabel={t("Model {name}. Show details", { name: chipLabelText })}
       copyMarkdown={source}
     >
       <div className="space-y-1 p-2 text-sm">
         <p className="font-medium">{presentation.label}</p>
-        <p className="text-muted-foreground">{presentation.providerLabel}</p>
-        <p className="font-mono text-xs text-muted-foreground">{source}</p>
+        <p className="text-muted-foreground">
+          {presentation.environmentLabel ? (
+            <>
+              {presentation.providerLabel}
+              {" · "}
+              <span data-privacy="project">{presentation.environmentLabel}</span>
+            </>
+          ) : (
+            presentation.providerLabel
+          )}
+        </p>
+        <p
+          className="font-mono text-xs text-muted-foreground"
+          data-privacy={isRemote ? "project" : undefined}
+        >
+          {source}
+        </p>
       </div>
     </ContextChipPopover>
   );

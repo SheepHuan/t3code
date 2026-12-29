@@ -133,8 +133,9 @@ describe("V2 preview upgrade", () => {
           [224, "EventPromptSequenceIndexJsonValid"],
           [225, "NonIdleCompactionMessageIndexes"],
           [226, "TagIcon"],
-          [227, "SharedSessionSubagentIndexes"],
-          [228, "LaunchNotices"],
+          [227, "PeerRouteDecisions"],
+          [228, "SharedSessionSubagentIndexes"],
+          [229, "LaunchNotices"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -239,6 +240,7 @@ describe("V2 preview upgrade", () => {
             { name: "EventPromptSequenceIndexJsonValid" },
             { name: "NonIdleCompactionMessageIndexes" },
             { name: "TagIcon" },
+            { name: "PeerRouteDecisions" },
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
           ],
@@ -361,8 +363,9 @@ describe("V2 preview upgrade", () => {
                 [224, "EventPromptSequenceIndexJsonValid"],
                 [225, "NonIdleCompactionMessageIndexes"],
                 [226, "TagIcon"],
-                [227, "SharedSessionSubagentIndexes"],
-                [228, "LaunchNotices"],
+                [227, "PeerRouteDecisions"],
+                [228, "SharedSessionSubagentIndexes"],
+                [229, "LaunchNotices"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -451,8 +454,9 @@ describe("V2 preview upgrade", () => {
                 [224, "EventPromptSequenceIndexJsonValid"],
                 [225, "NonIdleCompactionMessageIndexes"],
                 [226, "TagIcon"],
-                [227, "SharedSessionSubagentIndexes"],
-                [228, "LaunchNotices"],
+                [227, "PeerRouteDecisions"],
+                [228, "SharedSessionSubagentIndexes"],
+                [229, "LaunchNotices"],
               ],
         );
         assert.deepStrictEqual(
@@ -545,6 +549,7 @@ describe("V2 preview upgrade", () => {
             { name: "EventPromptSequenceIndexJsonValid" },
             { name: "NonIdleCompactionMessageIndexes" },
             { name: "TagIcon" },
+            { name: "PeerRouteDecisions" },
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
           ],
@@ -740,8 +745,9 @@ describe("V2 preview upgrade", () => {
         [224, "EventPromptSequenceIndexJsonValid"],
         [225, "NonIdleCompactionMessageIndexes"],
         [226, "TagIcon"],
-        [227, "SharedSessionSubagentIndexes"],
-        [228, "LaunchNotices"],
+        [227, "PeerRouteDecisions"],
+        [228, "SharedSessionSubagentIndexes"],
+        [229, "LaunchNotices"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -996,8 +1002,9 @@ describe("V2 preview upgrade", () => {
         [224, "EventPromptSequenceIndexJsonValid"],
         [225, "NonIdleCompactionMessageIndexes"],
         [226, "TagIcon"],
-        [227, "SharedSessionSubagentIndexes"],
-        [228, "LaunchNotices"],
+        [227, "PeerRouteDecisions"],
+        [228, "SharedSessionSubagentIndexes"],
+        [229, "LaunchNotices"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

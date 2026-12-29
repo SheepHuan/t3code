@@ -1,6 +1,8 @@
 import {
   canonicalJsonDigest,
   CommandId,
+  type DelegatedTaskAttachedLocalDiff,
+  type DelegatedTaskFallbackAttribution,
   type EnvironmentId,
   MessageId,
   NodeId,
@@ -101,6 +103,17 @@ const RemoteThreadListTool = Tool.make("t3_thread_list", {
   failureMode: "return",
 });
 
+export interface RemoteDelegationExtra {
+  /** Local project on this environment whose repository identity should be matched on the peer. */
+  readonly sourceProjectId?: ProjectId | undefined;
+  /** Pre-resolved remote project ID on the target peer to skip redundant `t3_project_list` calls. */
+  readonly remoteProjectId?: ProjectId | undefined;
+  /** Prompt sent to the remote peer (e.g. with attached local diff), keeping local `task` compact. */
+  readonly remotePrompt?: string | undefined;
+  readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
+  readonly attachedLocalDiff?: DelegatedTaskAttachedLocalDiff | undefined;
+}
+
 /**
  * `delegate_task` to a linked environment. The task's child is an ordinary
  * thread there, launched through the link; the parent here records the task
@@ -117,6 +130,7 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
+      extra?: RemoteDelegationExtra,
     ) => Effect.Effect<
       {
         readonly taskId: NodeId;
@@ -336,7 +350,7 @@ const make = Effect.gen(function* () {
   });
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
-    function* (scope, input) {
+    function* (scope, input, extra) {
       const parent = yield* threads
         .getThreadRecords(scope.thread.threadId, ["runs"], {
           runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
@@ -382,8 +396,37 @@ const make = Effect.gen(function* () {
           }
         | undefined;
       let instanceId: ProviderInstanceId;
-      if (target.driverKind === undefined) {
-        instanceId = target.providerInstanceId ?? inherited.instanceId;
+      if (target.providerInstanceId !== undefined && target.driverKind === undefined) {
+        instanceId = target.providerInstanceId;
+      } else if (target.driverKind === undefined) {
+        if (target.model !== undefined) {
+          // Resolve the owning remote instance for a bare model name instead of inheriting the parent's local instanceId.
+          // Omit newer optional flags so older peers do not reject unknown top-level arguments.
+          const remoteCaps = yield* forwarding
+            .call(scope, RemoteCapabilitiesTool, target.environmentId, {
+              search: target.model,
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          const requestedLower = target.model.toLowerCase();
+          const matchedProvider =
+            remoteCaps?.providers.find(
+              (provider) =>
+                provider.canRunChildTask &&
+                provider.models.some((entry) => entry.id === target.model),
+            ) ??
+            remoteCaps?.providers.find(
+              (provider) =>
+                provider.canRunChildTask &&
+                provider.models.some(
+                  (entry) =>
+                    entry.id.toLowerCase() === requestedLower ||
+                    entry.label?.toLowerCase() === requestedLower,
+                ),
+            );
+          instanceId = matchedProvider?.providerInstanceId ?? inherited.instanceId;
+        } else {
+          instanceId = inherited.instanceId;
+        }
       } else {
         instanceId = yield* resolveRemoteInstance(scope, target.environmentId, {
           driverKind: target.driverKind,
@@ -467,13 +510,16 @@ const make = Effect.gen(function* () {
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
       const projectId =
         replayedRemote?.projectId ??
+        target.projectId ??
+        extra?.remoteProjectId ??
         (yield* resolveRemoteProject(
           scope,
           target.environmentId,
-          parent.thread.projectId,
+          extra?.sourceProjectId ?? parent.thread.projectId,
           target.projectId,
         ));
       const task = taskPrompt(input);
+      const remoteMessage = extra?.remotePrompt ?? task;
       const title = input.title ?? parent.thread.title;
       const workspaceStrategy =
         input.isolation === "worktree"
@@ -492,7 +538,7 @@ const make = Effect.gen(function* () {
           ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
-          message: task,
+          message: remoteMessage,
           clientRequestId: remoteLaunchKey,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
@@ -543,6 +589,12 @@ const make = Effect.gen(function* () {
           modelSelection: launched.modelSelection,
           remoteChild,
           completionWake: input.mode === "wait" ? "settled_only" : "always",
+          ...(extra?.fallbackAttribution === undefined
+            ? {}
+            : { fallbackAttribution: extra.fallbackAttribution }),
+          ...(extra?.attachedLocalDiff === undefined
+            ? {}
+            : { attachedLocalDiff: extra.attachedLocalDiff }),
         })
         .pipe(
           // The cause goes to the log; the caller learns only that recording failed.

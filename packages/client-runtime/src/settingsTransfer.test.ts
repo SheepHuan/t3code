@@ -1179,4 +1179,37 @@ describe("settings transfer", () => {
       }),
     ).toThrow("same driver");
   });
+
+  it("treats peer routing priority and peer provider policies as environment-local and guarded by providers.manage", () => {
+    const peerEnvId = EnvironmentId.make("env-gm3pro");
+    const policyKey = `${peerEnvId}::codex_byok`;
+    const source: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      peerModelRoutingPriority: [peerEnvId],
+      peerProviderPolicies: {
+        [policyKey]: {
+          mode: "virtual-model-fallback",
+          virtualModelId: "team-default",
+        },
+      },
+    };
+    const exported = createApplicationSettingsFile({
+      clientSettings: {},
+      server: source,
+      keybindings: [],
+    });
+    expect(exported.server).not.toHaveProperty("peerModelRoutingPriority");
+    expect(exported.server).not.toHaveProperty("peerProviderPolicies");
+
+    expect(
+      requiredScopesForServerSettingsPatch({
+        peerModelRoutingPriority: [peerEnvId],
+      }),
+    ).toContain(AuthProvidersManageScope);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        peerProviderPolicies: { [policyKey]: { mode: "error" } },
+      }),
+    ).toContain(AuthProvidersManageScope);
+  });
 });

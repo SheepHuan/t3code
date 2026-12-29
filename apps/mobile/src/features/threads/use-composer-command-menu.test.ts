@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
@@ -17,6 +22,9 @@ vi.mock("../../state/use-composer-drafts", () => ({
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
+vi.mock("../../state/peerLinks", () => ({
+  usePeerModelCatalog: () => ({ environments: [], isPending: false, refresh: vi.fn() }),
+}));
 vi.mock("../../state/skills", () => ({
   skillAtoms: {
     readPackageFile: {
@@ -171,5 +179,53 @@ describe("mobile model mentions", () => {
     ["signed out", [provider("traex", { auth: { status: "unauthenticated" } })]],
   ] as const)("does not suggest a preserved selection whose provider is %s", (_, providers) => {
     expect(buildComposerModelItems([option("traex:gpt-6.1")], "gpt", providers)).toEqual([]);
+  });
+
+  it("includes reachable remote peer models and serializes their target environmentId", () => {
+    const gm3EnvId = EnvironmentId.make("env:gm3pro");
+    const items = buildComposerModelItems(
+      [],
+      "astra",
+      [],
+      [
+        {
+          environmentId: gm3EnvId,
+          label: "GM3Pro",
+          access: "full-access",
+          status: "reachable",
+          fetchedAt: "2026-12-29T00:00:00.000Z",
+          providers: [
+            {
+              providerInstanceId: ProviderInstanceId.make("codex_byok"),
+              driverKind: ProviderDriverKind.make("codex"),
+              displayName: "Codex BYOK",
+              canRunChildTask: true,
+              quotaStatus: "available",
+              unavailableReasons: [],
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  quotaStatus: "available",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    );
+    expect(items).toHaveLength(1);
+    const first = items[0]!;
+    expect(first.type).toBe("model");
+    if (first.type === "model") {
+      expect(first.environmentId).toBe(gm3EnvId);
+      expect(first.description).toBe("GM3Pro · Codex BYOK");
+    }
+    const resolved = resolveComposerCommandSelection({
+      draftMessage: "Use @astra",
+      trigger: { rangeStart: 4, rangeEnd: 10 },
+      item: first,
+    });
+    expect(resolved.text).toBe("Use model:env%3Agm3pro:codex_byok/gpt-6.3-astra ");
   });
 });

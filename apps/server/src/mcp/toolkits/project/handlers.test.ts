@@ -43,6 +43,9 @@ import { ClaudeProviderCapabilities } from "../../../orchestration-v2/Adapters/C
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as LaunchNotices from "../../LaunchNotices.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
+import * as PeerModelCatalogService from "../../../peer/PeerModelCatalogService.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -97,6 +100,13 @@ const clientLaunchHarness = (input: {
     | undefined;
   readonly laneService?: BotSupervisionLaneService.BotSupervisionLaneService["Service"] | undefined;
   readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"] | undefined;
+  readonly peerModelCatalog?:
+    | PeerModelCatalogService.PeerModelCatalogService["Service"]
+    | undefined;
+  readonly repositoryIdentities?:
+    | RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]
+    | undefined;
+  readonly peerModelRoutingPriority?: ReadonlyArray<EnvironmentId> | undefined;
   readonly onDispatch?: ((command: OrchestrationV2Command) => Effect.Effect<void>) | undefined;
   readonly waitForThread?:
     | ThreadManagement.ThreadManagementService["Service"]["waitForThread"]
@@ -131,6 +141,9 @@ const clientLaunchHarness = (input: {
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
+      ...(input.peerModelRoutingPriority === undefined
+        ? {}
+        : { peerModelRoutingPriority: input.peerModelRoutingPriority }),
       defaultThreadEnvMode:
         input.defaultThreadEnvMode === undefined ? "local" : input.defaultThreadEnvMode,
       ...(input.overrideModel === undefined
@@ -370,6 +383,22 @@ const clientLaunchHarness = (input: {
           Layer.succeed(
             PeerForwarding.PeerForwarding,
             PeerForwarding.PeerForwarding.of(input.peerForwarding),
+          ),
+        ]),
+    ...(input.peerModelCatalog === undefined
+      ? []
+      : [
+          Layer.succeed(
+            PeerModelCatalogService.PeerModelCatalogService,
+            PeerModelCatalogService.PeerModelCatalogService.of(input.peerModelCatalog),
+          ),
+        ]),
+    ...(input.repositoryIdentities === undefined
+      ? []
+      : [
+          Layer.succeed(
+            RepositoryIdentityResolver.RepositoryIdentityResolver,
+            RepositoryIdentityResolver.RepositoryIdentityResolver.of(input.repositoryIdentities),
           ),
         ]),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -2022,4 +2051,221 @@ it.live("notifyOnCompletion wakes the caller after a restart resumes the launche
       expect(Option.isSome(woken), "the caller hears that the resumed run ended").toBe(true);
     }).pipe(Effect.provide(makeServer(true)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "auto-routed Bot t3_thread_launch prefers matching-repo peer, notifies completion, strips workspaceContextMode, and pins across replyLost replay",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project:client-target");
+        const callerId = ThreadId.make("thread:bot-auto-route");
+        const peerA = EnvironmentId.make("env-peer-a");
+        const peerB = EnvironmentId.make("env-peer-b");
+        const remoteProjectB = ProjectId.make("project:remote-b");
+        const remoteThreadId = ThreadId.make("thread:remote-auto-launched");
+        const remoteInstance = ProviderInstanceId.make("codex_byok");
+        const localModelSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        };
+        const callerThread = {
+          ...liveThreadShell(callerId, {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            activeRunId: RunId.make("run:bot-auto-caller"),
+          }),
+          projectId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: localModelSelection,
+        };
+
+        const forwardedLaunches: Array<{
+          readonly environmentId: EnvironmentId;
+          readonly params: Record<string, unknown>;
+        }> = [];
+        const waitCalls: Array<EnvironmentId> = [];
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const launchNotice = yield* Deferred.make<void>();
+        let failFirstLaunch = true;
+
+        const peerForwarding = {
+          call: (
+            _scope: unknown,
+            tool: { readonly name: string },
+            envId: EnvironmentId,
+            params: Record<string, unknown>,
+          ) => {
+            if (tool.name === "t3_project_list") {
+              return Effect.succeed({
+                projects:
+                  envId === peerB
+                    ? [
+                        {
+                          id: remoteProjectB,
+                          title: "Matched Repo",
+                          workspaceRoot: "/remote/b",
+                          repositoryIdentity: { canonicalKey: "github.com/acme/bot-repo" },
+                        },
+                      ]
+                    : [],
+                nextCursor: null,
+              });
+            }
+            forwardedLaunches.push({ environmentId: envId, params });
+            if (failFirstLaunch) {
+              failFirstLaunch = false;
+              return Effect.fail(
+                new PeerMcpClient.PeerTransportFailure({
+                  code: "orchestration_error",
+                  message: "Dropped before reply",
+                  loss: { kind: "replyLost" },
+                }),
+              );
+            }
+            return Effect.succeed({
+              threadId: remoteThreadId,
+              link: `[Remote](t3-thread://v2/${envId}/${remoteThreadId})`,
+              projectId: remoteProjectB,
+              modelSelection: { instanceId: remoteInstance, model: "gpt-6.3-astra" },
+              runId: RunId.make("run:remote-auto"),
+              status: "running",
+            });
+          },
+          waitForThread: (_scope: unknown, envId: EnvironmentId) =>
+            Effect.sync(() => {
+              waitCalls.push(envId);
+              return { timedOut: false, resultRun: { status: "completed" } };
+            }),
+          readThread: () => Effect.succeed({} as never),
+          interruptThread: () => Effect.succeed({} as never),
+          links: () => Effect.succeed({} as never),
+        } as unknown as PeerForwarding.PeerForwarding["Service"];
+
+        const peerModelCatalog = {
+          localCatalog: Effect.succeed({
+            environmentId,
+            environmentLabel: "Test",
+            fetchedAt: "2026-12-29T00:00:00.000Z",
+            providers: [],
+          }),
+          listPeerCatalogs: () =>
+            Effect.succeed({
+              environments: [
+                {
+                  environmentId: peerA,
+                  label: "PeerA",
+                  status: "reachable" as const,
+                  access: "full-access" as const,
+                  fetchedAt: "2026-12-29T00:00:00.000Z",
+                  partial: false,
+                  providers: [
+                    {
+                      providerInstanceId: remoteInstance,
+                      driverKind: ProviderDriverKind.make("codex"),
+                      displayName: "Codex A",
+                      canRunChildTask: true,
+                      quotaStatus: "available" as const,
+                      unavailableReasons: [],
+                      models: [
+                        {
+                          slug: "gpt-6.3-astra",
+                          name: "GPT-6.3 Astra",
+                          quotaStatus: "available" as const,
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  environmentId: peerB,
+                  label: "PeerB",
+                  status: "reachable" as const,
+                  access: "full-access" as const,
+                  fetchedAt: "2026-12-29T00:00:00.000Z",
+                  partial: false,
+                  providers: [
+                    {
+                      providerInstanceId: remoteInstance,
+                      driverKind: ProviderDriverKind.make("codex"),
+                      displayName: "Codex B",
+                      canRunChildTask: true,
+                      quotaStatus: "available" as const,
+                      unavailableReasons: [],
+                      models: [
+                        {
+                          slug: "gpt-6.3-astra",
+                          name: "GPT-6.3 Astra",
+                          quotaStatus: "available" as const,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          evict: () => Effect.void,
+          start: Effect.void,
+        } as unknown as PeerModelCatalogService.PeerModelCatalogService["Service"];
+
+        const { call } = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched: [],
+          callerThread,
+          botSettings: { botEnabled: true, botThreadId: callerId },
+          peerModelRoutingPriority: [peerA, peerB],
+          peerForwarding,
+          peerModelCatalog,
+          repositoryIdentities: {
+            resolve: () =>
+              Effect.succeed({
+                canonicalKey: "github.com/acme/bot-repo",
+                locator: "https://github.com/acme/bot-repo.git",
+              }),
+          } as unknown as RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
+          onDispatch: (command) =>
+            Effect.gen(function* () {
+              dispatched.push(command);
+              if (command.type === "message.dispatch" && command.threadId === callerId) {
+                yield* Deferred.succeed(launchNotice, undefined);
+              }
+            }),
+        });
+
+        // First call picks PeerB (matching repo beats PeerA priority), strips workspaceContextMode, and hits replyLost.
+        const firstRes = yield* call("t3_thread_launch", {
+          projectId,
+          title: "Bot Ship Astra",
+          modelSelection: { instanceId: remoteInstance, model: "gpt-6.3-astra" },
+          message: "Ship changes",
+          workspaceContextMode: "remote-repo-only",
+          clientRequestId: "bot-auto-pin-1",
+        });
+        expect(firstRes.at(-1)?.result).toMatchObject({ code: "orchestration_error" });
+        expect(forwardedLaunches[0]?.environmentId).toBe(peerB);
+        expect(forwardedLaunches[0]?.params.projectId).toBe(remoteProjectB);
+        expect("workspaceContextMode" in (forwardedLaunches[0]?.params ?? {})).toBe(false);
+
+        // Replay with same clientRequestId hits pinned PeerB and registers Bot completion wake.
+        const secondRes = yield* call("t3_thread_launch", {
+          projectId,
+          title: "Bot Ship Astra",
+          modelSelection: { instanceId: remoteInstance, model: "gpt-6.3-astra" },
+          message: "Ship changes",
+          workspaceContextMode: "remote-repo-only",
+          clientRequestId: "bot-auto-pin-1",
+        });
+        expect(secondRes.at(-1)?.result).toMatchObject({
+          threadId: remoteThreadId,
+          projectId: remoteProjectB,
+        });
+        expect(forwardedLaunches[1]?.environmentId).toBe(peerB);
+        yield* Deferred.await(launchNotice);
+        expect(waitCalls).toEqual([peerB]);
+        const notice = dispatched.find((command) => command.type === "message.dispatch");
+        expect(notice?.type === "message.dispatch" ? notice.text : "").toContain(
+          String(remoteThreadId),
+        );
+      }),
+    ),
 );

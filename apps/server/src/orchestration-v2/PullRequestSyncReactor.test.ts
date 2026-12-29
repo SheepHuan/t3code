@@ -973,6 +973,47 @@ describe("PullRequestSyncReactor", () => {
       }),
   );
 
+  it.effect("does not resync a stale synced event when the link already has a snapshot", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
+      const thread = makeThread("synced", { pullRequests: [makeLink(7, { state: "open" })] });
+      const fixture = yield* makeHarness({
+        threads: [thread],
+        invalidate: ({ reference }) =>
+          Ref.update(invalidated, (numbers) => [...numbers, reference?.number ?? -1]),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(invalidated, []);
+        yield* Ref.set(fixture.summaryCalls, []);
+
+        const stale = toStoredThread(makeThread("synced", { pullRequests: [makeLink(7, null)] }));
+        yield* Queue.offer(fixture.domainEvents, {
+          type: "thread.pull-request-synced",
+          id: EventId.make("event:synced:stale"),
+          threadId: thread.id,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload: stale,
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.deepStrictEqual(yield* Ref.get(invalidated), []);
+        assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+
+        yield* reactor.requestSync({
+          host: "github.com",
+          repository: "owner/repository",
+          number: 7,
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.deepStrictEqual(yield* Ref.get(invalidated), [7]);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("preserves a refresh requested while an older host read is in flight", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));

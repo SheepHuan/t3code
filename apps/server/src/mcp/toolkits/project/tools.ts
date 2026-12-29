@@ -123,7 +123,7 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
-    "Register folder or `workspaceConfig` roots; omitted `workspaceRoot`: first selected sourcePath. `createWorkspaceRootIfMissing` creates folder. No folder/roots: git repo from `title` with README/icon/first commit (`commitError` on failure; project kept). Clone first with `t3_project_clone` if needed.",
+    "Register folder or `workspaceConfig` roots (default `workspaceRoot`: first selected sourcePath; `createWorkspaceRootIfMissing` creates it). Neither: git repo from `title` with README/icon/first commit (`commitError` on failure; project kept). Clone first via `t3_project_clone`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...ProjectCreatePayload.fields,
@@ -145,7 +145,7 @@ const ProjectUpdateTool = Tool.make("t3_project_update", {
 }).annotate(Tool.Destructive, true);
 const ProjectDeleteTool = Tool.make("t3_project_delete", {
   ...shared,
-  description: "Delete one project. Nonempty needs `force: true`. Folder on disk stays.",
+  description: "Delete project (nonempty needs `force:true`). Keeps folder on disk.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -202,32 +202,30 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId`, `projectIds`/`repositoryKeys` (peerless multi-repo), or `scratch`/`tagId`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (<= yours). Outside a thread: `projectId`, `projectIds`/`repositoryKeys` (multi-repo), or `scratch`/`tagId`. Reuse `clientRequestId` to retry/check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     projectIds: Schema.optional(
       Schema.Array(ProjectId).check(Schema.isMinLength(1), Schema.isMaxLength(16)).annotate({
-        description: "Single-repo project ids launched together (no primary root).",
+        description: "Peerless multi-repo project ids.",
       }),
     ),
     repositoryKeys: Schema.optional(
       Schema.Array(TrimmedNonEmptyString)
         .check(Schema.isMinLength(1), Schema.isMaxLength(16))
         .annotate({
-          description: "Single-repo keys launched together (no primary root).",
+          description: "Peerless multi-repo repository keys.",
         }),
     ),
     tagId: Schema.optional(
       TagId.annotate({
-        description:
-          "Tag for scratch launch (`scratch: true` or no repo target); ignored with repos.",
+        description: "Scratch launch tag; ignored with repos.",
       }),
     ),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
-        description:
-          "New Scratch folder; incompatible with `projectId`, `projectIds`, `repositoryKeys`, `workspaceStrategy`.",
+        description: "New Scratch folder; not with repo targets or `workspaceStrategy`.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -238,7 +236,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': new checkout from `baseRef` (default: project default). Honor requested base; else independent work uses `remote/branch` (e.g. `origin/main`, `startFromOrigin: true`) or local default if no remote; unpublished/stacked uses local base (`startFromOrigin: false`). 'existing_worktree': bind `worktreePath`. 'root': project checkout (default, not your worktree). Uncommitted edits stay out.",
+          "'worktree': new checkout from `baseRef` (default: project default branch; independent work uses `remote/branch` + `startFromOrigin:true`, else local default; unpublished/stacked: local base, `startFromOrigin:false`). 'existing_worktree': bind `worktreePath`. 'root': project checkout (default, not your worktree). Uncommitted edits stay out.",
       }),
     ),
     message: Schema.optional(
@@ -253,9 +251,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    workspaceContextMode: Schema.optional(
+      Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
+    ),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Wake you once when first run ends to act on result (best effort).",
+        description: "Best-effort wake once when first run ends.",
       }),
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */

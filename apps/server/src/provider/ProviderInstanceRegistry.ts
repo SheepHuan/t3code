@@ -90,6 +90,7 @@ const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
   usageAccess: _usageAccess,
+  unavailableFallbackPolicy: _unavailableFallbackPolicy,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
 

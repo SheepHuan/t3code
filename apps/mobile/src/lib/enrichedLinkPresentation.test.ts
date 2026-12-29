@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  type ComposerContextId,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import {
+  buildEnrichedModelReferences,
   enrichedContextLinkPresentation,
   enrichedSkillCopyText,
   enrichedSkillLinkRegex,
@@ -209,5 +216,48 @@ describe("Enriched link presentation", () => {
     expect(rewriteLeadingSlashSkillForMarkdown("/dcim check", skills)).toBe(
       `[/dcim](${formatLeadingSlashSkillHref("/dcim")}) check`,
     );
+  });
+
+  it("builds enriched model references for cross-environment mentions with machine labels", () => {
+    const gm3EnvId = EnvironmentId.make("env:gm3pro");
+    const refs = buildEnrichedModelReferences(
+      [],
+      new Set(["model:env%3Agm3pro:codex_byok/gpt-6.3-astra"]),
+      [
+        {
+          environmentId: gm3EnvId,
+          label: "GM3Pro",
+          access: "full-access",
+          status: "reachable",
+          fetchedAt: "2026-12-29T00:00:00.000Z",
+          providers: [
+            {
+              providerInstanceId: ProviderInstanceId.make("codex_byok"),
+              driverKind: ProviderDriverKind.make("codex"),
+              displayName: "Codex BYOK",
+              canRunChildTask: true,
+              quotaStatus: "available",
+              unavailableReasons: [],
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  quotaStatus: "available",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    );
+    expect(refs).toEqual([
+      {
+        source: "model:env%3Agm3pro:codex_byok/gpt-6.3-astra",
+        label: "GPT-6.3 Astra · GM3Pro",
+        providerLabel: "Codex BYOK · GM3Pro",
+        driver: "codex",
+        iconUrl: undefined,
+      },
+    ]);
   });
 });

@@ -5,6 +5,8 @@ import {
   composerModelMentionCandidates,
   composerModelMentionSources,
   composerModelMentionsToPlainText,
+  decodeComposerMentionEnvironmentId,
+  encodeComposerMentionEnvironmentId,
   formatComposerModelMention,
   modelMentionLinkPattern,
   rankComposerModelMentions,
@@ -121,6 +123,67 @@ describe("collectComposerModelMentions", () => {
     })();
     expect(mentions.map(({ instanceId, model }) => `${instanceId}/${model}`)).toEqual(expected);
     expect(rescans).toBeLessThanOrEqual(expected.length * 4);
+  });
+
+  it("round-trips cross-environment mentions including colons, spaces, and slash-delimited slugs", () => {
+    const remoteEnv = "env:gm3pro / gpu-box";
+    const formattedSlash = formatComposerModelMention("opencode", "anthropic/opus", remoteEnv);
+    const formattedPlain = formatComposerModelMention(
+      "codex_byok",
+      "gpt-6.3-astra",
+      "6fee4353-2bab-4017-87b3-f33cccec4504",
+    );
+    expect(decodeComposerMentionEnvironmentId(encodeComposerMentionEnvironmentId(remoteEnv))).toBe(
+      remoteEnv,
+    );
+    const text = `Use (${formattedSlash}) and ${formattedPlain}.`;
+    const mentions = collectComposerModelMentions(text);
+    expect(mentions).toEqual([
+      {
+        environmentId: remoteEnv,
+        instanceId: "opencode",
+        model: "anthropic/opus",
+        source: formattedSlash,
+        start: 5,
+        end: 5 + formattedSlash.length,
+      },
+      {
+        environmentId: "6fee4353-2bab-4017-87b3-f33cccec4504",
+        instanceId: "codex_byok",
+        model: "gpt-6.3-astra",
+        source: formattedPlain,
+        start: 5 + formattedSlash.length + 6,
+        end: 5 + formattedSlash.length + 6 + formattedPlain.length,
+      },
+    ]);
+    for (const mention of mentions) {
+      expect(text.slice(mention.start, mention.end)).toBe(mention.source);
+    }
+  });
+
+  it("ranks cross-environment candidates by environment label as well as model name", () => {
+    const remoteModels = [
+      {
+        id: "remote:astra",
+        name: "GPT-6.3 Astra",
+        slug: "gpt-6.3-astra",
+        driverKind: "codex",
+        providerDisplayName: "Codex BYOK",
+        environmentLabel: "GM3Pro",
+      },
+      {
+        id: "local:gpt",
+        name: "GPT-5.4",
+        slug: "gpt-5.4",
+        driverKind: "codex",
+        providerDisplayName: "Codex",
+      },
+    ];
+    expect(
+      rankComposerModelMentions(remoteModels, "gm3pro astra", (item) => item).map(
+        ({ candidate }) => candidate.id,
+      ),
+    ).toEqual(["remote:astra"]);
   });
 });
 describe("composerModelMentionCandidates", () => {

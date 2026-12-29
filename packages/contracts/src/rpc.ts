@@ -124,6 +124,7 @@ import {
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
+import { PeerModelCatalogListResult } from "./peerModel.ts";
 import {
   BotPetCatalogSnapshot,
   BotPetClientSyncApplyInput,
@@ -963,6 +964,7 @@ export const WS_METHODS = {
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
+  peerLinksModelCatalog: "peerLinks.modelCatalog",
   threadHandoffOptions: "threadHandoff.options",
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
@@ -1683,6 +1685,16 @@ const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
 const WsPeerLinksNamesRpc = Rpc.make(WS_METHODS.peerLinksNames, {
   payload: Schema.Struct({}),
   success: Schema.Struct({ links: Schema.Array(PeerLinkName) }),
+  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+/** Sanitized model catalogs for linked environments, readable with thread read access. */
+const WsPeerLinksModelCatalogRpc = Rpc.make(WS_METHODS.peerLinksModelCatalog, {
+  payload: Schema.Struct({
+    refresh: Schema.optionalKey(Schema.Boolean),
+    search: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  }),
+  success: PeerModelCatalogListResult,
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
@@ -3962,6 +3974,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
+  WsPeerLinksModelCatalogRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,
   WsThreadHandoffCancelRpc,

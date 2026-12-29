@@ -189,6 +189,11 @@ vi.mock("./components/SettingsAddButton", () => ({
     </button>
   ),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../../state/peerLinks mock puts this legacy mocked harness one call over its maxOccurrences cap.
+vi.mock("../../state/peerLinks", () => ({
+  useLinkedEnvironments: () => new Map(),
+  usePeerModelCatalog: () => ({ environments: [], isPending: false, refresh: vi.fn() }),
+}));
 
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { VirtualModelSections } from "./VirtualModelSections";

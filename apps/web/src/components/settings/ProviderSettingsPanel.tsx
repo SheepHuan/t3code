@@ -135,6 +135,7 @@ import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard, type ProviderListButtonSortable } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
+import { CrossEnvironmentModelSettings } from "./CrossEnvironmentModelSettings";
 import { VirtualModelsSettings } from "./VirtualModelsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { codexConnectionMode, codexRuntimeSource } from "@t3tools/shared/codexByok";
@@ -1502,6 +1503,11 @@ export function EnvironmentProviderSettings({
         key={`virtual-models:${environmentId}`}
         environmentId={environmentId}
         providers={serverProviders}
+        readOnly={readOnly}
+      />
+      <CrossEnvironmentModelSettings
+        key={`cross-env-models:${environmentId}`}
+        environmentId={environmentId}
         readOnly={readOnly}
       />
       <SettingsSection {...subsection("providers-advanced")}>

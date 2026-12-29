@@ -44,6 +44,7 @@ import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-updat
 import { type CustomModelDefinition, readCustomModelEntries } from "@t3tools/shared/model";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
@@ -76,6 +77,7 @@ import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
 import { UsageAccessReads } from "../usage/UsageAccessReads";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
+import { UnavailableFallbackPolicyControl } from "./CrossEnvironmentModelSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
@@ -96,6 +98,34 @@ import {
 } from "@t3tools/client-runtime/provider-update";
 import { PROVIDER_STATUS_STYLES } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+function LocalProviderUnavailablePolicyRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly displayName: string;
+  readonly instance: ProviderInstanceConfig;
+  readonly readOnly: boolean;
+  readonly onUpdate: (next: ProviderInstanceConfig) => void;
+}) {
+  const gt = useGT();
+  const envSettings = useEnvironmentSettings(props.environmentId);
+  return (
+    <SettingsRow
+      title={gt`When unavailable`}
+      description={gt`Choose whether delegated tasks fail loudly (default) or fall back once to a local virtual model when this provider is unavailable or out of quota.`}
+      control={
+        <UnavailableFallbackPolicyControl
+          ariaLabel={gt`Unavailable fallback policy for ${{ provider: props.displayName }}`}
+          policy={props.instance.unavailableFallbackPolicy}
+          virtualModels={envSettings.virtualModels}
+          disabled={props.readOnly}
+          onChange={(next) => {
+            props.onUpdate({ ...props.instance, unavailableFallbackPolicy: next });
+          }}
+        />
+      }
+    />
+  );
+}
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -1526,6 +1556,15 @@ export function ProviderInstanceCard({
     !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
   const foldsRuntimeIntoAdvanced =
     isCodexManaged || instance.driver === "claudeAgent" || instance.driver === "codex";
+  const unavailablePolicyRow = environmentId ? (
+    <LocalProviderUnavailablePolicyRow
+      environmentId={environmentId}
+      displayName={displayName}
+      instance={instance}
+      readOnly={readOnly}
+      onUpdate={onUpdate}
+    />
+  ) : null;
   const usageAccessRow = readsUsage ? (
     <SettingsRow
       title={gt`Usage access`}
@@ -1711,7 +1750,7 @@ export function ProviderInstanceCard({
         <div className="flex flex-col gap-2 text-xs text-muted-foreground">{statusContent}</div>
       </header>
 
-      {hasConnectionSelector || connectionBody || readsUsage ? (
+      {hasConnectionSelector || connectionBody || readsUsage || unavailablePolicyRow ? (
         <SettingsSection title={t("Connection")}>
           {hasConnectionSelector && environmentId ? (
             <ProviderConnectionModeRow
@@ -1725,6 +1764,7 @@ export function ProviderInstanceCard({
           ) : null}
           {connectionBody}
           {usageAccessRow}
+          {unavailablePolicyRow}
         </SettingsSection>
       ) : null}
 

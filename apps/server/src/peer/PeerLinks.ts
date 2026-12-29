@@ -187,6 +187,8 @@ export class PeerLinks extends Context.Service<
     ) => Effect.Effect<void>;
     /** Fires when a peer link is established, renewed, or recovers reachability. */
     readonly linkEvents?: Stream.Stream<EnvironmentId>;
+    /** Fires when a peer link is created, replaced, or unlinked so caches evict stale auth/catalog state. */
+    readonly linkInvalidations?: Stream.Stream<EnvironmentId>;
   }
 >()("t3/peer/PeerLinks") {}
 
@@ -372,6 +374,7 @@ const make = Effect.gen(function* () {
   const peerScope = yield* Effect.scope;
   const sql = yield* SqlClient.SqlClient;
   const linkEventsPubSub = yield* PubSub.unbounded<EnvironmentId>();
+  const linkInvalidationsPubSub = yield* PubSub.unbounded<EnvironmentId>();
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
@@ -1216,6 +1219,7 @@ const make = Effect.gen(function* () {
       yield* secrets.remove(previous.value.bridge_secret_name).pipe(Effect.ignore);
     }
     yield* PubSub.publish(linkEventsPubSub, linked.environmentId).pipe(Effect.ignore);
+    yield* PubSub.publish(linkInvalidationsPubSub, linked.environmentId).pipe(Effect.ignore);
     return { link: linked, alreadyLinked: false };
   });
 
@@ -1420,6 +1424,9 @@ const make = Effect.gen(function* () {
           );
         }
       }
+      if (deleted.length > 0) {
+        yield* PubSub.publish(linkInvalidationsPubSub, environmentId).pipe(Effect.ignore);
+      }
       return { removed: deleted.length > 0, endedThere };
     },
   );
@@ -1525,6 +1532,7 @@ const make = Effect.gen(function* () {
     recordOutcome,
     recordExpiry,
     linkEvents: Stream.fromPubSub(linkEventsPubSub),
+    linkInvalidations: Stream.fromPubSub(linkInvalidationsPubSub),
   });
 });
 

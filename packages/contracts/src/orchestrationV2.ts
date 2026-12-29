@@ -67,6 +67,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { DelegatedTaskAttachedLocalDiff, DelegatedTaskFallbackAttribution } from "./peerModel.ts";
 import { ProjectWorkspaceConfig } from "./project.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
@@ -1284,6 +1285,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   delegationProfileName: Schema.optionalKey(TrimmedNonEmptyString),
   executedModel: Schema.optional(Schema.String),
+  fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
+  attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
   // Retained "never" for decoding historical user-delegated subagent records.
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
@@ -4313,6 +4316,7 @@ export const OrchestrationV2Command = Schema.Union([
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+    fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -4511,6 +4515,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+    fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
+    attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
   }),

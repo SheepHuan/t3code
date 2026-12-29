@@ -24,6 +24,7 @@ import * as SkillSyncService from "../skills/SkillSyncService.ts";
 import * as BotPetService from "../botPets/BotPetService.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
+import * as PeerModelCatalogService from "./PeerModelCatalogService.ts";
 
 const decodeSourceEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
 export const PEER_SYNC_SOURCE_HEADER = "x-t3-source-environment-id";
@@ -49,6 +50,9 @@ export const layer = HttpApiBuilder.group(
     const botMemoryServiceOption = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
     const botPetServiceOption = yield* Effect.serviceOption(BotPetService.BotPetService);
     const skillSyncServiceOption = yield* Effect.serviceOption(SkillSyncService.SkillSyncService);
+    const peerModelCatalogOption = yield* Effect.serviceOption(
+      PeerModelCatalogService.PeerModelCatalogService,
+    );
     const serverEnvironmentOption = yield* Effect.serviceOption(
       ServerEnvironment.ServerEnvironment,
     );
@@ -99,6 +103,44 @@ export const layer = HttpApiBuilder.group(
         caller.access !== "full-access" ||
         (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
       ) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: forbiddenMessage,
+        });
+      }
+      return caller;
+    });
+
+    // Read-only peer-link guard: accepts read-only and broader links while honoring managed policy.
+    const authorizeReadOnlyPeer = Effect.fnUntraced(function* (
+      request: HttpServerRequest.HttpServerRequest,
+      forbiddenMessage: string,
+    ) {
+      if (request.headers.origin !== undefined) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: "This route does not accept browser requests.",
+        });
+      }
+      const caller = yield* auth.authenticateMcpClient(request).pipe(
+        Effect.mapError((error) =>
+          EnvironmentAuth.isServerAuthCredentialError(error)
+            ? new EnvironmentHttpUnauthorizedError({
+                message: "Only a linked environment's session is accepted here.",
+              })
+            : new EnvironmentHttpInternalServerError({
+                message: "The session could not be checked.",
+              }),
+        ),
+      );
+      const managedPolicy = Option.isSome(serverSettingsOption)
+        ? serverSettingsOption.value.managedPolicy
+        : undefined;
+      const linksDisabled = managedCapabilityDenial(managedPolicy, "linkedEnvironments");
+      if (linksDisabled !== undefined) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: linksDisabled,
+        });
+      }
+      if (!caller.peerLink) {
         return yield* new EnvironmentHttpForbiddenError({
           message: forbiddenMessage,
         });
@@ -408,6 +450,22 @@ export const layer = HttpApiBuilder.group(
                   : new EnvironmentHttpInternalServerError({ message: error.message }),
               ),
             );
+        }),
+      )
+      .handle(
+        "peerModelsCatalog",
+        Effect.fn("environment.peerLink.peerModelsCatalog")(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          yield* authorizeReadOnlyPeer(
+            request,
+            "Only a linked environment may read the sanitized model catalog here.",
+          );
+          if (Option.isNone(peerModelCatalogOption)) {
+            return yield* new EnvironmentHttpInternalServerError({
+              message: "Peer model catalog service is unavailable on this environment.",
+            });
+          }
+          return yield* peerModelCatalogOption.value.localCatalog;
         }),
       );
   }),

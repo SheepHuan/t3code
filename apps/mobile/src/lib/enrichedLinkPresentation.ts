@@ -12,6 +12,7 @@ import {
   formatComposerModelMention,
   modelMentionLinkPattern,
 } from "@t3tools/client-runtime/composer-model-mentions";
+import type { PeerModelCatalogEntry } from "@t3tools/contracts";
 import type {
   SelectableMarkdownModel,
   SelectableMarkdownSkill,
@@ -227,8 +228,9 @@ export function buildEnrichedModelReferences(
     }>;
   }>,
   sources?: ReadonlySet<string>,
+  peerCatalogs?: ReadonlyArray<PeerModelCatalogEntry>,
 ): ReadonlyArray<SelectableMarkdownModel> {
-  return providers.flatMap((provider) =>
+  const local = providers.flatMap((provider) =>
     provider.models
       .filter(
         (model) =>
@@ -256,6 +258,40 @@ export function buildEnrichedModelReferences(
         };
       }),
   );
+  const remote: Array<SelectableMarkdownModel> = [];
+  for (const peer of peerCatalogs ?? []) {
+    for (const provider of peer.providers) {
+      const providerName = provider.displayName?.trim() || provider.providerInstanceId;
+      for (const model of provider.models) {
+        const source = formatComposerModelMention(
+          provider.providerInstanceId,
+          model.slug,
+          peer.environmentId,
+        );
+        if (sources && !sources.has(source)) continue;
+        const qualifier = model.subProvider?.trim();
+        const baseLabel = qualifier
+          ? model.name
+              .replace(
+                new RegExp(
+                  `^${qualifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s*[.:/-]\\s*|\\s+)`,
+                  "iu",
+                ),
+                "",
+              )
+              .trim() || model.name
+          : model.name;
+        remote.push({
+          source,
+          label: `${baseLabel} · ${peer.label}`,
+          providerLabel: `${qualifier || providerName} · ${peer.label}`,
+          driver: provider.driverKind,
+          iconUrl: undefined,
+        });
+      }
+    }
+  }
+  return remote.length > 0 ? [...local, ...remote] : local;
 }
 
 export function enrichedModelLinkRegex(models?: ReadonlyArray<SelectableMarkdownModel>) {

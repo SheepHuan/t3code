@@ -64,7 +64,11 @@ export type SkillLabelResolver = (
   options?: { readonly caseInsensitive?: boolean },
 ) => SkillMeta | null;
 
-export type IsKnownModel = (instanceId: string, model: string) => boolean;
+export type IsKnownModel = (
+  instanceId: string,
+  model: string,
+  targetEnvironmentId?: string,
+) => boolean;
 
 interface ChipResolver {
   skill: SkillLabelResolver;
@@ -917,10 +921,15 @@ function atomJsonForSegment(
     };
   }
   if (segment.type === "model") {
-    if (!chips.model(segment.instanceId, segment.model)) return null;
+    if (!chips.model(segment.instanceId, segment.model, segment.environmentId)) return null;
     return {
       type: "composer-model",
-      attrs: { instanceId: segment.instanceId, model: segment.model, source: segment.source },
+      attrs: {
+        targetEnvironmentId: segment.environmentId ?? "",
+        instanceId: segment.instanceId,
+        model: segment.model,
+        source: segment.source,
+      },
     };
   }
   if (segment.type === "citation") {
@@ -2059,11 +2068,20 @@ export interface SkillChipReplacement {
 }
 
 function isStaleChip(node: ProseMirrorNode, chips: ChipResolver): boolean {
-  const { skillName, instanceId, model } = node.attrs as Record<string, unknown>;
+  const { skillName, instanceId, model, targetEnvironmentId } = node.attrs as Record<
+    string,
+    unknown
+  >;
   if (node.type.name === "composer-skill") {
     return typeof skillName === "string" && skillName !== "" && !chips.skill(skillName);
   }
-  if (node.type.name === "composer-model") return !chips.model(String(instanceId), String(model));
+  if (node.type.name === "composer-model") {
+    const envId =
+      typeof targetEnvironmentId === "string" && targetEnvironmentId.length > 0
+        ? targetEnvironmentId
+        : undefined;
+    return !chips.model(String(instanceId), String(model), envId);
+  }
   return false;
 }
 

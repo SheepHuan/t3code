@@ -48,6 +48,7 @@ function SkillInlineText(props: {
         <ModelMentionChip
           key={`${mention.start}:model`}
           environmentId={props.environmentId}
+          targetEnvironmentId={mention.environmentId}
           instanceId={mention.instanceId}
           model={mention.model}
           source={mention.source}

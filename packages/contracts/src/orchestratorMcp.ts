@@ -56,6 +56,12 @@ import {
   ProviderOptionSelectionValue,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { PeerLinkStatus } from "./peerLink.ts";
+import {
+  DelegatedTaskAttachedLocalDiff,
+  DelegatedTaskFallbackAttribution,
+  PeerCatalogQuotaStatus,
+} from "./peerModel.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
@@ -228,6 +234,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  workspaceContextMode: Schema.optional(
+    Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
+  ),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
@@ -314,6 +323,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
+  attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
@@ -823,6 +834,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
       description: "Re-probe provider model catalogs.",
     }),
   ),
+  includeLinkedEnvironments: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
 
@@ -837,6 +849,11 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),
+  /** Present when this capability entry lives on a linked environment rather than the caller's environment. */
+  environmentId: Schema.optional(EnvironmentId),
+  environmentLabel: Schema.optional(Schema.String),
+  peerStatus: Schema.optional(PeerLinkStatus),
+  quotaStatus: Schema.optional(PeerCatalogQuotaStatus),
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -1025,12 +1042,24 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
         providerInstanceId: ProviderInstanceId,
         driverKind: ProviderDriverKind,
         model: TrimmedNonEmptyString,
+        environmentId: Schema.optional(EnvironmentId),
+        environmentLabel: Schema.optional(Schema.String),
         options: Schema.optional(Schema.Array(ProviderOptionSelection)),
         inheritsParentModel: Schema.optional(Schema.Boolean),
       }),
     ),
   ),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  linkedEnvironments: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        label: Schema.String,
+        status: PeerLinkStatus,
+        partial: Schema.optional(Schema.Boolean),
+      }),
+    ),
+  ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,
@@ -1340,6 +1369,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<
     "orchestration_error",
     "thread_credential_required",
     "target_required",
+    "workspace_dirty_confirmation_required",
   ]),
   message: Schema.String,
 }) {}

@@ -896,3 +896,49 @@ it("edits an inheriting global agent profile without requiring a fixed model", a
     },
   });
 });
+
+it("preserves saved remote options when editing a remote-bound profile without changing target or model", async () => {
+  setup();
+  const peerEnvId = EnvironmentId.make("env:gm3pro");
+  state.profiles = [
+    {
+      id: "remote-astra",
+      name: "Astra Reviewer",
+      environmentId: peerEnvId,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex_byok"),
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      prompt: "Focus on bugs.",
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for Astra Reviewer" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "Astra Senior");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "remote-astra",
+            name: "Astra Senior",
+            environmentId: peerEnvId,
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex_byok"),
+              model: "gpt-6.3-astra",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+            prompt: "Focus on bugs.",
+          },
+        },
+      },
+    },
+  });
+});

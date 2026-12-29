@@ -32,6 +32,7 @@ export type ComposerPromptSegment =
     }
   | {
       type: "model";
+      environmentId?: string;
       instanceId: string;
       model: string;
       source: string;
@@ -200,6 +201,7 @@ function splitPromptTextIntoComposerSegments(
     } else if (match.type === "model") {
       segments.push({
         type: "model",
+        ...(match.environmentId === undefined ? {} : { environmentId: match.environmentId }),
         instanceId: match.instanceId,
         model: match.model,
         source: match.source,

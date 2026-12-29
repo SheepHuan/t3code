@@ -10,6 +10,7 @@ import { useUiTranslation } from "../hooks/useUiTranslation";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { documentChipKindForFileName } from "~/pierre-icons";
+import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { findUserInvocableProviderSkill } from "@t3tools/client-runtime/providerSkills";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
@@ -156,7 +157,13 @@ import {
   saveComposerDraftEditorState,
 } from "./chat/composerDraftHistory";
 import type { ComposerEditorMode } from "./chat/composerDraftHistoryCache";
-import { ModelMentionChip, modelMentionKey, modelMentionKeysAtom } from "./chat/ModelMentionChip";
+import {
+  collectPeerCatalogModelMentionKeys,
+  ModelMentionChip,
+  modelMentionKey,
+  modelMentionKeysAtom,
+} from "./chat/ModelMentionChip";
+import { usePeerModelCatalog } from "~/state/peerLinks";
 import {
   getTimelinePageScrollKey,
   isTimelineScrollKey,
@@ -502,10 +509,15 @@ const ComposerSkillExtension = Node.create({
 
 function ComposerModelNodeView({ node }: NodeViewProps) {
   const actions = use(ComposerContextActionsContext);
+  const targetEnvironmentId =
+    typeof node.attrs.targetEnvironmentId === "string" && node.attrs.targetEnvironmentId.length > 0
+      ? node.attrs.targetEnvironmentId
+      : undefined;
   return (
     <NodeViewWrapper as="span" className={CHIP_NODE_SELECTION_CLASS_NAME}>
       <ModelMentionChip
         environmentId={actions.environmentId}
+        targetEnvironmentId={targetEnvironmentId}
         instanceId={String(node.attrs.instanceId)}
         model={String(node.attrs.model)}
         source={String(node.attrs.source)}
@@ -514,7 +526,7 @@ function ComposerModelNodeView({ node }: NodeViewProps) {
   );
 }
 
-/** `model:<instance>/<model>` from the `@` menu; `source` is the exact prompt text. */
+/** `model:<instance>/<model>` or `model:<env>:<instance>/<model>` from the `@` menu; `source` is the exact prompt text. */
 const ComposerModelExtension = Node.create({
   name: "composer-model",
   group: "inline",
@@ -523,6 +535,7 @@ const ComposerModelExtension = Node.create({
   selectable: true,
   addAttributes() {
     return {
+      targetEnvironmentId: { default: "" },
       instanceId: { default: "" },
       model: { default: "" },
       source: { default: "" },
@@ -1473,13 +1486,24 @@ function ComposerPromptEditorTiptapInner(
 
   const { environmentId } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
+  const hasRemoteModelMention =
+    !literalText &&
+    value.includes("model:") &&
+    collectComposerModelMentions(value).some(
+      (mention) => mention.environmentId !== undefined && mention.environmentId !== environmentId,
+    );
+  const peerModelCatalog = usePeerModelCatalog(environmentId, hasRemoteModelMention);
+  const peerModelKeys = collectPeerCatalogModelMentionKeys(peerModelCatalog.environments);
   // Stable so a skills or models refresh does not rerun the controlled-value effect.
   const skillLabelFor = useStableCallback(
     (name: string, options?: { readonly caseInsensitive?: boolean }) =>
       composerSkillMeta(skills, name, options),
   );
-  const isKnownModel = useStableCallback((instanceId: string, model: string) =>
-    modelKeys.has(modelMentionKey(instanceId, model)),
+  const isKnownModel = useStableCallback(
+    (instanceId: string, model: string, targetEnvironmentId?: string) =>
+      targetEnvironmentId && targetEnvironmentId !== environmentId
+        ? peerModelKeys.has(modelMentionKey(instanceId, model, targetEnvironmentId))
+        : modelKeys.has(modelMentionKey(instanceId, model)),
   );
 
   const initialExpandedCursor = Math.max(0, Math.min(value.length, props.initialExpandedCursor));
@@ -1701,7 +1725,7 @@ function ComposerPromptEditorTiptapInner(
           token.value,
           token.source.startsWith("/") ? { caseInsensitive: true } : undefined,
         ) !== null) ||
-      (token?.type === "model" && isKnownModel(token.instanceId, token.model));
+      (token?.type === "model" && isKnownModel(token.instanceId, token.model, token.environmentId));
     const lastToken = tokens.at(-1);
     if (isChip(lastToken) && lastToken?.end === text.length) {
       text += " ";
@@ -2616,12 +2640,15 @@ function ComposerPromptEditorTiptapInner(
     const replacements = skillChipReplacements(
       editor.state.doc,
       (name, options) => composerSkillMeta(skills, name, options),
-      (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
+      (instanceId, model, targetEnvironmentId) =>
+        targetEnvironmentId && targetEnvironmentId !== environmentId
+          ? peerModelKeys.has(modelMentionKey(instanceId, model, targetEnvironmentId))
+          : modelKeys.has(modelMentionKey(instanceId, model)),
     );
     if (replacements.length > 0) {
       withoutSynchronousNodeViewFlush(editor, () => replaceSkillChips(editor, replacements));
     }
-  }, [editor, literalText, modelKeys, skills]);
+  }, [editor, environmentId, literalText, modelKeys, peerModelKeys, skills]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {

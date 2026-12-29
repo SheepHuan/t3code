@@ -74,6 +74,7 @@ import {
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
+import { PEER_MODEL_CATALOG_ROUTE, PeerModelCatalogSnapshot } from "./peerModel.ts";
 import { SkillDigest, SkillId, SkillSyncPayload, SkillSyncResult } from "./skillsSync.ts";
 import { BotMemorySyncPayload, BotMemorySyncResult } from "./botMemory.ts";
 import {
@@ -1299,6 +1300,17 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,
         EnvironmentHttpNotFoundError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("peerModelsCatalog", PEER_MODEL_CATALOG_ROUTE, {
+      headers: OptionalBearerHeaders,
+      success: PeerModelCatalogSnapshot,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
         EnvironmentHttpInternalServerError,
       ],
     }),

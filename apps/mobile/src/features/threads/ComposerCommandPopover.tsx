@@ -94,6 +94,8 @@ export type ComposerCommandItem =
   | {
       readonly id: string;
       readonly type: "model";
+      readonly environmentId?: EnvironmentId;
+      readonly environmentLabel?: string;
       readonly option: ModelOption;
       readonly label: string;
       readonly description: string;

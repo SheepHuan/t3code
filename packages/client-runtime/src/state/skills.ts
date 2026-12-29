@@ -32,8 +32,13 @@ import { createEnvironmentSessionAtoms } from "./session.ts";
 import type { MergedTagRegistry } from "./tags.ts";
 import {
   createSkillSyncBridgeCoordinator,
+  deriveSkillsBridgeTriggerKey,
   INITIAL_SKILL_SYNC_BRIDGE_STATUS,
+  isConvergedSkillsBridgeSubsetShrink,
+  parseSkillsBridgeTriggerKey,
   runSkillSyncBridgeReconciliation,
+  type SkillsBridgeCleanReconcileState,
+  type SkillsBridgeTriggerEnvironmentInput,
   type SkillSyncBridgeActiveTransfer,
   type SkillSyncBridgeCoordinator,
   type SkillSyncBridgeEnvironmentInput,
@@ -41,7 +46,17 @@ import {
   type SkillSyncBridgeStatus,
 } from "./skillsSync.ts";
 
-export type { SkillSyncBridgeActiveTransfer, SkillSyncBridgeStatus };
+export {
+  deriveSkillsBridgeTriggerKey,
+  isConvergedSkillsBridgeSubsetShrink,
+  parseSkillsBridgeTriggerKey,
+};
+export type {
+  SkillsBridgeCleanReconcileState,
+  SkillsBridgeTriggerEnvironmentInput,
+  SkillSyncBridgeActiveTransfer,
+  SkillSyncBridgeStatus,
+};
 
 export interface LocalOnlySkillEntry {
   readonly key: string;

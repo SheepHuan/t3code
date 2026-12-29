@@ -189,7 +189,10 @@ vi.mock("../state/entities", () => ({
   useThreadChipIcons: () => new Map(),
   useEnvironmentPreviewTunnelOff: () => false,
 }));
-vi.mock("../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
+vi.mock("../state/peerLinks", () => ({
+  useLinkedEnvironments: () => new Map(),
+  usePeerModelCatalog: () => ({ environments: [], isPending: false, refresh: vi.fn() }),
+}));
 vi.mock("../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
 vi.mock("../features/threads/HandoffRequestCard", () => ({ HandoffRequestCard: () => null }));
 vi.mock("../state/use-thread-selection", () => ({

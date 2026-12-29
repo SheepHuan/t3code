@@ -10,6 +10,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type {
   BotIconId,
   EnvironmentId,
+  PeerModelCatalogEntry,
   ProjectId,
   ServerProvider,
   ThreadId,
@@ -104,6 +105,7 @@ import { awaitAtomResult, settleAsyncResult } from "@t3tools/client-runtime/stat
 import * as Effect from "effect/Effect";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { projectEnvironment } from "../../state/projects";
+import { usePeerModelCatalog } from "../../state/peerLinks";
 import { skillAtoms } from "../../state/skills";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { startComposerDraftOperation } from "../../state/composerDraftOperations";
@@ -260,6 +262,7 @@ export function buildComposerModelItems(
   modelOptions: ReadonlyArray<ModelOption>,
   query: string,
   providers: ReadonlyArray<ServerProvider>,
+  peerCatalogs?: ReadonlyArray<PeerModelCatalogEntry>,
 ): ComposerCommandItem[] {
   // The picker retains saved selections even when their provider is no longer usable.
   const readyProviderIds = new Set(
@@ -273,32 +276,78 @@ export function buildComposerModelItems(
       )
       .map((provider) => provider.instanceId),
   );
-  return rankComposerModelMentions(
-    modelOptions.filter(
+  type Candidate = {
+    readonly environmentId?: EnvironmentId;
+    readonly environmentLabel?: string;
+    readonly option: ModelOption;
+  };
+  const candidates: Array<Candidate> = modelOptions
+    .filter(
       (option) =>
         readyProviderIds.has(option.selection.instanceId) &&
         !option.isUnavailable &&
         !option.isHidden &&
         !option.isLegacy,
-    ),
-    query,
-    (option) => ({
-      name: option.label,
-      slug: option.slug,
-      ...(option.subtitle ? { subProvider: option.subtitle } : {}),
-      driverKind: option.providerDriver,
-      providerDisplayName: option.providerLabel,
-    }),
-  ).map(({ candidate: option, searchText }) => ({
-    id: `model:${option.key}`,
-    type: "model",
-    option,
-    label: option.label,
-    description: option.subtitle
+    )
+    .map((option) => ({ option }));
+
+  for (const peer of peerCatalogs ?? []) {
+    if (peer.status !== "reachable" || peer.access === "read-only") continue;
+    for (const provider of peer.providers) {
+      if (!provider.canRunChildTask || provider.quotaStatus === "exhausted") continue;
+      const providerLabel = provider.displayName?.trim() || provider.providerInstanceId;
+      for (const model of provider.models) {
+        if (model.quotaStatus === "exhausted") continue;
+        candidates.push({
+          environmentId: peer.environmentId,
+          environmentLabel: peer.label,
+          option: {
+            key: `remote:${encodeURIComponent(peer.environmentId)}:${encodeURIComponent(provider.providerInstanceId)}:${encodeURIComponent(model.slug)}`,
+            slug: model.slug,
+            label: model.shortName ?? model.name,
+            ...(model.shortName ? { shortName: model.shortName } : {}),
+            subtitle: model.subProvider ?? "",
+            providerKey: `${encodeURIComponent(peer.environmentId)}/${encodeURIComponent(provider.providerInstanceId)}`,
+            providerLabel,
+            providerDriver: provider.driverKind,
+            isDefault: false,
+            isLegacy: false,
+            capabilities: null,
+            selection: {
+              instanceId: provider.providerInstanceId,
+              model: model.slug,
+            },
+          },
+        });
+      }
+    }
+  }
+
+  return rankComposerModelMentions(candidates, query, ({ option, environmentLabel }) => ({
+    name: option.label,
+    slug: option.slug,
+    ...(option.subtitle ? { subProvider: option.subtitle } : {}),
+    driverKind: option.providerDriver,
+    providerDisplayName: option.providerLabel,
+    ...(environmentLabel ? { environmentLabel } : {}),
+  })).map(({ candidate: { option, environmentId, environmentLabel }, searchText }) => {
+    const providerDetail = option.subtitle
       ? `${option.providerLabel} · ${option.subtitle}`
-      : option.providerLabel,
-    modelSearchText: searchText,
-  }));
+      : option.providerLabel;
+    return {
+      id:
+        environmentId === undefined
+          ? `model:${option.key}`
+          : `remote-model:${encodeURIComponent(environmentId)}:${encodeURIComponent(option.selection.instanceId)}:${encodeURIComponent(option.slug)}`,
+      type: "model",
+      ...(environmentId === undefined ? {} : { environmentId }),
+      ...(environmentLabel === undefined ? {} : { environmentLabel }),
+      option,
+      label: option.label,
+      description: environmentLabel ? `${environmentLabel} · ${providerDetail}` : providerDetail,
+      modelSearchText: searchText,
+    };
+  });
 }
 
 export function resolveComposerCommandSelection(input: {
@@ -317,7 +366,7 @@ export function resolveComposerCommandSelection(input: {
   } else if (item.type === "provider-slash-command") {
     replacement = `/${item.command.name} `;
   } else if (item.type === "model") {
-    replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
+    replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model, item.environmentId)} `;
   }
   return replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, replacement);
 }
@@ -490,6 +539,10 @@ export function useComposerCommandMenu({
     trigger?.kind === "path" && environmentId ? [environmentId, ...linkedEnvironments.keys()] : [],
     pathQuery,
     { titlesOnly: true },
+  );
+  const peerModelCatalog = usePeerModelCatalog(
+    environmentId ?? null,
+    enabled && trigger?.kind === "path" && linkedEnvironments.size > 0,
   );
   const pullRequestSearch = useComposerPullRequestSearch({
     environmentId,
@@ -693,7 +746,12 @@ export function useComposerCommandMenu({
         : [];
       const modelItems =
         modelOptions && modelProviders
-          ? buildComposerModelItems(modelOptions, pathQuery, modelProviders)
+          ? buildComposerModelItems(
+              modelOptions,
+              pathQuery,
+              modelProviders,
+              peerModelCatalog.environments,
+            )
           : [];
       return [
         ...threadItems,

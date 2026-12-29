@@ -29,6 +29,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
+  peerProviderPolicyKey,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
   ScheduledTaskId,
@@ -103,8 +104,13 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
+import * as PeerRouteDecisionStore from "../peer/PeerRouteDecisionStore.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -428,6 +434,13 @@ interface McpServiceOverrides {
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
   readonly withoutSql?: boolean;
+  readonly peerModelCatalog?: PeerModelCatalogService.PeerModelCatalogService["Service"];
+  readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
+  readonly peerRouteDecisions?: PeerRouteDecisionStore.PeerRouteDecisionStoreShape;
+  readonly repositoryIdentities?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"];
+  readonly wrapRemoteDelegation?: (
+    real: RemoteDelegation.RemoteDelegation["Service"],
+  ) => RemoteDelegation.RemoteDelegation["Service"];
 }
 
 const layerOrchestratorMcp = (
@@ -525,6 +538,46 @@ const layerOrchestratorMcp = (
             refreshSource: () => Effect.void,
             consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
           }),
+        ),
+      ),
+    );
+  }
+  if (overrides.peerModelCatalog !== undefined) {
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, overrides.peerModelCatalog),
+      ),
+    );
+  }
+  if (overrides.peerForwarding !== undefined) {
+    layer = layer.pipe(
+      Layer.provide(Layer.succeed(PeerForwarding.PeerForwarding, overrides.peerForwarding)),
+    );
+  }
+  if (overrides.peerRouteDecisions !== undefined) {
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.succeed(PeerRouteDecisionStore.PeerRouteDecisionStore, overrides.peerRouteDecisions),
+      ),
+    );
+  }
+  if (overrides.repositoryIdentities !== undefined) {
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          RepositoryIdentityResolver.RepositoryIdentityResolver,
+          overrides.repositoryIdentities,
+        ),
+      ),
+    );
+  }
+  if (overrides.wrapRemoteDelegation !== undefined) {
+    const wrap = overrides.wrapRemoteDelegation;
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          RemoteDelegation.RemoteDelegation,
+          Effect.map(RemoteDelegation.RemoteDelegation, wrap),
         ),
       ),
     );
@@ -6652,6 +6705,983 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       const prompt = taskPrompt({ task: "/echo-probe alpha", role: "research" });
       assert.isTrue(prompt.startsWith("/echo-probe alpha"), JSON.stringify(prompt));
     });
+  });
+
+  describe("cross-environment model invocation", () => {
+    const gm3EnvId = EnvironmentId.make("env:gm3pro");
+    const gm3InstanceId = ProviderInstanceId.make("codex_codex_byok");
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+
+    const makePeerCatalogStub = (
+      calls: Array<unknown>,
+    ): PeerModelCatalogService.PeerModelCatalogService["Service"] => ({
+      localCatalog: Effect.succeed({
+        environmentId: defaultEnvDescriptor.environmentId,
+        environmentLabel: defaultEnvDescriptor.label,
+        fetchedAt: "2026-12-29T00:00:00.000Z",
+        providers: [],
+      }),
+      listPeerCatalogs: (input) =>
+        Effect.sync(() => {
+          calls.push(input ?? {});
+          return {
+            environments: [
+              {
+                environmentId: gm3EnvId,
+                label: "GM3Pro",
+                status: "reachable" as const,
+                access: "full-access" as const,
+                fetchedAt: "2026-12-29T00:00:00.000Z",
+                partial: false,
+                providers: [
+                  {
+                    providerInstanceId: gm3InstanceId,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex BYOK",
+                    canRunChildTask: true,
+                    quotaStatus: "available" as const,
+                    unavailableReasons: [],
+                    models: [
+                      {
+                        slug: "gpt-6.3-astra",
+                        name: "GPT-6.3 Astra",
+                        quotaStatus: "available" as const,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+        }),
+      evict: () => Effect.void,
+      start: Effect.void,
+    });
+
+    it.effect(
+      "matches bare models across local instances first, auto-routes remote-only models, and fences linked callers",
+      () =>
+        Effect.gen(function* () {
+          const catalogCalls: Array<unknown> = [];
+          const remoteCalls: Array<{
+            readonly target: unknown;
+            readonly extra: unknown;
+          }> = [];
+          const localCommands: Array<OrchestrationV2ServerCommand> = [];
+          const localTask = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+            status: "running",
+          });
+          const remoteTaskId = NodeId.make("node:delegated-task:remote-astra");
+          const remoteTask: OrchestrationV2Subagent = {
+            ...localTask,
+            id: remoteTaskId,
+            providerInstanceId: gm3InstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-6.3-astra",
+            remoteChild: {
+              environmentId: gm3EnvId,
+              label: "GM3Pro",
+              threadId: ThreadId.make("thread:remote-astra"),
+              runId: RunId.make("run:remote-astra"),
+            },
+          };
+          const codexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          });
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            const localCaps = yield* service.capabilities(scope, { search: "astra" });
+            assert.isTrue(
+              localCaps.providers.some(
+                (provider) =>
+                  provider.environmentId === gm3EnvId &&
+                  provider.models.some((model) => model.id === "gpt-6.3-astra"),
+              ),
+            );
+            const linkedScope: McpInvocationScope = {
+              ...scope,
+              client: {
+                sessionId: "peer-session",
+                linked: true,
+                label: "Peer Box",
+                access: "full-access",
+              },
+            };
+            const linkedCaps = yield* service.capabilities(linkedScope, { search: "astra" });
+            assert.isFalse(
+              linkedCaps.providers.some((provider) => provider.environmentId !== undefined),
+            );
+
+            const localRes = yield* service.delegateTask(scope, {
+              task: "Audit auth flow",
+              target: { model: "claude-opus-4-6" },
+              mode: "async",
+              clientRequestId: "local-cross-instance",
+            });
+            assert.equal(localRes.providerInstanceId, claudeInstanceId);
+            assert.equal(localRes.model, "claude-opus-4-6");
+            assert.equal(remoteCalls.length, 0);
+
+            const remoteRes = yield* service.delegateTask(scope, {
+              task: "Review plan",
+              target: { model: "gpt-6.3-astra" },
+              mode: "async",
+              clientRequestId: "remote-auto-route",
+            });
+            assert.equal(remoteRes.taskId, remoteTaskId);
+            assert.equal(remoteCalls.length, 1);
+            assert.deepEqual(remoteCalls[0]?.target, {
+              environmentId: gm3EnvId,
+              providerInstanceId: gm3InstanceId,
+              driverKind: undefined,
+              model: "gpt-6.3-astra",
+              projectId: undefined,
+            });
+
+            const fencedErr = yield* service
+              .delegateTask(linkedScope, {
+                task: "Try transitive hop",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "fenced-hop",
+              })
+              .pipe(Effect.flip);
+            assert.equal(fencedErr.code, "model_unavailable");
+            assert.equal(remoteCalls.length, 1);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                peerModelCatalog: makePeerCatalogStub(catalogCalls),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, input, extra) =>
+                      Effect.sync(() => {
+                        remoteCalls.push({ target: input.target, extra });
+                        return { taskId: remoteTaskId, initialRunStatus: "running" };
+                      }),
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection([
+                              ...(localCommands.length > 0 ? [localTask as never] : []),
+                              ...(remoteCalls.length > 0 ? [remoteTask as never] : []),
+                            ])
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: claudeInstanceId,
+                                modelSelection: {
+                                  instanceId: claudeInstanceId,
+                                  model: "claude-opus-4-6",
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        localCommands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, localTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect(
+      "falls back to local VirtualModel on pre-dispatch unavailability but never on ambiguous replyLost, and routes remote-bound profiles",
+      () =>
+        Effect.gen(function* () {
+          const catalogCalls: Array<unknown> = [];
+          const localCommands: Array<OrchestrationV2ServerCommand> = [];
+          const remoteCalls: Array<{ readonly target: unknown }> = [];
+          let remoteFailureMode: "unreachable" | "replyLost" | "succeed" = "unreachable";
+
+          const fallbackTask: OrchestrationV2Subagent = {
+            ...makeSubagent({
+              id: taskId,
+              threadId: parentThreadId,
+              childThreadId,
+              providerInstanceId: claudeInstanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              model: "claude-opus-4-6",
+              status: "running",
+            }),
+            fallbackAttribution: {
+              requestedEnvironmentId: gm3EnvId,
+              requestedEnvironmentLabel: "GM3Pro",
+              requestedInstanceId: gm3InstanceId,
+              requestedModel: "gpt-6.3-astra",
+              reason: "GM3Pro unreachable",
+              virtualModelId: "backup-vm",
+              resolvedInstanceId: claudeInstanceId,
+              resolvedModel: "claude-opus-4-6",
+            },
+          };
+          const remoteTaskId = NodeId.make("node:delegated-task:profile-remote");
+          const remoteTask: OrchestrationV2Subagent = {
+            ...fallbackTask,
+            id: remoteTaskId,
+            fallbackAttribution: undefined,
+            remoteChild: {
+              environmentId: gm3EnvId,
+              label: "GM3Pro",
+              threadId: ThreadId.make("thread:profile-remote"),
+              runId: RunId.make("run:profile-remote"),
+            },
+          };
+
+          const codexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          });
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            remoteFailureMode = "unreachable";
+            const fallbackRes = yield* service.delegateTask(scope, {
+              task: "Review changes",
+              target: { model: "gpt-6.3-astra" },
+              mode: "async",
+              clientRequestId: "pre-dispatch-fallback",
+            });
+            assert.equal(fallbackRes.providerInstanceId, claudeInstanceId);
+            assert.equal(fallbackRes.fallbackAttribution?.virtualModelId, "backup-vm");
+            assert.equal(localCommands.length, 1);
+            assert.equal(
+              (localCommands[0] as { fallbackAttribution?: { virtualModelId: string } })
+                .fallbackAttribution?.virtualModelId,
+              "backup-vm",
+            );
+
+            remoteFailureMode = "replyLost";
+            const replyLostErr = yield* service
+              .delegateTask(scope, {
+                task: "Review changes again",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "post-send-reply-lost",
+              })
+              .pipe(Effect.flip);
+            assert.equal(replyLostErr.code, "orchestration_error");
+            assert.equal(localCommands.length, 1);
+
+            remoteFailureMode = "succeed";
+            const profileRes = yield* service.delegateTask(scope, {
+              task: "Check design",
+              profile: "astra-review",
+              mode: "async",
+              clientRequestId: "remote-profile",
+            });
+            assert.equal(profileRes.taskId, remoteTaskId);
+            assert.equal(
+              (remoteCalls.at(-1)?.target as { environmentId?: EnvironmentId })?.environmentId,
+              gm3EnvId,
+            );
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                settings: {
+                  virtualModels: {
+                    "backup-vm": {
+                      name: "Backup VM",
+                      binding: { instanceId: claudeInstanceId, model: "claude-opus-4-6" },
+                    },
+                  },
+                  peerProviderPolicies: {
+                    [peerProviderPolicyKey(gm3EnvId, gm3InstanceId)]: {
+                      mode: "virtual-model-fallback",
+                      virtualModelId: "backup-vm",
+                    },
+                  },
+                  delegationProfiles: [
+                    {
+                      id: "profile-astra",
+                      slug: "astra-review",
+                      name: "Astra Reviewer",
+                      environmentId: gm3EnvId,
+                      modelSelection: { instanceId: gm3InstanceId, model: "gpt-6.3-astra" },
+                    },
+                  ],
+                },
+                peerModelCatalog: makePeerCatalogStub(catalogCalls),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, input) => {
+                      remoteCalls.push({ target: input.target });
+                      if (remoteFailureMode === "unreachable") {
+                        return Effect.fail(
+                          new PeerMcpClient.PeerTransportFailure({
+                            code: "orchestration_error",
+                            message: "GM3Pro unreachable",
+                            loss: {
+                              kind: "unreachable",
+                              label: "GM3Pro",
+                              urls: ["https://gm3pro.example"],
+                            },
+                          }),
+                        );
+                      }
+                      if (remoteFailureMode === "replyLost") {
+                        return Effect.fail(
+                          new PeerMcpClient.PeerTransportFailure({
+                            code: "orchestration_error",
+                            message: "Connection dropped after tool request was sent",
+                            loss: { kind: "replyLost" },
+                          }),
+                        );
+                      }
+                      return Effect.succeed({ taskId: remoteTaskId, initialRunStatus: "running" });
+                    },
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection([
+                              ...(localCommands.length > 0 ? [fallbackTask as never] : []),
+                              ...(remoteFailureMode === "succeed" ? [remoteTask as never] : []),
+                            ])
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: claudeInstanceId,
+                                modelSelection: {
+                                  instanceId: claudeInstanceId,
+                                  model: "claude-opus-4-6",
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        localCommands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, fallbackTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect(
+      "pins dispatched remote routes durably across restart/priority change, recovers exact remote receipts, enforces dirty retries, matches repos, and respects explicit fallback & includeLinkedEnvironments=false",
+      () =>
+        Effect.gen(function* () {
+          const envPeerA = EnvironmentId.make("env:peer-a-priority");
+          const envPeerB = EnvironmentId.make("env:peer-b-matching-repo");
+          const remoteProjB = ProjectId.make("project:remote-repo-b");
+          const remoteProjExplicit = ProjectId.make("project:remote-explicit-only");
+          const codexProvider = providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          });
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+          const twoPeerCatalog = (
+            calls: Array<unknown>,
+          ): PeerModelCatalogService.PeerModelCatalogService["Service"] => ({
+            localCatalog: Effect.succeed({
+              environmentId: defaultEnvDescriptor.environmentId,
+              environmentLabel: defaultEnvDescriptor.label,
+              fetchedAt: "2026-12-29T00:00:00.000Z",
+              providers: [],
+            }),
+            listPeerCatalogs: (input) =>
+              Effect.sync(() => {
+                calls.push(input ?? {});
+                return {
+                  environments: [
+                    {
+                      environmentId: envPeerA,
+                      label: "PeerA",
+                      status: "reachable" as const,
+                      access: "full-access" as const,
+                      fetchedAt: "2026-12-29T00:00:00.000Z",
+                      partial: false,
+                      providers: [
+                        {
+                          providerInstanceId: gm3InstanceId,
+                          driverKind: ProviderDriverKind.make("codex"),
+                          displayName: "Codex A",
+                          canRunChildTask: true,
+                          quotaStatus: "available" as const,
+                          unavailableReasons: [],
+                          models: [
+                            {
+                              slug: "gpt-6.3-astra",
+                              name: "GPT-6.3 Astra",
+                              quotaStatus: "available" as const,
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                    {
+                      environmentId: envPeerB,
+                      label: "PeerB",
+                      status: "reachable" as const,
+                      access: "full-access" as const,
+                      fetchedAt: "2026-12-29T00:00:00.000Z",
+                      partial: false,
+                      providers: [
+                        {
+                          providerInstanceId: gm3InstanceId,
+                          driverKind: ProviderDriverKind.make("codex"),
+                          displayName: "Codex B",
+                          canRunChildTask: true,
+                          quotaStatus: "available" as const,
+                          unavailableReasons: [],
+                          models: [
+                            {
+                              slug: "gpt-6.3-astra",
+                              name: "GPT-6.3 Astra",
+                              quotaStatus: "available" as const,
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                };
+              }),
+            evict: () => Effect.void,
+            start: Effect.void,
+          });
+
+          // 1. Matching repo on PeerB beats higher routing priority on PeerA, and durable SQLite pin survives service re-instantiation after replyLost.
+          const repoCalls: Array<EnvironmentId> = [];
+          const peerForwardingStub = {
+            call: (_scope: unknown, _tool: unknown, envId: EnvironmentId) =>
+              Effect.sync(() => {
+                repoCalls.push(envId);
+                return {
+                  projects:
+                    envId === envPeerB
+                      ? [
+                          {
+                            id: remoteProjB,
+                            title: "Matched Repo",
+                            workspaceRoot: "/remote/repo",
+                            repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+                          },
+                        ]
+                      : [],
+                  nextCursor: null,
+                };
+              }),
+          } as unknown as PeerForwarding.PeerForwarding["Service"];
+          const repoIdStub = {
+            resolve: () =>
+              Effect.succeed({
+                canonicalKey: "github.com/acme/app",
+                locator: "https://github.com/acme/app.git",
+              }),
+          } as unknown as RepositoryIdentityResolver.RepositoryIdentityResolver["Service"];
+
+          const remoteDispatches: Array<{
+            readonly envId: EnvironmentId;
+            readonly extra: RemoteDelegation.RemoteDelegationExtra | undefined;
+          }> = [];
+          const replyLostTaskId = NodeId.make("node:delegated-task:pinned-replay");
+          const replyLostTask: OrchestrationV2Subagent = {
+            ...makeSubagent({
+              id: replyLostTaskId,
+              threadId: parentThreadId,
+              childThreadId,
+              providerInstanceId: gm3InstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-6.3-astra",
+              status: "running",
+            }),
+            remoteChild: {
+              environmentId: envPeerB,
+              label: "PeerB",
+              threadId: ThreadId.make("thread:remote-peer-b"),
+              runId: RunId.make("run:remote-peer-b"),
+            },
+          };
+          const wrapParentProject = (real: ProjectService.ProjectService["Service"]) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: (id) =>
+                id === parentProjection([]).thread.projectId
+                  ? Effect.succeedSome({
+                      id,
+                      title: "Acme App",
+                      workspaceRoot: "/workspace/acme-app",
+                      repositoryIdentity: {
+                        canonicalKey: "github.com/acme/app",
+                        locator: {
+                          source: "git-remote",
+                          remoteName: "origin",
+                          remoteUrl: "https://github.com/acme/app.git",
+                        },
+                      },
+                      defaultModelSelection: null,
+                      scripts: [],
+                      createdAt: "2026-12-29T00:00:00.000Z",
+                      updatedAt: "2026-12-29T00:00:00.000Z",
+                      deletedAt: null,
+                    })
+                  : real.getById(id),
+            });
+          const buildRepoLayer = (
+            priority: ReadonlyArray<EnvironmentId>,
+            failWithReplyLost: boolean,
+          ) =>
+            layerOrchestratorMcp({
+              providers: [codexProvider, claudeProvider],
+              adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+              settings: { peerModelRoutingPriority: priority },
+              peerModelCatalog: twoPeerCatalog([]),
+              peerForwarding: peerForwardingStub,
+              repositoryIdentities: repoIdStub,
+              wrapProjects: wrapParentProject,
+              wrapRemoteDelegation: (real) =>
+                RemoteDelegation.RemoteDelegation.of({
+                  ...real,
+                  delegate: (_scope, input, extra) => {
+                    remoteDispatches.push({ envId: input.target.environmentId, extra });
+                    if (failWithReplyLost) {
+                      return Effect.fail(
+                        new PeerMcpClient.PeerTransportFailure({
+                          code: "orchestration_error",
+                          message: "Dropped before reply",
+                          loss: { kind: "replyLost" },
+                        }),
+                      );
+                    }
+                    return Effect.succeed({ taskId: replyLostTaskId, initialRunStatus: "running" });
+                  },
+                }),
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  getThreadRecords: () =>
+                    Effect.succeed(parentProjection([replyLostTask as never])),
+                }),
+            });
+
+          // First instance: PeerA has higher priority, PeerB has matching repo -> picks PeerB, passes remoteProjectId, hits replyLost.
+          const firstErr = yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service
+              .delegateTask(scope, {
+                task: "Run on matched repo",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "durable-pin-req-1",
+              })
+              .pipe(Effect.flip);
+          }).pipe(Effect.provide(buildRepoLayer([envPeerA, envPeerB], true)));
+          assert.equal(firstErr.code, "orchestration_error");
+          assert.equal(remoteDispatches[0]?.envId, envPeerB);
+          assert.equal(remoteDispatches[0]?.extra?.remoteProjectId, remoteProjB);
+
+          // Second fresh service instance (simulating restart against same SQLite) with flipped priority: MUST replay to pinned PeerB!
+          const replayed = yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.delegateTask(scope, {
+              task: "Run on matched repo",
+              target: { model: "gpt-6.3-astra" },
+              mode: "async",
+              clientRequestId: "durable-pin-req-1",
+            });
+          }).pipe(Effect.provide(buildRepoLayer([envPeerA], false)));
+          assert.equal(replayed.taskId, replyLostTaskId);
+          assert.equal(remoteDispatches[1]?.envId, envPeerB);
+          assert.equal(remoteDispatches[1]?.extra?.remoteProjectId, remoteProjB);
+
+          // 2. Exact remote receipt recovery handles `:`, `/`, Unicode, and prefix collisions without re-launching.
+          const specialKeys = ["job", "job-2", "job:1", "job/1", "评审"] as const;
+          const exactTasks = new Map<NodeId, OrchestrationV2Subagent>();
+          const receiptIds = new Set<CommandId>();
+          for (const reqKey of specialKeys) {
+            const rCmd = CommandId.make(
+              `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(reqKey)}`,
+            );
+            receiptIds.add(rCmd);
+            const derivedId = IdAllocator.derive.delegatedTaskNode({ commandId: rCmd });
+            exactTasks.set(derivedId, {
+              ...replyLostTask,
+              id: derivedId,
+            });
+          }
+          const missingCmd = CommandId.make(
+            `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent("missing-task-key")}`,
+          );
+          receiptIds.add(missingCmd);
+          let unexpectedRemoteLaunch = 0;
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            for (const reqKey of specialKeys) {
+              const recovered = yield* service.delegateTask(scope, {
+                task: "Recover receipt",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: reqKey,
+              });
+              const rCmd = CommandId.make(
+                `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(reqKey)}`,
+              );
+              assert.equal(
+                recovered.taskId,
+                IdAllocator.derive.delegatedTaskNode({ commandId: rCmd }),
+              );
+            }
+            const missingErr = yield* service
+              .delegateTask(scope, {
+                task: "Missing receipt task",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "missing-task-key",
+              })
+              .pipe(Effect.flip);
+            assert.equal(missingErr.code, "orchestration_error");
+            assert.equal(unexpectedRemoteLaunch, 0);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: () => {
+                      unexpectedRemoteLaunch += 1;
+                      return Effect.die("must not launch duplicate task");
+                    },
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: (cmdId) => Effect.succeed(receiptIds.has(cmdId)),
+                    getThreadRecords: (_tid, _fields, filter) =>
+                      Effect.succeed(
+                        parentProjection(
+                          (filter?.subagentIds ?? [])
+                            .map((id) => exactTasks.get(id))
+                            .filter((t): t is OrchestrationV2Subagent => t !== undefined) as never,
+                        ),
+                      ),
+                  }),
+              }),
+            ),
+          );
+
+          // 3. Dirty workspace rejection never creates a replay bypass; same clientRequestId re-runs guard & honors mode choice.
+          const dirtyRemotePrompts: Array<string | undefined> = [];
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const firstDirty = yield* service
+              .delegateTask(scope, {
+                task: "Review dirty repo",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "dirty-req-1",
+              })
+              .pipe(Effect.flip);
+            assert.equal(firstDirty.code, "workspace_dirty_confirmation_required");
+
+            // Retrying exact same clientRequestId in auto mode MUST reject again.
+            const secondDirty = yield* service
+              .delegateTask(scope, {
+                task: "Review dirty repo",
+                target: { model: "gpt-6.3-astra" },
+                mode: "async",
+                clientRequestId: "dirty-req-1",
+              })
+              .pipe(Effect.flip);
+            assert.equal(secondDirty.code, "workspace_dirty_confirmation_required");
+            assert.equal(dirtyRemotePrompts.length, 0);
+
+            // Retrying same clientRequestId with attach-local-diff attaches the diff and succeeds.
+            const withDiff = yield* service.delegateTask(scope, {
+              task: "Review dirty repo",
+              target: { model: "gpt-6.3-astra" },
+              workspaceContextMode: "attach-local-diff",
+              mode: "async",
+              clientRequestId: "dirty-req-1",
+            });
+            assert.equal(withDiff.taskId, replyLostTaskId);
+            assert.include(dirtyRemotePrompts[0] ?? "", "local_uncommitted_diff");
+
+            // Retrying a fresh dirty request with remote-repo-only proceeds without diff.
+            const remoteOnly = yield* service.delegateTask(scope, {
+              task: "Review dirty repo",
+              target: { model: "gpt-6.3-astra" },
+              workspaceContextMode: "remote-repo-only",
+              mode: "async",
+              clientRequestId: "dirty-req-2",
+            });
+            assert.equal(remoteOnly.taskId, replyLostTaskId);
+            assert.notInclude(dirtyRemotePrompts[1] ?? "", "local_uncommitted_diff");
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                peerModelCatalog: makePeerCatalogStub([]),
+                wrapProjects: wrapParentProject,
+                wrapGit: (real) =>
+                  GitVcsDriver.GitVcsDriver.of({
+                    ...real,
+                    execute: ((cmd: { readonly args: ReadonlyArray<string> }) => {
+                      const ok = (stdout: string) =>
+                        Effect.succeed({
+                          code: 0,
+                          exitCode: 0 as never,
+                          stdout,
+                          stderr: "",
+                          stdoutTruncated: false,
+                          stderrTruncated: false,
+                        });
+                      if (cmd.args[0] === "rev-parse") return ok("true\n");
+                      if (cmd.args[0] === "status") return ok(" M app.ts\0");
+                      if (cmd.args[0] === "diff" && !cmd.args.includes("--cached")) {
+                        return ok("diff --git a/app.ts b/app.ts\n@@ -1 +1 @@\n-old\n+new\n");
+                      }
+                      return ok("");
+                    }) as GitVcsDriver.GitVcsDriver["Service"]["execute"],
+                  }),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, _input, extra) => {
+                      dirtyRemotePrompts.push(extra?.remotePrompt);
+                      return Effect.succeed({
+                        taskId: replyLostTaskId,
+                        initialRunStatus: "running",
+                      });
+                    },
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: () =>
+                      Effect.succeed(parentProjection([replyLostTask as never])),
+                  }),
+              }),
+            ),
+          );
+
+          // 4. Explicit remote PeerLinkExpiredFailure falls back cleanly (no leaked remote projectId/options, sanitized reason),
+          //    replaying with local receipt NEVER calls remote again, and includeLinkedEnvironments=false skips peer calls.
+          const expiredLocalCommands: Array<OrchestrationV2ServerCommand> = [];
+          const expiredLocalReceipts = new Set<CommandId>();
+          let expiredRemoteAttempts = 0;
+          const capCatalogCalls: Array<unknown> = [];
+          const localFallbackTask: OrchestrationV2Subagent = {
+            ...makeSubagent({
+              id: taskId,
+              threadId: parentThreadId,
+              childThreadId,
+              providerInstanceId: claudeInstanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              model: "claude-opus-4-6",
+              status: "running",
+            }),
+            fallbackAttribution: {
+              requestedEnvironmentId: gm3EnvId,
+              requestedEnvironmentLabel: "GM3Pro",
+              requestedInstanceId: gm3InstanceId,
+              requestedModel: "gpt-6.3-astra",
+              reason: "GM3Pro: linked environment session expired.",
+              virtualModelId: "backup-vm",
+              resolvedInstanceId: claudeInstanceId,
+              resolvedModel: "claude-opus-4-6",
+            },
+          };
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            // includeLinkedEnvironments: false skips peer queries even when remote profiles exist.
+            const capsOff = yield* service.capabilities(scope, {
+              search: "astra",
+              includeLinkedEnvironments: false,
+            });
+            assert.equal(capCatalogCalls.length, 0);
+            assert.isFalse(capsOff.providers.some((p) => p.environmentId !== undefined));
+
+            // Explicit remote request with remote projectId + remote-only option hits expired link -> local fallback cleanly.
+            const fellBack = yield* service.delegateTask(scope, {
+              task: "Run on expired peer",
+              target: {
+                environmentId: gm3EnvId,
+                projectId: remoteProjExplicit,
+                providerInstanceId: gm3InstanceId,
+                model: "gpt-6.3-astra",
+                options: [{ id: "reasoningEffort", value: "xhigh" }],
+              },
+              mode: "async",
+              clientRequestId: "expired-explicit-fallback",
+            });
+            assert.equal(fellBack.providerInstanceId, claudeInstanceId);
+            assert.equal(expiredRemoteAttempts, 1);
+            const dispatched = expiredLocalCommands[0] as {
+              readonly projectId?: ProjectId;
+              readonly modelSelection: { readonly options?: ReadonlyArray<unknown> };
+              readonly fallbackAttribution?: { readonly reason: string };
+            };
+            assert.equal(dispatched.projectId, undefined);
+            assert.equal(dispatched.modelSelection.options, undefined);
+            assert.notInclude(dispatched.fallbackAttribution?.reason ?? "", "https://");
+            assert.include(dispatched.fallbackAttribution?.reason ?? "", "expired");
+
+            // Replaying the exact same explicit remote request after local receipt exists MUST NOT call remote again.
+            const localReplay = yield* service.delegateTask(scope, {
+              task: "Run on expired peer",
+              target: {
+                environmentId: gm3EnvId,
+                projectId: remoteProjExplicit,
+                providerInstanceId: gm3InstanceId,
+                model: "gpt-6.3-astra",
+                options: [{ id: "reasoningEffort", value: "xhigh" }],
+              },
+              mode: "async",
+              clientRequestId: "expired-explicit-fallback",
+            });
+            assert.equal(localReplay.providerInstanceId, claudeInstanceId);
+            assert.equal(expiredRemoteAttempts, 1);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                settings: {
+                  virtualModels: {
+                    "backup-vm": {
+                      name: "Backup VM",
+                      binding: { instanceId: claudeInstanceId, model: "claude-opus-4-6" },
+                    },
+                  },
+                  peerProviderPolicies: {
+                    [peerProviderPolicyKey(gm3EnvId, gm3InstanceId)]: {
+                      mode: "virtual-model-fallback",
+                      virtualModelId: "backup-vm",
+                    },
+                  },
+                  delegationProfiles: [
+                    {
+                      id: "profile-remote-cap",
+                      slug: "astra-cap",
+                      name: "Astra Cap",
+                      environmentId: gm3EnvId,
+                      modelSelection: { instanceId: gm3InstanceId, model: "gpt-6.3-astra" },
+                    },
+                  ],
+                },
+                peerModelCatalog: makePeerCatalogStub(capCatalogCalls),
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: () => {
+                      expiredRemoteAttempts += 1;
+                      return Effect.fail(
+                        new PeerMcpClient.PeerLinkExpiredFailure({
+                          code: "capability_denied",
+                          message: "Expired token at https://secret-host.internal/mcp",
+                        }),
+                      );
+                    },
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: (cmdId) => Effect.succeed(expiredLocalReceipts.has(cmdId)),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection(
+                              expiredLocalCommands.length > 0 ? [localFallbackTask as never] : [],
+                            )
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: claudeInstanceId,
+                                modelSelection: {
+                                  instanceId: claudeInstanceId,
+                                  model: "claude-opus-4-6",
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        expiredLocalCommands.push(command);
+                        if ("commandId" in command && command.commandId !== undefined) {
+                          expiredLocalReceipts.add(command.commandId);
+                        }
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, localFallbackTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
   });
 });
 

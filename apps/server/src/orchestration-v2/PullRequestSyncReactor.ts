@@ -577,6 +577,9 @@ export const make = Effect.gen(function* () {
   const requested = new Set<string>();
   // Requests arriving during a host read wait for the next sweep.
   const pendingRequests = new Set<string>();
+  // A synced event can repeat a link an earlier sweep already synced, so it only reads while
+  // any projected entry for the link is still missing its snapshot.
+  const pendingUnsynced = new Set<string>();
   // Observed states from reader/lookup streams skip forced host reads when snapshots already match.
   const pendingStateChanges = new Map<string, Map<string, ObservedPullRequestState>>();
   // PR keys wait in `pendingRequests` for one queued sweep, so a burst of links (an agent
@@ -653,6 +656,7 @@ export const make = Effect.gen(function* () {
     if (
       scope === "requested" &&
       pendingRequests.size === 0 &&
+      pendingUnsynced.size === 0 &&
       pendingStateChanges.size === 0 &&
       requested.size === 0
     )
@@ -693,13 +697,18 @@ export const make = Effect.gen(function* () {
       const untargetedKey = threadPullRequestKeyOf({ ...link, target: undefined });
       const explicitRequest = pendingRequests.has(exactKey) || pendingRequests.has(untargetedKey);
       if (!explicitRequest) {
-        const observed = [
-          ...(pendingStateChanges.get(exactKey)?.values() ?? []),
-          ...(untargetedKey === exactKey
-            ? []
-            : (pendingStateChanges.get(untargetedKey)?.values() ?? [])),
-        ];
-        if (!observed.some((state) => groupNeedsObservedStateSync(entries, state))) continue;
+        const unsyncedRequested =
+          (pendingUnsynced.has(exactKey) || pendingUnsynced.has(untargetedKey)) &&
+          entries.some((entry) => entry.link.snapshot === null);
+        if (!unsyncedRequested) {
+          const observed = [
+            ...(pendingStateChanges.get(exactKey)?.values() ?? []),
+            ...(untargetedKey === exactKey
+              ? []
+              : (pendingStateChanges.get(untargetedKey)?.values() ?? [])),
+          ];
+          if (!observed.some((state) => groupNeedsObservedStateSync(entries, state))) continue;
+        }
       }
       requested.add(key);
       // A new request reads at once; a failure after it backs off further, not from the start.
@@ -707,6 +716,7 @@ export const make = Effect.gen(function* () {
       if (failed !== undefined) failedReads.set(key, { ...failed, retryAtMs: nowMs });
     }
     pendingRequests.clear();
+    pendingUnsynced.clear();
     pendingStateChanges.clear();
 
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
@@ -1066,7 +1076,7 @@ export const make = Effect.gen(function* () {
         ) {
           continue;
         }
-        yield* requestSync(link);
+        yield* requestUnsyncedSync(link);
       }
     },
     Effect.catchCause(logSkipped("pull request refresh after link update skipped", {})),
@@ -1214,10 +1224,19 @@ export const make = Effect.gen(function* () {
     return worker.enqueue("requested");
   };
 
+  const requestUnsyncedSync = (key: ThreadPullRequestKey) =>
+    Effect.suspend(() => {
+      const requestKey = threadPullRequestKeyOf(key);
+      if (pendingRequests.has(requestKey)) return Effect.void;
+      pendingUnsynced.add(requestKey);
+      return enqueueRequestedSweep();
+    });
+
   const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key) =>
     Effect.suspend(() => {
       const requestKey = threadPullRequestKeyOf(key);
       pendingRequests.add(requestKey);
+      pendingUnsynced.delete(requestKey);
       pendingStateChanges.delete(requestKey);
       return enqueueRequestedSweep();
     });
