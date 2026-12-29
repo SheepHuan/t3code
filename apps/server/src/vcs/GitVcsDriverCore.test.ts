@@ -1630,24 +1630,44 @@ describe("pullCurrentBranch", () => {
         }
         yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
 
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fetchCommands: Array<ReadonlyArray<string>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+            fetchCommands.push(command.args.map(String));
+          }
+          return delegate.spawn(command);
+        });
         const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(HostProcess.Platform, platform),
         );
-        let statusFetchCalls = 0;
-        const tracer = Tracer.make({
-          span(options) {
-            const span = new Tracer.NativeSpan(options);
-            if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
-            return span;
-          },
-        });
-        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
-        const fetchesAfterFirst = statusFetchCalls;
-        yield* TestClock.adjust("31 seconds");
-        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
-        const pollFetches = statusFetchCalls - fetchesAfterFirst;
-        if (platform === "win32") assert.isAtLeast(pollFetches, 2);
-        else assert.equal(pollFetches, 1);
+        yield* driver
+          .statusDetailsRemote(cwd)
+          .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+        const expectedRefspecs = [initialBranch, ...extraBranches].map(
+          (branch) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+        );
+        const explicitBatches = [
+          ...new Map(
+            fetchCommands
+              .map((args) =>
+                args.slice(args.lastIndexOf("--") + 2).filter((arg) => arg.startsWith("+refs/")),
+              )
+              .filter((refspecs) => refspecs.length > 0)
+              .map((refspecs) => [refspecs.join("\0"), refspecs] as const),
+          ).values(),
+        ];
+        const batchChars = (batch: ReadonlyArray<string>) =>
+          batch.reduce((sum, refspec) => sum + refspec.length + 1, 0);
+        if (platform === "win32") {
+          assert.isAtLeast(explicitBatches.length, 2);
+          for (const batch of explicitBatches) assert.isTrue(batchChars(batch) <= 16_000);
+        } else {
+          assert.equal(explicitBatches.length, 1);
+          assert.isTrue(batchChars(explicitBatches[0]!) > 16_000);
+        }
+        assert.sameMembers(explicitBatches.flat(), expectedRefspecs);
       }).pipe(Effect.provide(layerTest)),
   );
 

@@ -3179,9 +3179,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         entry.kind === "negative" ? [entry.refspec] : [],
       );
       const maxBatchChars =
-        hostPlatform === "win32"
-          ? FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32
-          : FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX;
+        hostPlatform === "darwin" || hostPlatform === "linux"
+          ? FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX
+          : FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32;
       return {
         configuredRefspecsKey: configured.configuredRefspecsKey,
         fallback: {
