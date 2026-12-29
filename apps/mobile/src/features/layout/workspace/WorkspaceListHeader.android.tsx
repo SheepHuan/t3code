@@ -79,7 +79,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     return () => subscription.remove();
   }, [closeSearch, searching, listFocused, navigation, isTabActive]);
 
-  const title = selection ? t("Threads") : "T3 Code";
+  const title = "T3 Code";
   const menu: AppBarMenu | undefined =
     props.filter && props.filter.items.length > 0
       ? {

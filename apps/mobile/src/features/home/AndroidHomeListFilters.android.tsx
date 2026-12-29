@@ -61,12 +61,19 @@ export function AndroidHomeListFilters(
   const showEnvPill = props.environments.length > 1 || envFilter.isFiltered;
 
   if (!props.compact) {
-    return showEnvPill ? (
-      <GlobalEnvironmentPill onManageEnvironments={props.onOpenEnvironments} />
-    ) : (
-      <Text textRole="title" numberOfLines={1} className="font-t3-semibold text-foreground">
-        {gt`Threads`}
-      </Text>
+    return (
+      <View className="min-w-0 flex-1 flex-row items-center gap-2">
+        <Text
+          textRole="title"
+          numberOfLines={1}
+          className="shrink-0 font-t3-semibold text-foreground"
+        >
+          T3 Code
+        </Text>
+        {showEnvPill ? (
+          <GlobalEnvironmentPill compact onManageEnvironments={props.onOpenEnvironments} />
+        ) : null}
+      </View>
     );
   }
 

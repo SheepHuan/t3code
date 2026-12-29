@@ -273,15 +273,17 @@ it("consolidates header filters into GlobalEnvironmentPill + 2-icon Filter/Searc
   };
   const click = (label: string) => act(() => button(label).click());
 
-  // Multi-environment header shows GlobalEnvironmentPill on the left and Filter & View + Search on the right (no overflow More).
+  // Multi-environment header shows "T3 Code" + GlobalEnvironmentPill on the left and Filter & View + Search on the right (no overflow More).
+  expect(rootElement.textContent).toContain("T3 Code");
   expect(button("Filter environments").textContent).toBe("All environments");
   expect(button("Filter and view")).toBeDefined();
   expect(button("Search")).toBeDefined();
   expect(findButton("More actions")).toBeUndefined();
 
-  // Single-environment unfiltered header collapses the environment pill into the clean "Threads" title.
+  // Single-environment unfiltered header hides the environment pill and keeps the clean "T3 Code" brand title.
   act(() => root.render(<Probe searching={false} envList={environments.slice(0, 1)} />));
-  expect(rootElement.textContent).toContain("Threads");
+  expect(rootElement.textContent).toContain("T3 Code");
+  expect(findButton("Filter environments")).toBeUndefined();
 
   // Open the unified HomeFilterSheet from the Filter & View button and verify shelfCounts + grouping + repositories.
   act(() => root.render(<Probe searching={false} />));
