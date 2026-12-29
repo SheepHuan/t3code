@@ -260,7 +260,10 @@ const FETCH_MISSING_REMOTE_REF_PATTERN = /couldn't find remote ref/iu;
 const FETCH_LS_REMOTE_BATCH_SIZE = 64;
 const FETCH_LS_REMOTE_CONCURRENCY = 4;
 const FETCH_SURVIVING_REFSPECS_CACHE_TTL = Duration.minutes(15);
-const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS = 16_000;
+const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32 = 16_000;
+// Windows CreateProcess caps the full command line near 32k characters; POSIX leaves room for
+// one fetch to carry the repository's exact refspecs in a single network round trip.
+const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX = 128_000;
 
 function parseFetchRefspec(
   refspec: string,
@@ -291,6 +294,7 @@ function remoteRefExists(src: string, existingRefs: ReadonlySet<string>): boolea
 function batchExplicitFetchRefspecs(
   positive: readonly string[],
   negative: readonly string[],
+  maxBatchChars = FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32,
 ): ReadonlyArray<ReadonlyArray<string>> {
   if (positive.length === 0) return [];
   const negativeChars = negative.reduce((sum, item) => sum + item.length + 1, 0);
@@ -299,7 +303,7 @@ function batchExplicitFetchRefspecs(
   let currentChars = negativeChars;
   for (const item of positive) {
     const nextChars = currentChars + item.length + 1;
-    if (current.length > 0 && nextChars > FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS) {
+    if (current.length > 0 && nextChars > maxBatchChars) {
       batches.push([...current, ...negative]);
       current = [item];
       currentChars = negativeChars + item.length + 1;
@@ -3174,11 +3178,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const negative = surviving.flatMap((entry) =>
         entry.kind === "negative" ? [entry.refspec] : [],
       );
+      const maxBatchChars =
+        hostPlatform === "win32"
+          ? FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_WIN32
+          : FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS_POSIX;
       return {
         configuredRefspecsKey: configured.configuredRefspecsKey,
         fallback: {
           kind: "refspecs" as const,
-          batches: batchExplicitFetchRefspecs(positive, negative),
+          batches: batchExplicitFetchRefspecs(positive, negative, maxBatchChars),
         },
       };
     });

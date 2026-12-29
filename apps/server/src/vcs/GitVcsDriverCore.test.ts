@@ -1604,6 +1604,53 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["darwin", "win32"] as const)(
+    "batches surviving fetch refspecs for the platform command-line limit (%s)",
+    (platform) =>
+      Effect.gen(function* () {
+        const { cwd, remote, remoteHead, initialBranch } = yield* cloneBehindRemote;
+        const extraBranches = Array.from(
+          { length: 60 },
+          (_, index) => `feature/${String(index).padStart(2, "0")}-${"x".repeat(110)}`,
+        );
+        yield* gitWithStdin(
+          remote,
+          ["--git-dir", remote, "update-ref", "--stdin"],
+          `${extraBranches.map((branch) => `create refs/heads/${branch} ${remoteHead}`).join("\n")}\n`,
+        );
+        const deletedRefspec = "+refs/heads/deleted-feature:refs/remotes/origin/deleted-feature";
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        for (const branch of [initialBranch, ...extraBranches]) {
+          yield* git(cwd, [
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+          ]);
+        }
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(HostProcess.Platform, platform),
+        );
+        let statusFetchCalls = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
+            return span;
+          },
+        });
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        const fetchesAfterFirst = statusFetchCalls;
+        yield* TestClock.adjust("31 seconds");
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        const pollFetches = statusFetchCalls - fetchesAfterFirst;
+        if (platform === "win32") assert.isAtLeast(pollFetches, 2);
+        else assert.equal(pollFetches, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "skips remote fetch on known non-default branches when refreshUpstreamOnlyOnDefaultBranch is enabled",
     () =>
