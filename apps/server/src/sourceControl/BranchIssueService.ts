@@ -33,7 +33,10 @@ export class BranchIssueService extends Context.Service<
     readonly read: (
       input: BranchIssuesInput & { readonly url: string },
     ) => Effect.Effect<BranchIssueDetail, BranchIssueError>;
-    readonly update: (input: BranchIssuesUpdateInput) => Effect.Effect<void, BranchIssueError>;
+    readonly update: (
+      input: BranchIssuesUpdateInput,
+      options?: { readonly requireCurrent?: boolean },
+    ) => Effect.Effect<void, BranchIssueError>;
     readonly branches: (
       input: typeof IssueBranchesInput.Type,
     ) => Effect.Effect<typeof IssueBranchesResult.Type, BranchIssueError>;
@@ -222,7 +225,7 @@ const make = Effect.gen(function* () {
     ),
   );
   const update = Effect.fn("BranchIssueService.update")(
-    function* (input: BranchIssuesUpdateInput) {
+    function* (input: BranchIssuesUpdateInput, options?: { readonly requireCurrent?: boolean }) {
       const handle = yield* resolve(input);
       if (
         input.action === "associate" &&
@@ -242,7 +245,7 @@ const make = Effect.gen(function* () {
             ? new Map<string, BranchIssue>()
             : new Map((yield* stored(input.cwd, handle.key)).map((issue) => [issue.url, issue]));
           const remote = handle.capability.list
-            ? yield* handle.capability.list({ ...input, context: handle.context })
+            ? yield* handle.capability.list({ ...input, ...options, context: handle.context })
             : [];
           const existingIssues = handle.capability.list ? remote : [...current.values()];
           if (

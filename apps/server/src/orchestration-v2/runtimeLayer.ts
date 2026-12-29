@@ -75,6 +75,8 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as McmRelease from "../work-items/McmReleaseService.ts";
+import * as MeituanRelease from "../workflows/MeituanRelease.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -370,17 +372,6 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
 const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
 );
-const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerThreadLaunchProvided,
-      layerThreadManagementProvided,
-      ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
-    ).pipe(Layer.provideMerge(layerProjectService)),
-  ),
-  // Layers memoize by reference, so these are the links Settings and agents use.
-  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
-);
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
@@ -404,6 +395,34 @@ const layerWorkItemsProvided = WorkItems.layer.pipe(
     Layer.mergeAll(layerThreadLaunchProvided, layerThreadManagementProvided, ProjectStore.layer),
   ),
   Layer.provide(layerTextGenerationProvided),
+);
+const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
+  Layer.provideMerge(
+    MeituanRelease.layer.pipe(
+      Layer.provide(McmRelease.layer),
+      Layer.provide(
+        Layer.mergeAll(
+          layerWorkspaceFoldersProvided,
+          layerWorkspaceResolver,
+          layerWorkItemsProvided,
+          ProcessRunner.layer,
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(GitVcsDriver.layer, ProjectStore.layer, ProjectionStore.layer),
+          ),
+        ),
+      ),
+    ),
+  ),
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
+    ).pipe(Layer.provideMerge(layerProjectService)),
+  ),
+  // Layers memoize by reference, so these are the links Settings and agents use.
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
 );
 const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(

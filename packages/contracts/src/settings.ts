@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import { MeituanReleaseDefaults } from "./meituanRelease.ts";
 import { IssueProjectSources } from "./issues.ts";
 import { isManagedSettingPath, type ManagedPolicySummary } from "./managedPolicy.ts";
 import * as Struct from "effect/Struct";
@@ -2201,6 +2202,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   removedProviderInstances: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  meituanReleaseDefaults: MeituanReleaseDefaults.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   meituanIntegrationEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   meituanSourceControlEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -3083,6 +3087,7 @@ export const ServerSettingsPatch = Schema.Struct({
   /** Merges per host, replacing patched fields whole; redaction markers retain secrets, empty secrets remove them. A non-empty token map keeps the saved tokens of hosts it omits; an empty map clears them all. */
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   issueProjectSources: Schema.optionalKey(IssueProjectSources),
+  meituanReleaseDefaults: Schema.optionalKey(MeituanReleaseDefaults),
   meituanIntegrationEnabled: Schema.optionalKey(Schema.Boolean),
   meituanSourceControlEnabled: Schema.optionalKey(Schema.Boolean),
   meituanRequirementsEnabled: Schema.optionalKey(Schema.Boolean),

@@ -2,7 +2,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ThreadId, WorkItemId } from "@t3tools/contracts";
+import * as Release from "./MeituanRelease.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -4413,4 +4414,165 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
       [effects],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "meituan release waits for both changed repositories and reuses prod jobs across restarts",
+  () =>
+    Effect.gen(function* () {
+      const { boot, forge, agents } = yield* harness();
+      const actual = ["api", "web", "docs"].map((alias, index) => ({
+        alias,
+        repository: "team/" + alias,
+        cwd: "/repo/" + alias,
+        branch: "feature",
+        headSha: "f".repeat(40),
+        dirty: index === 0,
+        changed: index !== 2,
+      }));
+      const input = {
+        threadId: ThreadId.make("release-thread"),
+        repairLimit: 2,
+        repositories: actual.slice(0, 2).map(({ repository, branch, headSha }, i) => ({
+          repository,
+          branch,
+          headSha,
+          source: i === 0 ? ("master" as const) : ("latest-tag" as const),
+          releases: [repository.split("/")[1]!],
+        })),
+      };
+      const seen: string[] = [];
+      const deliveries: string[] = [];
+      const jobs: string[] = [];
+      const sha = "a".repeat(40);
+      const listReleases = (repository: string) =>
+        Effect.sync(() => {
+          seen.push(repository);
+          return [repository.split("/")[1]!];
+        });
+      const targets = yield* Release.selectTargets(input, actual, listReleases);
+      assert.deepStrictEqual(seen, ["team/api", "team/web"]);
+      const unchanged = {
+        ...input,
+        repositories: [{ ...input.repositories[0]!, repository: "team/docs" }],
+      };
+      yield* Effect.flip(Release.selectTargets(unchanged, actual, listReleases));
+      assert.deepStrictEqual(seen, ["team/api", "team/web"]);
+      let loseResponse = false;
+      const bound: string[] = [];
+      const def = Release.definition({
+        mcm: {
+          scope: () => Effect.succeed({ id: WorkItemId.make("delivery"), revision: 1, plans: [] }),
+          bind: (_, __, artifacts, window, id) =>
+            Effect.sync(() => {
+              assert.deepStrictEqual(
+                artifacts.map((a) => a.release),
+                ["api", "web"],
+              );
+              assert.deepStrictEqual(window, {
+                start: "2099-12-30 23:30",
+                end: "2099-12-31 00:30",
+              });
+              bound.push(id);
+              return undefined;
+            }),
+        },
+        plan: () => Effect.succeed({ projectId: ProjectId.make("p1"), targets }),
+        pushed: () => Effect.succeed(targets),
+        prep: {
+          findIssue: () => Effect.succeed("https://ones.sankuai.com/issue/1"),
+          ensureBinding: (repo, issue) =>
+            Effect.sync(() => {
+              deliveries.push(repo.alias + " " + issue);
+            }),
+          ensurePr: (_, repo) =>
+            Effect.succeed({
+              url: "https://git.sankuai.com/" + repo.repository + "/pull/" + (loseResponse ? 2 : 1),
+              number: loseResponse ? 2 : 1,
+            }),
+          recordDelivery: () => Effect.void,
+        },
+        review: () => Effect.succeed({ state: "passed", failures: [] }),
+        assign: () => Effect.undefined,
+        merged: (_, repo) =>
+          Effect.sync(() => {
+            deliveries.push(repo.alias + " merged");
+            return sha;
+          }),
+        build: {
+          listReleases,
+          resolveTag: () => Effect.succeed("release-v2.0"),
+          submit: ({ release, ref }, claim) =>
+            Effect.gen(function* () {
+              if (claim) yield* claim;
+              assert.deepStrictEqual(deliveries.slice(-2), ["api merged", "web merged"]);
+              jobs.push(release + " " + ref.kind);
+              if (loseResponse)
+                return yield* new Workflows.WorkflowInputError({ problem: "lost response" });
+              return { jobId: release, url: null };
+            }),
+          status: () => Effect.succeed({ state: "success", commitSha: sha, url: null }),
+        },
+      });
+      const execute = (key: string) =>
+        boot(
+          Effect.gen(function* () {
+            const flows = yield* Workflows.Workflows;
+            const { runId } = yield* flows.start(def.name, input, { idempotencyKey: key });
+            yield* agents.end(runId, "提交并推送变更/0", {
+              output: {
+                drafts: targets.map(({ repository }) => ({
+                  repository,
+                  title: "变更",
+                  body: "验证",
+                })),
+              },
+            });
+            if (key === "merged" || key === "duplicate") {
+              const client = { label: "Web", sessionId: "session" };
+              const schedule = Effect.fnUntraced(function* (n: number, reason?: string) {
+                const name = "MCM 发布时间 " + n;
+                yield* flows.waitFor(
+                  runId,
+                  (run) => run.detail === name || run.status === "paused",
+                );
+                yield* flows.answer(
+                  runId,
+                  name,
+                  reason ? { choice: "创建 MCM 草稿", reason } : { choice: "仅保留构建产物" },
+                  client,
+                );
+              });
+              if (key === "merged") {
+                yield* schedule(1, "2099-02-29 12:00 ~ 16:00");
+                yield* schedule(2, "2099-01-01 15:00 ~ 14:00");
+                yield* schedule(3, "2099-12-30 23:30 ~ 2099-12-31 00:30");
+                yield* agents.end(runId, "创建或复用 MCM 草稿/0", { output: { planId: "123" } });
+              } else yield* schedule(1);
+            }
+            return yield* flows.waitFor(runId, status("completed", "paused", "stopped"));
+          }),
+          [def],
+        );
+      forge.pullRequest.state = "closed";
+      assert.equal((yield* execute("closed")).status, "stopped");
+      assert.deepStrictEqual(jobs, []);
+      assert.deepStrictEqual(deliveries, [
+        "api https://ones.sankuai.com/issue/1",
+        "web https://ones.sankuai.com/issue/1",
+      ]);
+      forge.pullRequest.state = "merged";
+      for (const key of ["merged", "duplicate"]) {
+        const result = yield* execute(key);
+        assert.equal(result.status, "completed", result.detail ?? "");
+      }
+      assert.deepStrictEqual(jobs, ["api master", "web tag"]);
+      assert.deepStrictEqual(bound, ["123"]);
+      loseResponse = true;
+      assert.equal((yield* execute("lost")).status, "paused");
+      const retry = yield* execute("lost-again");
+      assert.equal(retry.status, "paused");
+      assert.include(retry.detail ?? "", "构建请求结果不明");
+      assert.deepStrictEqual(jobs, ["api master", "web tag", "api master"]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

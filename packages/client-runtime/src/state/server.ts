@@ -3178,6 +3178,18 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId, input.name]),
       },
     }),
+    meituanReleasePreview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:meituan-release:preview",
+      tag: WS_METHODS.meituanReleasePreview,
+    }),
+    meituanReleaseStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:meituan-release:start",
+      tag: WS_METHODS.meituanReleaseStart,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.threadId]),
+      },
+    }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:resume",
       tag: WS_METHODS.workflowsResume,
