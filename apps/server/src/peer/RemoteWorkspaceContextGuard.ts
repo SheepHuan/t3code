@@ -16,7 +16,6 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 const REMOTE_LAUNCH_MESSAGE_MAX_CHARS = 120_000;
 const DIFF_BLOCK_MAX_CHARS = 48_000;
 const DIFF_BLOCK_MAX_UTF8_BYTES = 64 * 1024;
-const DIFF_WRAPPER_RESERVE_CHARS = 600;
 const MAX_SAMPLE_FILES = 12;
 
 export type WorkspaceContextMode = "auto" | "remote-repo-only" | "attach-local-diff";
@@ -78,18 +77,24 @@ const resolveSourceCheckoutPaths = Effect.fn(
   readonly sourceProjectId: ProjectId;
 }): Effect.fn.Return<
   ReadonlyArray<{ readonly cwd: string; readonly label: string }>,
-  never,
+  OrchestratorMcpFailure,
   ProjectService.ProjectService
 > {
   const projects = yield* ProjectService.ProjectService;
   const project = yield* projects.getById(input.sourceProjectId).pipe(
     Effect.map(Option.getOrUndefined),
-    Effect.orElseSucceed(() => undefined),
+    Effect.mapError(
+      (error) =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `Could not read project ${input.sourceProjectId} to check local uncommitted edits: ${error.message}`,
+        }),
+    ),
   );
-  if (project === undefined) return [];
 
   const sameProjectAsParent =
     input.parentThread !== undefined && input.parentThread.projectId === input.sourceProjectId;
+  const fallbackTitle = project?.title ?? input.sourceProjectId;
 
   if (
     sameProjectAsParent &&
@@ -98,13 +103,15 @@ const resolveSourceCheckoutPaths = Effect.fn(
   ) {
     return input.parentThread.workspace.resources.map((resource) => ({
       cwd: resource.checkoutRoot,
-      label: resource.name || project.title,
+      label: resource.name || fallbackTitle,
     }));
   }
 
   if (sameProjectAsParent && input.parentThread?.worktreePath) {
-    return [{ cwd: input.parentThread.worktreePath, label: project.title }];
+    return [{ cwd: input.parentThread.worktreePath, label: fallbackTitle }];
   }
+
+  if (project === undefined) return [];
 
   if (project.workspaceConfig?.roots && project.workspaceConfig.roots.length > 0) {
     return project.workspaceConfig.roots.map((root) => ({
@@ -154,12 +161,13 @@ const inspectSingleCheckout = Effect.fn("RemoteWorkspaceContextGuard.inspectSing
         ),
       );
     if (inside.exitCode !== 0) {
-      if (isNotGitRepoMessage(inside.stderr) || inside.exitCode === 128) {
+      // Only treat explicit non-Git directories as non-git; dubious ownership / corrupt metadata fail loudly.
+      if (isNotGitRepoMessage(inside.stderr)) {
         return { kind: "non-git" };
       }
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
-        message: `Could not inspect Git repository state in "${target.label}": ${inside.stderr.trim() || `git exited with code ${inside.exitCode}`}`,
+        message: `Could not inspect Git repository state in "${target.label}": ${inside.stderr.trim() || `git exited with code ${inside.exitCode}`}. Fix the Git repository or pass workspaceContextMode: "remote-repo-only" to run without checking local edits.`,
       });
     }
     if (inside.stdout.trim() !== "true") {
@@ -170,7 +178,7 @@ const inspectSingleCheckout = Effect.fn("RemoteWorkspaceContextGuard.inspectSing
       .execute({
         operation: "RemoteWorkspaceContextGuard.status",
         cwd: target.cwd,
-        args: ["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        args: ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         allowNonZeroExit: true,
         timeoutMs: 10_000,
       })
@@ -206,6 +214,31 @@ const inspectSingleCheckout = Effect.fn("RemoteWorkspaceContextGuard.inspectSing
   },
 );
 
+function appendLinesWithinBudget(
+  prefix: string,
+  prefixBytes: number,
+  text: string,
+  maxChars: number,
+  maxUtf8Bytes: number,
+): { readonly text: string; readonly bytes: number; readonly added: boolean } {
+  let output = prefix;
+  let outputBytes = prefixBytes;
+  let added = false;
+  const lines = text.split("\n");
+  for (const line of lines) {
+    const sep = output.length === 0 ? "" : "\n";
+    const lineChars = sep.length + line.length;
+    const lineBytes = sep.length + utf8Bytes(line);
+    if (output.length + lineChars > maxChars || outputBytes + lineBytes > maxUtf8Bytes) {
+      break;
+    }
+    output += `${sep}${line}`;
+    outputBytes += lineBytes;
+    added = true;
+  }
+  return { text: output, bytes: outputBytes, added };
+}
+
 /** Splits unified diff text by complete file/hunk boundaries so truncation never cuts mid-line or leaves orphan file headers. */
 export function truncateDiffByBoundary(
   diffText: string,
@@ -221,11 +254,14 @@ export function truncateDiffByBoundary(
   const fileSections = diffText.split(/(?=^diff --git )/mu).filter((section) => section.length > 0);
   let output = "";
   let outputBytes = 0;
+  let keptDiffBody = false;
+
   for (const section of fileSections) {
     const sectionBytes = utf8Bytes(section);
     if (output.length + section.length <= maxChars && outputBytes + sectionBytes <= maxUtf8Bytes) {
       output += section;
       outputBytes += sectionBytes;
+      if (section.startsWith("diff --git ")) keptDiffBody = true;
       continue;
     }
     // Pair the file header with its first hunk so truncation never leaves an orphan `diff --git` line.
@@ -237,23 +273,28 @@ export function truncateDiffByBoundary(
     for (const unit of units) {
       const unitBytes = utf8Bytes(unit);
       if (output.length + unit.length > maxChars || outputBytes + unitBytes > maxUtf8Bytes) {
+        if (!keptDiffBody && unit.includes("diff --git ")) {
+          const fallback = appendLinesWithinBudget(
+            output,
+            outputBytes,
+            unit,
+            maxChars,
+            maxUtf8Bytes,
+          );
+          output = fallback.text;
+          outputBytes = fallback.bytes;
+          if (fallback.added) keptDiffBody = true;
+        }
         break;
       }
       output += unit;
       outputBytes += unitBytes;
+      if (unit.startsWith("diff --git ") || unit.startsWith("@@ ")) keptDiffBody = true;
     }
     break;
   }
   if (output.length === 0 && diffText.length > 0) {
-    // Even the first hunk exceeded the budget; keep complete lines within budget.
-    const lines = diffText.split("\n");
-    for (const line of lines) {
-      const next = output.length === 0 ? line : `${output}\n${line}`;
-      if (next.length > maxChars || utf8Bytes(next) > maxUtf8Bytes) {
-        break;
-      }
-      output = next;
-    }
+    output = appendLinesWithinBudget("", 0, diffText, maxChars, maxUtf8Bytes).text;
   }
   return { text: output.trimEnd(), truncated: true };
 }
@@ -266,12 +307,6 @@ const buildDiffAttachment = Effect.fn("RemoteWorkspaceContextGuard.buildDiffAtta
   { readonly block: string; readonly meta: DelegatedTaskAttachedLocalDiff },
   OrchestratorMcpFailure
 > {
-  const remainingChars = Math.max(
-    0,
-    REMOTE_LAUNCH_MESSAGE_MAX_CHARS - basePromptLength - DIFF_WRAPPER_RESERVE_CHARS,
-  );
-  const charBudget = Math.min(DIFF_BLOCK_MAX_CHARS, remainingChars);
-
   const sections: Array<string> = [];
   let totalFilesChanged = 0;
   let anyTruncated = false;
@@ -335,15 +370,30 @@ const buildDiffAttachment = Effect.fn("RemoteWorkspaceContextGuard.buildDiffAtta
   }
 
   const combined = sections.join("\n\n");
+  const openTagTrue = `<local_uncommitted_diff files_changed="${totalFilesChanged}" truncated="true" note="Read-only snapshot of uncommitted edits on the originating machine. Remote workspace files were not modified.">\n`;
+  const closeTag = `\n</local_uncommitted_diff>`;
+  const truncationNotice = `\n\n[Diff truncated to fit remote prompt budget; ${totalFilesChanged} modified/untracked file(s) total on the originating machine.]`;
+  // Reserve exact separator + XML tags + truncation notice so final remotePrompt never exceeds 120,000 chars.
+  const exactWrapperOverhead = 2 + openTagTrue.length + closeTag.length + truncationNotice.length;
+  const remainingChars = REMOTE_LAUNCH_MESSAGE_MAX_CHARS - basePromptLength - exactWrapperOverhead;
+  if (remainingChars <= 0) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        'Prompt leaves no room within the 120,000-character remote message limit to attach local edits. Shorten the prompt, retry with workspaceContextMode: "remote-repo-only", or move the thread with t3_thread_handoff.',
+    });
+  }
+  const charBudget = Math.min(DIFF_BLOCK_MAX_CHARS, remainingChars);
   const clipped = truncateDiffByBoundary(combined, charBudget, DIFF_BLOCK_MAX_UTF8_BYTES);
   if (clipped.truncated) anyTruncated = true;
 
-  const truncationNotice = anyTruncated
-    ? `\n\n[Diff truncated to fit remote prompt budget; ${totalFilesChanged} modified/untracked file(s) total on the originating machine.]`
-    : "";
-  const body =
-    clipped.text.length > 0 ? `${clipped.text}${truncationNotice}` : truncationNotice.trim();
-  const block = `<local_uncommitted_diff files_changed="${totalFilesChanged}" truncated="${anyTruncated ? "true" : "false"}" note="Read-only snapshot of uncommitted edits on the originating machine. Remote workspace files were not modified.">\n${body}\n</local_uncommitted_diff>`;
+  const body = anyTruncated
+    ? clipped.text.length > 0
+      ? `${clipped.text}${truncationNotice}`
+      : truncationNotice.trim()
+    : clipped.text;
+  const openTag = `<local_uncommitted_diff files_changed="${totalFilesChanged}" truncated="${anyTruncated ? "true" : "false"}" note="Read-only snapshot of uncommitted edits on the originating machine. Remote workspace files were not modified.">\n`;
+  const block = `${openTag}${body}${closeTag}`;
   return {
     block,
     meta: { filesChanged: totalFilesChanged, truncated: anyTruncated },
@@ -365,6 +415,7 @@ export const prepareRemoteWorkspaceContext = Effect.fn(
   readonly targetEnvironmentLabel: string;
   readonly basePrompt: string;
   readonly workspaceContextMode?: WorkspaceContextMode | undefined;
+  readonly toolName?: "delegate_task" | "t3_thread_launch" | undefined;
 }): Effect.fn.Return<
   {
     readonly remotePrompt: string;
@@ -411,6 +462,7 @@ export const prepareRemoteWorkspaceContext = Effect.fn(
     };
   }
 
+  const toolName = input.toolName ?? "delegate_task";
   const allFiles = dirtyCheckouts.flatMap((checkout) => [
     ...checkout.trackedChanged,
     ...checkout.untracked.map((file) => `${file} (untracked)`),
@@ -433,6 +485,6 @@ export const prepareRemoteWorkspaceContext = Effect.fn(
 
   return yield* new OrchestratorMcpFailure({
     code: "workspace_dirty_confirmation_required",
-    message: `Cannot silently run this task on "${input.targetEnvironmentLabel}" because the local checkout has ${allFiles.length} uncommitted file(s): ${sample}${overflow}. Ask the user which option they prefer: 1) Retry \`delegate_task\` with \`workspaceContextMode: "attach-local-diff"\` to include a bounded read-only diff snapshot in the remote prompt; ${handoffHint} 3) Retry \`delegate_task\` with \`workspaceContextMode: "remote-repo-only"\` to run against "${input.targetEnvironmentLabel}"'s repository without local edits.`,
+    message: `Cannot silently run this task on "${input.targetEnvironmentLabel}" because the local checkout has ${allFiles.length} uncommitted file(s): ${sample}${overflow}. Ask the user which option they prefer: 1) Retry \`${toolName}\` with \`workspaceContextMode: "attach-local-diff"\` to include a bounded read-only diff snapshot in the remote prompt; ${handoffHint} 3) Retry \`${toolName}\` with \`workspaceContextMode: "remote-repo-only"\` to run against "${input.targetEnvironmentLabel}"'s repository without local edits.`,
   });
 });

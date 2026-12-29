@@ -118,12 +118,7 @@ function LocalProviderUnavailablePolicyRow(props: {
           virtualModels={envSettings.virtualModels}
           disabled={props.readOnly}
           onChange={(next) => {
-            if (next.mode === "error") {
-              const { unavailableFallbackPolicy: _removed, ...rest } = props.instance;
-              props.onUpdate(rest);
-            } else {
-              props.onUpdate({ ...props.instance, unavailableFallbackPolicy: next });
-            }
+            props.onUpdate({ ...props.instance, unavailableFallbackPolicy: next });
           }}
         />
       }

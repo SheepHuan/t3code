@@ -1,6 +1,9 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  OrchestratorMcpFailure,
+  type PeerLink,
+  PeerLinkError,
   type PeerModelCatalogEntry,
   peerProviderPolicyKey,
   ProjectId,
@@ -13,22 +16,36 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettingsModule from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   type LocalModelCandidate,
+  resolveProviderQuotaStatus,
   resolveProviderUnavailableFallback,
   sanitizeProviderUnavailableReasons,
   selectCrossEnvironmentModelCandidate,
   VirtualModelFallbackCooldownStore,
 } from "./CrossEnvironmentModelSelection.ts";
+import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
+import * as PeerModelCatalogService from "./PeerModelCatalogService.ts";
 import {
   prepareRemoteWorkspaceContext,
   truncateDiffByBoundary,
@@ -537,6 +554,54 @@ describe("RemoteWorkspaceContextGuard", () => {
           expect(attached.remotePrompt).toContain("+export const v = 2;");
           expect(attached.remotePrompt).toContain("local-secret.env");
           expect(attached.remotePrompt).not.toContain("must-not-upload");
+
+          // Untracked files nested inside a new untracked directory are enumerated individually (--untracked-files=all).
+          yield* fs.makeDirectory(path.join(repoDir, "nested-new"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(repoDir, "nested-new", "a.ts"),
+            "export const a = 1;\n",
+          );
+          yield* fs.writeFileString(
+            path.join(repoDir, "nested-new", "b.ts"),
+            "export const b = 2;\n",
+          );
+          const nestedAttached = yield* prepareRemoteWorkspaceContext({
+            parentThreadId: ThreadId.make("thread:parent"),
+            sourceProjectId: projectId,
+            targetEnvironmentLabel: "GM3Pro",
+            basePrompt: "Review nested",
+            workspaceContextMode: "attach-local-diff",
+          }).pipe(Effect.provide(projectLayer));
+          expect(nestedAttached.attachedLocalDiff?.filesChanged).toBe(4);
+          expect(nestedAttached.remotePrompt).toContain("nested-new/a.ts");
+          expect(nestedAttached.remotePrompt).toContain("nested-new/b.ts");
+
+          // Base prompt already at the 120,000-char limit must fail loudly rather than overflowing.
+          const tooLongErr = yield* prepareRemoteWorkspaceContext({
+            parentThreadId: ThreadId.make("thread:parent"),
+            sourceProjectId: projectId,
+            targetEnvironmentLabel: "GM3Pro",
+            basePrompt: "x".repeat(120_000),
+            workspaceContextMode: "attach-local-diff",
+          }).pipe(Effect.provide(projectLayer), Effect.flip);
+          expect(tooLongErr.code).toBe("invalid_request");
+
+          // A huge single staged CJK hunk degrades line-by-line and preserves actual diff body within 120,000 chars.
+          const bigCjk = Array.from({ length: 1_500 }, (_, i) => `行${i}:${"汉".repeat(20)}`).join(
+            "\n",
+          );
+          yield* fs.writeFileString(path.join(repoDir, "cjk.txt"), `${bigCjk}\n`);
+          yield* runGit(["add", "cjk.txt"]);
+          const cjkAttached = yield* prepareRemoteWorkspaceContext({
+            parentThreadId: ThreadId.make("thread:parent"),
+            sourceProjectId: projectId,
+            targetEnvironmentLabel: "GM3Pro",
+            basePrompt: "审查中文变更",
+            workspaceContextMode: "attach-local-diff",
+          }).pipe(Effect.provide(projectLayer));
+          expect(cjkAttached.remotePrompt.length).toBeLessThanOrEqual(120_000);
+          expect(cjkAttached.attachedLocalDiff?.truncated).toBe(true);
+          expect(cjkAttached.remotePrompt).toContain("行0:");
         }).pipe(
           Effect.provide(
             (() => {
@@ -549,5 +614,263 @@ describe("RemoteWorkspaceContextGuard", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("fails loudly on git exit 128 errors other than not-a-git-repository", () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:dubious");
+      const projectLayer = Layer.succeed(ProjectService.ProjectService, {
+        getById: () =>
+          Effect.succeedSome({
+            id: projectId,
+            title: "Dubious Repo",
+            workspaceRoot: "/tmp/dubious-repo",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-12-29T00:00:00.000Z",
+            updatedAt: "2026-12-29T00:00:00.000Z",
+            deletedAt: null,
+          }),
+      } as unknown as ProjectService.ProjectService["Service"]);
+      const gitLayer = Layer.succeed(GitVcsDriver.GitVcsDriver, {
+        execute: () =>
+          Effect.succeed({
+            code: 128,
+            exitCode: 128,
+            stdout: "",
+            stderr: "fatal: detected dubious ownership in repository at '/tmp/dubious-repo'",
+          }),
+      } as unknown as GitVcsDriver.GitVcsDriver["Service"]);
+
+      const err = yield* prepareRemoteWorkspaceContext({
+        sourceProjectId: projectId,
+        targetEnvironmentLabel: "GM3Pro",
+        basePrompt: "Review repo",
+        workspaceContextMode: "auto",
+      }).pipe(Effect.provide(Layer.mergeAll(projectLayer, gitLayer)), Effect.flip);
+      expect(err.code).toBe("orchestration_error");
+      expect(err.message).toContain("remote-repo-only");
+    }),
+  );
+});
+
+describe("quota window expiry and provider fallback policy reset", () => {
+  it("does not mark an expired 0% display quota window as exhausted", () => {
+    const provider: ServerProvider = {
+      ...makeProvider({ instanceId: "codex", modelSlug: "gpt-5.4" }),
+      usageLimits: {
+        checkedAt: "2026-12-28T00:00:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "5h",
+            usedPercent: 100,
+            resetsAt: "2026-12-28T05:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const status = resolveProviderQuotaStatus({
+      provider,
+      model: "gpt-5.4",
+      usageLimitSources: [],
+      now: Date.parse("2026-12-29T00:00:00.000Z"),
+    });
+    expect(status).toBe("unknown");
+  });
+
+  it("persists explicit error fallback policy reset on upsert so local fallback can be turned off", () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const enabled = ServerSettingsModule.applyProviderInstanceMutation(DEFAULT_SERVER_SETTINGS, {
+      operation: "upsert",
+      instanceId,
+      instance: {
+        driver: ProviderDriverKind.make("codex"),
+        unavailableFallbackPolicy: {
+          mode: "virtual-model-fallback",
+          virtualModelId: "backup-vm",
+        },
+      },
+    });
+    expect(enabled.providerInstances[instanceId]?.unavailableFallbackPolicy).toEqual({
+      mode: "virtual-model-fallback",
+      virtualModelId: "backup-vm",
+    });
+    const reset = ServerSettingsModule.applyProviderInstanceMutation(enabled, {
+      operation: "upsert",
+      instanceId,
+      instance: {
+        driver: ProviderDriverKind.make("codex"),
+        unavailableFallbackPolicy: { mode: "error" },
+      },
+    });
+    expect(reset.providerInstances[instanceId]?.unavailableFallbackPolicy).toEqual({
+      mode: "error",
+    });
+  });
+});
+
+describe("PeerModelCatalogService", () => {
+  const peerId = EnvironmentId.make("env:legacy-peer");
+  const makeLink = (overrides?: Partial<PeerLink>): PeerLink => ({
+    environmentId: peerId,
+    label: "LegacyBox",
+    urls: ["https://legacy.example"],
+    access: "full-access",
+    linkedAt: DateTime.makeUnsafe("2026-12-29T00:00:00.000Z"),
+    expiresAt: DateTime.makeUnsafe("2027-12-29T00:00:00.000Z"),
+    lastReachedAt: null,
+    lastError: null,
+    ...overrides,
+  });
+
+  it.effect(
+    "omits undeclared legacy args, marks legacy catalogs partial, wakes waiters on leader interrupt, and honors evict/expiry",
+    () =>
+      Effect.gen(function* () {
+        const legacyArgsSeen: Array<Record<string, unknown>> = [];
+        let currentLink = makeLink();
+        let legacyCallCount = 0;
+        let legacyMode: "ok" | "fail" | "block-first" = "ok";
+        const firstStarted = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+
+        const catalogLayer = PeerModelCatalogService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(PeerLinks.PeerLinks, {
+                disabled: undefined,
+                listStored: Effect.sync(() => [currentLink]),
+                resolve: () =>
+                  Effect.succeed({
+                    link: currentLink,
+                    baseUrl: "https://legacy.example",
+                    token: "tok",
+                    capabilities: { peerModelCatalog: false },
+                  }),
+                linkInvalidations: Stream.empty,
+                linkEvents: Stream.empty,
+              } as unknown as PeerLinks.PeerLinks["Service"]),
+              Layer.succeed(PeerMcpClient.PeerMcpClient, {
+                call: (input: {
+                  readonly tool: string;
+                  readonly arguments: Record<string, unknown>;
+                }) =>
+                  Effect.gen(function* () {
+                    legacyArgsSeen.push(input.arguments);
+                    // Simulate older peer strict MCP schema rejecting unknown top-level arguments.
+                    for (const key of Object.keys(input.arguments)) {
+                      if (key !== "search" && key !== "refresh") {
+                        return yield* new OrchestratorMcpFailure({
+                          code: "invalid_request",
+                          message: `Unknown argument "${key}"`,
+                        });
+                      }
+                    }
+                    legacyCallCount += 1;
+                    if (legacyMode === "fail") {
+                      return yield* new PeerLinkError({
+                        reason: "unreachable",
+                        message: "peer offline",
+                      });
+                    }
+                    if (legacyMode === "block-first" && legacyCallCount === 1) {
+                      yield* Deferred.succeed(firstStarted, undefined);
+                      yield* Deferred.await(releaseFirst);
+                    }
+                    return {
+                      environmentId: peerId,
+                      environmentLabel: "LegacyBox",
+                      canDelegate: true,
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                      providers: [
+                        {
+                          providerInstanceId: ProviderInstanceId.make("codex_legacy"),
+                          driverKind: ProviderDriverKind.make("codex"),
+                          displayName: "Codex Legacy",
+                          canRunChildTask: true,
+                          constraints: [],
+                          models: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }],
+                        },
+                      ],
+                    };
+                  }),
+              } as unknown as PeerMcpClient.PeerMcpClient["Service"]),
+              Layer.succeed(HttpClient.HttpClient, {} as never),
+              Layer.succeed(
+                UsageLimitSources.UsageLimitSources,
+                UsageLimitSources.UsageLimitSources.of({
+                  current: Effect.succeed([]),
+                  streamChanges: Stream.empty,
+                  refresh: Effect.void,
+                  refreshSource: () => Effect.void,
+                  consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+                }),
+              ),
+              ProviderRegistryMock.layer([]),
+              ProviderAdapterRegistry.layerFromAdapters([]),
+              ServerSettingsModule.layerTest({}).pipe(Layer.orDie),
+              Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env:local")),
+                getDescriptor: Effect.succeed({
+                  environmentId: EnvironmentId.make("env:local"),
+                  label: "Local",
+                  platform: { os: "darwin", arch: "arm64" },
+                  serverVersion: "0.0.0",
+                  capabilities: {},
+                }),
+              } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* PeerModelCatalogService.PeerModelCatalogService;
+
+          // 1. Legacy fallback sends no undeclared `includeLinkedEnvironments` arg and always sets `partial: true`.
+          const first = yield* service.listPeerCatalogs();
+          expect(legacyArgsSeen[0]).toEqual({});
+          expect(first.environments[0]).toMatchObject({
+            environmentId: peerId,
+            status: "reachable",
+            partial: true,
+          });
+
+          // 2. Failed legacy refresh maps to unreachable + empty providers instead of swallowing into reachable.
+          legacyMode = "fail";
+          const failed = yield* service.listPeerCatalogs({ refresh: true });
+          expect(failed.environments[0]).toMatchObject({
+            environmentId: peerId,
+            status: "unreachable",
+            providers: [],
+          });
+
+          // 3. Leader interruption releases waiting fibers instead of hanging forever.
+          yield* service.evict(peerId);
+          legacyCallCount = 0;
+          legacyMode = "block-first";
+          const leader = yield* Effect.forkChild(service.listPeerCatalogs());
+          yield* Deferred.await(firstStarted);
+          const waiter = yield* Effect.forkChild(service.listPeerCatalogs());
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(leader);
+          const waiterResult = yield* Fiber.join(waiter);
+          expect(waiterResult.environments[0]?.status).toBe("reachable");
+
+          // 4. Expired link immediately returns status: "expired" even while previous cache entry is within TTL.
+          currentLink = makeLink({
+            expiresAt: DateTime.makeUnsafe(0),
+          });
+          const expiredRes = yield* service.listPeerCatalogs();
+          expect(expiredRes.environments[0]).toMatchObject({
+            environmentId: peerId,
+            status: "expired",
+            providers: [],
+          });
+        }).pipe(Effect.provide(catalogLayer));
+      }),
   );
 });

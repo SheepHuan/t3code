@@ -252,6 +252,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    workspaceContextMode: Schema.optional(
+      Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]).annotate({
+        description: "Cross-env dirty checkout mode.",
+      }),
+    ),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:

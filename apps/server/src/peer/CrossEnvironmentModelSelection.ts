@@ -140,10 +140,48 @@ export function resolveProviderQuotaStatus(input: {
     input.provider.usageLimits,
     input.usageLimitSources,
   );
-  if (summary.remaining !== null) {
-    return summary.remaining <= 0 ? "exhausted" : "available";
+  // Active blocking exhaustion is already decided above with time semantics; only treat positive remaining as available.
+  if (summary.remaining !== null && summary.remaining > 0) {
+    return "available";
   }
   return "unknown";
+}
+
+/** Produces a short, host-safe summary for persisted fallback attribution (no raw URLs or host diagnostics). */
+export function sanitizeFallbackFailureReason(input: {
+  readonly code?: string | undefined;
+  readonly transportLossKind?:
+    | "unreachable"
+    | "sessionNotStarted"
+    | "replyLost"
+    | "gateway"
+    | undefined;
+  readonly expired?: boolean | undefined;
+  readonly unavailableReasons?:
+    | ReadonlyArray<
+        PeerCatalogUnavailableReason | "peer_offline" | "peer_expired" | "peer_read_only"
+      >
+    | undefined;
+  readonly environmentLabel?: string | undefined;
+}): string {
+  if (input.unavailableReasons && input.unavailableReasons.length > 0) {
+    return describeUnavailableReasons(input.unavailableReasons, input.environmentLabel);
+  }
+  const prefix = input.environmentLabel ? `${input.environmentLabel}: ` : "";
+  if (input.expired) {
+    return `${prefix}linked environment session expired.`;
+  }
+  if (
+    input.transportLossKind === "unreachable" ||
+    input.transportLossKind === "sessionNotStarted" ||
+    input.transportLossKind === "gateway"
+  ) {
+    return `${prefix}linked environment is unreachable or offline.`;
+  }
+  if (input.code === "model_unavailable") {
+    return `${prefix}requested model is currently unavailable.`;
+  }
+  return `${prefix}provider is currently unavailable or out of quota.`;
 }
 
 export function serverProviderModelToCatalogModel(input: {
@@ -286,6 +324,54 @@ function describeUnavailableReasons(
     return `${prefix}provider is currently unavailable.`;
   }
   return `${prefix}provider cannot run a child task.`;
+}
+
+/** Deduplicated peer environment IDs offering at least one executable candidate for `requestedModel`. */
+export function executableRemoteCandidateEnvironmentIds(input: {
+  readonly requestedModel: string;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
+  readonly explicitProviderInstanceId?: ProviderInstanceId | undefined;
+  readonly explicitDriverKind?: ProviderDriverKind | undefined;
+  readonly peerCatalogs: ReadonlyArray<PeerModelCatalogEntry>;
+}): ReadonlyArray<EnvironmentId> {
+  const envIds: Array<EnvironmentId> = [];
+  for (const peer of input.peerCatalogs) {
+    if (
+      input.explicitEnvironmentId !== undefined &&
+      peer.environmentId !== input.explicitEnvironmentId
+    ) {
+      continue;
+    }
+    if (peer.status !== "reachable" || peer.access === "read-only") continue;
+    let hasExecutable = false;
+    for (const provider of peer.providers) {
+      if (
+        input.explicitProviderInstanceId !== undefined &&
+        provider.providerInstanceId !== input.explicitProviderInstanceId
+      ) {
+        continue;
+      }
+      if (
+        input.explicitDriverKind !== undefined &&
+        provider.driverKind !== input.explicitDriverKind
+      ) {
+        continue;
+      }
+      if (!provider.canRunChildTask) continue;
+      const matched = matchCatalogModel(provider.models, input.requestedModel);
+      if (matched === undefined) continue;
+      const effectiveQuota: PeerCatalogQuotaStatus =
+        matched.model.quotaStatus === "exhausted" || provider.quotaStatus === "exhausted"
+          ? "exhausted"
+          : (matched.model.quotaStatus ?? provider.quotaStatus);
+      if (effectiveQuota !== "exhausted") {
+        hasExecutable = true;
+        break;
+      }
+    }
+    if (hasExecutable) envIds.push(peer.environmentId);
+  }
+  return envIds;
 }
 
 /** Deterministic target selector: explicit env first, otherwise local-first then ranked peers. */

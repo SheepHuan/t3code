@@ -71,9 +71,12 @@ export function modelMentionKey(
     : `${instanceId}\u0000${model}`;
 }
 
+const EMPTY_MODEL_MENTION_KEYS: ReadonlySet<string> = new Set();
+
 export function collectPeerCatalogModelMentionKeys(
   peerCatalogs: ReadonlyArray<PeerModelCatalogEntry>,
 ): ReadonlySet<string> {
+  if (peerCatalogs.length === 0) return EMPTY_MODEL_MENTION_KEYS;
   const keys = new Set<string>();
   for (const peer of peerCatalogs) {
     for (const provider of peer.providers) {
@@ -82,7 +85,7 @@ export function collectPeerCatalogModelMentionKeys(
       }
     }
   }
-  return keys;
+  return keys.size === 0 ? EMPTY_MODEL_MENTION_KEYS : keys;
 }
 
 // Keeps its identity until the environment's models change, so status pushes don't reconcile the composer.
@@ -178,9 +181,18 @@ export function ModelMentionChip(props: {
 
   if (!presentation) return props.source;
   const accent = logoAccent(presentation.driverKind);
-  const chipLabel = presentation.environmentLabel
+  const chipLabelText = presentation.environmentLabel
     ? `${presentation.label} · ${presentation.environmentLabel}`
     : presentation.label;
+  const chipLabel = presentation.environmentLabel ? (
+    <>
+      {presentation.label}
+      {" · "}
+      <span data-privacy="project">{presentation.environmentLabel}</span>
+    </>
+  ) : (
+    presentation.label
+  );
   return (
     <ContextChipPopover
       kind="neutral"
@@ -196,18 +208,29 @@ export function ModelMentionChip(props: {
         />
       }
       label={chipLabel}
-      accessibleLabel={t("Model {name}", { name: chipLabel })}
-      triggerLabel={t("Model {name}. Show details", { name: chipLabel })}
+      accessibleLabel={t("Model {name}", { name: chipLabelText })}
+      triggerLabel={t("Model {name}. Show details", { name: chipLabelText })}
       copyMarkdown={props.source}
     >
       <div className="space-y-1 p-2 text-sm">
         <p className="font-medium">{presentation.label}</p>
         <p className="text-muted-foreground">
-          {presentation.environmentLabel
-            ? `${presentation.providerLabel} · ${presentation.environmentLabel}`
-            : presentation.providerLabel}
+          {presentation.environmentLabel ? (
+            <>
+              {presentation.providerLabel}
+              {" · "}
+              <span data-privacy="project">{presentation.environmentLabel}</span>
+            </>
+          ) : (
+            presentation.providerLabel
+          )}
         </p>
-        <p className="font-mono text-xs text-muted-foreground">{props.source}</p>
+        <p
+          className="font-mono text-xs text-muted-foreground"
+          data-privacy={isRemote ? "project" : undefined}
+        >
+          {props.source}
+        </p>
       </div>
     </ContextChipPopover>
   );

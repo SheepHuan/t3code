@@ -122,6 +122,22 @@ export function CrossEnvironmentProviderPoliciesSection({
     }
   };
 
+  const resetPriority = async () => {
+    if (!allowed || saving) return;
+    setSaving(true);
+    const result = await update({
+      environmentId,
+      input: { patch: { peerModelRoutingPriority: [] } },
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(
+        gt`Could not update routing priority`,
+        formatEnvironmentQueryError(result.cause, m),
+      );
+    }
+  };
+
   return (
     <SettingsSection title={gt`Cross-environment models`}>
       {orderedPeerIds.length >= 2 ? (
@@ -150,6 +166,13 @@ export function CrossEnvironmentProviderPoliciesSection({
                 </View>
               ),
             )}
+            {allowed && !saving && settings.peerModelRoutingPriority.length > 0 ? (
+              <ListRow
+                label={gt`Reset priority`}
+                description={gt`Use automatic quota and repository ranking`}
+                onPress={() => void resetPriority()}
+              />
+            ) : null}
           </View>
         </View>
       ) : null}

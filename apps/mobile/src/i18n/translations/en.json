@@ -3390,6 +3390,8 @@
   "9407f415e7a20faa": "Local models always run first. Tap a linked machine to move it to the top when multiple peers share a model.",
   "bcf1ea67658cccb6": "Tap to prioritize",
   "310b080241430a74": "Highest peer priority",
+  "99ca7e82a32b6ada": "Reset priority",
+  "3fd44e9c17bf1b3e": "Use automatic quota and repository ranking",
   "d4d0db7f98a8ca78": "Loading linked machine catalogs…",
   "8eba11a8d1458a20": "No linked machine providers available yet.",
   "c9e75a311be6e182": ["Unavailable policy for ", ["provider"], " on ", ["machine"]],

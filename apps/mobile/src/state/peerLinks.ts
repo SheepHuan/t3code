@@ -41,6 +41,15 @@ const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) 
   ).pipe(Atom.withLabel(`mobile-peer-links:offered:${environmentId}`)),
 );
 
+const offersPeerModelCatalogAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(environmentPresentations.presentationAtom(environmentId))?.serverConfig;
+    return (
+      offersLinkedEnvironments(config) && config?.environment.capabilities.peerModelCatalog === true
+    );
+  }).pipe(Atom.withLabel(`mobile-peer-links:model-catalog-offered:${environmentId}`)),
+);
+
 const OFFERS_NO_LINKS_ATOM = Atom.make(false).pipe(
   Atom.withLabel("mobile-peer-links:offered:none"),
 );
@@ -103,7 +112,7 @@ export function useLinkedEnvironments(
 
 const EMPTY_PEER_MODEL_CATALOGS: ReadonlyArray<PeerModelCatalogEntry> = [];
 
-/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and links are offered. */
+/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and supported. */
 export function usePeerModelCatalog(
   environmentId: EnvironmentId | null,
   enabled: boolean,
@@ -113,7 +122,7 @@ export function usePeerModelCatalog(
   readonly refresh: () => void;
 } {
   const offered = useAtomValue(
-    environmentId === null ? OFFERS_NO_LINKS_ATOM : offersLinkedEnvironmentsAtom(environmentId),
+    environmentId === null ? OFFERS_NO_LINKS_ATOM : offersPeerModelCatalogAtom(environmentId),
   );
   const queried = enabled && offered && environmentId !== null ? environmentId : null;
   const query = useEnvironmentQuery(
@@ -121,10 +130,12 @@ export function usePeerModelCatalog(
       ? null
       : peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }),
   );
-  const registry = useContext(RegistryContext);
+  const runRefresh = useAtomCommand(peerLinkEnvironment.refreshModelCatalog, {
+    reportFailure: false,
+  });
   const refresh = () => {
     if (queried === null) return;
-    registry.refresh(peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }));
+    void runRefresh({ environmentId: queried, input: { refresh: true } });
   };
   return {
     environments: query.data?.environments ?? EMPTY_PEER_MODEL_CATALOGS,

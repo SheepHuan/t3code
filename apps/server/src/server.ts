@@ -141,6 +141,7 @@ import * as WorkspaceRepositoryResolver from "./workspace/WorkspaceRepositoryRes
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerModelCatalogService from "./peer/PeerModelCatalogService.ts";
+import * as PeerRouteDecisionStore from "./peer/PeerRouteDecisionStore.ts";
 import * as BotPetSync from "./botPets/BotPetSync.ts";
 import * as TagSync from "./tags/TagSync.ts";
 import * as NoisePeerTrust from "./peer/noiseTrust.ts";
@@ -1333,6 +1334,7 @@ const layerMakeRoutes = Layer.mergeAll(
       PeerModelCatalogService.layer.pipe(
         Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
       ),
+      PeerRouteDecisionStore.layer,
       PeerThreadRelay.layer,
       PeerClientPairing.layer,
       TagSync.layer,

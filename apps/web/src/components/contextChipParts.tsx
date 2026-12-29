@@ -49,7 +49,7 @@ export function ContextChipShell({
 export function ContextChipPopover(props: {
   kind: ContextChipKind;
   icon: ReactNode;
-  label: string;
+  label: ReactNode;
   copyMarkdown?: string | undefined;
   accessibleLabel: string;
   triggerLabel?: string | undefined;

@@ -430,7 +430,14 @@ function RemoteSubagentRow(props: {
           fallbackLabel || attachedDiffLabel || preview ? (
             <>
               {fallbackLabel ? (
-                <span className="shrink-0 text-warning">{fallbackLabel}</span>
+                <span
+                  data-privacy={
+                    subagent.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                  }
+                  className="shrink-0 text-warning"
+                >
+                  {fallbackLabel}
+                </span>
               ) : null}
               {attachedDiffLabel ? (
                 <span className="shrink-0 text-muted-foreground">{attachedDiffLabel}</span>
@@ -461,7 +468,16 @@ function RemoteSubagentRow(props: {
                 ? gt`Read the thread on ${{ label: remoteChild.label }}`
                 : gt`Open on ${{ label: remoteChild.label }}`}
             </span>
-            {fallbackLabel ? <span className="block text-warning">{fallbackLabel}</span> : null}
+            {fallbackLabel ? (
+              <span
+                data-privacy={
+                  subagent.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                }
+                className="block text-warning"
+              >
+                {fallbackLabel}
+              </span>
+            ) : null}
             {attachedDiffLabel ? (
               <span className="block text-muted-foreground">{attachedDiffLabel}</span>
             ) : null}
@@ -725,7 +741,14 @@ function SubagentRowItem(props: {
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
               {localFallbackLabel ? (
-                <span className="shrink-0 text-warning">{localFallbackLabel}</span>
+                <span
+                  data-privacy={
+                    subagent?.fallbackAttribution?.requestedEnvironmentLabel ? "project" : undefined
+                  }
+                  className="shrink-0 text-warning"
+                >
+                  {localFallbackLabel}
+                </span>
               ) : null}
               {branchLabel ? (
                 <span className="inline-flex min-w-0 max-w-28 shrink-0 items-center gap-0.5 font-mono">

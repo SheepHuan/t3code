@@ -52,6 +52,16 @@ export const offersLinkedEnvironmentsAtom = Atom.family((environmentId: Environm
   ).pipe(Atom.withLabel(`peer-links:offered:${environmentId}`)),
 );
 
+/** Whether `environmentId` offers links and advertises the peer model catalog RPC. */
+const offersPeerModelCatalogAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);
+    return (
+      offersLinkedEnvironments(config) && config?.environment.capabilities.peerModelCatalog === true
+    );
+  }).pipe(Atom.withLabel(`peer-links:model-catalog-offered:${environmentId}`)),
+);
+
 const offersNoLinksAtom = Atom.make(false).pipe(Atom.withLabel("peer-links:offered:none"));
 
 /**
@@ -87,7 +97,7 @@ export function useLinkedEnvironments(
 
 const EMPTY_PEER_MODEL_CATALOGS: ReadonlyArray<PeerModelCatalogEntry> = [];
 
-/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and links are offered. */
+/** Cached peer model catalogs for `environmentId`, fetched only when `enabled` and supported. */
 export function usePeerModelCatalog(
   environmentId: EnvironmentId | null,
   enabled: boolean,
@@ -97,7 +107,7 @@ export function usePeerModelCatalog(
   readonly refresh: () => void;
 } {
   const offered = useAtomValue(
-    environmentId === null ? offersNoLinksAtom : offersLinkedEnvironmentsAtom(environmentId),
+    environmentId === null ? offersNoLinksAtom : offersPeerModelCatalogAtom(environmentId),
   );
   const queried = enabled && offered && environmentId !== null ? environmentId : null;
   const query = useEnvironmentQuery(
@@ -105,10 +115,12 @@ export function usePeerModelCatalog(
       ? null
       : peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }),
   );
-  const registry = useContext(RegistryContext);
+  const runRefresh = useAtomCommand(peerLinkEnvironment.refreshModelCatalog, {
+    reportFailure: false,
+  });
   const refresh = () => {
     if (queried === null) return;
-    registry.refresh(peerLinkEnvironment.modelCatalog({ environmentId: queried, input: {} }));
+    void runRefresh({ environmentId: queried, input: { refresh: true } });
   };
   return {
     environments: query.data?.environments ?? EMPTY_PEER_MODEL_CATALOGS,

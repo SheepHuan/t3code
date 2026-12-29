@@ -27,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
@@ -53,6 +54,7 @@ const isPeerLinkError = Schema.is(PeerLinkError);
 
 const PEER_CATALOG_TTL_MS = 30_000;
 const PEER_CATALOG_FETCH_TIMEOUT = Duration.seconds(5);
+const PEER_CATALOG_TOTAL_TIMEOUT = Duration.seconds(8);
 const PEER_CATALOG_FETCH_CONCURRENCY = 4;
 
 /** Narrowed read-only limits used only for legacy peers lacking `GET /peer/models/catalog`. */
@@ -180,7 +182,11 @@ const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
 
   const cache = new Map<EnvironmentId, CachedPeerCatalog>();
-  const inFlight = new Map<string, Deferred.Deferred<CachedPeerCatalog>>();
+  const inFlight = new Map<string, Deferred.Deferred<CachedPeerCatalog | null>>();
+  const generationByEnv = new Map<EnvironmentId, number>();
+  const fetchSemaphore = yield* Semaphore.make(PEER_CATALOG_FETCH_CONCURRENCY);
+  const currentGeneration = (environmentId: EnvironmentId) =>
+    generationByEnv.get(environmentId) ?? 0;
 
   const buildLocalCatalog = Effect.fn("PeerModelCatalogService.localCatalog")(function* () {
     const [descriptor, providers, settings, quotaSources, nowDate] = yield* Effect.all([
@@ -258,27 +264,38 @@ const make = Effect.gen(function* () {
   const fetchLegacyCatalog = Effect.fn("PeerModelCatalogService.fetchLegacyCatalog")(function* (
     environmentId: EnvironmentId,
     search: string | undefined,
-  ) {
+  ): Effect.fn.Return<
+    | { readonly kind: "ok"; readonly providers: ReadonlyArray<PeerCatalogProvider> }
+    | { readonly kind: "expired" }
+    | { readonly kind: "failed" }
+  > {
     if (Option.isNone(peerMcpClientOption)) {
-      return undefined;
+      return { kind: "failed" };
     }
-    const result = yield* peerMcpClientOption.value
+    const trimmed = search?.trim();
+    // Legacy peers reject undeclared top-level keys, so send only original `orchestrator_capabilities` fields.
+    return yield* peerMcpClientOption.value
       .call({
         environmentId,
         tool: "orchestrator_capabilities",
-        arguments: {
-          includeLinkedEnvironments: false,
-          ...(search === undefined || search.trim().length === 0 ? {} : { search: search.trim() }),
-        },
+        arguments: trimmed && trimmed.length > 0 ? { search: trimmed } : {},
         limits: LEGACY_CATALOG_READ_LIMITS,
         success: OrchestratorMcpCapabilitiesResult,
       })
       .pipe(
         Effect.timeout(PEER_CATALOG_FETCH_TIMEOUT),
-        Effect.orElseSucceed(() => undefined),
+        Effect.map((result) => ({
+          kind: "ok" as const,
+          providers: legacyCapabilityToProviders(result).providers,
+        })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            PeerMcpClient.isPeerLinkExpiredFailure(error)
+              ? ({ kind: "expired" } as const)
+              : ({ kind: "failed" } as const),
+          ),
+        ),
       );
-    if (result === undefined) return undefined;
-    return legacyCapabilityToProviders(result);
   });
 
   const fetchPeerCatalogUncached = Effect.fn("PeerModelCatalogService.fetchPeerCatalog")(function* (
@@ -296,123 +313,167 @@ const make = Effect.gen(function* () {
         access: link.access,
         label: link.label,
         status: "expired",
-        partial: previous?.partial ?? false,
-        providers: previous?.providers ?? [],
+        partial: false,
+        providers: [],
         fetchedAt: previous?.fetchedAt ?? null,
         cachedAtMs: nowMs,
       };
     }
 
-    const resolvedOption = yield* peerLinks.resolve(link.environmentId).pipe(
-      Effect.timeout(PEER_CATALOG_FETCH_TIMEOUT),
-      Effect.asSome,
-      Effect.catch((error) =>
-        Effect.succeed(
-          isPeerLinkError(error) && error.reason === "expired"
-            ? ("expired" as const)
-            : Option.none<PeerLinks.ResolvedPeerLink>(),
-        ),
-      ),
-    );
-
-    if (resolvedOption === "expired") {
-      return {
-        linkedAtIso,
-        access: link.access,
-        label: link.label,
-        status: "expired",
-        partial: previous?.partial ?? false,
-        providers: previous?.providers ?? [],
-        fetchedAt: previous?.fetchedAt ?? null,
-        cachedAtMs: nowMs,
-      };
-    }
-    if (Option.isNone(resolvedOption)) {
-      return {
-        linkedAtIso,
-        access: link.access,
-        label: link.label,
-        status: "unreachable",
-        partial: previous?.partial ?? false,
-        providers: previous?.providers ?? [],
-        fetchedAt: previous?.fetchedAt ?? null,
-        cachedAtMs: nowMs,
-      };
-    }
-
-    const resolved = resolvedOption.value;
-    const peerLabel = resolved.link?.label ?? link.label;
-
-    if (resolved.capabilities?.peerModelCatalog === true) {
-      const fetched = yield* HttpApiClient.make(PeerCatalogHttpApi, {
-        baseUrl: resolved.url,
-        transformClient: HttpClient.mapRequest((request) =>
-          HttpClientRequest.setHeaders(request, PeerLinks.peerAuthHeaders(resolved)),
-        ),
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-        Effect.flatMap((client) => client.peerLink.peerModelsCatalog({ headers: {} })),
+    const fetchInner = Effect.gen(function* () {
+      const resolvedOption = yield* peerLinks.resolve(link.environmentId).pipe(
         Effect.timeout(PEER_CATALOG_FETCH_TIMEOUT),
-        Effect.map((snapshot) => ({ kind: "ok" as const, snapshot })),
-        Effect.catch((cause) =>
+        Effect.asSome,
+        Effect.catch((error) =>
           Effect.succeed(
-            isHttpStatus(cause, 404)
-              ? { kind: "unsupported" as const }
-              : { kind: "failed" as const },
+            isPeerLinkError(error) && error.reason === "expired"
+              ? ("expired" as const)
+              : Option.none<PeerLinks.ResolvedPeerLink>(),
           ),
         ),
       );
 
-      if (fetched.kind === "ok") {
+      if (resolvedOption === "expired") {
         return {
           linkedAtIso,
           access: link.access,
-          label: fetched.snapshot.environmentLabel || peerLabel,
-          status: "reachable",
-          partial: fetched.snapshot.partial === true,
-          providers: fetched.snapshot.providers,
-          fetchedAt: fetched.snapshot.fetchedAt,
-          cachedAtMs: nowMs,
-        };
-      }
-      if (fetched.kind === "failed") {
-        return {
-          linkedAtIso,
-          access: link.access,
-          label: peerLabel,
-          status: "unreachable",
-          partial: previous?.partial ?? false,
-          providers: previous?.providers ?? [],
+          label: link.label,
+          status: "expired" as const,
+          partial: false,
+          providers: [] as ReadonlyArray<PeerCatalogProvider>,
           fetchedAt: previous?.fetchedAt ?? null,
           cachedAtMs: nowMs,
         };
       }
-    }
+      if (Option.isNone(resolvedOption)) {
+        return {
+          linkedAtIso,
+          access: link.access,
+          label: link.label,
+          status: "unreachable" as const,
+          partial: false,
+          providers: [] as ReadonlyArray<PeerCatalogProvider>,
+          fetchedAt: previous?.fetchedAt ?? null,
+          cachedAtMs: nowMs,
+        };
+      }
 
-    const legacy = yield* fetchLegacyCatalog(link.environmentId, search);
-    if (legacy !== undefined) {
+      const resolved = resolvedOption.value;
+      const peerLabel = resolved.link?.label ?? link.label;
+
+      if (resolved.capabilities?.peerModelCatalog === true) {
+        const fetched = yield* HttpApiClient.make(PeerCatalogHttpApi, {
+          baseUrl: resolved.url,
+          transformClient: HttpClient.mapRequest((request) =>
+            HttpClientRequest.setHeaders(request, PeerLinks.peerAuthHeaders(resolved)),
+          ),
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.flatMap((client) => client.peerLink.peerModelsCatalog({ headers: {} })),
+          Effect.timeout(PEER_CATALOG_FETCH_TIMEOUT),
+          Effect.map((snapshot) => ({ kind: "ok" as const, snapshot })),
+          Effect.catch((cause) =>
+            Effect.succeed(
+              isHttpStatus(cause, 404)
+                ? { kind: "unsupported" as const }
+                : isHttpStatus(cause, 401)
+                  ? { kind: "expired" as const }
+                  : { kind: "failed" as const },
+            ),
+          ),
+        );
+
+        if (fetched.kind === "ok") {
+          return {
+            linkedAtIso,
+            access: link.access,
+            label: fetched.snapshot.environmentLabel || peerLabel,
+            status: "reachable" as const,
+            partial: fetched.snapshot.partial === true,
+            providers: fetched.snapshot.providers,
+            fetchedAt: fetched.snapshot.fetchedAt,
+            cachedAtMs: nowMs,
+          };
+        }
+        if (fetched.kind === "expired") {
+          return {
+            linkedAtIso,
+            access: link.access,
+            label: peerLabel,
+            status: "expired" as const,
+            partial: false,
+            providers: [] as ReadonlyArray<PeerCatalogProvider>,
+            fetchedAt: previous?.fetchedAt ?? null,
+            cachedAtMs: nowMs,
+          };
+        }
+        if (fetched.kind === "failed") {
+          return {
+            linkedAtIso,
+            access: link.access,
+            label: peerLabel,
+            status: "unreachable" as const,
+            partial: false,
+            providers: [] as ReadonlyArray<PeerCatalogProvider>,
+            fetchedAt: previous?.fetchedAt ?? null,
+            cachedAtMs: nowMs,
+          };
+        }
+      }
+
+      const legacy = yield* fetchLegacyCatalog(link.environmentId, search);
+      if (legacy.kind === "ok") {
+        return {
+          linkedAtIso,
+          access: link.access,
+          label: peerLabel,
+          status: "reachable" as const,
+          // Legacy capability reads omit unavailable providers and quota telemetry, so always flag partial.
+          partial: true,
+          providers: legacy.providers,
+          fetchedAt: DateTime.formatIso(nowDate),
+          cachedAtMs: nowMs,
+        };
+      }
+      if (legacy.kind === "expired") {
+        return {
+          linkedAtIso,
+          access: link.access,
+          label: peerLabel,
+          status: "expired" as const,
+          partial: false,
+          providers: [] as ReadonlyArray<PeerCatalogProvider>,
+          fetchedAt: previous?.fetchedAt ?? null,
+          cachedAtMs: nowMs,
+        };
+      }
       return {
         linkedAtIso,
         access: link.access,
         label: peerLabel,
-        status: "reachable",
-        partial: legacy.partial || search !== undefined,
-        providers: legacy.providers,
-        fetchedAt: DateTime.formatIso(nowDate),
+        status: "unreachable" as const,
+        partial: false,
+        providers: [] as ReadonlyArray<PeerCatalogProvider>,
+        fetchedAt: previous?.fetchedAt ?? null,
         cachedAtMs: nowMs,
       };
-    }
+    });
 
-    return {
-      linkedAtIso,
-      access: link.access,
-      label: peerLabel,
-      status: "reachable",
-      partial: true,
-      providers: previous?.providers ?? [],
-      fetchedAt: previous?.fetchedAt ?? null,
-      cachedAtMs: nowMs,
-    };
+    return yield* fetchSemaphore
+      .withPermits(1)(fetchInner)
+      .pipe(
+        Effect.timeout(PEER_CATALOG_TOTAL_TIMEOUT),
+        Effect.orElseSucceed((): CachedPeerCatalog => ({
+          linkedAtIso,
+          access: link.access,
+          label: link.label,
+          status: "unreachable",
+          partial: false,
+          providers: [],
+          fetchedAt: previous?.fetchedAt ?? null,
+          cachedAtMs: nowMs,
+        })),
+      );
   });
 
   const getOrFetchForLink = (
@@ -421,6 +482,7 @@ const make = Effect.gen(function* () {
     options: PeerModelCatalogListOptions | undefined,
   ): Effect.Effect<CachedPeerCatalog> => {
     const linkedAtIso = DateTime.formatIso(link.linkedAt);
+    const expiredNow = DateTime.toEpochMillis(link.expiresAt) <= nowMs;
     const existing = cache.get(link.environmentId);
     // Re-paired or modified links drop previous session cache immediately.
     const validPrevious =
@@ -432,9 +494,24 @@ const make = Effect.gen(function* () {
     if (existing !== undefined && validPrevious === undefined) {
       cache.delete(link.environmentId);
     }
+    if (expiredNow) {
+      const expiredEntry: CachedPeerCatalog = {
+        linkedAtIso,
+        access: link.access,
+        label: validPrevious?.label ?? link.label,
+        status: "expired",
+        partial: false,
+        providers: [],
+        fetchedAt: validPrevious?.fetchedAt ?? null,
+        cachedAtMs: nowMs,
+      };
+      cache.set(link.environmentId, expiredEntry);
+      return Effect.succeed(expiredEntry);
+    }
     const isFresh =
       options?.refresh !== true &&
       validPrevious !== undefined &&
+      validPrevious.status !== "expired" &&
       nowMs - validPrevious.cachedAtMs < PEER_CATALOG_TTL_MS &&
       // A truncated legacy snapshot cannot answer an uncached search query authoritatively.
       !(validPrevious.partial && options?.search !== undefined && options.search.trim().length > 0);
@@ -443,33 +520,57 @@ const make = Effect.gen(function* () {
     }
 
     const searchKey = options?.search?.trim() ?? "";
-    const flightKey = `${link.environmentId}\0${validPrevious?.partial ? searchKey : ""}`;
-    return Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const active = inFlight.get(flightKey);
-        if (active !== undefined) {
-          return yield* restore(Deferred.await(active));
-        }
-        const deferred = Deferred.makeUnsafe<CachedPeerCatalog>();
-        inFlight.set(flightKey, deferred);
-        return yield* restore(fetchPeerCatalogUncached(link, validPrevious, options?.search)).pipe(
-          Effect.tap((entry) =>
-            Effect.sync(() => {
-              // Do not overwrite a full cached catalog with a search-filtered legacy slice.
-              if (searchKey.length === 0 || !entry.partial || validPrevious === undefined) {
-                cache.set(link.environmentId, entry);
-              }
-              Deferred.doneUnsafe(deferred, Exit.succeed(entry));
-            }),
-          ),
-          Effect.onExit(() =>
-            Effect.sync(() => {
-              inFlight.delete(flightKey);
-            }),
-          ),
-        );
-      }),
-    );
+    const initialGeneration = currentGeneration(link.environmentId);
+    const runAttempt = (): Effect.Effect<CachedPeerCatalog> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const capturedGeneration = currentGeneration(link.environmentId);
+          // Include generation, session identity, and search scope (when full catalog is not yet known).
+          const scopedSearch =
+            validPrevious === undefined || validPrevious.partial ? searchKey : "";
+          const flightKey = [
+            encodeURIComponent(link.environmentId),
+            String(capturedGeneration),
+            encodeURIComponent(linkedAtIso),
+            encodeURIComponent(link.access),
+            encodeURIComponent(scopedSearch),
+          ].join(":");
+          const active = inFlight.get(flightKey);
+          if (active !== undefined) {
+            const awaited = yield* restore(Deferred.await(active));
+            if (awaited !== null) return awaited;
+            return yield* restore(runAttempt());
+          }
+          const deferred = Deferred.makeUnsafe<CachedPeerCatalog | null>();
+          inFlight.set(flightKey, deferred);
+          return yield* restore(
+            fetchPeerCatalogUncached(link, validPrevious, options?.search),
+          ).pipe(
+            Effect.tap((entry) =>
+              Effect.sync(() => {
+                // Only write back if this link was not evicted/re-linked since this call started.
+                if (
+                  currentGeneration(link.environmentId) === initialGeneration &&
+                  (searchKey.length === 0 || !entry.partial || validPrevious === undefined)
+                ) {
+                  cache.set(link.environmentId, entry);
+                }
+                Deferred.doneUnsafe(deferred, Exit.succeed(entry));
+              }),
+            ),
+            Effect.onExit(() =>
+              Effect.sync(() => {
+                // Always complete the deferred on interruption/defect so waiting fibers never hang.
+                Deferred.doneUnsafe(deferred, Exit.succeed(null));
+                if (inFlight.get(flightKey) === deferred) {
+                  inFlight.delete(flightKey);
+                }
+              }),
+            ),
+          );
+        }),
+      );
+    return runAttempt();
   };
 
   const listPeerCatalogs: PeerModelCatalogService["Service"]["listPeerCatalogs"] = Effect.fn(
@@ -513,7 +614,15 @@ const make = Effect.gen(function* () {
 
   const evict: PeerModelCatalogService["Service"]["evict"] = (environmentId) =>
     Effect.sync(() => {
+      generationByEnv.set(environmentId, currentGeneration(environmentId) + 1);
       cache.delete(environmentId);
+      const keyPrefix = `${encodeURIComponent(environmentId)}:`;
+      for (const [key, deferred] of inFlight) {
+        if (key.startsWith(keyPrefix)) {
+          Deferred.doneUnsafe(deferred, Exit.succeed(null));
+          inFlight.delete(key);
+        }
+      }
     });
 
   const start: PeerModelCatalogService["Service"]["start"] = Effect.gen(function* () {

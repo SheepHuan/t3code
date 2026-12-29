@@ -83,8 +83,8 @@ export function matchComposerModelItems(input: {
   })).map((candidate) => ({
     id:
       candidate.environmentId === undefined
-        ? `model:${candidate.instanceId}:${candidate.option.slug}`
-        : `model:${candidate.environmentId}:${candidate.instanceId}:${candidate.option.slug}`,
+        ? `local-model:${encodeURIComponent(candidate.instanceId)}:${encodeURIComponent(candidate.option.slug)}`
+        : `remote-model:${encodeURIComponent(candidate.environmentId)}:${encodeURIComponent(candidate.instanceId)}:${encodeURIComponent(candidate.option.slug)}`,
     type: "model",
     ...(candidate.environmentId === undefined ? {} : { environmentId: candidate.environmentId }),
     ...(candidate.environmentLabel === undefined

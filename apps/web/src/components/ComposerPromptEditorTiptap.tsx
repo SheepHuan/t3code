@@ -10,6 +10,7 @@ import { useUiTranslation } from "../hooks/useUiTranslation";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { documentChipKindForFileName } from "~/pierre-icons";
+import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { findUserInvocableProviderSkill } from "@t3tools/client-runtime/providerSkills";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
@@ -1484,10 +1485,13 @@ function ComposerPromptEditorTiptapInner(
 
   const { environmentId } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
-  const peerModelCatalog = usePeerModelCatalog(
-    environmentId,
-    !literalText && value.includes("model:"),
-  );
+  const hasRemoteModelMention =
+    !literalText &&
+    value.includes("model:") &&
+    collectComposerModelMentions(value).some(
+      (mention) => mention.environmentId !== undefined && mention.environmentId !== environmentId,
+    );
+  const peerModelCatalog = usePeerModelCatalog(environmentId, hasRemoteModelMention);
   const peerModelKeys = collectPeerCatalogModelMentionKeys(peerModelCatalog.environments);
   // Stable so a skills or models refresh does not rerun the controlled-value effect.
   const skillLabelFor = useStableCallback(

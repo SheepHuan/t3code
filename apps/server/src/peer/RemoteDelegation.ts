@@ -105,6 +105,8 @@ const RemoteThreadListTool = Tool.make("t3_thread_list", {
 export interface RemoteDelegationExtra {
   /** Local project on this environment whose repository identity should be matched on the peer. */
   readonly sourceProjectId?: ProjectId | undefined;
+  /** Pre-resolved remote project ID on the target peer to skip redundant `t3_project_list` calls. */
+  readonly remoteProjectId?: ProjectId | undefined;
   /** Prompt sent to the remote peer (e.g. with attached local diff), keeping local `task` compact. */
   readonly remotePrompt?: string | undefined;
   readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
@@ -396,10 +398,10 @@ const make = Effect.gen(function* () {
       } else if (target.driverKind === undefined) {
         if (target.model !== undefined) {
           // Resolve the owning remote instance for a bare model name instead of inheriting the parent's local instanceId.
+          // Omit newer optional flags so older peers do not reject unknown top-level arguments.
           const remoteCaps = yield* forwarding
             .call(scope, RemoteCapabilitiesTool, target.environmentId, {
               search: target.model,
-              includeLinkedEnvironments: false,
             })
             .pipe(Effect.orElseSucceed(() => undefined));
           const requestedLower = target.model.toLowerCase();
@@ -505,6 +507,8 @@ const make = Effect.gen(function* () {
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
       const projectId =
         replayedRemote?.projectId ??
+        target.projectId ??
+        extra?.remoteProjectId ??
         (yield* resolveRemoteProject(
           scope,
           target.environmentId,

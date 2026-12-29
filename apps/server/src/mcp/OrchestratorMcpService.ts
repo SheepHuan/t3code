@@ -5,6 +5,7 @@ import {
   type DelegationProfile,
 } from "@t3tools/contracts";
 import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   CommandId,
   type DelegatedTaskFallbackAttribution,
@@ -217,14 +218,18 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
+import * as PeerRouteDecisionStore from "../peer/PeerRouteDecisionStore.ts";
+import { resolveMatchingRepoEnvironments } from "../peer/PeerRepoMatching.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { prepareRemoteWorkspaceContext } from "../peer/RemoteWorkspaceContextGuard.ts";
 import {
   type LocalModelCandidate,
   VirtualModelFallbackCooldownStore,
+  executableRemoteCandidateEnvironmentIds,
   matchCatalogModel,
   resolveProviderQuotaStatus,
   resolveProviderUnavailableFallback,
+  sanitizeFallbackFailureReason,
   sanitizeProviderUnavailableReasons,
   selectCrossEnvironmentModelCandidate,
   serverProviderModelToCatalogModel,
@@ -2004,33 +2009,18 @@ const make = Effect.gen(function* () {
   const peerModelCatalog = yield* Effect.serviceOption(
     PeerModelCatalogService.PeerModelCatalogService,
   );
+  const peerForwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const peerRouteDecisionsOption = yield* Effect.serviceOption(
+    PeerRouteDecisionStore.PeerRouteDecisionStore,
+  );
+  const peerRouteDecisions = Option.isSome(peerRouteDecisionsOption)
+    ? peerRouteDecisionsOption.value
+    : yield* PeerRouteDecisionStore.makeStore(sql);
   const fallbackCooldownStore = new VirtualModelFallbackCooldownStore();
-  type AutoRouteDecision =
-    | {
-        readonly kind: "local";
-        readonly modelSelection: ModelSelection;
-        readonly fallbackAttribution?: DelegatedTaskFallbackAttribution;
-      }
-    | {
-        readonly kind: "remote";
-        readonly environmentId: EnvironmentId;
-        readonly environmentLabel: string;
-        readonly providerInstanceId: ServerProvider["instanceId"];
-        readonly model: string;
-        readonly sourceProjectId?: ProjectId;
-        readonly remoteProjectId?: ProjectId;
-        readonly fallbackAttribution?: DelegatedTaskFallbackAttribution;
-      };
-  const AUTO_ROUTE_DECISION_LIMIT = 2048;
-  const autoRouteDecisions = new Map<string, AutoRouteDecision>();
-  const recordAutoRouteDecision = (decisionKey: string, decision: AutoRouteDecision) => {
-    if (autoRouteDecisions.size >= AUTO_ROUTE_DECISION_LIMIT) {
-      const oldest = autoRouteDecisions.keys().next().value;
-      if (oldest !== undefined) autoRouteDecisions.delete(oldest);
-    }
-    autoRouteDecisions.set(decisionKey, decision);
-  };
   const isDeterministicPreDispatchUnavailable = (error: OrchestratorMcpFailure): boolean => {
+    if (PeerMcpClient.isPeerLinkExpiredFailure(error)) {
+      return true;
+    }
     if (PeerMcpClient.isPeerTransportFailure(error)) {
       return (
         error.loss.kind === "unreachable" ||
@@ -2040,6 +2030,23 @@ const make = Effect.gen(function* () {
     }
     return error.code === "provider_unavailable" || error.code === "model_unavailable";
   };
+  const isDefinitelyNotDispatched = (error: OrchestratorMcpFailure): boolean =>
+    isDeterministicPreDispatchUnavailable(error) ||
+    error.code === "invalid_request" ||
+    error.code === "target_required" ||
+    error.code === "capability_denied" ||
+    error.code === "runtime_mode_escalation_denied" ||
+    error.code === "interaction_mode_escalation_denied";
+  const buildFallbackFailureReason = (
+    error: OrchestratorMcpFailure,
+    environmentLabel?: string,
+  ): string =>
+    sanitizeFallbackFailureReason({
+      code: error.code,
+      expired: PeerMcpClient.isPeerLinkExpiredFailure(error),
+      transportLossKind: PeerMcpClient.isPeerTransportFailure(error) ? error.loss.kind : undefined,
+      environmentLabel,
+    });
   const buildLocalModelCandidates = Effect.fn("OrchestratorMcpService.buildLocalModelCandidates")(
     function* (input: {
       readonly providers: ReadonlyArray<ServerProvider>;
@@ -2048,6 +2055,8 @@ const make = Effect.gen(function* () {
       readonly projectId: ProjectId;
       readonly usageLimitSources: UsageLimitSourceSnapshots;
       readonly nowMs: number;
+      readonly requestedModel?: string | undefined;
+      readonly requestedOptions?: ReadonlyArray<ProviderOptionSelection> | undefined;
     }): Effect.fn.Return<ReadonlyArray<LocalModelCandidate>> {
       return yield* Effect.forEach(input.providers, (provider) =>
         Effect.gen(function* () {
@@ -2072,6 +2081,33 @@ const make = Effect.gen(function* () {
               now: input.nowMs,
             }),
           );
+          if (
+            input.requestedModel !== undefined &&
+            !models.some((entry) => entry.slug === input.requestedModel)
+          ) {
+            const antigravityTarget = antigravitySuffixedModel(provider, input.requestedModel);
+            const optionSwitched =
+              antigravityTarget === undefined
+                ? modelCatalogSwitchedByOptions(
+                    provider,
+                    input.requestedModel,
+                    input.requestedOptions,
+                  )
+                : undefined;
+            if (antigravityTarget !== undefined || optionSwitched !== undefined) {
+              const quotaModel = antigravityTarget?.model ?? input.requestedModel;
+              models.push({
+                slug: input.requestedModel,
+                name: input.requestedModel,
+                quotaStatus: resolveProviderQuotaStatus({
+                  provider,
+                  model: quotaModel,
+                  usageLimitSources: input.usageLimitSources,
+                  now: input.nowMs,
+                }),
+              });
+            }
+          }
           const quotaStatus =
             models.length > 0 && models.every((model) => model.quotaStatus === "exhausted")
               ? ("exhausted" as const)
@@ -2574,6 +2610,16 @@ const make = Effect.gen(function* () {
       ];
       let anyEnabled = false;
       let anyQuotaAvailable = false;
+      let bestDriverCandidate:
+        | {
+            readonly instanceId: ServerProvider["instanceId"];
+            readonly resolved: {
+              readonly model: string | undefined;
+              readonly antigravityTarget: ReturnType<typeof antigravitySuffixedModel>;
+            };
+            readonly rank: number;
+          }
+        | undefined;
       for (const candidate of orderedCandidates) {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
@@ -2594,9 +2640,57 @@ const make = Effect.gen(function* () {
           }) === undefined;
         if (!hasQuota) continue;
         anyQuotaAvailable = true;
-        instanceId = candidate.instanceId;
-        preResolvedModel = candidateResolved;
-        break;
+        if (requestedModel === undefined) {
+          instanceId = candidate.instanceId;
+          preResolvedModel = candidateResolved;
+          break;
+        }
+        // When multiple instances share a driver, prefer one that actually advertises `requestedModel`.
+        let matchRank = 100;
+        let matchedResolved = candidateResolved;
+        if (candidateResolved.antigravityTarget !== undefined) {
+          matchRank = 0;
+        } else {
+          const exactAdvertised = advertisedModel(candidate, requestedModel);
+          if (exactAdvertised !== undefined) {
+            matchRank = exactAdvertised.slug === requestedModel ? 0 : 1;
+          } else if (
+            modelCatalogSwitchedByOptions(candidate, requestedModel, input.target?.options) !==
+            undefined
+          ) {
+            matchRank = 0;
+          } else if (candidate.models.length === 0) {
+            matchRank = 2;
+          } else {
+            const catalogMatch = matchCatalogModel(
+              candidate.models.map((entry) => ({
+                slug: entry.slug,
+                name: entry.name,
+                ...(entry.shortName ? { shortName: entry.shortName } : {}),
+              })),
+              requestedModel,
+            );
+            if (catalogMatch !== undefined) {
+              matchRank = catalogMatch.rank + 3;
+              matchedResolved = {
+                model: catalogMatch.model.slug,
+                antigravityTarget: undefined,
+              };
+            }
+          }
+        }
+        if (bestDriverCandidate === undefined || matchRank < bestDriverCandidate.rank) {
+          bestDriverCandidate = {
+            instanceId: candidate.instanceId,
+            resolved: matchedResolved,
+            rank: matchRank,
+          };
+          if (matchRank === 0) break;
+        }
+      }
+      if (bestDriverCandidate !== undefined) {
+        instanceId = bestDriverCandidate.instanceId;
+        preResolvedModel = bestDriverCandidate.resolved;
       }
       if (instanceId === undefined) {
         return yield* failure(
@@ -3972,15 +4066,31 @@ const make = Effect.gen(function* () {
       const linksAllowed =
         !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog);
       const rawProfiles = collectMcpDelegationProfiles(settings, inherited?.instanceId);
-      const hasRemoteProfiles = rawProfiles.some((entry) => entry.environmentId !== undefined);
       const includePeers =
         linksAllowed &&
         (input.includeLinkedEnvironments === true ||
           (input.includeLinkedEnvironments !== false && searchTerms.length > 0));
-      const peerCatalogResult =
-        includePeers || (linksAllowed && hasRemoteProfiles)
+      const remoteProfileEnvIds =
+        input.includeLinkedEnvironments === false
+          ? []
+          : Array.from(
+              new Set(
+                rawProfiles.flatMap((entry) =>
+                  entry.environmentId === undefined ? [] : [entry.environmentId],
+                ),
+              ),
+            );
+      const peerCatalogResult = includePeers
+        ? yield* peerModelCatalog.value
+            .listPeerCatalogs({
+              ...(input.refresh === true ? { refresh: true } : {}),
+              ...(input.search === undefined ? {} : { search: input.search }),
+            })
+            .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))
+        : linksAllowed && remoteProfileEnvIds.length > 0
           ? yield* peerModelCatalog.value
               .listPeerCatalogs({
+                environmentIds: remoteProfileEnvIds,
                 ...(input.refresh === true ? { refresh: true } : {}),
                 ...(input.search === undefined ? {} : { search: input.search }),
               })
@@ -4303,512 +4413,547 @@ const make = Effect.gen(function* () {
       const remoteCommandId = CommandId.make(
         `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
       );
-      const isRetryOfLocalDelegation =
-        input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
-      const isRetryOfRemoteDelegation =
-        input.clientRequestId !== undefined &&
-        !isRetryOfLocalDelegation &&
-        (yield* threadManagement.hasReceipt(remoteCommandId));
-      const decisionKey = `${scope.requestNamespace}\0${key}`;
-      const pinnedDecision =
-        input.clientRequestId !== undefined ? autoRouteDecisions.get(decisionKey) : undefined;
+      const decisionKey = `delegate:${scope.requestNamespace}\0${key}`;
 
-      if (isRetryOfRemoteDelegation) {
-        const remoteTaskId = yield* threadManagement
-          .getThreadRecords(scope.thread.threadId, ["subagents"])
-          .pipe(
-            Effect.map(
-              ({ subagents }) =>
-                subagents.find(
-                  (task) =>
-                    task.remoteChild !== undefined && task.id.includes(encodeURIComponent(key)),
-                )?.id,
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
-        if (remoteTaskId !== undefined) {
-          if (input.mode === "wait") {
-            yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
-            return yield* awaitTask(scope, remoteTaskId, remoteTaskId, input.timeoutMs);
+      type DispatchedDelegation =
+        | {
+            readonly kind: "remote";
+            readonly taskId: NodeId;
+            readonly initialRunStatus?: OrchestrationV2RunStatus | null | undefined;
           }
-          return yield* readTask(scope, remoteTaskId, false, true, "task-status-acknowledge");
-        }
-      }
-
-      const parentRun =
-        ThreadManagementService.latestActiveRun(parent) ??
-        (yield* backgroundSubagentRun(scope, parent.thread.id));
-      if (
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
-      ) {
-        return yield* failure(
-          "parent_not_active",
-          "Delegated tasks require an active run owned by this MCP provider session.",
-        );
-      }
-
-      const dispatchRemoteDelegation = Effect.fn("OrchestratorMcpService.dispatchRemoteDelegation")(
-        function* (params: {
-          readonly environmentId: EnvironmentId;
-          readonly environmentLabel: string;
-          readonly effectiveInput: OrchestratorMcpDelegateTaskInput;
-          readonly effectiveTarget: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
-            readonly environmentId: EnvironmentId;
+        | {
+            readonly kind: "local";
+            readonly taskId: NodeId;
           };
-          readonly sourceProjectId: ProjectId;
-          readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
-          readonly isReplay: boolean;
-        }) {
-          const workspacePrep = params.isReplay
-            ? { remotePrompt: taskPrompt(params.effectiveInput), attachedLocalDiff: undefined }
-            : yield* prepareRemoteWorkspaceContext({
-                parentThreadId: scope.thread.threadId,
-                parentThread: parent.thread,
-                sourceProjectId: params.sourceProjectId,
-                targetEnvironmentLabel: params.environmentLabel,
-                basePrompt: taskPrompt(params.effectiveInput),
-                workspaceContextMode: params.effectiveInput.workspaceContextMode,
-              }).pipe(
-                Effect.provideService(ProjectService.ProjectService, projects),
-                Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+
+      let createdLocalTaskId: NodeId | undefined;
+
+      const dispatchPhase: Effect.Effect<DispatchedDelegation, OrchestratorMcpFailure> = Effect.gen(
+        function* () {
+          const isRetryOfLocalDelegation =
+            input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
+          const isRetryOfRemoteDelegation =
+            input.clientRequestId !== undefined &&
+            !isRetryOfLocalDelegation &&
+            (yield* threadManagement.hasReceipt(remoteCommandId));
+
+          if (isRetryOfRemoteDelegation) {
+            const expectedRemoteTaskId = IdAllocator.derive.delegatedTaskNode({
+              commandId: remoteCommandId,
+            });
+            const { subagents } = yield* loadThreadRecords(scope.thread.threadId, ["subagents"], {
+              subagentIds: [expectedRemoteTaskId],
+            });
+            const existingRemoteTask = subagents.find(
+              (task) => task.id === expectedRemoteTaskId && task.remoteChild !== undefined,
+            );
+            if (existingRemoteTask === undefined) {
+              return yield* failure(
+                "orchestration_error",
+                `Remote delegated task receipt exists for clientRequestId "${input.clientRequestId}", but task ${expectedRemoteTaskId} could not be loaded. Refusing to re-route or launch a duplicate task.`,
               );
-          const effectiveTitle = firstLineTitle(params.effectiveInput.title);
-          const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(
-            scope,
-            {
-              ...params.effectiveInput,
-              ...(effectiveTitle === undefined ? {} : { title: effectiveTitle }),
-              target: params.effectiveTarget,
-            },
-            {
-              sourceProjectId: params.sourceProjectId,
-              remotePrompt: workspacePrep.remotePrompt,
-              ...(params.fallbackAttribution === undefined
-                ? {}
-                : { fallbackAttribution: params.fallbackAttribution }),
-              ...(workspacePrep.attachedLocalDiff === undefined
-                ? {}
-                : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
-            },
-          );
-          if (params.effectiveInput.mode === "wait") {
-            yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
-            return yield* awaitTask(scope, taskId, taskId, params.effectiveInput.timeoutMs);
+            }
+            return {
+              kind: "remote" as const,
+              taskId: existingRemoteTask.id,
+              initialRunStatus: undefined,
+            };
           }
-          return yield* readTask(
-            scope,
-            taskId,
-            false,
-            true,
-            "task-status-acknowledge",
-            initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
-          );
-        },
-      );
 
-      // Replay a pinned remote auto-route decision directly so retries after a dropped reply never launch on another peer.
-      if (pinnedDecision?.kind === "remote") {
-        return yield* dispatchRemoteDelegation({
-          environmentId: pinnedDecision.environmentId,
-          environmentLabel: pinnedDecision.environmentLabel,
-          effectiveInput: input,
-          effectiveTarget: {
-            ...input.target,
-            environmentId: pinnedDecision.environmentId,
-            providerInstanceId: pinnedDecision.providerInstanceId,
-            model: pinnedDecision.model,
-            ...(pinnedDecision.remoteProjectId === undefined
-              ? { projectId: undefined }
-              : { projectId: pinnedDecision.remoteProjectId }),
-          },
-          sourceProjectId: pinnedDecision.sourceProjectId ?? parent.thread.projectId,
-          fallbackAttribution: pinnedDecision.fallbackAttribution,
-          isReplay: true,
-        });
-      }
-
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-      );
-      const providers = yield* loadProviders;
-      const quotaSources = yield* loadUsageLimitSources;
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-      const callerIsLinked =
-        scope.client?.linked === true ||
-        (parent.thread.linkOrigin !== undefined && linkOriginIsFenced(parent.thread.linkOrigin));
-
-      let profile: ResolvedMcpDelegationProfile | undefined;
-      let profileRemoteEnvironmentId: EnvironmentId | undefined;
-      const explicitTargetEnvId =
-        input.target === undefined
-          ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-
-      if (input.profile !== undefined) {
-        const mcpProfiles = collectMcpDelegationProfiles(
-          settings,
-          parent.thread.modelSelection.instanceId,
-        );
-        const requested = input.profile.toLowerCase();
-        const matched =
-          mcpProfiles.find((entry) => entry.id === input.profile) ??
-          mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
-          mcpProfiles.find((entry) => delegationProfileSlug(entry).toLowerCase() === requested) ??
-          mcpProfiles.find((entry) => entry.name.toLowerCase() === requested);
-        if (matched === undefined) {
-          if (!isRetryOfLocalDelegation) {
-            const available = mcpProfiles.filter(
-              (entry) =>
-                entry.environmentId !== undefined ||
-                availableDelegationProfileTarget(
-                  entry,
-                  providers,
-                  settings,
-                  orchestrationCapableInstanceIds,
-                  input.target?.projectId ?? parent.thread.projectId,
-                  parent.thread.modelSelection,
-                  { usageLimitSources: quotaSources, now },
-                ) !== undefined,
-            );
-            return yield* failure(
-              "invalid_request",
-              `Unknown agent profile "${input.profile}". Available: ${available.map((entry) => `${entry.name} (${delegationProfileSlug(entry) || entry.id})`).join(", ") || "none"}.`,
-            );
-          }
-        } else {
-          profile = matched;
-          profileRemoteEnvironmentId = PeerForwarding.remoteTarget(
-            callerScope,
-            matched.environmentId,
-          );
+          const parentRun =
+            ThreadManagementService.latestActiveRun(parent) ??
+            (yield* backgroundSubagentRun(scope, parent.thread.id));
           if (
-            explicitTargetEnvId !== undefined &&
-            profileRemoteEnvironmentId === undefined &&
-            matched.modelSelection !== undefined &&
-            input.target?.model === undefined
+            parentRun === undefined ||
+            parentRun.rootNodeId === null ||
+            parentRun.providerInstanceId !== scope.thread.providerInstanceId
           ) {
             return yield* failure(
-              "invalid_request",
-              "Agent profiles use local provider instances. Omit profile for remote delegation and select a target from that environment's capabilities.",
+              "parent_not_active",
+              "Delegated tasks require an active run owned by this MCP provider session.",
             );
           }
-          if (matched.modelSelection === undefined) {
-            input = {
-              ...input,
-              task: composeDelegatedTaskPrompt(profile.prompt, input.task),
-              title: input.title ?? firstLineTitle(input.task),
+
+          const dispatchRemoteDelegation = Effect.fn(
+            "OrchestratorMcpService.dispatchRemoteDelegation",
+          )(function* (params: {
+            readonly environmentId: EnvironmentId;
+            readonly environmentLabel: string;
+            readonly effectiveInput: OrchestratorMcpDelegateTaskInput;
+            readonly effectiveTarget: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
+              readonly environmentId: EnvironmentId;
             };
-            title = firstLineTitle(input.title);
-          } else {
-            const profileSelection = matched.modelSelection;
-            const targetGoesRemote =
-              (explicitTargetEnvId ?? profileRemoteEnvironmentId) !== undefined;
-            const switchesProvider =
-              input.target?.providerInstanceId !== undefined
-                ? input.target.providerInstanceId !== profileSelection.instanceId
-                : input.target?.driverKind !== undefined;
-            const explicitOptions = input.target?.options;
-            const resolvedModel =
-              input.target?.model ?? (switchesProvider ? undefined : profileSelection.model);
-            const rawBaseOptions = switchesProvider ? undefined : profileSelection.options;
-            const resolvedProvider =
-              targetGoesRemote || resolvedModel === undefined
-                ? undefined
-                : providers.find(
-                    (entry) =>
-                      entry.instanceId ===
-                      (input.target?.providerInstanceId ?? profileSelection.instanceId),
+            readonly sourceProjectId: ProjectId;
+            readonly remoteProjectId?: ProjectId | undefined;
+            readonly fallbackAttribution?: DelegatedTaskFallbackAttribution | undefined;
+            readonly replayPayload?:
+              | {
+                  readonly remotePrompt?: string | undefined;
+                  readonly attachedLocalDiff?:
+                    | import("@t3tools/contracts").DelegatedTaskAttachedLocalDiff
+                    | undefined;
+                }
+              | undefined;
+          }) {
+            const workspacePrep =
+              params.replayPayload !== undefined
+                ? {
+                    remotePrompt:
+                      params.replayPayload.remotePrompt ?? taskPrompt(params.effectiveInput),
+                    attachedLocalDiff: params.replayPayload.attachedLocalDiff,
+                  }
+                : yield* prepareRemoteWorkspaceContext({
+                    parentThreadId: scope.thread.threadId,
+                    parentThread: parent.thread,
+                    sourceProjectId: params.sourceProjectId,
+                    targetEnvironmentLabel: params.environmentLabel,
+                    basePrompt: taskPrompt(params.effectiveInput),
+                    workspaceContextMode: params.effectiveInput.workspaceContextMode,
+                    toolName: "delegate_task",
+                  }).pipe(
+                    Effect.provideService(ProjectService.ProjectService, projects),
+                    Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
                   );
-            const baseOptions = (() => {
-              if (
-                rawBaseOptions === undefined ||
-                resolvedModel === undefined ||
-                resolvedProvider === undefined
-              ) {
-                return rawBaseOptions;
-              }
-              const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
-                ?.optionDescriptors;
-              if (descriptors === undefined) return rawBaseOptions;
-              return knownOptions(
-                withLegacyUltracodeEffort(descriptors, rawBaseOptions),
-                descriptors,
-              );
-            })();
-            const options: ReadonlyArray<ProviderOptionSelection> | undefined =
-              explicitOptions?.length === 0
-                ? []
-                : explicitOptions !== undefined
-                  ? [
-                      ...explicitOptions,
-                      ...(baseOptions ?? []).filter(
-                        (option) => !explicitOptions.some((explicit) => explicit.id === option.id),
-                      ),
-                    ]
-                  : baseOptions === undefined || baseOptions.length === 0
-                    ? undefined
-                    : baseOptions;
-            const keepProfileInstance =
-              !targetGoesRemote ||
-              (profileRemoteEnvironmentId !== undefined &&
-                (explicitTargetEnvId === undefined ||
-                  explicitTargetEnvId === profileRemoteEnvironmentId));
-            input = {
-              ...input,
-              task: composeDelegatedTaskPrompt(profile.prompt, input.task),
-              title: input.title ?? firstLineTitle(input.task),
-              target: {
-                ...input.target,
-                ...(profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
-                  ? { environmentId: profileRemoteEnvironmentId }
-                  : {}),
-                ...(input.target?.providerInstanceId !== undefined
-                  ? { providerInstanceId: input.target.providerInstanceId }
-                  : input.target?.driverKind === undefined && keepProfileInstance
-                    ? { providerInstanceId: profileSelection.instanceId }
-                    : {}),
-                ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
-                ...(options === undefined ? {} : { options }),
-              },
-            };
-            title = firstLineTitle(input.title);
-          }
-        }
-      }
 
-      const effectiveExplicitEnvId =
-        input.target === undefined
-          ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-
-      let fallbackAttribution: DelegatedTaskFallbackAttribution | undefined =
-        pinnedDecision?.kind === "local" ? pinnedDecision.fallbackAttribution : undefined;
-      if (pinnedDecision?.kind === "local") {
-        input = {
-          ...input,
-          target: {
-            ...input.target,
-            environmentId: undefined,
-            providerInstanceId: pinnedDecision.modelSelection.instanceId,
-            model: pinnedDecision.modelSelection.model,
-            ...(pinnedDecision.modelSelection.options === undefined
-              ? {}
-              : { options: pinnedDecision.modelSelection.options }),
-          },
-        };
-      }
-
-      // Resolve explicit remote target OR cross-environment auto-routing before local target resolution.
-      const sourceProjectIdForLocal = input.target?.projectId ?? parent.thread.projectId;
-      const tryLocalFallbackForFailure = (failed: {
-        readonly environmentId?: EnvironmentId | undefined;
-        readonly environmentLabel?: string | undefined;
-        readonly providerInstanceId: ServerProvider["instanceId"];
-        readonly model: string | null;
-        readonly reason: string;
-        readonly localCandidates: ReadonlyArray<LocalModelCandidate>;
-        readonly fallbackProjectId: ProjectId;
-      }) => {
-        const resolvedFallback = resolveProviderUnavailableFallback({
-          settings,
-          projectId: failed.fallbackProjectId,
-          failed: {
-            environmentId: failed.environmentId,
-            environmentLabel: failed.environmentLabel,
-            providerInstanceId: failed.providerInstanceId,
-            model: failed.model,
-            reason: failed.reason,
-          },
-          localCandidates: failed.localCandidates,
-          cooldownStore: fallbackCooldownStore,
-          nowMs: now,
-        });
-        if (resolvedFallback.kind === "fallback") {
-          fallbackAttribution = resolvedFallback.attribution;
-          input = {
-            ...input,
-            target: {
-              ...input.target,
-              environmentId: undefined,
-              driverKind: undefined,
-              providerInstanceId: resolvedFallback.selection.instanceId,
-              model: resolvedFallback.selection.model,
-              ...(resolvedFallback.selection.options === undefined
-                ? {}
-                : { options: resolvedFallback.selection.options }),
-            },
-          };
-          if (input.clientRequestId !== undefined) {
-            recordAutoRouteDecision(decisionKey, {
-              kind: "local",
-              modelSelection: resolvedFallback.selection,
-              fallbackAttribution: resolvedFallback.attribution,
-            });
-          }
-          return true;
-        }
-        return false;
-      };
-
-      if (effectiveExplicitEnvId !== undefined && pinnedDecision?.kind !== "local") {
-        // Explicit remote environmentId (user/agent specified or remote-bound profile).
-        const peerCatalogs =
-          !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog)
-            ? (yield* peerModelCatalog.value
-                .listPeerCatalogs({
-                  environmentIds: [effectiveExplicitEnvId],
-                  ...(input.target?.model === undefined ? {} : { search: input.target.model }),
-                })
-                .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
-            : [];
-        const peerEntry = peerCatalogs.find(
-          (entry) => entry.environmentId === effectiveExplicitEnvId,
-        );
-        const peerLabel = peerEntry?.label ?? effectiveExplicitEnvId;
-        const remoteSourceProjectId =
-          profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
-            ? (input.target?.projectId ?? parent.thread.projectId)
-            : parent.thread.projectId;
-        const explicitRemoteProjectId =
-          profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
-            ? undefined
-            : input.target?.projectId;
-        if (
-          input.clientRequestId !== undefined &&
-          input.target?.providerInstanceId &&
-          input.target?.model
-        ) {
-          recordAutoRouteDecision(decisionKey, {
-            kind: "remote",
-            environmentId: effectiveExplicitEnvId,
-            environmentLabel: peerLabel,
-            providerInstanceId: input.target.providerInstanceId,
-            model: input.target.model,
-            sourceProjectId: remoteSourceProjectId,
-            ...(explicitRemoteProjectId === undefined
-              ? {}
-              : { remoteProjectId: explicitRemoteProjectId }),
-          });
-        }
-        const remoteExit = yield* Effect.exit(
-          dispatchRemoteDelegation({
-            environmentId: effectiveExplicitEnvId,
-            environmentLabel: peerLabel,
-            effectiveInput: input,
-            effectiveTarget: {
-              ...input.target!,
-              environmentId: effectiveExplicitEnvId,
-              ...(explicitRemoteProjectId === undefined
-                ? { projectId: undefined }
-                : { projectId: explicitRemoteProjectId }),
-            },
-            sourceProjectId: remoteSourceProjectId,
-            isReplay: false,
-          }),
-        );
-        if (Exit.isSuccess(remoteExit)) {
-          return remoteExit.value;
-        }
-        const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
-          ?.error as OrchestratorMcpFailure | undefined;
-        if (
-          causeError !== undefined &&
-          isDeterministicPreDispatchUnavailable(causeError) &&
-          !isRetryOfLocalDelegation
-        ) {
-          const failedInstanceId =
-            input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId;
-          const localCandidates = yield* buildLocalModelCandidates({
-            providers,
-            settings,
-            orchestrationCapableInstanceIds,
-            projectId: remoteSourceProjectId,
-            usageLimitSources: quotaSources,
-            nowMs: now,
-          });
-          const fellBack = tryLocalFallbackForFailure({
-            environmentId: effectiveExplicitEnvId,
-            environmentLabel: peerLabel,
-            providerInstanceId: failedInstanceId,
-            model: input.target?.model ?? null,
-            reason: causeError.message,
-            localCandidates,
-            fallbackProjectId: remoteSourceProjectId,
-          });
-          if (!fellBack) {
-            return yield* Effect.failCause(remoteExit.cause);
-          }
-        } else {
-          return yield* Effect.failCause(remoteExit.cause);
-        }
-      } else if (
-        !isRetryOfLocalDelegation &&
-        pinnedDecision === undefined &&
-        input.target?.model !== undefined
-      ) {
-        const localCandidates = yield* buildLocalModelCandidates({
-          providers,
-          settings,
-          orchestrationCapableInstanceIds,
-          projectId: sourceProjectIdForLocal,
-          usageLimitSources: quotaSources,
-          nowMs: now,
-        });
-        const localCheck = selectCrossEnvironmentModelCandidate({
-          requestedModel: input.target.model,
-          explicitProviderInstanceId: input.target.providerInstanceId,
-          explicitDriverKind: input.target.driverKind,
-          inheritedInstanceId: parent.thread.modelSelection.instanceId,
-          localCandidates,
-          peerCatalogs: [],
-          peerModelRoutingPriority: settings.peerModelRoutingPriority,
-        });
-        if (localCheck.kind !== "local") {
-          const peerCatalogs =
-            !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerModelCatalog)
-              ? (yield* peerModelCatalog.value
-                  .listPeerCatalogs({ search: input.target.model })
-                  .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
-              : [];
-          const selection = selectCrossEnvironmentModelCandidate({
-            requestedModel: input.target.model,
-            explicitProviderInstanceId: input.target.providerInstanceId,
-            explicitDriverKind: input.target.driverKind,
-            inheritedInstanceId: parent.thread.modelSelection.instanceId,
-            localCandidates,
-            peerCatalogs,
-            peerModelRoutingPriority: settings.peerModelRoutingPriority,
-          });
-          if (selection.kind === "remote") {
-            if (input.clientRequestId !== undefined) {
-              recordAutoRouteDecision(decisionKey, {
+            // Pin durably ONLY after workspace checks pass and immediately before sending to the peer.
+            if (params.replayPayload === undefined && input.clientRequestId !== undefined) {
+              yield* peerRouteDecisions.pin(decisionKey, {
                 kind: "remote",
-                environmentId: selection.environmentId,
-                environmentLabel: selection.environmentLabel,
-                providerInstanceId: selection.providerInstanceId,
-                model: selection.model,
-                sourceProjectId: sourceProjectIdForLocal,
+                environmentId: params.environmentId,
+                environmentLabel: params.environmentLabel,
+                ...(params.effectiveTarget.providerInstanceId === undefined
+                  ? {}
+                  : { providerInstanceId: params.effectiveTarget.providerInstanceId }),
+                ...(params.effectiveTarget.driverKind === undefined
+                  ? {}
+                  : { driverKind: params.effectiveTarget.driverKind }),
+                ...(params.effectiveTarget.model === undefined
+                  ? {}
+                  : { model: params.effectiveTarget.model }),
+                ...(params.effectiveTarget.options === undefined
+                  ? {}
+                  : { options: params.effectiveTarget.options }),
+                sourceProjectId: params.sourceProjectId,
+                ...(params.remoteProjectId === undefined
+                  ? {}
+                  : { remoteProjectId: params.remoteProjectId }),
+                ...(params.fallbackAttribution === undefined
+                  ? {}
+                  : { fallbackAttribution: params.fallbackAttribution }),
+                ...(workspacePrep.attachedLocalDiff === undefined
+                  ? {}
+                  : {
+                      attachedLocalDiff: workspacePrep.attachedLocalDiff,
+                      remotePrompt: workspacePrep.remotePrompt,
+                    }),
               });
             }
+
+            const effectiveTitle = firstLineTitle(params.effectiveInput.title);
+            const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(
+              scope,
+              {
+                ...params.effectiveInput,
+                ...(effectiveTitle === undefined ? {} : { title: effectiveTitle }),
+                target: params.effectiveTarget,
+              },
+              {
+                sourceProjectId: params.sourceProjectId,
+                ...(params.remoteProjectId === undefined
+                  ? {}
+                  : { remoteProjectId: params.remoteProjectId }),
+                remotePrompt: workspacePrep.remotePrompt,
+                ...(params.fallbackAttribution === undefined
+                  ? {}
+                  : { fallbackAttribution: params.fallbackAttribution }),
+                ...(workspacePrep.attachedLocalDiff === undefined
+                  ? {}
+                  : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
+              },
+            );
+            return { kind: "remote" as const, taskId, initialRunStatus };
+          });
+
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.mapError(() =>
+              failure("orchestration_error", "Unable to read server settings."),
+            ),
+          );
+          const providers = yield* loadProviders;
+          const quotaSources = yield* loadUsageLimitSources;
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+          const callerIsLinked =
+            scope.client?.linked === true ||
+            (parent.thread.linkOrigin !== undefined &&
+              linkOriginIsFenced(parent.thread.linkOrigin));
+
+          let profile: ResolvedMcpDelegationProfile | undefined;
+          let profileRemoteEnvironmentId: EnvironmentId | undefined;
+          const explicitTargetEnvId =
+            input.target === undefined
+              ? undefined
+              : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+
+          if (input.profile !== undefined) {
+            const mcpProfiles = collectMcpDelegationProfiles(
+              settings,
+              parent.thread.modelSelection.instanceId,
+            );
+            const requested = input.profile.toLowerCase();
+            const matched =
+              mcpProfiles.find((entry) => entry.id === input.profile) ??
+              mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
+              mcpProfiles.find(
+                (entry) => delegationProfileSlug(entry).toLowerCase() === requested,
+              ) ??
+              mcpProfiles.find((entry) => entry.name.toLowerCase() === requested);
+            if (matched === undefined) {
+              if (!isRetryOfLocalDelegation) {
+                const available = mcpProfiles.filter(
+                  (entry) =>
+                    entry.environmentId !== undefined ||
+                    availableDelegationProfileTarget(
+                      entry,
+                      providers,
+                      settings,
+                      orchestrationCapableInstanceIds,
+                      input.target?.projectId ?? parent.thread.projectId,
+                      parent.thread.modelSelection,
+                      { usageLimitSources: quotaSources, now },
+                    ) !== undefined,
+                );
+                return yield* failure(
+                  "invalid_request",
+                  `Unknown agent profile "${input.profile}". Available: ${available.map((entry) => `${entry.name} (${delegationProfileSlug(entry) || entry.id})`).join(", ") || "none"}.`,
+                );
+              }
+            } else {
+              profile = matched;
+              profileRemoteEnvironmentId = PeerForwarding.remoteTarget(
+                callerScope,
+                matched.environmentId,
+              );
+              if (
+                explicitTargetEnvId !== undefined &&
+                profileRemoteEnvironmentId === undefined &&
+                matched.modelSelection !== undefined &&
+                input.target?.model === undefined
+              ) {
+                return yield* failure(
+                  "invalid_request",
+                  "Agent profiles use local provider instances. Omit profile for remote delegation and select a target from that environment's capabilities.",
+                );
+              }
+              if (matched.modelSelection === undefined) {
+                input = {
+                  ...input,
+                  task: composeDelegatedTaskPrompt(profile.prompt, input.task),
+                  title: input.title ?? firstLineTitle(input.task),
+                };
+                title = firstLineTitle(input.title);
+              } else {
+                const profileSelection = matched.modelSelection;
+                const targetGoesRemote =
+                  (explicitTargetEnvId ?? profileRemoteEnvironmentId) !== undefined;
+                const switchesProvider =
+                  input.target?.providerInstanceId !== undefined
+                    ? input.target.providerInstanceId !== profileSelection.instanceId
+                    : input.target?.driverKind !== undefined;
+                const explicitOptions = input.target?.options;
+                const resolvedModel =
+                  input.target?.model ?? (switchesProvider ? undefined : profileSelection.model);
+                const rawBaseOptions = switchesProvider ? undefined : profileSelection.options;
+                const resolvedProvider =
+                  targetGoesRemote || resolvedModel === undefined
+                    ? undefined
+                    : providers.find(
+                        (entry) =>
+                          entry.instanceId ===
+                          (input.target?.providerInstanceId ?? profileSelection.instanceId),
+                      );
+                const baseOptions = (() => {
+                  if (
+                    rawBaseOptions === undefined ||
+                    resolvedModel === undefined ||
+                    resolvedProvider === undefined
+                  ) {
+                    return rawBaseOptions;
+                  }
+                  const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
+                    ?.optionDescriptors;
+                  if (descriptors === undefined) return rawBaseOptions;
+                  return knownOptions(
+                    withLegacyUltracodeEffort(descriptors, rawBaseOptions),
+                    descriptors,
+                  );
+                })();
+                const options: ReadonlyArray<ProviderOptionSelection> | undefined =
+                  explicitOptions?.length === 0
+                    ? []
+                    : explicitOptions !== undefined
+                      ? [
+                          ...explicitOptions,
+                          ...(baseOptions ?? []).filter(
+                            (option) =>
+                              !explicitOptions.some((explicit) => explicit.id === option.id),
+                          ),
+                        ]
+                      : baseOptions === undefined || baseOptions.length === 0
+                        ? undefined
+                        : baseOptions;
+                const keepProfileInstance =
+                  !targetGoesRemote ||
+                  (profileRemoteEnvironmentId !== undefined &&
+                    (explicitTargetEnvId === undefined ||
+                      explicitTargetEnvId === profileRemoteEnvironmentId));
+                input = {
+                  ...input,
+                  task: composeDelegatedTaskPrompt(profile.prompt, input.task),
+                  title: input.title ?? firstLineTitle(input.task),
+                  target: {
+                    ...input.target,
+                    ...(profileRemoteEnvironmentId !== undefined &&
+                    explicitTargetEnvId === undefined
+                      ? { environmentId: profileRemoteEnvironmentId }
+                      : {}),
+                    ...(input.target?.providerInstanceId !== undefined
+                      ? { providerInstanceId: input.target.providerInstanceId }
+                      : input.target?.driverKind === undefined && keepProfileInstance
+                        ? { providerInstanceId: profileSelection.instanceId }
+                        : {}),
+                    ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+                    ...(options === undefined ? {} : { options }),
+                  },
+                };
+                title = firstLineTitle(input.title);
+              }
+            }
+          }
+
+          const pinnedDecision =
+            input.clientRequestId !== undefined
+              ? yield* peerRouteDecisions.get(decisionKey)
+              : undefined;
+
+          const effectiveExplicitEnvId =
+            input.target === undefined
+              ? undefined
+              : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+
+          let fallbackAttribution: DelegatedTaskFallbackAttribution | undefined =
+            pinnedDecision?.kind === "local" ? pinnedDecision.fallbackAttribution : undefined;
+
+          if (isRetryOfLocalDelegation) {
+            const expectedLocalTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+            const existingLocalTask = yield* loadThreadRecords(
+              scope.thread.threadId,
+              ["subagents"],
+              { subagentIds: [expectedLocalTaskId] },
+            ).pipe(
+              Effect.map(({ subagents }) =>
+                subagents.find((task) => task.id === expectedLocalTaskId),
+              ),
+              Effect.orElseSucceed(() => undefined),
+            );
+            if (
+              pinnedDecision?.kind === "local" ||
+              effectiveExplicitEnvId !== undefined ||
+              existingLocalTask?.fallbackAttribution !== undefined
+            ) {
+              const acceptedSelection =
+                existingLocalTask?.modelSelection ??
+                (pinnedDecision?.kind === "local" ? pinnedDecision.modelSelection : undefined);
+              if (acceptedSelection !== undefined) {
+                input = {
+                  ...input,
+                  target: {
+                    ...(effectiveExplicitEnvId === undefined &&
+                    input.target?.projectId !== undefined
+                      ? { projectId: input.target.projectId }
+                      : {}),
+                    providerInstanceId: acceptedSelection.instanceId,
+                    model: acceptedSelection.model,
+                    ...(acceptedSelection.options === undefined
+                      ? {}
+                      : { options: acceptedSelection.options }),
+                  },
+                };
+              }
+              if (fallbackAttribution === undefined) {
+                fallbackAttribution = existingLocalTask?.fallbackAttribution;
+              }
+            }
+          } else if (pinnedDecision?.kind === "remote") {
+            // Replay a durably pinned post-guard remote request directly to the same peer so a
+            // lost reply or restart never re-routes to a different machine or falls back locally.
+            return yield* dispatchRemoteDelegation({
+              environmentId: pinnedDecision.environmentId,
+              environmentLabel: pinnedDecision.environmentLabel,
+              effectiveInput: input,
+              effectiveTarget: {
+                environmentId: pinnedDecision.environmentId,
+                ...(pinnedDecision.providerInstanceId === undefined
+                  ? {}
+                  : { providerInstanceId: pinnedDecision.providerInstanceId }),
+                ...(pinnedDecision.driverKind === undefined
+                  ? {}
+                  : { driverKind: pinnedDecision.driverKind }),
+                ...(pinnedDecision.model === undefined ? {} : { model: pinnedDecision.model }),
+                ...(pinnedDecision.options === undefined
+                  ? input.target?.options === undefined
+                    ? {}
+                    : { options: input.target.options }
+                  : { options: pinnedDecision.options }),
+                ...(pinnedDecision.remoteProjectId === undefined
+                  ? {}
+                  : { projectId: pinnedDecision.remoteProjectId }),
+              },
+              sourceProjectId: pinnedDecision.sourceProjectId ?? parent.thread.projectId,
+              ...(pinnedDecision.remoteProjectId === undefined
+                ? {}
+                : { remoteProjectId: pinnedDecision.remoteProjectId }),
+              fallbackAttribution: pinnedDecision.fallbackAttribution,
+              replayPayload: {
+                remotePrompt: pinnedDecision.remotePrompt,
+                attachedLocalDiff: pinnedDecision.attachedLocalDiff,
+              },
+            });
+          } else if (pinnedDecision?.kind === "local") {
+            input = {
+              ...input,
+              target: {
+                ...(effectiveExplicitEnvId === undefined && input.target?.projectId !== undefined
+                  ? { projectId: input.target.projectId }
+                  : {}),
+                providerInstanceId: pinnedDecision.modelSelection.instanceId,
+                model: pinnedDecision.modelSelection.model,
+                ...(pinnedDecision.modelSelection.options === undefined
+                  ? {}
+                  : { options: pinnedDecision.modelSelection.options }),
+              },
+            };
+          }
+
+          // Resolve explicit remote target OR cross-environment auto-routing before local target resolution.
+          const sourceProjectIdForLocal =
+            effectiveExplicitEnvId === undefined
+              ? (input.target?.projectId ?? parent.thread.projectId)
+              : parent.thread.projectId;
+          const resolveLocalScopedProviders = Effect.fn(
+            "OrchestratorMcpService.resolveLocalScopedProviders",
+          )(function* (projectId: ProjectId) {
+            const projectRecord =
+              projectId === parent.thread.projectId
+                ? undefined
+                : Option.getOrUndefined(
+                    yield* projects
+                      .getById(projectId)
+                      .pipe(Effect.orElseSucceed(() => Option.none())),
+                  );
+            const cwd =
+              projectRecord !== undefined
+                ? projectRecord.workspaceRoot
+                : yield* parentWorkspaceCwd(parent);
+            return withWorkspaceModels(providers, cwd);
+          });
+          const tryLocalFallbackForFailure = Effect.fn(
+            "OrchestratorMcpService.tryLocalFallbackForFailure",
+          )(function* (failed: {
+            readonly environmentId?: EnvironmentId | undefined;
+            readonly environmentLabel?: string | undefined;
+            readonly providerInstanceId: ServerProvider["instanceId"];
+            readonly model: string | null;
+            readonly reason: string;
+            readonly localCandidates: ReadonlyArray<LocalModelCandidate>;
+            readonly fallbackProjectId: ProjectId;
+          }) {
+            const resolvedFallback = resolveProviderUnavailableFallback({
+              settings,
+              projectId: failed.fallbackProjectId,
+              failed: {
+                environmentId: failed.environmentId,
+                environmentLabel: failed.environmentLabel,
+                providerInstanceId: failed.providerInstanceId,
+                model: failed.model,
+                reason: failed.reason,
+              },
+              localCandidates: failed.localCandidates,
+              cooldownStore: fallbackCooldownStore,
+              nowMs: now,
+            });
+            if (resolvedFallback.kind === "fallback") {
+              fallbackAttribution = resolvedFallback.attribution;
+              input = {
+                ...input,
+                target: {
+                  ...(failed.fallbackProjectId === parent.thread.projectId
+                    ? {}
+                    : { projectId: failed.fallbackProjectId }),
+                  providerInstanceId: resolvedFallback.selection.instanceId,
+                  model: resolvedFallback.selection.model,
+                  ...(resolvedFallback.selection.options === undefined
+                    ? {}
+                    : { options: resolvedFallback.selection.options }),
+                },
+              };
+              if (input.clientRequestId !== undefined) {
+                yield* peerRouteDecisions.pin(decisionKey, {
+                  kind: "local",
+                  modelSelection: resolvedFallback.selection,
+                  fallbackAttribution: resolvedFallback.attribution,
+                });
+              }
+              return true;
+            }
+            return false;
+          });
+
+          if (
+            !isRetryOfLocalDelegation &&
+            effectiveExplicitEnvId !== undefined &&
+            pinnedDecision?.kind !== "local"
+          ) {
+            // Explicit remote environmentId (user/agent specified or remote-bound profile).
+            const peerCatalogs =
+              !callerIsLinked &&
+              scope.linkedEnvironments !== false &&
+              Option.isSome(peerModelCatalog)
+                ? (yield* peerModelCatalog.value
+                    .listPeerCatalogs({
+                      environmentIds: [effectiveExplicitEnvId],
+                      ...(input.target?.model === undefined ? {} : { search: input.target.model }),
+                    })
+                    .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
+                : [];
+            const peerEntry = peerCatalogs.find(
+              (entry) => entry.environmentId === effectiveExplicitEnvId,
+            );
+            const peerLabel = peerEntry?.label ?? effectiveExplicitEnvId;
+            const remoteSourceProjectId =
+              profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+                ? (input.target?.projectId ?? parent.thread.projectId)
+                : parent.thread.projectId;
+            const explicitRemoteProjectId =
+              profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+                ? undefined
+                : input.target?.projectId;
             const remoteExit = yield* Effect.exit(
               dispatchRemoteDelegation({
-                environmentId: selection.environmentId,
-                environmentLabel: selection.environmentLabel,
+                environmentId: effectiveExplicitEnvId,
+                environmentLabel: peerLabel,
                 effectiveInput: input,
                 effectiveTarget: {
-                  ...input.target,
-                  environmentId: selection.environmentId,
-                  providerInstanceId: selection.providerInstanceId,
-                  driverKind: undefined,
-                  model: selection.model,
-                  // Source projectId belongs to this environment; RemoteDelegation maps it by repository canonicalKey.
-                  projectId: undefined,
+                  ...input.target!,
+                  environmentId: effectiveExplicitEnvId,
+                  ...(explicitRemoteProjectId === undefined
+                    ? { projectId: undefined }
+                    : { projectId: explicitRemoteProjectId }),
                 },
-                sourceProjectId: sourceProjectIdForLocal,
-                isReplay: false,
+                sourceProjectId: remoteSourceProjectId,
+                ...(explicitRemoteProjectId === undefined
+                  ? {}
+                  : { remoteProjectId: explicitRemoteProjectId }),
               }),
             );
             if (Exit.isSuccess(remoteExit)) {
@@ -4816,15 +4961,34 @@ const make = Effect.gen(function* () {
             }
             const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
               ?.error as OrchestratorMcpFailure | undefined;
+            if (
+              causeError !== undefined &&
+              isDefinitelyNotDispatched(causeError) &&
+              input.clientRequestId !== undefined
+            ) {
+              yield* peerRouteDecisions.clear(decisionKey);
+            }
             if (causeError !== undefined && isDeterministicPreDispatchUnavailable(causeError)) {
-              const fellBack = tryLocalFallbackForFailure({
-                environmentId: selection.environmentId,
-                environmentLabel: selection.environmentLabel,
-                providerInstanceId: selection.providerInstanceId,
-                model: selection.model,
-                reason: causeError.message,
+              const failedInstanceId =
+                input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId;
+              const scopedLocalProviders =
+                yield* resolveLocalScopedProviders(remoteSourceProjectId);
+              const localCandidates = yield* buildLocalModelCandidates({
+                providers: scopedLocalProviders,
+                settings,
+                orchestrationCapableInstanceIds,
+                projectId: remoteSourceProjectId,
+                usageLimitSources: quotaSources,
+                nowMs: now,
+              });
+              const fellBack = yield* tryLocalFallbackForFailure({
+                environmentId: effectiveExplicitEnvId,
+                environmentLabel: peerLabel,
+                providerInstanceId: failedInstanceId,
+                model: input.target?.model ?? null,
+                reason: buildFallbackFailureReason(causeError, peerLabel),
                 localCandidates,
-                fallbackProjectId: sourceProjectIdForLocal,
+                fallbackProjectId: remoteSourceProjectId,
               });
               if (!fellBack) {
                 return yield* Effect.failCause(remoteExit.cause);
@@ -4832,376 +4996,580 @@ const make = Effect.gen(function* () {
             } else {
               return yield* Effect.failCause(remoteExit.cause);
             }
-          } else if (selection.kind === "unavailable" && selection.canonical.scope === "remote") {
-            const fellBack = tryLocalFallbackForFailure({
-              environmentId: selection.canonical.environmentId,
-              environmentLabel: selection.canonical.environmentLabel,
-              providerInstanceId: selection.canonical.providerInstanceId,
-              model: selection.canonical.model,
-              reason: selection.canonical.reason,
-              localCandidates,
-              fallbackProjectId: sourceProjectIdForLocal,
+          } else if (
+            !isRetryOfLocalDelegation &&
+            pinnedDecision === undefined &&
+            input.target?.model !== undefined
+          ) {
+            const scopedLocalProviders =
+              yield* resolveLocalScopedProviders(sourceProjectIdForLocal);
+            const localCandidates = yield* buildLocalModelCandidates({
+              providers: scopedLocalProviders,
+              settings,
+              orchestrationCapableInstanceIds,
+              projectId: sourceProjectIdForLocal,
+              usageLimitSources: quotaSources,
+              nowMs: now,
+              requestedModel: input.target.model,
+              requestedOptions: input.target.options,
             });
-            if (!fellBack) {
+            const localCheck = selectCrossEnvironmentModelCandidate({
+              requestedModel: input.target.model,
+              explicitProviderInstanceId: input.target.providerInstanceId,
+              explicitDriverKind: input.target.driverKind,
+              inheritedInstanceId: parent.thread.modelSelection.instanceId,
+              localCandidates,
+              peerCatalogs: [],
+              peerModelRoutingPriority: settings.peerModelRoutingPriority,
+            });
+            if (localCheck.kind !== "local") {
+              const peerCatalogs =
+                !callerIsLinked &&
+                scope.linkedEnvironments !== false &&
+                Option.isSome(peerModelCatalog)
+                  ? (yield* peerModelCatalog.value
+                      .listPeerCatalogs({ search: input.target.model })
+                      .pipe(Effect.orElseSucceed(() => ({ environments: [] as const }))))
+                      .environments
+                  : [];
+              const candidateEnvIds = executableRemoteCandidateEnvironmentIds({
+                requestedModel: input.target.model,
+                explicitProviderInstanceId: input.target.providerInstanceId,
+                explicitDriverKind: input.target.driverKind,
+                peerCatalogs,
+              });
+              const repoMatch =
+                candidateEnvIds.length > 1 && Option.isSome(peerForwarding)
+                  ? yield* resolveMatchingRepoEnvironments({
+                      scope,
+                      sourceProjectId: sourceProjectIdForLocal,
+                      candidateEnvironmentIds: candidateEnvIds,
+                      forwarding: peerForwarding.value,
+                      projects,
+                      repositoryIdentities: Option.getOrUndefined(repositoryIdentityResolver),
+                    })
+                  : undefined;
+              const selection = selectCrossEnvironmentModelCandidate({
+                requestedModel: input.target.model,
+                explicitProviderInstanceId: input.target.providerInstanceId,
+                explicitDriverKind: input.target.driverKind,
+                inheritedInstanceId: parent.thread.modelSelection.instanceId,
+                localCandidates,
+                peerCatalogs,
+                peerModelRoutingPriority: settings.peerModelRoutingPriority,
+                matchingRepoEnvironmentIds: repoMatch?.matchingRepoEnvironmentIds,
+              });
+              if (selection.kind === "remote") {
+                const preResolvedRemoteProjectId = repoMatch?.remoteProjectIdByEnvironment.get(
+                  selection.environmentId,
+                );
+                const remoteExit = yield* Effect.exit(
+                  dispatchRemoteDelegation({
+                    environmentId: selection.environmentId,
+                    environmentLabel: selection.environmentLabel,
+                    effectiveInput: input,
+                    effectiveTarget: {
+                      ...input.target,
+                      environmentId: selection.environmentId,
+                      providerInstanceId: selection.providerInstanceId,
+                      driverKind: undefined,
+                      model: selection.model,
+                      // Source projectId belongs to this environment; RemoteDelegation maps it by repository canonicalKey.
+                      projectId: undefined,
+                    },
+                    sourceProjectId: sourceProjectIdForLocal,
+                    ...(preResolvedRemoteProjectId === undefined
+                      ? {}
+                      : { remoteProjectId: preResolvedRemoteProjectId }),
+                  }),
+                );
+                if (Exit.isSuccess(remoteExit)) {
+                  return remoteExit.value;
+                }
+                const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
+                  ?.error as OrchestratorMcpFailure | undefined;
+                if (
+                  causeError !== undefined &&
+                  isDefinitelyNotDispatched(causeError) &&
+                  input.clientRequestId !== undefined
+                ) {
+                  yield* peerRouteDecisions.clear(decisionKey);
+                }
+                if (causeError !== undefined && isDeterministicPreDispatchUnavailable(causeError)) {
+                  const fellBack = yield* tryLocalFallbackForFailure({
+                    environmentId: selection.environmentId,
+                    environmentLabel: selection.environmentLabel,
+                    providerInstanceId: selection.providerInstanceId,
+                    model: selection.model,
+                    reason: buildFallbackFailureReason(causeError, selection.environmentLabel),
+                    localCandidates,
+                    fallbackProjectId: sourceProjectIdForLocal,
+                  });
+                  if (!fellBack) {
+                    return yield* Effect.failCause(remoteExit.cause);
+                  }
+                } else {
+                  return yield* Effect.failCause(remoteExit.cause);
+                }
+              } else if (
+                selection.kind === "unavailable" &&
+                selection.canonical.scope === "remote"
+              ) {
+                const fellBack = yield* tryLocalFallbackForFailure({
+                  environmentId: selection.canonical.environmentId,
+                  environmentLabel: selection.canonical.environmentLabel,
+                  providerInstanceId: selection.canonical.providerInstanceId,
+                  model: selection.canonical.model,
+                  reason: sanitizeFallbackFailureReason({
+                    unavailableReasons: selection.canonical.reasons,
+                    environmentLabel: selection.canonical.environmentLabel,
+                  }),
+                  localCandidates,
+                  fallbackProjectId: sourceProjectIdForLocal,
+                });
+                if (!fellBack) {
+                  return yield* failure(
+                    "provider_unavailable",
+                    `Model "${input.target.model}" cannot run right now (${selection.canonical.reason}). Retry, reconnect the environment, or configure a VirtualModel fallback policy in Settings → Providers.`,
+                  );
+                }
+              }
+            }
+          }
+
+          const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
+          const isCrossProject = targetProjectId !== parent.thread.projectId;
+          const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
+          const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
+          const targetCwd =
+            targetProject !== undefined
+              ? targetProject.workspaceRoot
+              : yield* parentWorkspaceCwd(parent);
+          const resolveLocalTarget = () =>
+            resolveTargetRechecking({
+              parent,
+              projectId: targetProjectId,
+              target: input.target,
+              providers,
+              usageLimitSources: quotaSources,
+              now,
+              cwd: targetCwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+              skipQuotaCheck: isRetryOfAcceptedDelegation,
+            });
+          const target = yield* resolveLocalTarget().pipe(
+            Effect.catchIf(
+              (error) =>
+                !isRetryOfAcceptedDelegation &&
+                fallbackAttribution === undefined &&
+                isDeterministicPreDispatchUnavailable(error),
+              (error) =>
+                Effect.gen(function* () {
+                  const localCandidates = yield* buildLocalModelCandidates({
+                    providers: withWorkspaceModels(providers, targetCwd),
+                    settings,
+                    orchestrationCapableInstanceIds,
+                    projectId: targetProjectId,
+                    usageLimitSources: quotaSources,
+                    nowMs: now,
+                    requestedModel: input.target?.model,
+                    requestedOptions: input.target?.options,
+                  });
+                  let failedInstanceId = input.target?.providerInstanceId;
+                  if (failedInstanceId === undefined && input.target?.model !== undefined) {
+                    const localFailureMatch = selectCrossEnvironmentModelCandidate({
+                      requestedModel: input.target.model,
+                      explicitDriverKind: input.target.driverKind,
+                      inheritedInstanceId: parent.thread.modelSelection.instanceId,
+                      localCandidates,
+                      peerCatalogs: [],
+                      peerModelRoutingPriority: [],
+                    });
+                    if (localFailureMatch.kind === "unavailable") {
+                      failedInstanceId = localFailureMatch.canonical.providerInstanceId;
+                    }
+                  }
+                  if (failedInstanceId === undefined && input.target?.driverKind !== undefined) {
+                    const matchingDriver =
+                      localCandidates.find(
+                        (candidate) =>
+                          candidate.provider.driver === input.target?.driverKind &&
+                          candidate.provider.instanceId === parent.thread.modelSelection.instanceId,
+                      ) ??
+                      localCandidates.find(
+                        (candidate) => candidate.provider.driver === input.target?.driverKind,
+                      );
+                    failedInstanceId = matchingDriver?.provider.instanceId;
+                  }
+                  failedInstanceId ??= parent.thread.modelSelection.instanceId;
+                  const fellBack = yield* tryLocalFallbackForFailure({
+                    providerInstanceId: failedInstanceId,
+                    model: input.target?.model ?? null,
+                    reason: buildFallbackFailureReason(error),
+                    localCandidates,
+                    fallbackProjectId: targetProjectId,
+                  });
+                  if (!fellBack) {
+                    return yield* error;
+                  }
+                  return yield* resolveLocalTarget();
+                }),
+            ),
+          );
+          const runtimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            input.runtimeMode,
+            target,
+          );
+          const interactionMode = yield* resolveInteractionMode(
+            parent.thread.interactionMode,
+            input.interactionMode,
+          );
+          let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+          if (isCrossProject) {
+            if (
+              input.isolation === "worktree" &&
+              !isRetryOfAcceptedDelegation &&
+              (yield* threadLaunch.isNonGitProject(targetProjectId))
+            ) {
+              const repositories = yield* threadLaunch
+                .childWorktreeRepositories({
+                  projectId: targetProjectId,
+                  parentWorktreePath: null,
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    failure(
+                      "invalid_request",
+                      `${error.detail} Use isolation "shared" to work in the project's folder.`,
+                    ),
+                  ),
+                );
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: "HEAD",
+                ...(repositories === undefined ? {} : { repositories, discoveredOptional: true }),
+              };
+            } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+              const project = targetProject!;
+              const base = yield* gitDriver
+                .resolveCommit({
+                  cwd: project.workspaceRoot,
+                  revision: "HEAD",
+                })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      "Unable to resolve the target project checkout commit.",
+                    ),
+                  ),
+                );
+              const currentBranch = yield* gitDriver
+                .execute({
+                  operation: "OrchestratorMcpService.delegateTask.currentBranch",
+                  cwd: project.workspaceRoot,
+                  args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+                  allowNonZeroExit: true,
+                  timeoutMs: 10_000,
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    result.exitCode === 0 ? result.stdout.trim() || null : null,
+                  ),
+                  Effect.orElseSucceed(() => null),
+                );
+              const branchAtBase =
+                currentBranch !== null &&
+                (yield* gitDriver
+                  .resolveCommit({
+                    cwd: project.workspaceRoot,
+                    revision: `refs/heads/${currentBranch}`,
+                  })
+                  .pipe(
+                    Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                    Effect.orElseSucceed(() => false),
+                  ));
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: branchAtBase ? currentBranch : base.commitSha,
+                startFromOrigin: false,
+              };
+            } else if (input.isolation !== "worktree") {
+              workspaceStrategy = { type: "root" };
+            }
+          } else if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
+            (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
+          ) {
+            const repositories = yield* threadLaunch
+              .childWorktreeRepositories({
+                projectId: parent.thread.projectId,
+                parentWorktreePath: parent.thread.worktreePath,
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  failure(
+                    "invalid_request",
+                    `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                  ),
+                ),
+              );
+            // A plain project folder has no commit of its own: each repository starts from the
+            // parent's branch where it has it, and `HEAD` leaves it on its default branch.
+            // At the project root these are every repository, picked because the agent cannot name
+            // them; a parent's task folder holds ones someone chose.
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: parent.thread.branch ?? "HEAD",
+              ...(repositories === undefined
+                ? {}
+                : parent.thread.worktreePath === null
+                  ? { repositories, discoveredOptional: true }
+                  : { repositories }),
+            };
+          } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+            const project = yield* requireProject(parent.thread.projectId);
+            const base = yield* gitDriver
+              .resolveCommit({
+                cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                revision: "HEAD",
+              })
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
+                ),
+              );
+            // Launch preparation creates the worktree from the project root, so a
+            // parent checkout in another repository (such as a Git folder inside
+            // Scratch) would hand it a commit it cannot find.
+            if (parent.thread.worktreePath !== null) {
+              yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                    ),
+                  ),
+                );
+            }
+            // Other repositories in the project can only match a branch name, so name the
+            // parent's branch when it still points at the parent's commit.
+            const branch = parent.thread.branch;
+            const branchAtBase =
+              branch !== null &&
+              (yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                .pipe(
+                  Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                  Effect.orElseSucceed(() => false),
+                ));
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: branchAtBase ? branch : base.commitSha,
+              startFromOrigin: false,
+            };
+          }
+          if (!isRetryOfAcceptedDelegation) {
+            const [latestProviders, latestSources, latestNow] = yield* Effect.all([
+              loadProviders,
+              loadUsageLimitSources,
+              DateTime.now,
+            ]);
+            const latestProvider = withWorkspaceModels(latestProviders, targetCwd).find(
+              (entry) => entry.instanceId === target.modelSelection.instanceId,
+            );
+            const exhausted = exhaustedProviderQuota({
+              provider: latestProvider,
+              model: target.modelSelection.model,
+              usageLimitSources: latestSources,
+              now: DateTime.toEpochMillis(latestNow),
+            });
+            if (exhausted !== undefined) {
               return yield* failure(
                 "provider_unavailable",
-                `Model "${input.target.model}" cannot run right now (${selection.canonical.reason}). Retry, reconnect the environment, or configure a VirtualModel fallback policy in Settings → Providers.`,
+                `Provider ${target.modelSelection.instanceId} (model ${target.modelSelection.model}) cannot run a child task: ${exhaustedQuotaReason(exhausted)}`,
               );
             }
           }
-        }
-      }
-
-      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
-      const isCrossProject = targetProjectId !== parent.thread.projectId;
-      const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
-      const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
-      const targetCwd =
-        targetProject !== undefined
-          ? targetProject.workspaceRoot
-          : yield* parentWorkspaceCwd(parent);
-      const resolveLocalTarget = () =>
-        resolveTargetRechecking({
-          parent,
-          projectId: targetProjectId,
-          target: input.target,
-          providers,
-          usageLimitSources: quotaSources,
-          now,
-          cwd: targetCwd,
-          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-          skipQuotaCheck: isRetryOfAcceptedDelegation,
-        });
-      const target = yield* resolveLocalTarget().pipe(
-        Effect.catchIf(
-          (error) =>
-            !isRetryOfAcceptedDelegation &&
-            fallbackAttribution === undefined &&
-            isDeterministicPreDispatchUnavailable(error),
-          (error) =>
-            Effect.gen(function* () {
-              const localCandidates = yield* buildLocalModelCandidates({
-                providers,
-                settings,
-                orchestrationCapableInstanceIds,
-                projectId: targetProjectId,
-                usageLimitSources: quotaSources,
-                nowMs: now,
-              });
-              const failedInstanceId =
-                input.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId;
-              const fellBack = tryLocalFallbackForFailure({
-                providerInstanceId: failedInstanceId,
-                model: input.target?.model ?? null,
-                reason: error.message,
-                localCandidates,
-                fallbackProjectId: targetProjectId,
-              });
-              if (!fellBack) {
-                return yield* error;
-              }
-              return yield* resolveLocalTarget();
-            }),
-        ),
-      );
-      const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
-        input.runtimeMode,
-        target,
-      );
-      const interactionMode = yield* resolveInteractionMode(
-        parent.thread.interactionMode,
-        input.interactionMode,
-      );
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (isCrossProject) {
-        if (
-          input.isolation === "worktree" &&
-          !isRetryOfAcceptedDelegation &&
-          (yield* threadLaunch.isNonGitProject(targetProjectId))
-        ) {
-          const repositories = yield* threadLaunch
-            .childWorktreeRepositories({
-              projectId: targetProjectId,
-              parentWorktreePath: null,
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                failure(
-                  "invalid_request",
-                  `${error.detail} Use isolation "shared" to work in the project's folder.`,
-                ),
-              ),
-            );
-          workspaceStrategy = {
-            type: "worktree",
-            baseRef: "HEAD",
-            ...(repositories === undefined ? {} : { repositories, discoveredOptional: true }),
-          };
-        } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-          const project = targetProject!;
-          const base = yield* gitDriver
-            .resolveCommit({
-              cwd: project.workspaceRoot,
-              revision: "HEAD",
-            })
-            .pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Unable to resolve the target project checkout commit."),
-              ),
-            );
-          const currentBranch = yield* gitDriver
-            .execute({
-              operation: "OrchestratorMcpService.delegateTask.currentBranch",
-              cwd: project.workspaceRoot,
-              args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-              allowNonZeroExit: true,
-              timeoutMs: 10_000,
-            })
-            .pipe(
-              Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
-              Effect.orElseSucceed(() => null),
-            );
-          const branchAtBase =
-            currentBranch !== null &&
-            (yield* gitDriver
-              .resolveCommit({
-                cwd: project.workspaceRoot,
-                revision: `refs/heads/${currentBranch}`,
-              })
-              .pipe(
-                Effect.map((resolved) => resolved.commitSha === base.commitSha),
-                Effect.orElseSucceed(() => false),
-              ));
-          workspaceStrategy = {
-            type: "worktree",
-            baseRef: branchAtBase ? currentBranch : base.commitSha,
-            startFromOrigin: false,
-          };
-        } else if (input.isolation !== "worktree") {
-          workspaceStrategy = { type: "root" };
-        }
-      } else if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-      ) {
-        const repositories = yield* threadLaunch
-          .childWorktreeRepositories({
-            projectId: parent.thread.projectId,
-            parentWorktreePath: parent.thread.worktreePath,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              failure(
-                "invalid_request",
-                `${error.detail} Use isolation "shared" to work in the parent's folder.`,
-              ),
-            ),
-          );
-        // A plain project folder has no commit of its own: each repository starts from the
-        // parent's branch where it has it, and `HEAD` leaves it on its default branch.
-        // At the project root these are every repository, picked because the agent cannot name
-        // them; a parent's task folder holds ones someone chose.
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: parent.thread.branch ?? "HEAD",
-          ...(repositories === undefined
-            ? {}
-            : parent.thread.worktreePath === null
-              ? { repositories, discoveredOptional: true }
-              : { repositories }),
-        };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
-        // Launch preparation creates the worktree from the project root, so a
-        // parent checkout in another repository (such as a Git folder inside
-        // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
-          yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-            .pipe(
-              Effect.mapError(() =>
-                failure(
-                  "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                ),
-              ),
-            );
-        }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
-          startFromOrigin: false,
-        };
-      }
-      if (!isRetryOfAcceptedDelegation) {
-        const [latestProviders, latestSources, latestNow] = yield* Effect.all([
-          loadProviders,
-          loadUsageLimitSources,
-          DateTime.now,
-        ]);
-        const latestProvider = withWorkspaceModels(latestProviders, targetCwd).find(
-          (entry) => entry.instanceId === target.modelSelection.instanceId,
-        );
-        const exhausted = exhaustedProviderQuota({
-          provider: latestProvider,
-          model: target.modelSelection.model,
-          usageLimitSources: latestSources,
-          now: DateTime.toEpochMillis(latestNow),
-        });
-        if (exhausted !== undefined) {
-          return yield* failure(
-            "provider_unavailable",
-            `Provider ${target.modelSelection.instanceId} (model ${target.modelSelection.model}) cannot run a child task: ${exhaustedQuotaReason(exhausted)}`,
-          );
-        }
-      }
-      const parentNodeId = parentRun.rootNodeId;
-      // Same-project, same-environment subagents inherit the parent's canonical tags; cross-project
-      // and remote delegations never inherit parent tags.
-      const inheritedTagIds = isCrossProject
-        ? []
-        : yield* resolveParentInheritedTagIds(parent.thread);
-      // Optional automatic memory handoff when Router Bot delegates a child task in auto mode.
-      let delegatedTaskText = taskPrompt(input);
-      let packedAutoHandoff: {
-        readonly memoryIds: ReadonlyArray<BotMemoryId>;
-        readonly handoffId?: string | undefined;
-      } | null = null;
-      if (
-        delegatedTaskText.trim().length > 0 &&
-        isBotCaller(scope) &&
-        !delegatedTaskText.includes("<bot_memory_handoff") &&
-        Option.isSome(botMemory)
-      ) {
-        const packed = yield* botMemory.value
-          .packForHandoff({
-            query: delegatedTaskText,
-            ...(title === undefined ? {} : { title }),
-            projectId: targetProjectId,
-            tagIds: inheritedTagIds.length === 0 ? undefined : inheritedTagIds,
-            mode: "auto",
-          })
-          .pipe(Effect.orElseSucceed(() => null));
-        if (packed !== null && packed.block.length > 0) {
-          delegatedTaskText = `${packed.block}\n\n${delegatedTaskText}`;
-          const handoffId = /\bid="([A-Za-z0-9_-]{1,80})"/.exec(packed.block)?.[1];
-          packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
-        }
-      }
-      // The command commits the child's preparing run, which only this call
-      // prepares, so a caller that goes away must not stop it in between.
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          // ThreadManagementService.dispatch is the chokepoint for this command
-          // type's own enablement check, using the same command id and its
-          // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
-            .dispatch({
-              type: "delegated_task.request",
-              createdBy: "agent",
-              creationSource: "mcp",
-              commandId,
-              parentThreadId: scope.thread.threadId,
-              parentRunId: parentRun.id,
-              parentNodeId,
-              ...(isCrossProject ? { projectId: targetProjectId } : {}),
-              ...(inheritedTagIds.length === 0 ? {} : { inheritedTagIds }),
-              task: delegatedTaskText,
-              ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
-              ...(title === undefined ? {} : { title }),
-              modelSelection: target.modelSelection,
-              runtimeMode,
-              interactionMode,
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
-              // Async delegations wake the parent on every child terminal; wait
-              // delegations deliver through the blocking tool call until `awaitTask`
-              // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
-              ),
-            );
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
-          );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          const childThreadId = taskEvent.event.payload.childThreadId;
+          const parentNodeId = parentRun.rootNodeId;
+          // Same-project, same-environment subagents inherit the parent's canonical tags; cross-project
+          // and remote delegations never inherit parent tags.
+          const inheritedTagIds = isCrossProject
+            ? []
+            : yield* resolveParentInheritedTagIds(parent.thread);
+          // Optional automatic memory handoff when Router Bot delegates a child task in auto mode.
+          let delegatedTaskText = taskPrompt(input);
+          let packedAutoHandoff: {
+            readonly memoryIds: ReadonlyArray<BotMemoryId>;
+            readonly handoffId?: string | undefined;
+          } | null = null;
           if (
-            !isRetryOfAcceptedDelegation &&
-            childThreadId !== null &&
-            packedAutoHandoff !== null &&
-            packedAutoHandoff.memoryIds.length > 0 &&
+            delegatedTaskText.trim().length > 0 &&
+            isBotCaller(scope) &&
+            !delegatedTaskText.includes("<bot_memory_handoff") &&
             Option.isSome(botMemory)
           ) {
-            yield* botMemory.value
-              .recordHandoffRecall({
-                threadId: childThreadId,
-                memoryIds: packedAutoHandoff.memoryIds,
+            const packed = yield* botMemory.value
+              .packForHandoff({
+                query: delegatedTaskText,
+                ...(title === undefined ? {} : { title }),
+                projectId: targetProjectId,
+                tagIds: inheritedTagIds.length === 0 ? undefined : inheritedTagIds,
                 mode: "auto",
-                handoffId: packedAutoHandoff.handoffId,
               })
-              .pipe(Effect.ignore);
+              .pipe(Effect.orElseSucceed(() => null));
+            if (packed !== null && packed.block.length > 0) {
+              delegatedTaskText = `${packed.block}\n\n${delegatedTaskText}`;
+              const handoffId = /\bid="([A-Za-z0-9_-]{1,80})"/.exec(packed.block)?.[1];
+              packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
+            }
           }
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+          // The command commits the child's preparing run, which only this call prepares, so a
+          // caller that goes away must not stop it between dispatch and prepareRun.
+          return yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const result = yield* threadManagement
+                .dispatch({
+                  type: "delegated_task.request",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  commandId,
+                  parentThreadId: scope.thread.threadId,
+                  parentRunId: parentRun.id,
+                  parentNodeId,
+                  ...(isCrossProject ? { projectId: targetProjectId } : {}),
+                  ...(inheritedTagIds.length === 0 ? {} : { inheritedTagIds }),
+                  task: delegatedTaskText,
+                  ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
+                  ...(title === undefined ? {} : { title }),
+                  modelSelection: target.modelSelection,
+                  runtimeMode,
+                  interactionMode,
+                  ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
+                  completionWake: input.mode === "wait" ? "settled_only" : "always",
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "ThreadManagementProviderInstanceDisabledError"
+                      ? threadManagementFailure(error)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
+                  ),
+                );
+              const taskEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.origin === "app_owned",
+              );
+              if (taskEvent?.event.type !== "subagent.updated") {
+                return yield* failure(
+                  "orchestration_error",
+                  "Delegated task command did not produce a task projection.",
+                );
+              }
+              const taskId = taskEvent.event.payload.id;
+              createdLocalTaskId = taskId;
+              const childThreadId = taskEvent.event.payload.childThreadId;
+              if (
+                !isRetryOfAcceptedDelegation &&
+                childThreadId !== null &&
+                packedAutoHandoff !== null &&
+                packedAutoHandoff.memoryIds.length > 0 &&
+                Option.isSome(botMemory)
+              ) {
+                yield* botMemory.value
+                  .recordHandoffRecall({
+                    threadId: childThreadId,
+                    memoryIds: packedAutoHandoff.memoryIds,
+                    mode: "auto",
+                    handoffId: packedAutoHandoff.handoffId,
+                  })
+                  .pipe(Effect.ignore);
+              }
+              const childRunEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+              );
+              if (
+                childThreadId !== null &&
+                childRunEvent?.event.type === "run.created" &&
+                childRunEvent.event.payload.workspacePreparation !== undefined
+              ) {
+                yield* threadLaunch.prepareRun({
+                  commandId,
+                  threadId: childThreadId,
+                  runId: childRunEvent.event.payload.id,
+                });
+              }
+              return { kind: "local" as const, taskId };
+            }),
           );
-          if (
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
-          ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
+        },
+      );
+
+      const serializedDispatch =
+        input.clientRequestId === undefined
+          ? dispatchPhase
+          : peerRouteDecisions.withKeyLock(decisionKey, dispatchPhase);
+
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const dispatched = yield* restore(serializedDispatch).pipe(
+            Effect.onInterrupt(() =>
+              createdLocalTaskId !== undefined && input.mode === "wait"
+                ? threadManagement
+                    .dispatch({
+                      type: "delegated_task.wake-policy",
+                      commandId: stableCommandId({
+                        scope,
+                        requestKey: key,
+                        operation: "delegate-task-wake-policy",
+                      }),
+                      parentThreadId: scope.thread.threadId,
+                      taskId: createdLocalTaskId,
+                      completionWake: "always",
+                    })
+                    .pipe(Effect.ignore)
+                : Effect.void,
+            ),
+          );
+          if (dispatched.kind === "remote") {
+            if (input.mode === "wait") {
+              yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+              return yield* awaitTask(
+                scope,
+                dispatched.taskId,
+                dispatched.taskId,
+                input.timeoutMs,
+                restore,
+              );
+            }
+            return yield* restore(
+              readTask(
+                scope,
+                dispatched.taskId,
+                false,
+                true,
+                "task-status-acknowledge",
+                dispatched.initialRunStatus === undefined
+                  ? undefined
+                  : { remoteRunStatus: dispatched.initialRunStatus },
+              ),
+            );
           }
           if (input.mode === "wait") {
             yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
-            return yield* awaitTask(scope, taskId, key, input.timeoutMs, restore);
+            return yield* awaitTask(scope, dispatched.taskId, key, input.timeoutMs, restore);
           }
-          return yield* restore(readTask(scope, taskId, false, true));
+          return yield* restore(readTask(scope, dispatched.taskId, false, true));
         }),
       );
     }),

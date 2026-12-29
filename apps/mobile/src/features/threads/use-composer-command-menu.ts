@@ -302,12 +302,12 @@ export function buildComposerModelItems(
           environmentId: peer.environmentId,
           environmentLabel: peer.label,
           option: {
-            key: `${peer.environmentId}:${provider.providerInstanceId}:${model.slug}`,
+            key: `remote:${encodeURIComponent(peer.environmentId)}:${encodeURIComponent(provider.providerInstanceId)}:${encodeURIComponent(model.slug)}`,
             slug: model.slug,
             label: model.shortName ?? model.name,
             ...(model.shortName ? { shortName: model.shortName } : {}),
             subtitle: model.subProvider ?? "",
-            providerKey: `${peer.environmentId}:${provider.providerInstanceId}`,
+            providerKey: `${encodeURIComponent(peer.environmentId)}/${encodeURIComponent(provider.providerInstanceId)}`,
             providerLabel,
             providerDriver: provider.driverKind,
             isDefault: false,
@@ -335,7 +335,10 @@ export function buildComposerModelItems(
       ? `${option.providerLabel} · ${option.subtitle}`
       : option.providerLabel;
     return {
-      id: `model:${option.key}`,
+      id:
+        environmentId === undefined
+          ? `model:${option.key}`
+          : `remote-model:${encodeURIComponent(environmentId)}:${encodeURIComponent(option.selection.instanceId)}:${encodeURIComponent(option.slug)}`,
       type: "model",
       ...(environmentId === undefined ? {} : { environmentId }),
       ...(environmentLabel === undefined ? {} : { environmentLabel }),

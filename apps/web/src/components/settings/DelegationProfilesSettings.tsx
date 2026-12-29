@@ -218,13 +218,15 @@ function DelegationProfilesEditor(props: {
       (descriptor): descriptor is SelectProviderOptionDescriptor =>
         descriptor.type === "select" && descriptor.role !== "mode",
     ) ?? [];
-  const selectedOptions = draft?.modelSelection?.options?.filter((option) =>
-    optionDescriptors.some(
-      (descriptor) =>
-        descriptor.id === option.id &&
-        descriptor.options.some((choice) => choice.id === option.value),
-    ),
-  );
+  const selectedOptions = isRemoteDraft
+    ? draft?.modelSelection?.options
+    : draft?.modelSelection?.options?.filter((option) =>
+        optionDescriptors.some(
+          (descriptor) =>
+            descriptor.id === option.id &&
+            descriptor.options.some((choice) => choice.id === option.value),
+        ),
+      );
   const traits: TraitsSelectionInput | null =
     selectedProvider && model && draft?.modelSelection
       ? {
