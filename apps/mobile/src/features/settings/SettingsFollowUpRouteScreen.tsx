@@ -24,11 +24,12 @@ import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoi
 import { SettingsSection } from "./components/SettingsSection";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
-import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
+import { type EnvironmentPresentation } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
 const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
@@ -151,17 +152,14 @@ export function SettingsFollowUpRouteScreen() {
 
 function PromptSuggestionSettingsSections() {
   const gt = useGT();
-  const { environments } = useEnvironments();
+  const { selectedTargets } = useSettingsEnvironmentFilter();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const showPredictedMessages = ready && preferences.value.showPredictedMessages === true;
-  const connected = environments.filter(
-    (environment) =>
-      environment.connection.phase === "connected" && environment.serverConfig !== null,
-  );
+  const connected = selectedTargets;
   const supported = connected.filter(
-    ({ serverConfig }) => serverConfig?.promptSuggestionSettings === true,
+    ({ serverConfig }) => serverConfig.promptSuggestionSettings === true,
   );
 
   const writable = useEnvironmentsWithScope(supported, AuthSettingsWriteScope);

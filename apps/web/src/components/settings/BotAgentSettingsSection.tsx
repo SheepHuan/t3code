@@ -563,6 +563,13 @@ export function BotSettingsPanel() {
           environmentId={activeEnvironment.environmentId}
           settings={settings}
         />
+        <SettingsSection id="wechat" title={gt`WeChat`}>
+          <WechatSettings
+            key={activeEnvironment.environmentId}
+            environmentId={activeEnvironment.environmentId}
+            label={activeEnvironment.label}
+          />
+        </SettingsSection>
       </SettingsPageContainer>
     );
   }
@@ -587,6 +594,7 @@ function BotEnableCard({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const searchableSetting = useSearchableSetting();
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [busy, setBusy] = useState(false);
@@ -620,6 +628,7 @@ function BotEnableCard({
     >
       <SettingsRow
         serverScoped
+        id={searchableSetting("bot-beta").id}
         title={gt`Enable ${{ name: botName }}`}
         settingKeys={["botEnabled"]}
         description={gt`Turn it on to save the setting immediately and start supervising threads.`}
@@ -1004,6 +1013,7 @@ function BotAgentSettingsSection({
       >
         <SettingsRow
           serverScoped
+          id={searchableSetting("bot-beta").id}
           title={gt`Enable ${{ name: botDisplayName }}`}
           settingKeys={["botEnabled"]}
           description={gt`Keep ${{ name: botDisplayName }} active on this environment to coordinate threads and deliveries.`}

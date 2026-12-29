@@ -801,7 +801,7 @@ function EnvironmentMeituanSettings({
                   ? "Meituan integration is paused. Saved settings are read-only."
                   : "Automatic Meituan activity is paused. Saved settings and history are retained.",
             )}
-            {!enabled ? (
+            {!enabled && active ? (
               <>
                 {" "}
                 <Link

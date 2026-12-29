@@ -833,6 +833,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                         environment={environment}
                       />
                     ))}
+                    <SettingsSection title={gt`Issues`}>
+                      <SettingsRow
+                        icon="ticket"
+                        label={t("Issue management")}
+                        target="SettingsRequirements"
+                      />
+                    </SettingsSection>
                   </>
                 )}
                 <SettingsSection title={t("Pull requests")}>

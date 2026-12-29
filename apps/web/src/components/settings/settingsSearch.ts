@@ -1946,7 +1946,7 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("automatic remote branch refresh background credentials security keys seconds off"),
     ],
     environmentOnly: true,
-    scope: "environment-defaults",
+    scope: "environment",
   },
   {
     id: "worktree-branch-naming",

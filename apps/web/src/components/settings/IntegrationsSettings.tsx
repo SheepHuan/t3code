@@ -896,19 +896,18 @@ function DeviceIntegrationSettings() {
         />
       </SettingsSection>
       <LocalDeviceSettings key={environmentId} environmentId={environmentId} />
-      {state.supportsApksimHosts === true ? (
-        <ApksimSettingsSection
-          key={`apksim:${environmentId}`}
-          environmentId={environmentId}
-          apksimEnabled={apksimEnabled}
-          deviceSupportEnabled={selected?.serverConfig?.settings.enableDeviceSupport === true}
-          apksimBinaryPath={
-            selected?.serverConfig?.settings.apksimBinaryPath ??
-            DEFAULT_SERVER_SETTINGS.apksimBinaryPath
-          }
-          apksimHost={state.hosts.find((host) => host.kind === "apksim")}
-        />
-      ) : null}
+      <ApksimSettingsSection
+        key={`apksim:${environmentId}`}
+        environmentId={environmentId}
+        supportsApksimHosts={state.supportsApksimHosts === true}
+        apksimEnabled={apksimEnabled}
+        deviceSupportEnabled={selected?.serverConfig?.settings.enableDeviceSupport === true}
+        apksimBinaryPath={
+          selected?.serverConfig?.settings.apksimBinaryPath ??
+          DEFAULT_SERVER_SETTINGS.apksimBinaryPath
+        }
+        apksimHost={state.hosts.find((host) => host.kind === "apksim")}
+      />
       <DeviceSourcesSettings
         supportsEas={state.supportsEasHosts === true}
         supportsSimlock={state.supportsSimlockHosts === true}
@@ -1057,12 +1056,14 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
 
 function ApksimSettingsSection({
   environmentId,
+  supportsApksimHosts,
   apksimEnabled,
   deviceSupportEnabled,
   apksimBinaryPath,
   apksimHost,
 }: {
   readonly environmentId: EnvironmentId | null;
+  readonly supportsApksimHosts: boolean;
   readonly apksimEnabled: boolean;
   readonly deviceSupportEnabled: boolean;
   readonly apksimBinaryPath: string;
@@ -1102,7 +1103,7 @@ function ApksimSettingsSection({
   return (
     <SettingsSection id="apksim" title="apksim">
       <ApksimBetaRow />
-      {apksimEnabled ? (
+      {supportsApksimHosts && apksimEnabled ? (
         <SettingsRow
           {...searchableSetting("apksim-binary-path")}
           managed={apksimBinaryPathManaged}

@@ -235,7 +235,8 @@ function AccessSettings() {
     target !== "" &&
     !everyClient &&
     target !== AUTHORIZED_CLIENTS_TARGET &&
-    target !== ACCESS_SETTINGS_SECTION_ID;
+    target !== ACCESS_SETTINGS_SECTION_ID &&
+    target !== "guest-links";
   if (several && environment !== null && (machine === null ? needsEnvironment : everyClient)) {
     return (
       <Navigate

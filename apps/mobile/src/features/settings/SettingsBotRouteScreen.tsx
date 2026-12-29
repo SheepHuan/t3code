@@ -1151,7 +1151,12 @@ export function SettingsBotRouteScreen({
                 onValueChange={(value) => writeOptimistic({ botEnabled: value })}
               />
             </SettingsSection>
-            {optimisticValue("botEnabled", scopedTarget.settings.botEnabled) !== true ? null : (
+            {optimisticValue("botEnabled", scopedTarget.settings.botEnabled) !== true ? (
+              <WechatSettingsSection
+                key={scopedTarget.environment.environmentId}
+                environmentId={scopedTarget.environment.environmentId}
+              />
+            ) : (
               <>
                 <SettingsSection title={gt`Identity`} footer={managed("botName", "botPetStyle")}>
                   <View className="gap-4 p-4">
