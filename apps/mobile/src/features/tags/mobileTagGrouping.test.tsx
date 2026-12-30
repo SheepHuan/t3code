@@ -143,7 +143,9 @@ function makeThread(
 }
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+  },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   TextInput: (props: {
@@ -159,18 +161,30 @@ vi.mock("react-native", () => ({
     />
   ),
   Pressable: (props: {
+    accessible?: boolean;
+    accessibilityElementsHidden?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
-    accessibilityState?: { checked?: boolean; selected?: boolean; disabled?: boolean };
+    accessibilityState?: {
+      checked?: boolean;
+      selected?: boolean;
+      disabled?: boolean;
+      expanded?: boolean;
+    };
+    className?: string;
     disabled?: boolean;
     onPress?: () => void;
     children?: ReactNode;
   }) => (
     <button
+      aria-hidden={props.accessibilityElementsHidden}
+      data-accessible={props.accessible === undefined ? undefined : String(props.accessible)}
       aria-label={props.accessibilityLabel}
       role={props.accessibilityRole}
       aria-checked={props.accessibilityState?.checked}
       aria-selected={props.accessibilityState?.selected}
+      aria-expanded={props.accessibilityState?.expanded}
+      className={props.className}
       disabled={props.disabled}
       onClick={props.onPress}
     >
@@ -181,7 +195,9 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: (props: {
@@ -631,6 +647,93 @@ describe("TagGroupHeader", () => {
     expect(onTogglePinTag).toHaveBeenCalledWith(tag);
     expect(onEditTag).toHaveBeenCalledWith(tag);
     expect(onDeleteTag).toHaveBeenCalledWith(tag);
+
+    const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+    const buttons = Array.from(screen.container.querySelectorAll<HTMLButtonElement>("button"));
+    expect(buttons).toHaveLength(3);
+    expect(addButton.className).toContain("android:h-[48px]");
+    expect(addButton.className).toContain("android:w-[48px]");
+    const trailingChevron = buttons[2]!;
+    expect(trailingChevron.querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
+    expect(trailingChevron.className).toContain("android:h-[48px]");
+    expect(trailingChevron.className).toContain("android:w-[48px]");
+    if (isAndroid) {
+      expect(buttons.every((button) => Boolean(button.getAttribute("aria-label")))).toBe(true);
+      expect(trailingChevron.getAttribute("aria-label")).toBe("Collapse TagA");
+      expect(trailingChevron.getAttribute("aria-expanded")).toBe("true");
+    } else {
+      expect(trailingChevron.getAttribute("aria-hidden")).toBe("true");
+      expect(trailingChevron.getAttribute("data-accessible")).toBe("false");
+      expect(trailingChevron.getAttribute("aria-label")).toBeNull();
+    }
+    act(() => trailingChevron.click());
+    expect(onToggle).toHaveBeenCalledWith(`tag:${tagAId}`);
+  });
+
+  it("folds the chevron into the single toggle button when no quick-add button is shown, and labels Expand when collapsed on Android", () => {
+    const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+    const onToggleRepo = vi.fn();
+    using repoScreen = render(
+      <TagGroupHeader
+        groupKey="repo:server"
+        kind="repository"
+        tag={null}
+        tagId={null}
+        repositoryKey="server"
+        label="server"
+        pinned={false}
+        collapsed={false}
+        totalCount={1}
+        dot={null}
+        onToggle={onToggleRepo}
+      />,
+    );
+
+    const repoButtons = Array.from(
+      repoScreen.container.querySelectorAll<HTMLButtonElement>("button"),
+    );
+    expect(repoButtons).toHaveLength(1);
+    expect(repoButtons[0]?.getAttribute("aria-label")).toBe("server");
+    expect(repoButtons[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(repoButtons[0]?.querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
+    act(() => repoButtons[0]?.click());
+    expect(onToggleRepo).toHaveBeenCalledWith("repo:server");
+
+    const tag = harness.tagRegistry!.activeTagsById.get(tagAId)!;
+    const onToggleCollapsed = vi.fn();
+    using collapsedTagScreen = render(
+      <TagGroupHeader
+        groupKey={`tag:${tagAId}`}
+        kind="tag"
+        tag={tag}
+        tagId={tagAId}
+        repositoryKey={null}
+        label={tag.name}
+        pinned={false}
+        collapsed
+        totalCount={2}
+        dot={null}
+        onToggle={onToggleCollapsed}
+        onNewThreadForTag={vi.fn()}
+      />,
+    );
+    const collapsedButtons = Array.from(
+      collapsedTagScreen.container.querySelectorAll<HTMLButtonElement>("button"),
+    );
+    expect(collapsedButtons).toHaveLength(3);
+    const trailingChevron = collapsedButtons[2]!;
+    expect(trailingChevron.className).toContain("android:h-[48px]");
+    expect(trailingChevron.className).toContain("android:w-[48px]");
+    if (isAndroid) {
+      expect(trailingChevron.getAttribute("aria-label")).toBe("Expand TagA");
+      expect(trailingChevron.getAttribute("aria-expanded")).toBe("false");
+    } else {
+      expect(trailingChevron.getAttribute("aria-hidden")).toBe("true");
+      expect(trailingChevron.getAttribute("data-accessible")).toBe("false");
+      expect(trailingChevron.getAttribute("aria-label")).toBeNull();
+    }
+    act(() => trailingChevron.click());
+    expect(onToggleCollapsed).toHaveBeenCalledWith(`tag:${tagAId}`);
   });
 });
 

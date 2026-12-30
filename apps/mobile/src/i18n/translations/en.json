@@ -1163,6 +1163,8 @@
   "1a02237a3eedd5fd": "All caught up. Nothing needs your call right now.",
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
   "1a19a53b433734ef": [["group"], ", working"],
+  "5ea671b718c8311f": ["Expand ", ["name"]],
+  "9af1bc483925f286": ["Collapse ", ["name"]],
   "1a1bbef01a4c2aaf": "Destination",
   "1a1d465c97518165": "Change environment settings",
   "1a1e09aebc2abf9c": "Goal paused",
