@@ -220,6 +220,7 @@ import {
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as PeerRouteDecisionStore from "../peer/PeerRouteDecisionStore.ts";
@@ -2147,6 +2148,7 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const peerModelCatalog = yield* Effect.serviceOption(
     PeerModelCatalogService.PeerModelCatalogService,
   );
@@ -5111,22 +5113,14 @@ const make = Effect.gen(function* () {
             effectiveExplicitEnvId !== undefined &&
             pinnedDecision?.kind !== "local"
           ) {
-            // Explicit remote environmentId (user/agent specified or remote-bound profile).
-            const peerCatalogs =
-              !callerIsLinked &&
-              scope.linkedEnvironments !== false &&
-              Option.isSome(peerModelCatalog)
-                ? (yield* peerModelCatalog.value
-                    .listPeerCatalogs({
-                      environmentIds: [effectiveExplicitEnvId],
-                      ...(input.target?.model === undefined ? {} : { search: input.target.model }),
-                    })
-                    .pipe(Effect.orElseSucceed(() => ({ environments: [] as const })))).environments
-                : [];
-            const peerEntry = peerCatalogs.find(
-              (entry) => entry.environmentId === effectiveExplicitEnvId,
-            );
-            const peerLabel = peerEntry?.label ?? effectiveExplicitEnvId;
+            // Read the display label from local peer storage to avoid a redundant live catalog fetch.
+            const peerLabel =
+              !callerIsLinked && scope.linkedEnvironments !== false && Option.isSome(peerLinks)
+                ? ((yield* peerLinks.value.get(effectiveExplicitEnvId).pipe(
+                    Effect.map((link) => Option.getOrUndefined(link)?.label),
+                    Effect.orElseSucceed(() => undefined),
+                  )) ?? effectiveExplicitEnvId)
+                : effectiveExplicitEnvId;
             const remoteSourceProjectId =
               profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
                 ? (input.target?.projectId ?? parent.thread.projectId)

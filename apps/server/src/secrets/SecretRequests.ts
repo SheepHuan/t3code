@@ -283,8 +283,8 @@ const make = Effect.gen(function* () {
       Effect.withSpan("SecretRequests.consume"),
     );
 
-  /** A live ref's value, left in the store. */
-  const readRef = Effect.fn("SecretRequests.readRef")(function* (input: {
+  // Shares the enclosing SecretRequests.readRef or SecretRequests.deliverFile span.
+  const lookupRef = Effect.fnUntraced(function* (input: {
     readonly ref: SecretRef;
     readonly projectId: ProjectId;
   }) {
@@ -297,13 +297,25 @@ const make = Effect.gen(function* () {
       decodeStored(new TextDecoder().decode(bytes)),
     );
     if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
-      return yield* new SecretRequestError({ reason: "ref_unavailable" });
+      return Option.none<string>();
     }
     if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
       yield* removeLogged(storeName(input.ref));
       return yield* new SecretRequestError({ reason: "ref_expired" });
     }
-    return decoded.value.value;
+    return Option.some(decoded.value.value);
+  });
+
+  /** A live ref's value, left in the store. */
+  const readRef = Effect.fn("SecretRequests.readRef")(function* (input: {
+    readonly ref: SecretRef;
+    readonly projectId: ProjectId;
+  }) {
+    const value = yield* lookupRef(input);
+    if (Option.isNone(value)) {
+      return yield* new SecretRequestError({ reason: "ref_unavailable" });
+    }
+    return value.value;
   });
 
   const consumeRef = Effect.fn("SecretRequests.consumeRef")(function* (input: {
@@ -356,7 +368,10 @@ const make = Effect.gen(function* () {
     }
     if (filesDir === undefined) return yield* new SecretRequestError({ reason: "store_failed" });
     const projectId = records.thread.projectId;
-    const deliver = Effect.fn("SecretRequests.deliverFile")(function* (field: FieldName) {
+    const deliver = Effect.fn("SecretRequests.deliverFile")(function* (
+      field: FieldName,
+      optional = false,
+    ) {
       const ref = yield* refFor(input.threadId, item.id, field);
       const file = path.join(filesDir, ref.slice(SECRET_REF_PREFIX.length));
       // One use: the file counts as delivered only once the stored copy is gone. A retry with the
@@ -370,22 +385,26 @@ const make = Effect.gen(function* () {
         return yield* removeStored;
       }
       // The stored value goes only after the file is complete, so a failed write can retry.
-      const value = yield* readRef({ ref, projectId });
-      yield* writeSecretFile(filesDir, file, value);
+      // An optional field the user left empty was never stored; resolve Option.none without failing spans.
+      const value = optional
+        ? yield* lookupRef({ ref, projectId })
+        : Option.some(yield* readRef({ ref, projectId }));
+      if (Option.isNone(value)) return undefined;
+      yield* writeSecretFile(filesDir, file, value.value);
       return yield* removeStored;
     });
     const { fields } = item;
     return yield* Effect.gen(function* () {
-      if (fields === undefined) return { file: yield* deliver(undefined) };
+      if (fields === undefined) {
+        const file = yield* deliver(undefined);
+        if (file === undefined) {
+          return yield* new SecretRequestError({ reason: "ref_unavailable" });
+        }
+        return { file };
+      }
       const files: Record<string, string> = {};
       for (const field of fields) {
-        const file = yield* deliver(field.name).pipe(
-          // An optional field the user left empty was never stored.
-          Effect.catchIf(
-            (error) => field.optional === true && error.reason === "ref_unavailable",
-            () => Effect.undefined,
-          ),
-        );
+        const file = yield* deliver(field.name, field.optional === true);
         if (file !== undefined) files[field.name] = file;
       }
       return { files };
