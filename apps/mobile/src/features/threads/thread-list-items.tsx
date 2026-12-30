@@ -704,13 +704,41 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
+  const hasNewThreadAction = targetProject !== undefined && onNewThreadInProject !== undefined;
+  const chevronIcon = (
+    <SymbolView
+      name="chevron.down"
+      size={12}
+      tintColorClassName={mutedTint}
+      type="monochrome"
+      style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+    />
+  );
+  // Android still audits clickable Pressables even when marked hidden, so expose a labeled 48dp
+  // button there while keeping iOS free of a duplicate 28×40pt VoiceOver stop.
+  const trailingChevronAccessibilityProps =
+    Platform.OS === "android"
+      ? ({
+          accessibilityLabel: props.collapsed
+            ? gt`Expand ${{ name: scope.title }}`
+            : gt`Collapse ${{ name: scope.title }}`,
+          accessibilityRole: "button",
+          accessibilityState: { disabled: props.disabled, expanded: !props.collapsed },
+        } as const)
+      : ({
+          accessible: false,
+          accessibilityElementsHidden: true,
+        } as const);
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
       <Pressable
         accessibilityLabel={folderLabel}
         accessibilityRole="button"
         accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
-        className="min-h-10 flex-1 flex-row items-center gap-2 pr-2 android:min-h-[48px]"
+        className={cn(
+          "min-h-10 flex-1 flex-row items-center gap-2 android:min-h-[48px]",
+          hasNewThreadAction && "pr-2",
+        )}
         disabled={props.disabled}
         onPress={() => props.onToggle(scope.key)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -742,34 +770,34 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
             {props.hiddenCount}
           </Text>
         ) : null}
+        {hasNewThreadAction ? null : (
+          <View className="h-10 w-7 shrink-0 items-center justify-center android:h-[48px] android:w-[48px]">
+            {chevronIcon}
+          </View>
+        )}
       </Pressable>
-      {targetProject && onNewThreadInProject ? (
-        <Pressable
-          accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
-          accessibilityRole="button"
-          className="h-10 w-8 items-center justify-center android:h-[48px] android:w-[48px]"
-          onPress={() => onNewThreadInProject(targetProject)}
-          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-        >
-          <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
-        </Pressable>
+      {hasNewThreadAction ? (
+        <>
+          <Pressable
+            accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
+            accessibilityRole="button"
+            className="h-10 w-8 items-center justify-center android:h-[48px] android:w-[48px]"
+            onPress={() => onNewThreadInProject(targetProject)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
+          </Pressable>
+          <Pressable
+            {...trailingChevronAccessibilityProps}
+            className="h-10 w-7 items-center justify-center android:h-[48px] android:w-[48px]"
+            disabled={props.disabled}
+            onPress={() => props.onToggle(scope.key)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            {chevronIcon}
+          </Pressable>
+        </>
       ) : null}
-      <Pressable
-        accessibilityElementsHidden
-        importantForAccessibility="no"
-        className="h-10 w-7 items-center justify-center android:h-[48px] android:w-[40px]"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={mutedTint}
-          type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
-        />
-      </Pressable>
     </View>
   );
 });

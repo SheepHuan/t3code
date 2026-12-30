@@ -6,7 +6,7 @@ import type {
 import type { TagEntity, TagId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { memo, useMemo } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -112,12 +112,27 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
     else if (nativeEvent.event === "delete") props.onDeleteTag?.(tag);
   };
 
+  const newThreadTagId = props.kind === "tag" ? props.tagId : null;
+  const hasNewThreadAction = newThreadTagId !== null && props.onNewThreadForTag !== undefined;
+  const chevronIcon = (
+    <SymbolView
+      name="chevron.down"
+      size={12}
+      tintColorClassName={mutedTint}
+      type="monochrome"
+      style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+    />
+  );
+
   const toggleButton = (
     <Pressable
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
-      className="min-h-10 flex-1 flex-row items-center gap-2 pr-2 android:min-h-[48px]"
+      className={cn(
+        "min-h-10 flex-1 flex-row items-center gap-2 android:min-h-[48px]",
+        hasNewThreadAction && "pr-2",
+      )}
       disabled={props.disabled}
       onPress={() => props.onToggle(props.groupKey)}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -149,8 +164,29 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
         />
       ) : null}
       <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{props.totalCount}</Text>
+      {hasNewThreadAction ? null : (
+        <View className="h-10 w-7 shrink-0 items-center justify-center android:h-[48px] android:w-[48px]">
+          {chevronIcon}
+        </View>
+      )}
     </Pressable>
   );
+
+  // Android still audits clickable Pressables even when marked hidden, so expose a labeled 48dp
+  // button there while keeping iOS free of a duplicate 28×40pt VoiceOver stop.
+  const trailingChevronAccessibilityProps =
+    Platform.OS === "android"
+      ? ({
+          accessibilityLabel: props.collapsed
+            ? gt`Expand ${{ name: props.label }}`
+            : gt`Collapse ${{ name: props.label }}`,
+          accessibilityRole: "button",
+          accessibilityState: { disabled: props.disabled, expanded: !props.collapsed },
+        } as const)
+      : ({
+          accessible: false,
+          accessibilityElementsHidden: true,
+        } as const);
 
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
@@ -168,33 +204,28 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
       ) : (
         toggleButton
       )}
-      {props.kind === "tag" && props.tagId !== null && props.onNewThreadForTag ? (
-        <Pressable
-          accessibilityLabel={gt`New thread in ${{ tag: props.label }}`}
-          accessibilityRole="button"
-          className="h-10 w-8 items-center justify-center android:h-[48px] android:w-[48px]"
-          onPress={() => props.onNewThreadForTag?.(props.tagId!)}
-          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-        >
-          <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
-        </Pressable>
+      {hasNewThreadAction ? (
+        <>
+          <Pressable
+            accessibilityLabel={gt`New thread in ${{ tag: props.label }}`}
+            accessibilityRole="button"
+            className="h-10 w-8 items-center justify-center android:h-[48px] android:w-[48px]"
+            onPress={() => props.onNewThreadForTag?.(newThreadTagId)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
+          </Pressable>
+          <Pressable
+            {...trailingChevronAccessibilityProps}
+            className="h-10 w-7 items-center justify-center android:h-[48px] android:w-[48px]"
+            disabled={props.disabled}
+            onPress={() => props.onToggle(props.groupKey)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            {chevronIcon}
+          </Pressable>
+        </>
       ) : null}
-      <Pressable
-        accessibilityElementsHidden
-        importantForAccessibility="no"
-        className="h-10 w-7 items-center justify-center android:h-[48px] android:w-[40px]"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(props.groupKey)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={mutedTint}
-          type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
-        />
-      </Pressable>
     </View>
   );
 });
