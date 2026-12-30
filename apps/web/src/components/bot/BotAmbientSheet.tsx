@@ -92,6 +92,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   closeBotAmbientSheet,
   setBotAmbientTab,
@@ -1754,41 +1755,25 @@ export function BotAmbientPanelContent({
                   </div>
                 ) : null}
 
-                <div
-                  role="group"
+                <ToggleGroup
                   aria-label={gt`Decision display mode`}
                   data-bot-ambient-view-toggle=""
-                  className="inline-flex items-center rounded-lg border border-border/70 bg-muted/40 p-0.5"
+                  variant="segmented"
+                  value={[viewMode]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value === "single" || value === "list") setViewMode(value);
+                  }}
                 >
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "single"}
-                    onClick={() => setViewMode("single")}
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      viewMode === "single"
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
+                  <Toggle value="single">
                     <SquareIcon aria-hidden strokeWidth={1.5} className="size-3" />
                     <span>{gt`Single`}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "list"}
-                    onClick={() => setViewMode("list")}
-                    className={cn(
-                      "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      viewMode === "list"
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
+                  </Toggle>
+                  <Toggle value="list">
                     <ListIcon aria-hidden strokeWidth={1.5} className="size-3" />
                     <span>{gt`List`}</span>
-                  </button>
-                </div>
+                  </Toggle>
+                </ToggleGroup>
               </div>
             ) : null}
           </div>
