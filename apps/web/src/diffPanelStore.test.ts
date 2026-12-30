@@ -61,7 +61,7 @@ describe("diffPanelStore", () => {
       kind: "branch",
       baseRef: "main",
     });
-    store.selectCommit(ref, "front-sha", { keepSelectionOnOpen: true });
+    store.selectCommit(ref, "front-sha");
     expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref, front)).toEqual({
       kind: "commit",
       sha: "front-sha",
@@ -76,9 +76,7 @@ describe("diffPanelStore", () => {
     });
     store.selectRepository(ref, back);
     expect(selectThreadBranchBaseRef(useDiffPanelStore.getState(), ref, back)).toBe("develop");
-    expect(store.consumeKeepSelectionOnOpen(ref)).toBe(false);
     store.selectRepository(ref, front);
-    expect(store.consumeKeepSelectionOnOpen(ref)).toBe(true);
     store.removeThread(ref);
     expect(useDiffPanelStore.getState().byThreadKey).toEqual({});
     expect(useDiffPanelStore.getState().branchBaseRefByThreadKey).toEqual({});

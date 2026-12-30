@@ -1,9 +1,4 @@
-import {
-  DEFAULT_BOT_ACTIVITY_WINDOW,
-  type BotRouterOverviewSnapshot,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { DEFAULT_BOT_ACTIVITY_WINDOW, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { reconcileBotRouterOverviewWithShells } from "@t3tools/client-runtime/bot-inbox";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -43,18 +38,7 @@ import {
   resolveBotDetailsVisibility,
   type BotDetailsItemId,
 } from "./botDetailsItems";
-import { useBotInboxActions, type BotInboxActions } from "./useBotInboxActions";
-
-export interface BotDetailsPanelRuntime {
-  readonly overview: BotRouterOverviewSnapshot | null;
-  readonly overviewLoading: boolean;
-  readonly overviewError: string | null;
-  readonly inbox: BotInboxActions;
-  readonly highlightedItemId?: string | null | undefined;
-  readonly onOpenLane: (laneThreadId: ThreadId) => void;
-  readonly onOpenLedger: () => void;
-  readonly onRetryOverview: () => void;
-}
+import { useBotInboxActions } from "./useBotInboxActions";
 
 interface BotDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -63,7 +47,6 @@ interface BotDetailsPanelProps extends Pick<
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly taskList: TaskListPlan | null;
-  readonly botRuntime?: BotDetailsPanelRuntime | undefined;
   readonly backgroundWork?: BotPanelBackgroundWork | null | undefined;
 }
 
@@ -143,25 +126,11 @@ export function BotDetailsPanel(props: BotDetailsPanelProps) {
             <BotInstructionsPanel environmentId={props.environmentId} />
           ) : null,
           inbox: visible.inbox ? (
-            props.botRuntime !== undefined ? (
-              <BotInboxPanel
-                environmentId={props.environmentId}
-                inbox={props.botRuntime.inbox}
-                isLoading={props.botRuntime.overview === null && props.botRuntime.overviewLoading}
-                error={props.botRuntime.overview === null ? props.botRuntime.overviewError : null}
-                onRetry={props.botRuntime.onRetryOverview}
-                highlightedItemId={props.botRuntime.highlightedItemId}
-                onOpenLane={props.botRuntime.onOpenLane}
-                onOpenLedger={props.botRuntime.onOpenLedger}
-              />
-            ) : (
-              <StandaloneBotInboxSection environmentId={props.environmentId} />
-            )
+            <StandaloneBotInboxSection environmentId={props.environmentId} />
           ) : null,
           supervisedThreads: visible.supervisedThreads ? (
             <BotSupervisedThreadsPanel
               environmentId={props.environmentId}
-              {...(props.botRuntime !== undefined ? { lanes: props.botRuntime.inbox.lanes } : {})}
               backgroundWork={props.backgroundWork}
             />
           ) : null,

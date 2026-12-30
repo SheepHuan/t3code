@@ -19,7 +19,6 @@ import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
   resolveEnvironmentMachineKind,
-  type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -79,7 +78,7 @@ import {
   type BotMissionDetailsState,
   type BotMissionDetailsView,
 } from "./BotMissionDetailsCard";
-import type { BotMissionPanelRuntime, BotMissionPanelTab } from "./BotMissionPanel";
+import type { BotWatchingRuntime } from "./BotWatchingPanel";
 import { BotPendingSummaryBar } from "./BotPendingSummaryBar";
 import { BotPetIcon } from "./BotPetIcon";
 import { deriveBotPetVisualState } from "./botPetState";
@@ -559,9 +558,6 @@ function BotEnvironmentSession({
         configuredThreadId={configuredThreadId}
         botName={botName}
         environmentSelector={environmentSelector}
-        overview={reconciledOverview}
-        overviewLoading={overviewQuery.isPending}
-        overviewError={overviewQuery.error}
         onRetryOverview={() => overviewQuery.refresh()}
         inbox={inbox}
         lanes={lanes}
@@ -574,7 +570,6 @@ function BotEnvironmentSession({
         }
         onOpenReview={(itemId) => go({ view: "review", item: itemId ?? null })}
         onOpenLane={openLaneByThreadId}
-        onOpenLedger={() => go({ view: "ledger" })}
         onOpenWatchdog={() => go({ view: "watchdog" })}
       />
     </BotWorkspaceShell>
@@ -629,9 +624,6 @@ function BotRouterView({
   configuredThreadId,
   botName,
   environmentSelector,
-  overview,
-  overviewLoading,
-  overviewError,
   onRetryOverview,
   inbox,
   lanes,
@@ -639,16 +631,12 @@ function BotRouterView({
   onOpenBrief,
   onOpenReview,
   onOpenLane,
-  onOpenLedger,
   onOpenWatchdog,
 }: {
   readonly environmentId: EnvironmentId;
   readonly configuredThreadId: ThreadId | null;
   readonly botName: string;
   readonly environmentSelector: React.ReactNode;
-  readonly overview: BotRouterOverviewSnapshot | null;
-  readonly overviewLoading: boolean;
-  readonly overviewError: string | null;
   readonly onRetryOverview: () => void;
   readonly inbox: BotInboxActions;
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
@@ -656,7 +644,6 @@ function BotRouterView({
   readonly onOpenBrief: () => void;
   readonly onOpenReview: (itemId?: string) => void;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
-  readonly onOpenLedger: () => void;
   readonly onOpenWatchdog: () => void;
 }) {
   const m = useMessages();
@@ -673,7 +660,6 @@ function BotRouterView({
   } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [detailsView, setDetailsView] = useState<BotMissionDetailsView>("mission");
-  const [missionTab, setMissionTab] = useState<BotMissionPanelTab>("queue");
   const [memoryTab, setMemoryTab] = useState<BotMemoryTab>("memory");
   const [fallbackDetailsOpen, setFallbackDetailsOpen] = useState(false);
   const fallbackHeaderRef = useRef<HTMLElement | null>(null);
@@ -811,24 +797,18 @@ function BotRouterView({
       />
     </div>
   );
-  const missionPanelRuntime: BotMissionPanelRuntime = {
+  const watchingRuntime: BotWatchingRuntime = {
     botName,
-    overview,
-    overviewLoading,
-    overviewError,
     onRetryOverview,
     inbox,
     lanes,
     onOpenLane,
-    onOpenLedger,
   };
   const missionDetails: BotMissionDetailsState = {
-    runtime: missionPanelRuntime,
+    runtime: watchingRuntime,
     view: detailsView,
-    missionTab,
     memoryTab,
     onViewChange: setDetailsView,
-    onMissionTabChange: setMissionTab,
     onMemoryTabChange: setMemoryTab,
     onOpenWatchdog,
   };
@@ -946,7 +926,6 @@ function BotRouterView({
         {showingFallback ? (
           <BotMissionFallbackPopover
             environmentId={environmentId}
-            threadId={readyThreadId ?? undefined}
             anchor={fallbackHeaderRef}
             open={fallbackDetailsOpen}
             onOpenChange={setFallbackDetailsOpen}

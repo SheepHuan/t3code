@@ -2,7 +2,6 @@ import type { BrowserApi, WebRequestDetails } from "../shared/browserApi.ts";
 import type { BridgeNetworkEntry } from "../shared/protocol.ts";
 import { withoutDataPayload } from "../shared/values.ts";
 
-const MAX_ENTRIES = 200;
 const MAX_URL_LENGTH = 2048;
 // Firefox MV3 rejects a webRequest listener without a filter; every URL is filtered in `record`.
 const REQUEST_FILTER = { urls: ["<all_urls>"] } as const;
@@ -36,12 +35,11 @@ const entryFrom = (
 });
 
 /**
- * A bounded network log for agent tabs. It keeps only request metadata; headers, cookies,
- * authorization values, and response bodies are never read or stored.
+ * Emits failed network request metadata for agent tabs. Headers, cookies, authorization values,
+ * and response bodies are never read or stored.
  */
 export class DiagnosticsRecorder {
   private readonly options: DiagnosticsRecorderOptions;
-  private readonly entriesByTab = new Map<number, BridgeNetworkEntry[]>();
   private uninstall: (() => void) | null = null;
 
   constructor(options: DiagnosticsRecorderOptions) {
@@ -67,26 +65,14 @@ export class DiagnosticsRecorder {
     return this.uninstall;
   }
 
-  entriesFor(browserTabId: number): BridgeNetworkEntry[] {
-    return [...(this.entriesByTab.get(browserTabId) ?? [])];
-  }
-
-  forget(browserTabId: number): void {
-    this.entriesByTab.delete(browserTabId);
-  }
-
   private record(details: WebRequestDetails, status: number | null, failed: boolean): void {
+    // The server reads diagnostics from tab events; successful requests would only add noise.
+    if (!failed) return;
     const target = this.options.lookup(details.tabId, details.url);
     if (target === undefined || !isHttpUrl(details.url)) return;
     const timestamp = new Date(
       details.timeStamp ?? this.options.now?.() ?? Date.now(),
     ).toISOString();
-    const entry = entryFrom(details, status, failed, timestamp);
-    const entries = this.entriesByTab.get(details.tabId) ?? [];
-    entries.push(entry);
-    if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
-    this.entriesByTab.set(details.tabId, entries);
-    // The server reads diagnostics from tab events; successful requests would only add noise.
-    if (failed) this.options.emit(target, entry);
+    this.options.emit(target, entryFrom(details, status, failed, timestamp));
   }
 }

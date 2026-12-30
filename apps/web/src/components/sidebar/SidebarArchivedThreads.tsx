@@ -1,15 +1,7 @@
-import {
-  ArchiveRestoreIcon,
-  ArrowLeftIcon,
-  FolderIcon,
-  SearchIcon,
-  ServerIcon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react";
+import { ArchiveRestoreIcon, Trash2Icon } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import { useGT, useMessages } from "gt-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMessages } from "gt-react";
+import { useRef, useState, type ReactNode } from "react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   AuthOrchestrationOperateScope,
@@ -42,7 +34,6 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import { formatChatTimestampTooltip } from "../../timestampFormat";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { RelativeTime } from "../RelativeTime";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -66,26 +57,6 @@ interface ArchivedThreadRowData {
   readonly sortAtMs: number;
   readonly project: EnvironmentProject | null;
   readonly target: ScopedThreadRef;
-}
-
-export interface SidebarArchivedViewInput {
-  readonly environmentIds: ReadonlyArray<EnvironmentId>;
-  readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
-  readonly projectKeys: ReadonlySet<string> | null;
-  readonly matchesProjectScope?:
-    | ((thread: ThreadRepositoryPathInput) => boolean)
-    | null
-    | undefined;
-  readonly scopedProjectNames: string;
-  readonly environmentScopeLabel?: string | null | undefined;
-  readonly environmentScopeIsPrivacySensitive?: boolean | undefined;
-  readonly query: string;
-  readonly onQueryChange: (query: string) => void;
-  readonly onClearProjectScope: () => void;
-  readonly onClearEnvironmentScope?: (() => void) | undefined;
-  readonly onExit: () => void;
-  readonly onOpenThread: (target: ScopedThreadRef) => void;
-  readonly routeThreadKey: string | null;
 }
 
 export interface SidebarArchivedShelfInput {
@@ -396,264 +367,6 @@ export function SidebarArchivedSearchItems({
   );
 }
 
-/**
- * The sidebar's archived view: a header for the sticky slot and the filtered, paginated list.
- * Callers pass no environment ids while the view is closed, so no archived snapshots are requested.
- */
-export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
-  readonly header: ReactNode;
-  readonly content: ReactNode;
-} {
-  const { snapshots, error, isLoading, refresh } = useArchivedThreadSnapshots(input.environmentIds);
-
-  const rows = buildArchivedRows(
-    snapshots,
-    input.projectKeys,
-    input.matchesProjectScope,
-    input.query,
-  );
-  const hasMultipleEnvironments = new Set(rows.map((row) => row.environmentId)).size > 1;
-  const count = error === null && !isLoading ? rows.length : undefined;
-
-  return {
-    header: (
-      <SidebarArchivedHeader
-        count={count}
-        query={input.query}
-        onQueryChange={input.onQueryChange}
-        onExit={input.onExit}
-        projectScopeLabel={input.scopedProjectNames.length > 0 ? input.scopedProjectNames : null}
-        onClearProjectScope={input.onClearProjectScope}
-        environmentScopeLabel={input.environmentScopeLabel ?? null}
-        environmentScopeIsPrivacySensitive={input.environmentScopeIsPrivacySensitive ?? false}
-        onClearEnvironmentScope={input.onClearEnvironmentScope}
-      />
-    ),
-    content: (
-      <SidebarArchivedThreads
-        rows={rows}
-        environmentLabelById={input.environmentLabelById}
-        environmentIds={input.environmentIds}
-        projectKeys={input.projectKeys}
-        hasEnvironmentFilter={
-          input.environmentScopeLabel !== undefined && input.environmentScopeLabel !== null
-        }
-        query={input.query}
-        hasMultipleEnvironments={hasMultipleEnvironments}
-        routeThreadKey={input.routeThreadKey}
-        isLoading={isLoading}
-        error={error}
-        onRetry={refresh}
-        onExit={input.onExit}
-        onOpenThread={input.onOpenThread}
-        onClearFilters={() => {
-          input.onQueryChange("");
-          if (input.environmentScopeLabel !== undefined && input.environmentScopeLabel !== null) {
-            input.onClearEnvironmentScope?.();
-          }
-          input.onClearProjectScope();
-        }}
-      />
-    ),
-  };
-}
-
-function SidebarArchivedHeader({
-  count,
-  query,
-  onQueryChange,
-  onExit,
-  projectScopeLabel,
-  onClearProjectScope,
-  environmentScopeLabel,
-  environmentScopeIsPrivacySensitive,
-  onClearEnvironmentScope,
-}: {
-  readonly count: number | undefined;
-  readonly query: string;
-  readonly onQueryChange: (query: string) => void;
-  readonly onExit: () => void;
-  readonly projectScopeLabel: string | null;
-  readonly onClearProjectScope: () => void;
-  readonly environmentScopeLabel: string | null;
-  readonly environmentScopeIsPrivacySensitive: boolean;
-  readonly onClearEnvironmentScope?: (() => void) | undefined;
-}) {
-  const t = useUiTranslation();
-  const gt = useGT();
-  const [searchOpen, setSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const returnSearchFocus = useRef(false);
-  const expanded = searchOpen || query.length > 0;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search input after the user expands it
-  useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus();
-  }, [searchOpen]);
-
-  return (
-    <div
-      className="flex flex-col gap-1"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !expanded) {
-          event.preventDefault();
-          onExit();
-        }
-      }}
-    >
-      <div className="flex min-w-0 items-center gap-1">
-        <SharedTooltipTrigger
-          label={t("Back to threads")}
-          side="bottom"
-          render={
-            <SidebarMenuButton
-              size="icon"
-              type="button"
-              aria-label={t("Back to threads")}
-              className="relative size-7 shrink-0"
-              onClick={onExit}
-            />
-          }
-        >
-          <ArrowLeftIcon />
-        </SharedTooltipTrigger>
-        {!expanded ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
-            <span className="min-w-0 truncate text-sm font-medium text-sidebar-foreground">
-              {t("Archived")}
-            </span>
-            {count === undefined ? null : (
-              <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
-                {count}
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-            <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
-            <SidebarInput
-              ref={searchInputRef}
-              nativeInput
-              type="search"
-              value={query}
-              onChange={(event) => onQueryChange(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (query.length > 0) {
-                  onQueryChange("");
-                } else {
-                  returnSearchFocus.current = true;
-                  setSearchOpen(false);
-                }
-              }}
-              placeholder={t("Search archived threads")}
-              aria-label={t("Search archived threads")}
-              className="min-w-0 flex-1"
-            />
-            <Button
-              type="button"
-              size="icon-micro"
-              variant="ghost-muted"
-              className="shrink-0"
-              aria-label={
-                query.length > 0 ? t("Clear archived search") : t("Close archived search")
-              }
-              onClick={() => {
-                if (query.length > 0) {
-                  onQueryChange("");
-                  searchInputRef.current?.focus();
-                } else {
-                  returnSearchFocus.current = true;
-                  setSearchOpen(false);
-                }
-              }}
-            >
-              <XIcon className="size-3" />
-            </Button>
-          </div>
-        )}
-        {!expanded ? (
-          <SharedTooltipTrigger
-            label={t("Search archived threads")}
-            side="bottom"
-            render={
-              <SidebarMenuButton
-                size="icon"
-                type="button"
-                aria-label={t("Search archived threads")}
-                className="relative size-7 shrink-0"
-                ref={(node) => {
-                  if (node && returnSearchFocus.current) {
-                    node.focus();
-                    returnSearchFocus.current = false;
-                  }
-                }}
-                onClick={() => setSearchOpen(true)}
-              />
-            }
-          >
-            <SearchIcon />
-          </SharedTooltipTrigger>
-        ) : null}
-      </div>
-      {projectScopeLabel !== null ? (
-        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
-          <FolderIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">
-            {t("Searching in {projects}", { projects: projectScopeLabel })}
-          </span>
-          <SharedTooltipTrigger
-            label={t("Show all projects")}
-            render={
-              <Button
-                type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                className="shrink-0"
-                aria-label={t("Show all projects")}
-                onClick={onClearProjectScope}
-              />
-            }
-            side="bottom"
-          >
-            <XIcon className="size-3" />
-          </SharedTooltipTrigger>
-        </div>
-      ) : null}
-      {environmentScopeLabel !== null ? (
-        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
-          <ServerIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
-          <span
-            data-privacy={environmentScopeIsPrivacySensitive ? "project" : undefined}
-            className="min-w-0 flex-1 truncate"
-          >
-            {gt`Environment: ${{ environment: environmentScopeLabel }}`}
-          </span>
-          {onClearEnvironmentScope ? (
-            <SharedTooltipTrigger
-              label={gt`Show all environments`}
-              render={
-                <Button
-                  type="button"
-                  size="icon-micro"
-                  variant="ghost-muted"
-                  className="shrink-0"
-                  aria-label={gt`Show all environments`}
-                  onClick={onClearEnvironmentScope}
-                />
-              }
-              side="bottom"
-            >
-              <XIcon className="size-3" />
-            </SharedTooltipTrigger>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function SidebarArchivedThreads({
   rows,
   environmentLabelById,
@@ -666,7 +379,6 @@ function SidebarArchivedThreads({
   isLoading,
   error,
   onRetry,
-  onExit,
   onOpenThread,
   onClearFilters,
 }: {
@@ -681,7 +393,6 @@ function SidebarArchivedThreads({
   readonly isLoading: boolean;
   readonly error: string | null;
   readonly onRetry: () => void;
-  readonly onExit?: (() => void) | undefined;
   readonly onOpenThread: (target: ScopedThreadRef) => void;
   readonly onClearFilters: () => void;
 }) {
@@ -702,16 +413,9 @@ function SidebarArchivedThreads({
   const visibleRows = routeRowOutsidePage ? [...pageRows, routeRowOutsidePage] : pageRows;
   const filtering = query.trim().length > 0 || projectKeys !== null || hasEnvironmentFilter;
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && !event.defaultPrevented && onExit) {
-      event.preventDefault();
-      onExit();
-    }
-  };
-
   if (error !== null) {
     return (
-      <div className="flex flex-col items-start gap-1 px-2 py-3" onKeyDown={handleKeyDown}>
+      <div className="flex flex-col items-start gap-1 px-2 py-3">
         <p role="alert" className="text-xs text-sidebar-muted-foreground">
           {t("Could not load archived threads")}
         </p>
@@ -724,7 +428,7 @@ function SidebarArchivedThreads({
 
   if (isLoading && rows.length === 0) {
     return (
-      <div onKeyDown={handleKeyDown}>
+      <div>
         <p
           role="status"
           className="flex items-center gap-2 px-2 py-3 text-xs text-sidebar-muted-foreground"
@@ -738,10 +442,7 @@ function SidebarArchivedThreads({
 
   if (rows.length === 0) {
     return (
-      <div
-        className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60"
-        onKeyDown={handleKeyDown}
-      >
+      <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
         <span>
           {filtering ? t("No archived threads match your filters") : t("No archived threads")}
         </span>
@@ -759,7 +460,7 @@ function SidebarArchivedThreads({
   }
 
   return (
-    <div className="flex flex-col" onKeyDown={handleKeyDown}>
+    <div className="flex flex-col">
       <ul aria-label={t("Archived")} className="flex flex-col gap-px">
         {visibleRows.map((row) => (
           <ArchivedThreadRow

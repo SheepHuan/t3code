@@ -37,7 +37,6 @@ const ownedTestProjects = await (async () => {
   const files = isRepoRootTestRun ? await cliTestFiles() : undefined;
   if (!files) return undefined;
   const owner = (file: string) => {
-    if (file.startsWith("native/kde-snap-shot/")) return "apps/desktop";
     return TEST_CONFIG_PACKAGES.find((dir) => file.startsWith(`${dir}/`)) ?? "root";
   };
   return new Set(files.map(owner));
@@ -333,11 +332,7 @@ export default defineConfig({
                       name: "root",
                       // The root project runs real CLI integration tests such as knip-check.
                       testTimeout: 120_000,
-                      exclude: [
-                        ...TEST_EXCLUDE,
-                        ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`),
-                        "native/kde-snap-shot/**",
-                      ],
+                      exclude: [...TEST_EXCLUDE, ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`)],
                     },
                   },
                 ]
@@ -566,7 +561,6 @@ export default defineConfig({
           "apps/web/src/components/chat/MessagesTimeline.tsx",
           "apps/web/src/components/chat/ThreadActivityBanners.tsx",
           "apps/web/src/components/chat/ComposerCommandMenu.tsx",
-          "apps/web/src/components/chat/SideChatPane.tsx",
           "apps/web/src/components/chat/ChatComposer.tsx",
           "apps/web/src/components/chat/BranchIssuesPanel.tsx",
           "apps/web/src/components/files/extendedDocumentPreview.ts",

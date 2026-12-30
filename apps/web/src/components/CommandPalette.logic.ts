@@ -44,11 +44,7 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
-import {
-  ISSUES_PANEL_REF,
-  PULL_REQUESTS_PANEL_REF,
-  REQUIREMENTS_PANEL_REF,
-} from "../rightPanelStore";
+import { PULL_REQUESTS_PANEL_REF, REQUIREMENTS_PANEL_REF } from "../rightPanelStore";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -1121,11 +1117,7 @@ export function resolveCommandPaletteReferenceRoute(
         ? hasConfiguredEnvironment
           ? REQUIREMENTS_PANEL_REF
           : null
-        : pathname === "/issues"
-          ? issuesPanelEnvironmentId !== null
-            ? ISSUES_PANEL_REF
-            : null
-          : (input.activeThreadRef ?? input.draftThreadRef);
+        : (input.activeThreadRef ?? input.draftThreadRef);
   const urlEnvironmentId = isRequirementsLedgerRoute
     ? pathname === "/bot"
       ? findRouteEnvironment(environments, search, ["detailEnvironmentId", "environmentId", "env"])
@@ -1135,17 +1127,12 @@ export function resolveCommandPaletteReferenceRoute(
     ? (urlEnvironmentId ??
       (isBotLedgerRoute ? botTargetEnvironmentId : null) ??
       issuesPanelEnvironmentId)
-    : pathname === "/issues"
-      ? issuesPanelEnvironmentId
-      : null;
+    : null;
   return {
     isRequirementsLedgerRoute,
     referencePanelRef,
     fallbackEnvironmentId,
     includeThreadReference:
-      pathname !== "/pull-requests" &&
-      pathname !== "/issues" &&
-      !isRequirementsLedgerRoute &&
-      input.activeThreadRef !== null,
+      pathname !== "/pull-requests" && !isRequirementsLedgerRoute && input.activeThreadRef !== null,
   };
 }

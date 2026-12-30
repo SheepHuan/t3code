@@ -554,12 +554,5 @@ describe("resolveCommandPaletteReferenceRoute", () => {
         issuesPanelEnvironmentId: environmentId,
       }).fallbackEnvironmentId,
     ).toBe(environmentId);
-
-    expect(
-      resolveRoute({
-        pathname: "/issues",
-        issuesPanelEnvironmentId: otherEnvironmentId,
-      }).fallbackEnvironmentId,
-    ).toBe(otherEnvironmentId);
   });
 });
