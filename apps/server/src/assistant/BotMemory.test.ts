@@ -3874,6 +3874,8 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
 
           // 2) Router Bot turn mentioning "Bot" and "payments-api" resolves ONLY `payments-api`
           // (never colliding with Bot's own scratch folder or substring project `api`).
+          // Follow-up `run.updated` events for the same completed run (e.g. post-turn checkpoint
+          // capture) must not trigger duplicate captures.
           yield* Queue.offer(domainEvents, {
             id: "ev:bot-turn-1",
             type: "run.updated",
@@ -3888,10 +3890,40 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
               completedAt: now,
             },
           } as unknown as OrchestrationV2DomainEvent);
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-1-checkpoint",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: now,
+            payload: {
+              id: RunId.make("run:bot-turn-1"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: userMsgId,
+              startedAt: now,
+              completedAt: now,
+            },
+          } as unknown as OrchestrationV2DomainEvent);
 
           const capturedTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedTurn.runId, RunId.make("run:bot-turn-1"));
           assert.strictEqual(capturedTurn.projectId, projectId);
           assert.include(capturedTurn.userText, "PostgreSQL 16");
+
+          yield* Queue.offer(domainEvents, {
+            id: "ev:bot-turn-1-late",
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: now,
+            payload: {
+              id: RunId.make("run:bot-turn-1"),
+              threadId: botThreadId,
+              status: "completed",
+              userMessageId: userMsgId,
+              startedAt: now,
+              completedAt: now,
+            },
+          } as unknown as OrchestrationV2DomainEvent);
 
           // 2b) Sentence-ending period after repo name (`payments-api.`) still resolves projectId.
           yield* Queue.offer(domainEvents, {
@@ -3910,6 +3942,7 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
           } as unknown as OrchestrationV2DomainEvent);
 
           const capturedPeriodTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedPeriodTurn.runId, RunId.make("run:bot-turn-period"));
           assert.strictEqual(capturedPeriodTurn.projectId, projectId);
 
           // 3) Global Bot rule mentioning "Bot" must NOT scope to the Bot's scratch project.
@@ -3948,7 +3981,9 @@ describe("BotMemoryService & BotMemoryEvolutionService", () => {
           } as unknown as OrchestrationV2DomainEvent);
 
           const capturedLinkedTurn = yield* Queue.take(conversationCalls);
+          assert.strictEqual(capturedLinkedTurn.runId, RunId.make("run:bot-turn-3"));
           assert.strictEqual(capturedLinkedTurn.projectId, projectId);
+          assert.strictEqual(yield* Queue.size(conversationCalls), 0);
 
           // 5) Delegated subagent child (`isSubagentChild: true`) spawned by Bot rewards handoff memories on completion.
           yield* hub.publish({

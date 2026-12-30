@@ -438,8 +438,9 @@ it.effect("sql: lists only active threads with pull request links, oldest first"
     );
     assert.lengthOf(sweepQueries, 3);
     const sql = yield* SqlClient.SqlClient;
-    // All sweeps walk the pull request index in order instead of scanning and sorting every thread.
-    for (const sweepQuery of sweepQueries) {
+    // The full sweeps walk the pull request index in order instead of scanning and sorting every
+    // thread; the watched-only sweep walks the partial watch candidate index.
+    for (const sweepQuery of sweepQueries.slice(0, 2)) {
       const plan = (yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${sweepQuery}`,
       ))
@@ -448,6 +449,14 @@ it.effect("sql: lists only active threads with pull request links, oldest first"
       assert.include(plan, "orchestration_v2_projection_threads_pull_requests_idx");
       assert.notInclude(plan, "TEMP B-TREE");
     }
+    const watchedSweep = sweepQueries[2];
+    assert.isDefined(watchedSweep);
+    const watchedPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${watchedSweep}`,
+    ))
+      .map((row) => row.detail)
+      .join("\n");
+    assert.include(watchedPlan, "orchestration_v2_projection_threads_pull_request_watch_idx");
     assert.deepEqual(
       threads.map((thread) => [thread.id, thread.settledOverride, thread.pullRequests?.length]),
       [
