@@ -23,7 +23,7 @@ describe("SidebarNavigationSettings", () => {
     await using screen = await render(<SidebarNavigationSettings />);
 
     const trigger = screen.getByRole("button", {
-      name: "Navigation entries: Pull requests, Issues, Usage",
+      name: "Navigation entries: Pull requests, Issues, Workflows, Usage",
     });
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
@@ -31,13 +31,17 @@ describe("SidebarNavigationSettings", () => {
     await expect
       .element(page.getByRole("menuitemcheckbox", { name: "Bot" }))
       .not.toBeInTheDocument();
+    const workflowsItem = page.getByRole("menuitemcheckbox", { name: "Workflows" });
+    await expect.element(workflowsItem).toHaveAttribute("aria-checked", "true");
     const issuesItem = page.getByRole("menuitemcheckbox", { name: "Requirements & deliveries" });
     await expect.element(issuesItem).toHaveAttribute("aria-checked", "true");
     await userEvent.click(issuesItem);
     await expect.element(issuesItem).toHaveAttribute("aria-checked", "false");
 
     await expect
-      .element(screen.getByRole("button", { name: "Navigation entries: Pull requests, Usage" }))
+      .element(
+        screen.getByRole("button", { name: "Navigation entries: Pull requests, Workflows, Usage" }),
+      )
       .toBeVisible();
 
     await userEvent.keyboard("{Escape}");
@@ -47,7 +51,9 @@ describe("SidebarNavigationSettings", () => {
 
     await expect
       .element(
-        screen.getByRole("button", { name: "Navigation entries: Pull requests, Issues, Usage" }),
+        screen.getByRole("button", {
+          name: "Navigation entries: Pull requests, Issues, Workflows, Usage",
+        }),
       )
       .toBeVisible();
     await expect.element(resetButton).not.toBeInTheDocument();
@@ -62,7 +68,7 @@ describe("SidebarNavigationSettings", () => {
     await expect
       .element(
         screen.getByRole("button", {
-          name: "Navigation entries: Pull requests, Issues, Usage",
+          name: "Navigation entries: Pull requests, Issues, Workflows, Usage",
         }),
       )
       .toBeVisible();

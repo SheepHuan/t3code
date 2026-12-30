@@ -243,7 +243,7 @@ export function WorkflowsRow() {
       serverScoped
       {...searchableSetting("workflows-beta")}
       settingKeys={["workflowsEnabled"]}
-      description={gt`Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.`}
+      description={gt`Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the sidebar or command palette. While off, nothing in that folder runs; runs wait until it is on again.`}
       control={
         <ScopedSwitch
           settingKeys={["workflowsEnabled"]}
@@ -354,11 +354,7 @@ export function ApksimBetaRow() {
   );
 }
 
-export function MeituanIntegrationBetaRow({
-  showConfigureLink = true,
-}: {
-  readonly showConfigureLink?: boolean;
-} = {}) {
+function MeituanIntegrationBetaRow() {
   const t = useUiTranslation();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
@@ -419,7 +415,7 @@ export function MeituanIntegrationBetaRow({
       {...searchableSetting("meituan-integration-beta")}
       settingKeys={["meituanIntegrationEnabled"]}
       description={
-        settings.meituanIntegrationEnabled && showConfigureLink ? (
+        settings.meituanIntegrationEnabled ? (
           <>
             {t("Connect Meituan Code, MEP ONES / MCM, DaXiang, Meituan Skills, and OIDC.")}{" "}
             <Link to="/settings/meituan" className="underline underline-offset-2">

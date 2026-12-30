@@ -14,7 +14,6 @@ import {
   resolveMeituanCodeMis,
 } from "@t3tools/client-runtime/source-control-clients";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
-import * as Dialog from "../../components/ui/Dialog";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -329,51 +328,8 @@ function EnvironmentIntegration({
       onChange: (value: boolean) => void saveService("skills", value),
     },
   };
-  const saveIntegrationEnabled = async (value: boolean) => {
-    if (!canToggle || !allowed || busy) return;
-    setBusy(true);
-    const result = await update({
-      environmentId,
-      input: { patch: { meituanIntegrationEnabled: value } },
-    });
-    if (result._tag === "Success" && value && needsLegacyRescan) {
-      void refreshTools({ environmentId, input: {} });
-    }
-    setBusy(false);
-  };
-  const toggleIntegration = (value: boolean) => {
-    if (value) {
-      void saveIntegrationEnabled(true);
-      return;
-    }
-    Dialog.confirm({
-      title: t("Meituan integration"),
-      message: t(
-        "Pause Meituan integration on this environment? Saved settings and history are retained. WeChat, GitHub and local tasks are unaffected.",
-      ),
-      confirmText: t("Disable"),
-      destructive: true,
-      onConfirm: () => {
-        void saveIntegrationEnabled(false);
-      },
-    });
-  };
   return (
     <>
-      {!section && canToggle ? (
-        <SettingsSection>
-          <SettingsSwitchRow
-            icon="cube"
-            label={t("Enable Meituan integration")}
-            subtitle={t(
-              "Connect Meituan Code, MEP ONES / MCM, DaXiang, Meituan Skills, and OIDC. Turning it off hides Meituan integration and pauses automatic activity while retaining saved settings and history.",
-            )}
-            value={enabled}
-            disabled={!allowed || busy}
-            onValueChange={toggleIntegration}
-          />
-        </SettingsSection>
-      ) : null}
       {!section ? (
         <SettingsSection>
           {oidcSupported ? (
@@ -486,7 +442,7 @@ function EnvironmentIntegration({
           )}
         </Text>
       ) : null}
-      {!enabled && (!canToggle || Boolean(section)) ? (
+      {!enabled ? (
         <SettingsSection>
           <SettingsRow
             icon="arrow.clockwise"

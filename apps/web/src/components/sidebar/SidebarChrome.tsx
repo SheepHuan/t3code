@@ -25,6 +25,7 @@ import {
   SettingsIcon,
   EyeOffIcon,
   MessageSquareIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
@@ -86,6 +87,7 @@ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -247,7 +249,7 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-type SidebarRailRouteId = "pullRequests" | "requirements" | "skills";
+type SidebarRailRouteId = "pullRequests" | "requirements" | "skills" | "workflows";
 
 interface SidebarRailRouteItem {
   readonly id: SidebarRailRouteId;
@@ -267,6 +269,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   isElectron = false,
   preferredEnvironmentId,
   visibleEnvironmentIds,
+  workflowEnvironmentIds: workflowEnvironmentIdsProp,
   mergedSkillsRegistry,
   environments,
   excludedEnvironmentIds,
@@ -278,6 +281,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   isElectron?: boolean;
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
+  workflowEnvironmentIds?: readonly EnvironmentId[] | undefined;
   mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
   environments?:
     | readonly { readonly environmentId: EnvironmentId; readonly label: string }[]
@@ -311,6 +315,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
   const isSkillsRoute = pathname === "/skills" || pathname.startsWith("/skills/");
   const isPullRequestsRoute = pathname === "/pull-requests";
   const isRequirementsRoute = pathname === "/requirements" || isLedgerRoute;
+  const isWorkflowsRoute = pathname === "/workflows" || pathname.startsWith("/workflows/");
   const isUsageRoute = pathname === "/usage";
   const isThreadsRoute =
     !isBotRoute &&
@@ -318,6 +323,7 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
     !isSkillsRoute &&
     !isPullRequestsRoute &&
     !isRequirementsRoute &&
+    !isWorkflowsRoute &&
     !isUsageRoute;
   const resolveRequirementsTarget = useRequirementsRouteTarget();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
@@ -329,6 +335,8 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
       ? mergedSkillsRegistry.conflictCount > 0 || mergedSkillsRegistry.failedCount > 0
       : liveHasSkillAttention;
   const pullRequestsSupported = usePullRequestsSupported();
+  const liveWorkflowEnvironmentIds = useWorkflowEnvironmentIds();
+  const workflowEnvironmentIds = workflowEnvironmentIdsProp ?? liveWorkflowEnvironmentIds;
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -411,6 +419,33 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
     closeMobileSidebar();
     void navigate({ to: "/skills" });
   };
+  const visibleWorkflowEnvironmentIds =
+    effectiveVisibleEnvironmentIds !== null
+      ? effectiveVisibleEnvironmentIds.filter(
+          (id) =>
+            workflowEnvironmentIds.includes(id) ||
+            serverConfigs.get(id)?.settings.workflowsEnabled === true,
+        )
+      : workflowEnvironmentIds.length > 0
+        ? workflowEnvironmentIds
+        : Array.from(serverConfigs.entries())
+            .filter(([, config]) => config.settings.workflowsEnabled === true)
+            .map(([id]) => id);
+  const workflowsAvailable = visibleWorkflowEnvironmentIds.length > 0;
+  const workflowTargetEnvironmentId =
+    effectiveVisibleEnvironmentIds !== null || preferences.environmentId !== undefined
+      ? effectivePreferredEnvironmentId &&
+        visibleWorkflowEnvironmentIds.includes(effectivePreferredEnvironmentId)
+        ? effectivePreferredEnvironmentId
+        : visibleWorkflowEnvironmentIds[0]
+      : undefined;
+  const handleWorkflowsClick = () => {
+    closeMobileSidebar();
+    void navigate({
+      to: "/workflows",
+      search: workflowTargetEnvironmentId ? { env: workflowTargetEnvironmentId } : {},
+    });
+  };
   const handleUsageClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/usage" });
@@ -475,6 +510,15 @@ export const SidebarNavigationRail = memo(function SidebarNavigationRail({
     indicator: skillsShortcutIndicator,
     onClick: handleSkillsClick,
   });
+  if ((workflowsAvailable || isWorkflowsRoute) && !hiddenEntries.includes("workflows")) {
+    routeItems.push({
+      id: "workflows",
+      icon: <WorkflowIcon />,
+      label: gt`Workflows`,
+      current: isWorkflowsRoute,
+      onClick: handleWorkflowsClick,
+    });
+  }
 
   const orderedRouteItems = [
     ...preferences.shortcuts.flatMap((id) => routeItems.find((item) => item.id === id) ?? []),

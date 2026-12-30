@@ -3,7 +3,12 @@ import {
   OPTIONAL_NAVIGATION_ENTRIES,
 } from "@t3tools/client-runtime/navigation-entries";
 import { T, useGT, useLocale, useMessages } from "gt-react";
-import { ChartNoAxesColumnIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
+import {
+  ChartNoAxesColumnIcon,
+  ChevronDownIcon,
+  ClipboardListIcon,
+  WorkflowIcon,
+} from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
@@ -21,6 +26,7 @@ const WEB_SIDEBAR_NAVIGATION_ENTRIES: readonly WebSidebarNavigationEntry[] =
 const NAVIGATION_ENTRY_ICONS = {
   pullRequests: PullRequestGlyph.pullRequest,
   issues: ClipboardListIcon,
+  workflows: WorkflowIcon,
   usage: ChartNoAxesColumnIcon,
 } as const;
 

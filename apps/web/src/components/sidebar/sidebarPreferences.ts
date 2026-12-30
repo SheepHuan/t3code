@@ -11,6 +11,7 @@ const SidebarPreferences = Schema.Struct({
       "bot",
       "pullRequests",
       "requirements",
+      "workflows",
       "usage",
       "archived",
     ]),
@@ -18,7 +19,7 @@ const SidebarPreferences = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
-  shortcuts: ["pullRequests", "requirements", "skills"],
+  shortcuts: ["pullRequests", "requirements", "skills", "workflows"],
 };
 
 export const SIDEBAR_SHELF_VISIBILITY_KEY = "t3code:sidebar:shelf-visibility";

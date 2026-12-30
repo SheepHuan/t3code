@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 
 import { act, render, stubGlobal } from "../../test/render";
+import { applyThemePalette } from "../themePalette";
 import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
 
 vi.mock(import("../state/server"), async (original) => {
@@ -162,6 +163,31 @@ describe("sidebar toggle shortcut", () => {
       expect(getComputedStyle(rail).top).toBe("52px");
     });
 
+    // Named themes set a sidebar divider color; it must stay transparent in the topbar while
+    // collapsed under macOS traffic lights (light theme and t3-chat dark alike) and resolve on ::after.
+    {
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      using _restoreTheme = {
+        [Symbol.dispose]() {
+          document.documentElement.classList.toggle("dark", hadDarkClass);
+          applyThemePalette("system", hadDarkClass ? "dark" : "light");
+        },
+      };
+      document.documentElement.classList.remove("dark");
+      applyThemePalette("artifact-wall", "light");
+      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container, "::after").opacity).toBe("1");
+      expect(getComputedStyle(container, "::after").top).toBe("52px");
+      expect(getComputedStyle(container, "::after").backgroundImage).toContain("linear-gradient(");
+      expect(getComputedStyle(container, "::after").backgroundImage).not.toBe("none");
+
+      document.documentElement.classList.add("dark");
+      applyThemePalette("t3-chat", "dark");
+      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container, "::after").opacity).toBe("1");
+      expect(getComputedStyle(container, "::after").backgroundImage).toContain("linear-gradient(");
+    }
+
     const floatingTrigger = screen.container.querySelector<HTMLButtonElement>(
       '[data-sidebar-control] [data-sidebar="trigger"]',
     )!;
@@ -173,6 +199,19 @@ describe("sidebar toggle shortcut", () => {
       expect(getComputedStyle(container, "::after").opacity).toBe("0");
       expect(getComputedStyle(expandedRail).top).toBe("0px");
     });
+
+    {
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      using _restoreTheme = {
+        [Symbol.dispose]() {
+          document.documentElement.classList.toggle("dark", hadDarkClass);
+          applyThemePalette("system", hadDarkClass ? "dark" : "light");
+        },
+      };
+      document.documentElement.classList.add("dark");
+      applyThemePalette("t3-chat", "dark");
+      expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
+    }
 
     localStorage.removeItem("chat_thread_sidebar_open");
   });

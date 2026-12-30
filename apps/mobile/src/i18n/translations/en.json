@@ -9640,6 +9640,7 @@
   "b194c0c461e28712": ["Feedback sent to OpenAI.\n\nThread ID: `", ["feedbackId"], "`"],
   "b1aa1415f4b1aef4": "Read pending questions",
   "b1b6544a2908aef6": "Issues",
+  "b43641ed4dc3539a": "Workflows",
   "b1b8ae88be7ecccd": [
     "Merge #",
     ["number"],
