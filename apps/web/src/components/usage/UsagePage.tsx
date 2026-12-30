@@ -56,6 +56,7 @@ import {
   formatCount,
   formatDateTimeShort,
   formatDayShort,
+  formatOutputRate,
   formatPercent,
   formatTokens,
   formatUsd,
@@ -725,6 +726,11 @@ function UsageOverview({
   const hasGenerationSpeed =
     breakdown === "model" &&
     breakdownModels.some((model) => model.generationOutputTokensPerSecond !== undefined);
+  const hasThroughputSpeed =
+    breakdown === "model" &&
+    breakdownModels.some((model) => model.outputTokensPerSecond !== undefined);
+  const hasSpeedColumns = hasGenerationSpeed || hasThroughputSpeed;
+  const modelTableColSpan = 5 + (hasGenerationSpeed ? 1 : 0) + (hasThroughputSpeed ? 1 : 0);
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -911,7 +917,7 @@ function UsageOverview({
               loading={loadingPartial}
               label={t("Generation speed")}
               value={t("{rate} tokens/s", {
-                rate: Math.round(merged.generationOutputTokensPerSecond * 10) / 10,
+                rate: formatOutputRate(merged.generationOutputTokensPerSecond, locale),
               })}
             />
           )}
@@ -920,7 +926,7 @@ function UsageOverview({
               loading={loadingPartial}
               label={t("End-to-end throughput")}
               value={t("{rate} tokens/s", {
-                rate: Math.round(merged.outputTokensPerSecond * 10) / 10,
+                rate: formatOutputRate(merged.outputTokensPerSecond, locale),
               })}
             />
           )}
@@ -988,117 +994,170 @@ function UsageOverview({
         </div>
 
         {breakdown === "model" ? (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-right text-xs text-muted-foreground">
-                <th className="py-2 pr-3 pl-2 text-left font-normal">#</th>
-                <th className="w-full py-2 text-left font-normal">{t("Model")}</th>
-                <th className="py-2 pl-6 font-normal">{t("Cost")}</th>
-                <th className="hidden py-2 pl-6 font-normal sm:table-cell">{t("Usage share")}</th>
-                <th className="py-2 pr-2 pl-6 font-normal">{t("Tokens")}</th>
-                {hasGenerationSpeed ? (
-                  <th className="hidden py-2 pr-2 pl-3 font-normal sm:table-cell">
-                    {t("Generation speed")}
-                  </th>
-                ) : null}
-                <th className="hidden py-2 pr-2 pl-3 font-normal sm:table-cell">
-                  {t("End-to-end throughput")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {breakdownModels.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={hasGenerationSpeed ? 7 : 6}
-                    className="py-6 text-center text-muted-foreground"
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-right text-xs whitespace-nowrap text-muted-foreground">
+                  <th className="py-2 pr-3 pl-2 text-left font-normal">#</th>
+                  <th className="w-full py-2 text-left font-normal md:min-w-36">{t("Model")}</th>
+                  <th className="py-2 pl-4 font-normal sm:pl-6">{t("Cost")}</th>
+                  <th className="hidden py-2 pl-6 font-normal sm:table-cell">{t("Usage share")}</th>
+                  <th
+                    className={cn(
+                      "py-2 pl-4 font-normal sm:pl-6",
+                      hasSpeedColumns ? "pr-2 md:pr-0" : "pr-2",
+                    )}
                   >
-                    {t("No activity in this window.")}
-                  </td>
-                </tr>
-              ) : (
-                breakdownModels.map((model, index) => {
-                  const key = `${model.provider}:${model.model}`;
-                  const value = metric === "tokens" ? model.totalTokens : model.costUsd;
-                  const hasBar = value > 0 && breakdownPeak > 0;
-                  const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
-                  const rowFigures = figureClass(loadingProviders.has(model.provider));
-                  const generationSpeed =
-                    model.generationOutputTokensPerSecond === undefined
-                      ? null
-                      : t("{rate} tokens/s", {
-                          rate: Math.round(model.generationOutputTokensPerSecond * 10) / 10,
-                        });
-                  const throughputSpeed =
-                    model.outputTokensPerSecond === undefined
-                      ? null
-                      : t("{rate} tokens/s", {
-                          rate: Math.round(model.outputTokensPerSecond * 10) / 10,
-                        });
-                  const compactSpeed = formatOutputSpeedPair(t, {
-                    outputTokensPerSecond: model.outputTokensPerSecond,
-                    generationTokensPerSecond: model.generationOutputTokensPerSecond,
-                  });
-                  return (
-                    <tr
-                      key={key}
-                      className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
+                    {t("Tokens")}
+                  </th>
+                  {hasGenerationSpeed ? (
+                    <th
+                      className={cn(
+                        "hidden py-2 pl-6 font-normal md:table-cell",
+                        !hasThroughputSpeed && "pr-2",
+                      )}
                     >
-                      <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
-                      <td className="py-2.5 text-left whitespace-normal">
-                        <button
-                          type="button"
-                          onClick={() => onSelectModel(key)}
+                      {t("Generation speed")}{" "}
+                      <span className="text-muted-foreground/70">(tok/s)</span>
+                    </th>
+                  ) : null}
+                  {hasThroughputSpeed ? (
+                    <th className="hidden py-2 pr-2 pl-6 font-normal md:table-cell">
+                      {t("End-to-end throughput")}{" "}
+                      <span className="text-muted-foreground/70">(tok/s)</span>
+                    </th>
+                  ) : null}
+                </tr>
+              </thead>
+              <tbody>
+                {breakdownModels.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={modelTableColSpan}
+                      className="py-6 text-center text-muted-foreground"
+                    >
+                      {t("No activity in this window.")}
+                    </td>
+                  </tr>
+                ) : (
+                  breakdownModels.map((model, index) => {
+                    const key = `${model.provider}:${model.model}`;
+                    const value = metric === "tokens" ? model.totalTokens : model.costUsd;
+                    const hasBar = value > 0 && breakdownPeak > 0;
+                    const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
+                    const rowFigures = figureClass(loadingProviders.has(model.provider));
+                    const generationSpeed =
+                      model.generationOutputTokensPerSecond === undefined
+                        ? null
+                        : formatOutputRate(model.generationOutputTokensPerSecond, locale);
+                    const throughputSpeed =
+                      model.outputTokensPerSecond === undefined
+                        ? null
+                        : formatOutputRate(model.outputTokensPerSecond, locale);
+                    const compactSpeed = formatOutputSpeedPair(t, {
+                      outputTokensPerSecond: model.outputTokensPerSecond,
+                      generationTokensPerSecond: model.generationOutputTokensPerSecond,
+                    });
+                    return (
+                      <tr
+                        key={key}
+                        className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
+                      >
+                        <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
+                        <td className="py-2.5 text-left whitespace-normal">
+                          <button
+                            type="button"
+                            onClick={() => onSelectModel(key)}
+                            className={cn(
+                              "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
+                              !hasBar && "py-1",
+                            )}
+                          >
+                            <ProviderMark provider={model.provider} className="size-3.5" />
+                            {model.model}
+                          </button>
+                          {hasBar ? (
+                            <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
+                                  backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                                }}
+                              />
+                            </div>
+                          ) : null}
+                          {compactSpeed === null ? null : (
+                            <div
+                              className={cn(
+                                "mt-1 text-xs text-muted-foreground/80 tabular-nums md:hidden",
+                                rowFigures,
+                              )}
+                            >
+                              {compactSpeed}
+                            </div>
+                          )}
+                        </td>
+                        <td className={cn("py-2.5 pl-4 text-foreground sm:pl-6", rowFigures)}>
+                          {isModelCostUnknown(model) ? (
+                            <span className="text-muted-foreground">{t("Unpriced")}</span>
+                          ) : (
+                            formatUsd(model.costUsd, locale)
+                          )}
+                        </td>
+                        <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
+                          {share === null ? (
+                            <span className="text-muted-foreground/60" aria-hidden>
+                              -
+                            </span>
+                          ) : (
+                            formatPercent(share, undefined, locale)
+                          )}
+                        </td>
+                        <td
                           className={cn(
-                            "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
-                            !hasBar && "py-1",
+                            "py-2.5 pl-4 sm:pl-6",
+                            hasSpeedColumns ? "pr-2 md:pr-0" : "pr-2",
+                            rowFigures,
                           )}
                         >
-                          <ProviderMark provider={model.provider} className="size-3.5" />
-                          {model.model}
-                        </button>
-                        {hasBar ? (
-                          <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
-                              }}
-                            />
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
-                        {isModelCostUnknown(model) ? (
-                          <span className="text-muted-foreground">{t("Unpriced")}</span>
-                        ) : (
-                          formatUsd(model.costUsd, locale)
-                        )}
-                      </td>
-                      <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
-                        {share === null ? "" : formatPercent(share, undefined, locale)}
-                      </td>
-                      <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
-                        {formatTokens(model.totalTokens, locale)}
-                        {compactSpeed === null ? null : (
-                          <div className="text-xs whitespace-normal sm:hidden">{compactSpeed}</div>
-                        )}
-                      </td>
-                      {hasGenerationSpeed ? (
-                        <td className={cn("hidden py-2.5 pr-2 pl-3 sm:table-cell", rowFigures)}>
-                          {generationSpeed}
+                          {formatTokens(model.totalTokens, locale)}
                         </td>
-                      ) : null}
-                      <td className={cn("hidden py-2.5 pr-2 pl-3 sm:table-cell", rowFigures)}>
-                        {throughputSpeed}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        {hasGenerationSpeed ? (
+                          <td
+                            className={cn(
+                              "hidden py-2.5 pl-6 md:table-cell",
+                              !hasThroughputSpeed && "pr-2",
+                              rowFigures,
+                            )}
+                          >
+                            {generationSpeed === null ? (
+                              <span className="text-muted-foreground/60" aria-hidden>
+                                -
+                              </span>
+                            ) : (
+                              generationSpeed
+                            )}
+                          </td>
+                        ) : null}
+                        {hasThroughputSpeed ? (
+                          <td className={cn("hidden py-2.5 pr-2 pl-6 md:table-cell", rowFigures)}>
+                            {throughputSpeed === null ? (
+                              <span className="text-muted-foreground/60" aria-hidden>
+                                -
+                              </span>
+                            ) : (
+                              throughputSpeed
+                            )}
+                          </td>
+                        ) : null}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <div
             className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
