@@ -102,18 +102,23 @@ export function useBotLedger(input: {
       if (!items.has(item.id)) items.set(item.id, item);
   }
   const nextCursor = enabled && cursors.length ? data.nextCursor : input.nextCursor;
+  const errors = enabled
+    ? [...new Set([...data.errors, ...data.failures.map((f) => f.reason)])]
+    : [];
   const result = buildLedgerColumns({
     ...input,
     nowMs,
     items: [...items.values()],
     issues: enabled ? data.entries : [],
+    // Only filter issue-backed local items against tracker results when tracker queries answered cleanly.
+    assigned: input.assigned && enabled && data.issuePages.length > 0 && errors.length === 0,
   });
   return {
     ...result,
     nowMs,
     refresh,
     isPending: enabled && data.isPending,
-    errors: enabled ? [...new Set([...data.errors, ...data.failures.map((f) => f.reason)])] : [],
+    errors,
     hasMore: enabled && (data.moreIssues || !!nextCursor),
     more: () =>
       setPages({

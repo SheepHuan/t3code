@@ -17,6 +17,7 @@ const MCM_THREAD = ThreadId.make("thread:mcm");
 
 const queryState = vi.hoisted(() => ({
   issues: null as null | ReadonlyArray<unknown>,
+  issueListInputs: [] as Array<unknown>,
   isPending: true,
   items: null as ReadonlyArray<unknown> | null,
   error: null as string | null,
@@ -116,15 +117,17 @@ vi.mock(import("../../state/query"), async (importOriginal) => ({
 vi.mock(import("../../state/issues"), async (importOriginal) => ({
   ...(await importOriginal()),
   issueEnvironment: {
-    list: () =>
-      Atom.make(
+    list: (args: unknown) => {
+      queryState.issueListInputs.push(args);
+      return Atom.make(
         AsyncResult.success({
           entries: queryState.issues,
           trackers: [],
           errors: [],
           nextCursors: {},
         }),
-      ),
+      );
+    },
   } as never,
 }));
 vi.mock(import("../../state/server"), async (importOriginal) => ({
@@ -192,12 +195,14 @@ vi.mock(import("../pullRequest/PullRequestDetailPanel"), () => ({
 }));
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
+import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import {
   REQUIREMENTS_PANEL_REF,
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
 import type { BotSearch } from "../../routes/_chat.bot";
+import { BOT_LEDGER_PREFERENCES_KEY } from "./botLedgerPreferences";
 import { BotLedgerView } from "./BotLedgerView";
 
 function renderLedger(search: BotSearch) {
@@ -212,7 +217,9 @@ function renderLedger(search: BotSearch) {
 }
 
 function resetLedgerState(items?: ReadonlyArray<unknown>) {
+  removeLocalStorageItem(BOT_LEDGER_PREFERENCES_KEY);
   queryState.issues = null;
+  queryState.issueListInputs = [];
   queryState.isPending = items === undefined;
   queryState.items = items ?? null;
   queryState.error = null;
@@ -760,4 +767,128 @@ it("keeps newlines until explicit submission and lets the user discard a pasted 
     }),
   });
   await expect.element(input).toHaveValue("");
+});
+
+it("selects issues assigned to me by default and remembers filter changes across remounts", async () => {
+  resetLedgerState([]);
+  using _storage = { [Symbol.dispose]: () => removeLocalStorageItem(BOT_LEDGER_PREFERENCES_KEY) };
+  queryState.issues = [];
+
+  const first = await render(
+    <BotLedgerView environmentId={ENV} search={{}} updateSearch={noop} onBack={noop} />,
+  );
+  try {
+    const filtersButton = page.getByRole("button", { name: "Filters" });
+    await expect.element(filtersButton).toHaveTextContent("Filters1");
+    expect(queryState.issueListInputs).toContainEqual(
+      expect.objectContaining({
+        environmentId: ENV,
+        input: expect.objectContaining({ involvement: "assigned" }),
+      }),
+    );
+
+    await userEvent.click(filtersButton);
+    const assignedOption = page.getByRole("menuitemcheckbox", { name: "Issues assigned to me" });
+    const oldestOption = page.getByRole("menuitemcheckbox", { name: "Oldest first" });
+    await expect.element(assignedOption).toHaveAttribute("aria-checked", "true");
+    await expect.element(oldestOption).toHaveAttribute("aria-checked", "false");
+
+    await userEvent.click(assignedOption);
+    await userEvent.click(oldestOption);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(page.getByRole("button", { name: "All projects" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "App" }));
+
+    await userEvent.click(page.getByRole("button", { name: "All sources" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "Personal todos" }));
+
+    await userEvent.click(page.getByRole("button", { name: "List" }));
+    await userEvent.click(page.getByRole("button", { name: "Include history" }));
+  } finally {
+    await first.unmount();
+    first.container.remove();
+  }
+
+  queryState.issueListInputs = [];
+  const second = await render(
+    <BotLedgerView environmentId={ENV} search={{}} updateSearch={noop} onBack={noop} />,
+  );
+  try {
+    await expect.element(page.getByRole("button", { name: "App" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Personal todos" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Hide history" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "List" }))
+      .toHaveAttribute("aria-pressed", "true");
+
+    const filtersButton = page.getByRole("button", { name: "Filters" });
+    await expect.element(filtersButton).toHaveTextContent("Filters1");
+    await userEvent.click(filtersButton);
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: "Issues assigned to me" }))
+      .toHaveAttribute("aria-checked", "false");
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: "Oldest first" }))
+      .toHaveAttribute("aria-checked", "true");
+
+    await userEvent.click(page.getByRole("menuitem", { name: "Reset filters" }));
+    await expect.element(page.getByRole("button", { name: "All projects" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "All sources" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Include history" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "List" }))
+      .toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await second.unmount();
+    second.container.remove();
+  }
+
+  await using third = await render(
+    <BotLedgerView environmentId={ENV} search={{}} updateSearch={noop} onBack={noop} />,
+  );
+  await expect.element(page.getByRole("button", { name: "All projects" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "All sources" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Filters" })).toHaveTextContent("Filters1");
+  await userEvent.click(page.getByRole("button", { name: "Filters" }));
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "Issues assigned to me" }))
+    .toHaveAttribute("aria-checked", "true");
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "Oldest first" }))
+    .toHaveAttribute("aria-checked", "false");
+  expect(third.container.textContent).not.toBeNull();
+});
+
+it("scopes saved project filters per environment and respects explicit assignee URL overrides", async () => {
+  resetLedgerState([]);
+  using _storage = { [Symbol.dispose]: () => removeLocalStorageItem(BOT_LEDGER_PREFERENCES_KEY) };
+  queryState.issues = [];
+
+  const first = await render(
+    <BotLedgerView environmentId={ENV} search={{}} updateSearch={noop} onBack={noop} />,
+  );
+  try {
+    await userEvent.click(page.getByRole("button", { name: "All projects" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "App" }));
+  } finally {
+    await first.unmount();
+    first.container.remove();
+  }
+
+  const updateSearch = vi.fn();
+  await using otherEnv = await render(
+    <BotLedgerView
+      environmentId={OTHER_ENV}
+      search={{ ledgerLayout: "list", assignee: "all" }}
+      updateSearch={updateSearch}
+      onBack={noop}
+    />,
+  );
+  await expect.element(page.getByRole("button", { name: "All projects" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Filters" })).toHaveTextContent("Filters");
+  await userEvent.click(page.getByRole("button", { name: "Filters" }));
+  await userEvent.click(page.getByRole("menuitemcheckbox", { name: "Issues assigned to me" }));
+  expect(updateSearch).toHaveBeenCalledWith({ assignee: undefined });
+  expect(otherEnv.container.textContent).not.toBeNull();
 });
