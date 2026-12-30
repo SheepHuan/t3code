@@ -609,6 +609,39 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("returns 406 without failing only when acceptNotAcceptable is set", () => {
+    const { layer } = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            message: "Sorry, the diff exceeded the maximum number of files (300).",
+            errors: [{ field: "diff", code: "too_large" }],
+          }),
+          { status: 406, headers: { "content-type": "application/json" } },
+        ),
+    );
+    return Effect.gen(function* () {
+      const api = yield* GitHubRest.GitHubRest;
+      const accepted = yield* api.rest({
+        host: "github.com",
+        operation: "getPullRequestDiff",
+        path: "repos/acme/web/pulls/7",
+        accept: "application/vnd.github.diff",
+        acceptNotAcceptable: true,
+      });
+      expect(accepted.status).toBe(406);
+      const rejected = yield* Effect.flip(
+        api.rest({
+          host: "github.com",
+          operation: "getPullRequestDiff",
+          path: "repos/acme/web/pulls/7",
+          accept: "application/vnd.github.diff",
+        }),
+      );
+      expect(rejected).toMatchObject({ _tag: "GitHubApiResponseError", status: 406 });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("drops a refused token so the next request asks the source again", () => {
     const { layer, requests, invalidations } = harness((request) =>
       request.headers.authorization === "Bearer first"

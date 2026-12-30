@@ -772,6 +772,30 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           root,
         ).pipe(Effect.provide(known), Effect.flip))._tag,
       ).toBe("AssetWorkspaceAssetNotFoundError");
+      const removedRoot = path.join(dir, "removed-worktree");
+      expect(
+        (yield* readWorkspaceChunk(
+          {
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread"),
+              path: "sample.bin",
+            },
+            offset: 0,
+          },
+          removedRoot,
+        ).pipe(Effect.provide(known), Effect.flip))._tag,
+      ).toBe("AssetWorkspaceContextNotFoundError");
+      expect(
+        (yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread"),
+            path: "sample.bin",
+          },
+          workspaceRoot: removedRoot,
+        }).pipe(Effect.flip))._tag,
+      ).toBe("AssetWorkspaceContextNotFoundError");
       if (symlinksSupported) {
         const alias = path.join(root, "alias.bin");
         yield* fs.symlink(outside, alias);

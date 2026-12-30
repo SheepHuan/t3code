@@ -38,6 +38,8 @@ export interface GitHubRestInput {
   readonly accept?: string;
   /** Revalidate cached answers; 304 returns successfully without spending quota. */
   readonly ifNoneMatch?: string;
+  /** Return 406 responses instead of failing (e.g. GitHub's >300-file diff fallback). */
+  readonly acceptNotAcceptable?: boolean;
   readonly maxResponseBytes?: number;
   /** Use the status and headers for a success, but still read error bodies. */
   readonly discardSuccessBody?: boolean;
@@ -96,10 +98,11 @@ function restErrorMessages(body: string): ReadonlyArray<string> | undefined {
   });
 }
 
-/** Accept 304 only for cache revalidation. */
+/** Accept 304 only for cache revalidation and 406 only when the caller handles the fallback. */
 function classify(input: {
   readonly answer: GitHubRestResponse;
   readonly acceptNotModified: boolean;
+  readonly acceptNotAcceptable: boolean;
 }): GitHubRequestPolicy.GitHubAnswer<GitHubRestResponse> {
   const { status, headers, body } = input.answer;
   const meta = { status, headers };
@@ -107,7 +110,11 @@ function classify(input: {
   if (limit) return { _tag: limit, ...meta };
   if (status === 401) return { _tag: "Unauthorized", ...meta };
   if (status === 404) return { _tag: "NotFound", ...meta };
-  if ((status >= 200 && status < 300) || (status === 304 && input.acceptNotModified)) {
+  if (
+    (status >= 200 && status < 300) ||
+    (status === 304 && input.acceptNotModified) ||
+    (status === 406 && input.acceptNotAcceptable)
+  ) {
     return { _tag: "Ok", value: input.answer, ...meta };
   }
   return { _tag: "Failed", messages: restErrorMessages(body), ...meta };
@@ -127,6 +134,7 @@ export const make = Effect.gen(function* () {
     readonly timeout?: Duration.Input | undefined;
     readonly allowReserve: boolean;
     readonly acceptNotModified: boolean;
+    readonly acceptNotAcceptable: boolean;
     readonly discardSuccessBody: boolean;
   }) {
     const host = normalizeHost(input.host);
@@ -181,7 +189,11 @@ export const make = Effect.gen(function* () {
             truncated: collected.truncated,
             invalidUtf8: collected.invalidUtf8,
           };
-          return classify({ answer, acceptNotModified: input.acceptNotModified });
+          return classify({
+            answer,
+            acceptNotModified: input.acceptNotModified,
+            acceptNotAcceptable: input.acceptNotAcceptable,
+          });
         }).pipe(
           Effect.scoped,
           Effect.mapError(
@@ -219,6 +231,7 @@ export const make = Effect.gen(function* () {
           timeout: input.timeout,
           allowReserve: input.allowReserve ?? interactive,
           acceptNotModified: input.ifNoneMatch !== undefined,
+          acceptNotAcceptable: input.acceptNotAcceptable === true,
           discardSuccessBody: input.discardSuccessBody === true,
         }),
       ),

@@ -4,6 +4,7 @@ import {
   type AssetCreateUrlResult,
   type AssetResource,
   AssetWorkspaceAssetNotFoundError,
+  AssetWorkspaceContextNotFoundError,
   AssetWorkspaceResolutionError,
   EnvironmentId,
   ProjectId,
@@ -549,7 +550,7 @@ describe("desktop-local media fallback", () => {
     () =>
       Effect.gen(function* () {
         let currentTime = 0;
-        let mode: "not-found" | "transient" | "ok" = "not-found";
+        let mode: "not-found" | "context-not-found" | "transient" | "ok" = "not-found";
         let calls = 0;
         const resource: AssetResource = {
           _tag: "media-file",
@@ -571,6 +572,9 @@ describe("desktop-local media fallback", () => {
                     resource,
                     cause: "temporary transport error",
                   });
+                }
+                if (mode === "context-not-found") {
+                  return yield* new AssetWorkspaceContextNotFoundError({ resource });
                 }
                 return yield* new AssetWorkspaceAssetNotFoundError({ resource });
               }),
@@ -657,8 +661,37 @@ describe("desktop-local media fallback", () => {
         yield* Effect.yieldNow;
         expect(calls).toBe(3);
 
+        // Deleted-worktree context failures also enter not-found backoff instead of retrying on remount.
+        mode = "context-not-found";
+        const missingContextResource: AssetResource = {
+          _tag: "workspace-file",
+          threadId,
+          path: "deleted-worktree-file.png",
+        };
+        const contextQuery = atoms.createUrl({
+          environmentId: remote,
+          input: { resource: missingContextResource },
+        });
+        const remountContext = Effect.gen(function* () {
+          const unmount = registry.mount(contextQuery);
+          yield* Effect.yieldNow;
+          const result = yield* AtomRegistry.getResult(registry, contextQuery, {
+            suspendOnWaiting: true,
+          }).pipe(Effect.result);
+          unmount();
+          yield* Effect.yieldNow;
+          return result;
+        });
+        const callsBeforeContext = calls;
+        expect((yield* remountContext)._tag).toBe("Failure");
+        expect(calls).toBe(callsBeforeContext + 1);
+        currentTime += 10_000;
+        expect((yield* remountContext)._tag).toBe("Failure");
+        expect(calls).toBe(callsBeforeContext + 1);
+
         // Non-NotFound transient failures are never held in not-found backoff and retry on remount.
         mode = "transient";
+        const callsBeforeTransient = calls;
         const unmountTransient = registry.mount(query);
         yield* Effect.yieldNow;
         registry.refresh(query);
@@ -669,7 +702,7 @@ describe("desktop-local media fallback", () => {
         ).toBe("Failure");
         unmountTransient();
         yield* Effect.yieldNow;
-        expect(calls).toBe(4);
+        expect(calls).toBe(callsBeforeTransient + 1);
 
         // Remounting immediately after a transient failure retries right away (after staleTime or without previousSuccess).
         const freshResource: AssetResource = {
@@ -692,10 +725,11 @@ describe("desktop-local media fallback", () => {
           yield* Effect.yieldNow;
           return result;
         });
+        const callsBeforeFreshTransient = calls;
         expect((yield* remountTransient)._tag).toBe("Failure");
-        expect(calls).toBe(5);
+        expect(calls).toBe(callsBeforeFreshTransient + 1);
         expect((yield* remountTransient)._tag).toBe("Failure");
-        expect(calls).toBe(6);
+        expect(calls).toBe(callsBeforeFreshTransient + 2);
       }),
   );
 
