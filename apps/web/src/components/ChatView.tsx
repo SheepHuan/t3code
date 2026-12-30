@@ -3167,7 +3167,7 @@ export default function ChatView(props: ChatViewProps) {
       activeWorktreePath ||
       worktreeRepositoryChoices.tracksGitRepositories ||
       draftRequiresMultipleRoots ||
-      workspaceConfigRequiresMultipleRoots(activeProject?.workspaceConfig)
+      (activeProject !== null && isMultiRootProject(activeProject))
     )
       return;
     createWorktreeWhileTyping(

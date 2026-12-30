@@ -11707,11 +11707,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.orElseSucceed(() => undefined),
     );
 
-  // By project folder: a worktree created while the message that will use it is typed.
+  // By physical git common dir: a worktree created while the message that will use it is typed.
   const makeEarlyWorktree = (path: string, commitSha: string) => ({
     path,
     commitSha,
-    ready: Deferred.makeUnsafe<string | undefined, GitCommandError>(),
+    ready: Deferred.makeUnsafe<
+      { readonly marker: string | undefined; readonly indexClean: boolean },
+      GitCommandError
+    >(),
     used: Deferred.makeUnsafe<void>(),
   });
   const earlyWorktrees = new Map<string, ReturnType<typeof makeEarlyWorktree>>();
@@ -11722,6 +11725,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     input: VcsCreateWorktreeInput,
     options: GitVcsDriver.CreateWorktreeOptions | undefined,
     resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    scheduleCache = true,
   ) {
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
@@ -11916,10 +11920,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               const ready = yield* restore(Deferred.await(early.ready)).pipe(
                 Effect.match({
                   onFailure: () => ({ ok: false as const }),
-                  onSuccess: (marker) => ({ ok: true as const, marker }),
+                  onSuccess: (value) => ({ ok: true as const, ...value }),
                 }),
               );
-              if (!ready.ok) return false;
+              if (!ready.ok) {
+                if (earlyWorktrees.get(earlyKey) === early) earlyWorktrees.delete(earlyKey);
+                return null;
+              }
               // `git worktree move` nests early.path inside worktreePath when worktreePath exists.
               const targetMissing = yield* fileSystem.lstat(worktreePath).pipe(
                 Effect.as(false),
@@ -11929,7 +11936,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ),
                 Effect.orElseSucceed(() => false),
               );
-              if (!targetMissing) return false;
+              if (!targetMissing) return null;
+              // Unlike `git worktree add`, `git worktree move` fails if the parent dir is missing.
+              const parentReady = yield* fileSystem
+                .makeDirectory(path.dirname(worktreePath), { recursive: true })
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                );
+              if (!parentReady) return null;
+              yield* stopWorktreeIndexRefresh(early.path).pipe(Effect.ignore);
               const moved = yield* git(
                 input.cwd,
                 "worktree",
@@ -11943,7 +11959,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ),
                 Effect.isSuccess,
               );
-              if (!moved) return false;
+              if (!moved) return null;
               if (earlyWorktrees.get(earlyKey) === early) earlyWorktrees.delete(earlyKey);
               yield* Deferred.succeed(early.used, undefined);
               const target = { cwd: input.cwd, path: worktreePath, force: true };
@@ -11959,12 +11975,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 yield* onWorktreeClaimed(worktreePath);
                 claimed = true;
               }
-              return true;
+              return { indexClean: ready.indexClean };
             }),
           );
-          if (commitSha === early.commitSha && (yield* taken)) {
-            if (fastCheckout) yield* checkoutCache.schedule(worktreePath, cacheGeneration);
-            return { worktreePath, cloned: null };
+          if (commitSha === early.commitSha) {
+            const claimedEarly = yield* taken;
+            if (claimedEarly !== null) {
+              if (fastCheckout && scheduleCache) {
+                yield* checkoutCache.schedule(worktreePath, cacheGeneration);
+              }
+              return {
+                worktreePath,
+                cloned: claimedEarly.indexClean ? { wroteFiles: false } : null,
+              };
+            }
           }
         }
         const checkoutRef = newRefName ?? input.refName;
@@ -12049,7 +12073,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ).pipe(
           Effect.tap(sparseCheckout),
           Effect.tap(
-            fastCheckout && newRefName !== undefined
+            fastCheckout && scheduleCache
               ? checkoutCache.schedule(worktreePath, cacheGeneration)
               : Effect.void,
           ),
@@ -12177,6 +12201,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         path: worktreePath,
         refName: targetBranch,
       },
+      indexClean: cloned?.wroteFiles === false,
     };
   });
 
@@ -12266,38 +12291,66 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const custom = options?.worktreesDirectory ?? "";
       const parent = resolveWorktreesDirectory(custom, worktreesDir, path, home) ?? worktreesDir;
       // Beside the final one, so moving it never leaves the drive or needs a new folder.
-      const directory = path.join(parent, path.basename(cwd));
+      const directory = path.join(parent, path.basename(path.resolve(cwd)));
       const folder = path.join(directory, `${EARLY_WORKTREE_PREFIX}${yield* random.uuidV4()}`);
       const unused = `${folder}-unused`;
       const commonDir = yield* readGitCommonDir(cwd);
       const earlyKey = yield* earlyWorktreeKey(commonDir ?? cwd);
       const early = makeEarlyWorktree(folder, commitSha);
+      const previous = earlyWorktrees.get(earlyKey);
       earlyWorktrees.set(earlyKey, early);
+      if (previous) {
+        yield* Deferred.succeed(previous.used, undefined);
+      }
+      const earlyUnavailable = new GitCommandError({
+        operation: "GitVcsDriver.createWorktreeAhead",
+        command: "git worktree add",
+        cwd,
+        detail: "Pre-created worktree is no longer available.",
+      });
       const detached = { cwd, refName: commitSha, path: folder };
       // Git cannot move a worktree whose submodules are checked out; the thread's own launch does it.
       const ahead = { ...options, submodules: "none" } as const;
-      yield* createWorktree(detached, ahead, Effect.succeed(commonDir)).pipe(
-        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
-        Effect.andThen(
-          Effect.gen(function* () {
-            const marker = yield* earlyWorktreeMarker(folder);
-            if (!marker) return undefined;
-            const contents = `${path.basename(folder)}\n${commitSha}`;
-            yield* fileSystem.writeFileString(marker, contents, { flag: "wx" });
-            return marker;
-          }).pipe(Effect.orElseSucceed(() => undefined)),
-        ),
-        Deferred.into(early.ready),
-        // Killed midway, Git can leave a folder it refuses to remove.
-        Effect.uninterruptible,
-        Effect.andThen(removeAbandonedEarlyWorktrees(cwd, directory)),
-        Effect.andThen(Deferred.await(early.used)),
-        Effect.timeoutOption("5 minutes"),
+      yield* Effect.gen(function* () {
+        const preparedExit = yield* createWorktree(
+          detached,
+          ahead,
+          Effect.succeed(commonDir),
+          false,
+        ).pipe(
+          Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
+          Effect.flatMap(({ indexClean }) =>
+            Effect.gen(function* () {
+              const marker = yield* earlyWorktreeMarker(folder);
+              if (!marker) return { marker: undefined, indexClean };
+              const contents = `${path.basename(folder)}\n${commitSha}`;
+              yield* fileSystem.writeFileString(marker, contents, { flag: "wx" });
+              return { marker, indexClean };
+            }).pipe(Effect.orElseSucceed(() => ({ marker: undefined, indexClean }))),
+          ),
+          Effect.exit,
+          Effect.tap((exit) =>
+            Exit.isSuccess(exit)
+              ? Deferred.succeed(early.ready, exit.value)
+              : Deferred.fail(early.ready, earlyUnavailable),
+          ),
+          // Killed midway, Git can leave a folder it refuses to remove.
+          Effect.uninterruptible,
+        );
+        if (Exit.isFailure(preparedExit)) {
+          if (earlyWorktrees.get(earlyKey) === early) earlyWorktrees.delete(earlyKey);
+          return yield* Effect.failCause(preparedExit.cause);
+        }
+        yield* removeAbandonedEarlyWorktrees(cwd, directory);
+        yield* Deferred.await(early.used).pipe(Effect.timeoutOption("5 minutes"));
+      }).pipe(
         // Moved aside first, as a thread could still take a folder that is being emptied.
         Effect.ensuring(
           Effect.sync(
             () => earlyWorktrees.get(earlyKey) === early && earlyWorktrees.delete(earlyKey),
           ).pipe(
+            Effect.andThen(Deferred.fail(early.ready, earlyUnavailable)),
+            Effect.andThen(stopWorktreeIndexRefresh(folder).pipe(Effect.ignore)),
             Effect.andThen(
               runGit("GitVcsDriver.createWorktree.drop", cwd, ["worktree", "move", folder, unused]),
             ),
@@ -13969,6 +14022,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
       });
       return yield* createWorktree(input, options, resolveCommonDir).pipe(
+        Effect.map(({ worktree }) => ({ worktree })),
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),

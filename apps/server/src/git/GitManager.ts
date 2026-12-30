@@ -1459,6 +1459,13 @@ export const make = Effect.gen(function* () {
     "GitManager.createWorktree",
   )(
     function* (input, options) {
+      if (input.ahead) {
+        return yield* gitCore.createWorktree(input, {
+          ...(yield* readWorktreeCreationSettings),
+          ...options,
+          submodules: "none",
+        });
+      }
       const { settings } = yield* projectSettingsFor({
         cwd: input.cwd,
         projectId: options?.projectId,

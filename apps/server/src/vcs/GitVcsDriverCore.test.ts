@@ -1053,7 +1053,6 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
       "## existing-empty-topic",
     );
     const explicitParent = NodePath.join(options.worktreesDirectory, "workspace-explicit");
-    NodeFS.mkdirSync(explicitParent, { recursive: true });
     const explicitPath = NodePath.join(explicitParent, NodePath.basename(cwd));
     const explicitCreated = yield* driver.createWorktree(
       { cwd, refName, newRefName: "explicit-topic", path: explicitPath },
@@ -1067,9 +1066,36 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
     );
     yield* Fiber.join(linkedAhead);
 
-    const unused = yield* createAhead;
-    yield* Fiber.interrupt(unused.fiber);
-    assert.isFalse(NodeFS.existsSync(unused.path));
+    // Claiming across differing basenames into a fresh worktreesDirectory must create parent dirs.
+    const freshWorktrees = { worktreesDirectory: yield* makeTmpDir() };
+    const freshReady = yield* Deferred.make<string>();
+    const freshAhead = yield* driver
+      .createWorktree(
+        { cwd: symlinkCwd, refName, path: null, ahead: true },
+        {
+          ...freshWorktrees,
+          progress: { onWorktreeClaimed: (claimed) => Deferred.succeed(freshReady, claimed) },
+        },
+      )
+      .pipe(Effect.forkChild);
+    const freshEarlyPath = yield* Deferred.await(freshReady);
+    const freshCreated = yield* driver.createWorktree(
+      { cwd, refName, newRefName: "fresh-basename-topic", path: null },
+      freshWorktrees,
+    );
+    assert.isFalse(NodeFS.existsSync(freshEarlyPath));
+    assert.equal(
+      yield* git(freshCreated.worktree.path, ["status", "--porcelain", "--branch"]),
+      "## fresh-basename-topic",
+    );
+    yield* Fiber.join(freshAhead);
+
+    const displaced = yield* createAhead;
+    const replacement = yield* createAhead;
+    yield* Fiber.join(displaced.fiber);
+    assert.isFalse(NodeFS.existsSync(displaced.path));
+    yield* Fiber.interrupt(replacement.fiber);
+    assert.isFalse(NodeFS.existsSync(replacement.path));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
