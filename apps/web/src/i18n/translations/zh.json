@@ -6451,6 +6451,7 @@
   "55be5bf2ac6ed38e": [["first"], " 和 ", ["second"]],
   "55c39062c69ac536": "合并请求默认使用该方式。“上次选择”会沿用此设备上最近使用的合并方式。",
   "55c5e772a15a272b": "OpenCode 可执行文件的路径。",
+  "3bea4ac100c896a1": "GitHub Copilot CLI 可执行文件路径。",
   "55c60f20f43cc38d": "仅在桌面应用中可用。",
   "55d31a8be7b38f9a": "提供商原生（Codex / Claude）",
   "55db22de95835682": "请输入后端主机。",
@@ -11025,6 +11026,7 @@
   "933e1fd1e99baa07": "无法将连接诊断信息复制到剪贴板。",
   "933f40af3b5876b3": "用量：限制",
   "934dbff92115ad4d": "这些来自 Agent 自身的配置，T3 Code 不会修改它们。",
+  "169e4fc028407576": "在某个环境中关闭它后，Claude、Codex 和 GitHub Copilot 将不再在那里加载它。其他 Agent 仍会加载。",
   "934e34d29c3f289b": ["停止转发 localhost:", ["port"]],
   "93518930036bf744": "会话已分叉",
   "9361a5a94ab1a281": [
@@ -11107,7 +11109,6 @@
   "94906bc2c1703d86": "Codex 设置失败。请重试。",
   "949398bd7daa657e": "正在调整预览大小…",
   "949a62297ff4f474": "搜索技能，或输入 #标签",
-  "949f08d9aff2ddd9": "Claude、Codex、Grok Build 和 Antigravity 的配置中均未包含此类服务。",
   "94a0ee4100b8c7f5": ["重新安装 ", ["name"]],
   "94a4108f41bb9fa7": ["t3@", ["version"], " 更新已回滚。"],
   "94a54b6af4ff09a7": "无法撤销“结束”",
@@ -11661,6 +11662,7 @@
     ]
   ],
   "9c14669e3cb7e075": "click file path chip preview dialog popup modal right panel side panel 点击 文件 路径 标签 预览 弹窗 模态框 右侧面板 侧边面板",
+  "5c6adf23faa563b1": "已安装 cli 版本 更新 可用 codex claude cursor grok opencode copilot",
   "9c16b6c4dda2ddbd": "该扩展包缺少 ZIP 目录。",
   "9c1fceb7e582ad71": "主题已保存，但未能启用，请重试。",
   "9c1fd8d1616cfe23": "请重新添加中断的文件，或将它们移除",
@@ -11731,7 +11733,6 @@
       }
     ]
   ],
-  "9d4d6599f0fad84d": "在某个环境中关闭它后，Claude 和 Codex 将不再在那里加载它。其他 Agent 仍会加载。",
   "9d4dd7d1d3c2c1bf": "需求不可用",
   "9d4f6d521e23b390": "无法拒绝该机器：",
   "9d5919ee08628e3e": "运行中",
@@ -13099,7 +13100,6 @@
   "ae6274867c074936": "火箭",
   "ae6be3b731a97a6c": "CPU 时间",
   "ae6f351d081f2eb1": "齿轮",
-  "ae70d2bfb7757d6b": "智能体 cli codex claude cursor grok opencode antigravity google 登录 退出登录 安装 订阅 实例 身份验证 api 密钥 模型 配置 可执行文件 路径 配置目录 codex_home 影子主目录 端点 参数 环境变量 显示名称 强调色 自定义 收藏 隐藏 自动压缩 原生 运行实例 导入 恢复",
   "ae718f151c87307e": "界面",
   "ae7447aa55b1f564": "每行填写一个原始参数，按启动顺序排列。",
   "ae7501d6e36b6604": "不支持的版本",
@@ -13198,6 +13198,7 @@
   "af87981015b053ad": "像素风（SVG）",
   "af9995aeed81e353": "正在编写导览…",
   "afa0931235ed3081": "未找到 MCP 服务",
+  "cf48e87b5e3032f3": "Claude、Codex、Grok Build、GitHub Copilot 和 Antigravity 的配置中均未包含此类服务。",
   "afa988b92bfd930b": "重新连接后，它的工作流会再次显示。选择其他环境可查看其运行。",
   "afae21a9147c094f": "已添加 T3 Connect 线路",
   "afb2d6c9004a4265": "无法搜索此 PDF。",
@@ -14561,6 +14562,7 @@
   "c2bc67f3ce7ee110": "选择图标、表情或字母标识。",
   "c2bcf348a720aa4f": "当前工作区的美团仓库都没有待合入改动，无需启动工作流。",
   "c2beebce85252a36": "显示名称",
+  "bf911f576a7bcdbb": "智能体 cli codex claude cursor grok opencode github copilot antigravity google 登录 退出登录 安装 订阅 实例 身份验证 api 密钥 模型 配置 可执行文件 路径 配置目录 codex_home 影子主目录 端点 参数 环境变量 显示名称 强调色 自定义 收藏 隐藏 自动压缩 原生 运行实例 导入 恢复",
   "c2c58c0234355f79": "子智能体",
   "c2c6dc4b52093b02": [["used"], " token"],
   "c2cd1abeed1da46d": "上下文压缩",
@@ -14579,7 +14581,6 @@
   "c2df5bdda884d8bc": "将会话移交给 Git 工作树",
   "c2e2e420465925fb": "所有人",
   "c2e3c3c3b63ea680": "Open VSX 响应超时。",
-  "c2f00fc98236f9a0": "已安装 cli 版本 更新 可用 codex claude cursor grok opencode",
   "c2f0a1ca6aa41d1e": "从侧边栏添加项目后，即可在此配置。",
   "c301d61dac5c8752": ["已在 ", ["editor"], " 中打开"],
   "c3117cc485d775d5": "查看 iOS 模拟器或 Android 模拟器。",
@@ -14725,6 +14726,7 @@
   "c51c7df222f6c7a0": "本机发现",
   "c540d39fddb04f50": "扫描此主机上的 ~/.ssh/config",
   "c5425ea5ecdf5fcf": ["将在新标签页中打开 ", ["host"], "。在那里粘贴你的代码。"],
+  "485513f4125ce404": "保存登录信息",
   "c545435b9a68df44": "合并 相同 仓库 环境 侧边栏 项目分组",
   "c5472047ef243c8f": "无法向 Bot 发送消息。",
   "c54e82dfb776c756": "通过本地网络连接的设备将断开连接。T3 Connect、Tailscale HTTPS 等现有隧道仍可使用。T3 Code 将重启。",
@@ -15229,6 +15231,8 @@
     " ",
     "。"
   ],
+  "59984eb7e6bf5d9e": "不加密保存",
+  "e04df0aa4c7bceef": "不保存",
   "cc423ba542c74378": "重新加载",
   "cc4357b6e1673481": "扩展",
   "cc4b5db1a8591d73": ["无法打开 ", ["name"], "。"],
@@ -18089,6 +18093,7 @@
   "eff1b91c43c2b398": "正在等待安装程序",
   "eff1bc5c16169972": "项目脚本",
   "effd613ec02d2f4c": "请在下方输入凭据。",
+  "7ce2be46cd87362b": "请在下方选择如何保存登录信息。",
   "f000b56920d8deae": "正在启动",
   "f000d0d8b2ca17c5": "督导暂停",
   "f00677a25c67c859": "已取消",
@@ -18625,6 +18630,18 @@
         "other": [["count"], " 个已隐藏"]
       }
     ]
+  ],
+  "41379495b4ddb3c5": [
+    "这也会让 ",
+    ["environment"],
+    " 上终端中的 Copilot 以及使用此登录的所有其他 GitHub Copilot 提供商退出登录。"
+  ],
+  "78331b9f7518abcd": "Copilot 正在使用你的 GitHub CLI 登录，因此无法在此处退出登录。使用“切换账户”为 Copilot 设置单独的登录。",
+  "e5b98b9e13862f12": [
+    ["provider"],
+    " 在 ",
+    ["environment"],
+    " 上找不到系统钥匙串。它可以将你的登录信息不加密地保存到那里的文件中。任何能读取你文件的人都可能使用它。"
   ],
   "f79fceddc0490be3": "读取对话、状态、检查点和配置。",
   "f7a70ef48552c98f": "打开问题",
