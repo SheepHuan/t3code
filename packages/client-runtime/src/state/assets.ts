@@ -231,7 +231,8 @@ function isAssetNotFoundCause(cause: Cause.Cause<unknown>): boolean {
       typeof reason.error === "object" &&
       reason.error !== null &&
       "_tag" in reason.error &&
-      reason.error._tag === "AssetWorkspaceAssetNotFoundError",
+      (reason.error._tag === "AssetWorkspaceAssetNotFoundError" ||
+        reason.error._tag === "AssetWorkspaceContextNotFoundError"),
   );
 }
 
