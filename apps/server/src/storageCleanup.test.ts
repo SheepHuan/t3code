@@ -620,6 +620,13 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        getCleanupThreadSnapshot: () =>
+          Effect.gen(function* () {
+            snapshotReads++;
+            snapshotInputs.push({ archivedScope: "worktree-backed" });
+            yield* onSnapshotRead;
+            return { threads: threads.filter((thread) => thread.deletedAt === null) };
+          }),
         getShellSnapshot: (input?: { location?: string; archivedScope?: string }) =>
           Effect.gen(function* () {
             snapshotReads++;

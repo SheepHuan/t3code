@@ -79,6 +79,7 @@ import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import {
   makeDynamicToolItem,
+  makeMessage,
   makeNode,
   makeProviderThread,
   makeRun,
@@ -4578,6 +4579,383 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
       [id("child"), id("grandchild")],
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "getCleanupThreadSnapshot matches shell cleanup fields and skips fork, item-count, and idle provider-thread work",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("project:cleanup-snapshot");
+      const id = (name: string) => ThreadId.make(`thread:cleanup-snapshot:${name}`);
+      const create = (name: string, overrides: Parameters<typeof makeThread>[2] = {}) =>
+        store.apply(
+          threadCreatedEvent(
+            `event:cleanup-snapshot:create:${name}`,
+            makeThread(id(name), now, { projectId, ...overrides }),
+            now,
+          ),
+        );
+      const resetAt = "2099-01-01T00:00:00.000Z";
+      const addFailedLimit = (name: string, sessionError?: string) =>
+        Effect.gen(function* () {
+          const threadId = id(name);
+          const runId = RunId.make(`run:cleanup-snapshot:${name}`);
+          const nodeId = NodeId.make(`node:cleanup-snapshot:${name}`);
+          yield* create(name, {
+            limitRecovery: { runId, resetAt, autoResume: true },
+          });
+          yield* store.apply(
+            runEvent(
+              `event:cleanup-snapshot:run:${name}`,
+              "run.created",
+              makeRun(threadId, runId, now, {
+                status: "failed",
+                rootNodeId: nodeId,
+                completedAt: now,
+              }),
+              now,
+            ),
+          );
+          yield* store.apply(
+            turnItemUpdatedEvent(
+              `event:cleanup-snapshot:error:${name}`,
+              {
+                id: TurnItemId.make(`item:cleanup-snapshot:${name}`),
+                threadId,
+                runId,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "error",
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  resetAt,
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                },
+              },
+              now,
+            ),
+          );
+          if (sessionError !== undefined) {
+            yield* store.apply({
+              id: EventId.make(`event:cleanup-snapshot:session:${name}`),
+              type: "provider-session.attached",
+              threadId,
+              driver,
+              providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: ProviderSessionId.make(`session:cleanup-snapshot:${name}`),
+                driver,
+                providerInstanceId,
+                status: "error",
+                cwd: "/workspace",
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilities,
+                createdAt: now,
+                updatedAt: now,
+                lastError: sessionError,
+              },
+            });
+          }
+        });
+      const addUserMessage = (name: string, updatedAt: DateTime.Utc) =>
+        store.apply({
+          id: EventId.make(`event:cleanup-snapshot:message:${name}`),
+          type: "message.updated",
+          threadId: id(name),
+          occurredAt: updatedAt,
+          payload: makeMessage(
+            id(name),
+            MessageId.make(`message:cleanup-snapshot:${name}`),
+            updatedAt,
+            {
+              role: "user",
+              createdBy: "user",
+              creationSource: "web",
+              text: "User message",
+            },
+          ),
+        });
+      const addLinkCard = (name: string, startedAt: DateTime.Utc) =>
+        store.apply(
+          turnItemUpdatedEvent(
+            `event:cleanup-snapshot:link:${name}`,
+            {
+              id: TurnItemId.make(`item:cleanup-snapshot:${name}`),
+              threadId: id(name),
+              runId: null,
+              nodeId: NodeId.make(`node:cleanup-snapshot:${name}:card`),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "waiting",
+              title: "Link an environment",
+              startedAt,
+              completedAt: null,
+              updatedAt: now,
+              type: "link_request",
+              reason: "Need another environment",
+              linkStatus: "pending",
+            },
+            now,
+          ),
+        );
+
+      const workspace = workspaceFixture({
+        id: WorkspaceRevisionId.make("workspace:cleanup-snapshot"),
+        projectId,
+      });
+      yield* create("active", { worktreePath: "/wt/cleanup-snapshot" });
+      yield* create("archived-worktree", {
+        worktreePath: "/wt/cleanup-snapshot",
+        archivedAt: now,
+      });
+      yield* create("archived-workspace", { workspace, archivedAt: now });
+      yield* create("archived-plain", { archivedAt: now });
+      yield* addFailedLimit("failed-limit");
+      yield* addFailedLimit("session-override", "Provider process exited.");
+
+      yield* create("link-waiting");
+      yield* addUserMessage("link-waiting", DateTime.subtract(now, { seconds: 10 }));
+      yield* addLinkCard("link-waiting", now);
+      yield* create("link-answered");
+      yield* addLinkCard("link-answered", DateTime.subtract(now, { minutes: 1 }));
+      yield* addUserMessage("link-answered", now);
+
+      const secretRunId = RunId.make("run:cleanup-snapshot:secret-waiting");
+      const secretNodeId = NodeId.make("node:cleanup-snapshot:secret-waiting");
+      yield* create("secret-waiting");
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:secret-waiting",
+          "run.created",
+          makeRun(id("secret-waiting"), secretRunId, now, {
+            status: "running",
+            rootNodeId: secretNodeId,
+            completedAt: null,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:cleanup-snapshot:secret:secret-waiting",
+          {
+            id: TurnItemId.make("item:cleanup-snapshot:secret"),
+            threadId: id("secret-waiting"),
+            runId: secretRunId,
+            nodeId: secretNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "secret_request",
+            label: "Test credential",
+            reason: "Test pending input",
+            secretStatus: "pending",
+          },
+          now,
+        ),
+      );
+
+      const pendingRunId = RunId.make("run:cleanup-snapshot:pending-bg");
+      yield* create("pending-bg");
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:pending-bg",
+          "run.created",
+          makeRun(id("pending-bg"), pendingRunId, now, { completedAt: now }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:cleanup-snapshot:provider:empty",
+          makeProviderThread(
+            id("pending-bg"),
+            ProviderThreadId.make("provider:cleanup-snapshot:empty"),
+            now,
+          ),
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:cleanup-snapshot:provider:pending",
+          makeProviderThread(
+            id("pending-bg"),
+            ProviderThreadId.make("provider:cleanup-snapshot:pending"),
+            now,
+            { pendingBackgroundTasks: [{ taskId: "bg", kind: "command", awaited: true }] },
+          ),
+        ),
+      );
+
+      const keptProviderThreadId = ProviderThreadId.make("provider:cleanup-snapshot:kept");
+      const rolledBackRunId = RunId.make("run:cleanup-snapshot:rolled-back-kept");
+      yield* create("rolled-back-kept", { activeProviderThreadId: keptProviderThreadId });
+      yield* store.apply(
+        runEvent(
+          "event:cleanup-snapshot:run:rolled-back-kept",
+          "run.created",
+          makeRun(id("rolled-back-kept"), rolledBackRunId, now, {
+            status: "rolled_back",
+            completedAt: now,
+          }),
+          now,
+        ),
+      );
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:cleanup-snapshot:provider:kept",
+          makeProviderThread(id("rolled-back-kept"), keptProviderThreadId, now, {
+            pendingBackgroundTasks: [{ taskId: "kept", kind: "command" }],
+            rollbackKeptBackgroundWork: true,
+          }),
+        ),
+      );
+
+      const traced = traceSqlStatements();
+      const cleanup = yield* store
+        .getCleanupThreadSnapshot()
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_thread_item_counts"),
+        ),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => /WITH\s+RECURSIVE\s+ancestry/i.test(statement)),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_plans"),
+        ),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) =>
+          statement.includes("orchestration_v2_projection_turn_items_stop_request_idx"),
+        ),
+      );
+      assert.isTrue(
+        !traced.statements.some((statement) => /FROM\s+orchestration_events/i.test(statement)),
+      );
+      const providerThreadQuery = traced.statements.find((statement) =>
+        /SELECT thread_id, payload_json\s+FROM orchestration_v2_projection_provider_threads/.test(
+          statement,
+        ),
+      );
+      assert.isDefined(providerThreadQuery);
+      assert.include(providerThreadQuery, "$.pendingBackgroundTasks");
+      assert.include(providerThreadQuery, "$.rollbackKeptBackgroundWork");
+
+      const shell = yield* store.getShellSnapshot();
+      const shellsById = new Map(
+        [...shell.threads, ...shell.archivedThreads].map((thread) => [thread.id, thread]),
+      );
+      assert.sameMembers(
+        cleanup.threads.map((thread) => thread.id),
+        [
+          id("active"),
+          id("archived-worktree"),
+          id("archived-workspace"),
+          id("failed-limit"),
+          id("session-override"),
+          id("link-waiting"),
+          id("link-answered"),
+          id("secret-waiting"),
+          id("pending-bg"),
+          id("rolled-back-kept"),
+        ],
+      );
+      const normalize = (value: unknown): unknown =>
+        DateTime.isDateTime(value)
+          ? DateTime.formatIso(value)
+          : Array.isArray(value)
+            ? value.map(normalize)
+            : value !== null && typeof value === "object"
+              ? Object.fromEntries(
+                  Object.entries(value).map(([key, entry]) => [key, normalize(entry)]),
+                )
+              : value;
+      const cleanupView = (thread: ProjectionStore.CleanupThreadShell) => ({
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        branch: thread.branch,
+        worktreePath: thread.worktreePath,
+        workspace: thread.workspace,
+        archivedAt: thread.archivedAt,
+        deletedAt: thread.deletedAt,
+        createdAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+        settledAt: thread.settledAt,
+        settledOverride: thread.settledOverride,
+        pinnedAt: thread.pinnedAt,
+        lineage: thread.lineage,
+        linkOrigin: thread.linkOrigin,
+        activeRunId: thread.activeRunId,
+        status: thread.status,
+        pendingBackgroundTasks: thread.pendingBackgroundTasks,
+        pendingRuntimeRequest: thread.pendingRuntimeRequest,
+        lastErrorClass: thread.lastErrorClass,
+        usageLimitResetAt: thread.usageLimitResetAt,
+        limitRecovery: thread.limitRecovery,
+        latestRunId: thread.latestRunId,
+        latestRunRequestedAt: thread.latestRunRequestedAt,
+        latestRunStartedAt: thread.latestRunStartedAt,
+        latestRunCompletedAt: thread.latestRunCompletedAt,
+        latestUserMessageAt: thread.latestUserMessageAt,
+      });
+      for (const thread of cleanup.threads) {
+        const full = shellsById.get(thread.id);
+        assert.isDefined(full);
+        assert.deepEqual(normalize(cleanupView(thread)), normalize(cleanupView(full!)));
+      }
+      const byId = new Map(cleanup.threads.map((thread) => [thread.id, thread]));
+      assert.equal(byId.get(id("failed-limit"))?.status, "failed");
+      assert.equal(byId.get(id("failed-limit"))?.lastErrorClass, "usage_limit");
+      assert.equal(byId.get(id("failed-limit"))?.usageLimitResetAt, resetAt);
+      assert.deepEqual(byId.get(id("failed-limit"))?.limitRecovery, {
+        runId: RunId.make("run:cleanup-snapshot:failed-limit"),
+        resetAt,
+        autoResume: true,
+      });
+      assert.isNull(byId.get(id("session-override"))?.lastErrorClass);
+      assert.isNotNull(byId.get(id("link-waiting"))?.pendingRuntimeRequest);
+      assert.isNull(byId.get(id("link-answered"))?.pendingRuntimeRequest);
+      assert.isNotNull(byId.get(id("secret-waiting"))?.pendingRuntimeRequest);
+      assert.deepEqual(
+        byId.get(id("pending-bg"))?.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
+        [["bg", "command"]],
+      );
+      assert.deepEqual(
+        byId
+          .get(id("rolled-back-kept"))
+          ?.pendingBackgroundTasks?.map((task) => [task.taskId, task.kind]),
+        [["kept", "command"]],
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(
