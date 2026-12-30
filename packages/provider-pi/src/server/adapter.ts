@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts";
 import type { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -53,6 +54,16 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import {
+  commitGenerationStep,
+  createStepGenerationTracker,
+  extendGenerationStep,
+  readLiveTurnGenerationMetrics,
+  readTurnGenerationMetrics,
+  recordGenerationOutput,
+  resetGenerationStep,
+  type StepGenerationTracker,
+} from "@t3tools/provider-core/server/usage";
 import {
   makeLatestPromptSampler,
   offerablePromptSuggestion,
@@ -341,6 +352,7 @@ interface ActivePiTurn {
   promptMayBeCommandOnly: boolean;
   latestCompactionAfterTokens: number | null;
   lastLiveUsedTokens: number | null;
+  lastLiveGenerationDurationMs: number;
   lastMessageUsage: PiMessageTokenUsage | undefined;
   /** Summed over the turn's assistant messages; `counted` of `messages` reported their tokens. */
   readonly usage: {
@@ -351,6 +363,7 @@ interface ActivePiTurn {
     cacheWrite: number;
     output: number;
   };
+  readonly generation: StepGenerationTracker;
   usedSubagents: boolean;
   settleProbeGeneration: number;
   /** An extension may start compaction immediately after Pi emits agent_settled. */
@@ -1044,6 +1057,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             hasSubagents: turn.usedSubagents,
           };
         }
+        const turnGeneration = readTurnGenerationMetrics(turn.generation);
         return {
           usageScope: "main_agent",
           usageStatus:
@@ -1053,6 +1067,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           cacheCreationTokens: usage.cacheWrite,
           outputTokens: usage.output,
           hasSubagents: turn.usedSubagents,
+          ...(turnGeneration === undefined ? {} : turnGeneration),
         };
       };
 
@@ -1182,16 +1197,23 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           if (usedTokens !== undefined && usedTokens > 0) {
             turn.lastMessageUsage = piMessageTokenUsage(usage);
           }
+          const liveGeneration = readLiveTurnGenerationMetrics(turn.generation);
+          const generationAdvanced =
+            liveGeneration !== undefined &&
+            liveGeneration.turnGenerationDurationMs > turn.lastLiveGenerationDurationMs;
           if (
             usedTokens === undefined ||
             usedTokens === 0 ||
-            usedTokens === turn.lastLiveUsedTokens ||
+            (usedTokens === turn.lastLiveUsedTokens && !generationAdvanced) ||
             contextWindow === null ||
             contextWindow === 0
           ) {
             return;
           }
           turn.lastLiveUsedTokens = usedTokens;
+          if (liveGeneration !== undefined) {
+            turn.lastLiveGenerationDurationMs = liveGeneration.turnGenerationDurationMs;
+          }
           const updatedAt = yield* DateTime.now;
           yield* emit({
             type: "provider_turn.updated",
@@ -1203,6 +1225,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 usedTokens,
                 maxTokens: contextWindow,
                 ...turn.lastMessageUsage,
+                ...(turn.usage.output > 0 ? { turnOutputTokens: turn.usage.output } : {}),
+                ...(liveGeneration === undefined ? {} : liveGeneration),
                 updatedAt: DateTime.formatIso(updatedAt),
               },
             },
@@ -2627,6 +2651,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             if (turn !== null && role === "assistant") {
               turn.sawAgentActivity = true;
               turn.messageOrdinal += 1;
+              resetGenerationStep(turn.generation);
             }
             const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
             if (turn !== null && readSteer !== undefined) {
@@ -2654,16 +2679,21 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               return;
             }
             if (deltaType === "text_delta" || deltaType === "thinking_delta") {
+              const chunk = recordString(delta, "delta") ?? "";
+              if (chunk.length > 0) {
+                recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
+              }
               const item = yield* streamItemFor(
                 turn,
                 deltaType === "text_delta" ? "assistant_message" : "reasoning",
                 contentIndex,
               );
-              item.text += recordString(delta, "delta") ?? "";
+              item.text += chunk;
               yield* scheduleStreamFlush(turn, item);
               return;
             }
             if (deltaType === "text_end" || deltaType === "thinking_end") {
+              extendGenerationStep(turn.generation, yield* Clock.currentTimeMillis);
               const item = yield* streamItemFor(
                 turn,
                 deltaType === "text_end" ? "assistant_message" : "reasoning",
@@ -2677,6 +2707,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               return;
             }
             if (deltaType === "toolcall_start") {
+              recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
               const toolCallId = recordString(delta, "id");
               const toolName = recordString(delta, "toolName");
               if (!toolCallId || !toolName || toolName === "subagent") return;
@@ -2692,9 +2723,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               return;
             }
             if (deltaType === "toolcall_delta") {
+              const chunk = recordString(delta, "delta") ?? "";
+              if (chunk.length > 0) {
+                recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
+              }
               const block = turn.streamToolBlocks.get(contentIndex);
               if (block === undefined) return;
-              const chunk = recordString(delta, "delta") ?? "";
               block.partialJson += chunk;
               const fields = chunk.includes('"')
                 ? extractStreamedToolField(block.partialJson)
@@ -2712,6 +2746,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               return;
             }
             if (deltaType === "toolcall_end") {
+              extendGenerationStep(turn.generation, yield* Clock.currentTimeMillis);
               turn.streamToolBlocks.delete(contentIndex);
               return;
             }
@@ -2760,10 +2795,20 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 class: "provider_error",
               });
             }
-            addMessageUsage(turn, recordField(message, "usage"));
+            const messageUsage = recordField(message, "usage");
+            addMessageUsage(turn, messageUsage);
+            if (stopReason === "error" || stopReason === "aborted") {
+              resetGenerationStep(turn.generation);
+            } else {
+              commitGenerationStep(
+                turn.generation,
+                nonNegativeInteger(messageUsage, "output") ?? 0,
+                yield* Clock.currentTimeMillis,
+              );
+            }
             // Some providers stream zero usage and report it only on the finished message, whose
             // totalTokens is the context Pi compares to its compaction point.
-            yield* reportLiveUsage(turn, recordField(message, "usage"));
+            yield* reportLiveUsage(turn, messageUsage);
             return;
           }
           case "tool_execution_start":
@@ -2853,6 +2898,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           }
           case "auto_retry_start": {
             if (turn === null) return;
+            resetGenerationStep(turn.generation);
             const emittedAt = yield* DateTime.now;
             const attempt = Math.max(1, Math.trunc(recordNumber(event, "attempt") ?? 1));
             const maxAttempts = Math.max(
@@ -4480,8 +4526,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 compactCommand !== null || (payload?.message.trimStart().startsWith("/") ?? false),
               latestCompactionAfterTokens: null,
               lastLiveUsedTokens: null,
+              lastLiveGenerationDurationMs: 0,
               lastMessageUsage: undefined,
               usage: { messages: 0, counted: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+              generation: createStepGenerationTracker(),
               usedSubagents: false,
               settleProbeGeneration: 0,
               settleWhenIdle: false,

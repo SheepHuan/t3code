@@ -33,6 +33,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -48,6 +49,18 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import {
+  closeGenerationStep,
+  commitGenerationStep,
+  commitUnpairedGenerationTurn,
+  createStepGenerationTracker,
+  extendGenerationStep,
+  readTurnGenerationMetrics,
+  recordGenerationOutput,
+  reopenGenerationBurst,
+  resetGenerationStep,
+  type StepGenerationTracker,
+} from "@t3tools/provider-core/server/usage";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
@@ -1007,6 +1020,9 @@ interface ActiveCursorTurn {
   readonly session: CursorAgentSdk.CursorAgentSdkSession;
   /** What Cursor billed for this run, summed over its turn-ended updates. */
   usage: CursorTurnUsage | undefined;
+  readonly generation: StepGenerationTracker;
+  readonly executingToolCallIds: Set<string>;
+  sawModelCallUsage: boolean;
 }
 
 // When the stream drops before turn-ended, Cursor's SDK resumes the finished turn from its
@@ -2609,6 +2625,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             context.turnEnded = true;
             if (update.usage !== undefined) {
               context.usage = addCursorTurnUsage(context.usage, update.usage);
+              if (!context.sawModelCallUsage) {
+                commitUnpairedGenerationTurn(
+                  context.generation,
+                  update.usage.outputTokens,
+                  yield* Clock.currentTimeMillis,
+                );
+              } else {
+                resetGenerationStep(context.generation);
+              }
+            } else {
+              closeGenerationStep(context.generation, yield* Clock.currentTimeMillis);
             }
           } else if (
             update.type === "step-started" ||
@@ -2627,7 +2654,50 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             return;
           }
           switch (update.type) {
+            case "step-started":
+              reopenGenerationBurst(context.generation);
+              return;
+            case "token-delta":
+              if (
+                update.tokens > 0 &&
+                context.executingToolCallIds.size === 0 &&
+                ![...context.subagents.values()].some((subagent) =>
+                  isOrchestrationV2WorkActive(subagent.task.status),
+                )
+              ) {
+                if (context.generation.stepClosed) {
+                  reopenGenerationBurst(context.generation);
+                }
+                recordGenerationOutput(context.generation, yield* Clock.currentTimeMillis);
+              }
+              return;
+            case "tool-requests-listed":
+              if (update.callCount > 0) {
+                if (!context.generation.stepClosed) {
+                  if (context.generation.stepStartMs === undefined) {
+                    context.generation.hasUnmeasuredStep = true;
+                  }
+                  closeGenerationStep(context.generation, yield* Clock.currentTimeMillis);
+                } else if (context.executingToolCallIds.size === 0) {
+                  context.generation.hasUnmeasuredStep = true;
+                }
+              }
+              return;
+            case "model-call-completed":
+              context.sawModelCallUsage = true;
+              commitGenerationStep(
+                context.generation,
+                update.usage.outputTokens,
+                yield* Clock.currentTimeMillis,
+              );
+              return;
             case "text-delta":
+              if (update.text.length > 0) {
+                if (context.generation.stepClosed) {
+                  reopenGenerationBurst(context.generation);
+                }
+                recordGenerationOutput(context.generation, yield* Clock.currentTimeMillis);
+              }
               // Classify each assistant message on its own, so earlier
               // commentary does not hide a later standalone transport dump.
               if (context.assistant.current === null) {
@@ -2644,6 +2714,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               yield* publishTextSegment(parentTarget(context), context.assistant, "assistant");
               return;
             case "thinking-delta":
+              if (update.text.length > 0) {
+                if (context.generation.stepClosed) {
+                  reopenGenerationBurst(context.generation);
+                }
+                recordGenerationOutput(context.generation, yield* Clock.currentTimeMillis);
+              }
               yield* completeAssistant(context);
               yield* appendTextSegment({
                 context,
@@ -2654,11 +2730,34 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               yield* publishTextSegment(parentTarget(context), context.reasoning, "reasoning");
               return;
             case "thinking-completed":
+              extendGenerationStep(context.generation, yield* Clock.currentTimeMillis);
               yield* completeReasoning(context);
               return;
             case "tool-call-started":
             case "partial-tool-call":
             case "tool-call-completed":
+              if (update.type === "partial-tool-call") {
+                if (context.executingToolCallIds.size === 0) {
+                  if (context.generation.stepClosed) {
+                    reopenGenerationBurst(context.generation);
+                  }
+                  recordGenerationOutput(context.generation, yield* Clock.currentTimeMillis);
+                }
+              } else if (update.type === "tool-call-started") {
+                if (!context.generation.stepClosed) {
+                  if (context.generation.stepStartMs === undefined) {
+                    context.generation.hasUnmeasuredStep = true;
+                  }
+                  closeGenerationStep(context.generation, yield* Clock.currentTimeMillis);
+                }
+                context.executingToolCallIds.add(update.callId);
+              } else if (
+                context.executingToolCallIds.delete(update.callId) &&
+                context.executingToolCallIds.size === 0 &&
+                context.generation.stepClosed
+              ) {
+                reopenGenerationBurst(context.generation);
+              }
               yield* completeAssistant(context);
               yield* completeReasoning(context);
               yield* handleToolUpdate(context, update);
@@ -2668,6 +2767,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               return;
             case "step-completed":
             case "turn-ended":
+              if (update.type === "step-completed") {
+                closeGenerationStep(context.generation, yield* Clock.currentTimeMillis);
+              }
               yield* completeAssistant(context);
               yield* completeReasoning(context);
               return;
@@ -2737,40 +2839,44 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly completedAt: DateTime.Utc | null;
           readonly tokenUsage?: OrchestrationV2ProviderTurn["tokenUsage"];
           readonly promptDropped?: true;
-        }): OrchestrationV2ProviderTurn => ({
-          id: input.context.providerTurnId,
-          providerThreadId: input.context.input.providerThread.id,
-          nodeId: input.context.input.rootNodeId,
-          runAttemptId: input.context.input.attemptId,
-          nativeTurnRef: {
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            nativeId: input.context.run.runId,
-            strength: "strong",
-          },
-          ordinal: input.context.input.providerTurnOrdinal,
-          status: input.status,
-          startedAt: input.context.startedAt,
-          completedAt: input.completedAt,
-          ...(input.tokenUsage === undefined ? {} : { tokenUsage: input.tokenUsage }),
-          ...(input.promptDropped === true ? { promptDropped: true as const } : {}),
-          ...(input.completedAt === null || input.context.usage === undefined
-            ? {}
-            : {
-                turnTokenUsage: {
-                  usageScope: "main_agent",
-                  usageStatus: input.status === "completed" ? "complete" : "partial",
-                  // Cursor's inputTokens already include cache reads and writes.
-                  inputTokens: input.context.usage.inputTokens,
-                  cachedInputTokens: input.context.usage.cacheReadTokens,
-                  cacheCreationTokens: input.context.usage.cacheWriteTokens,
-                  outputTokens: input.context.usage.outputTokens,
-                  ...(input.context.usage.reasoningTokens === undefined
-                    ? {}
-                    : { reasoningTokens: input.context.usage.reasoningTokens }),
-                  hasSubagents: input.context.subagents.size > 0,
-                },
-              }),
-        });
+        }): OrchestrationV2ProviderTurn => {
+          const turnGeneration = readTurnGenerationMetrics(input.context.generation);
+          return {
+            id: input.context.providerTurnId,
+            providerThreadId: input.context.input.providerThread.id,
+            nodeId: input.context.input.rootNodeId,
+            runAttemptId: input.context.input.attemptId,
+            nativeTurnRef: {
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              nativeId: input.context.run.runId,
+              strength: "strong",
+            },
+            ordinal: input.context.input.providerTurnOrdinal,
+            status: input.status,
+            startedAt: input.context.startedAt,
+            completedAt: input.completedAt,
+            ...(input.tokenUsage === undefined ? {} : { tokenUsage: input.tokenUsage }),
+            ...(input.promptDropped === true ? { promptDropped: true as const } : {}),
+            ...(input.completedAt === null || input.context.usage === undefined
+              ? {}
+              : {
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: input.status === "completed" ? "complete" : "partial",
+                    // Cursor's inputTokens already include cache reads and writes.
+                    inputTokens: input.context.usage.inputTokens,
+                    cachedInputTokens: input.context.usage.cacheReadTokens,
+                    cacheCreationTokens: input.context.usage.cacheWriteTokens,
+                    outputTokens: input.context.usage.outputTokens,
+                    ...(input.context.usage.reasoningTokens === undefined
+                      ? {}
+                      : { reasoningTokens: input.context.usage.reasoningTokens }),
+                    hasSubagents: input.context.subagents.size > 0,
+                    ...(turnGeneration === undefined ? {} : turnGeneration),
+                  },
+                }),
+          };
+        };
 
         const finalizeTurn = Effect.fnUntraced(function* (input: {
           readonly context: ActiveCursorTurn;
@@ -3465,6 +3571,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               repeatStopped: false,
               session: agent.session,
               usage: undefined,
+              generation: createStepGenerationTracker(),
+              executingToolCallIds: new Set(),
+              sawModelCallUsage: false,
             };
             yield* Ref.set(activeTurn, context);
             latestRunId = turnInput.runId;

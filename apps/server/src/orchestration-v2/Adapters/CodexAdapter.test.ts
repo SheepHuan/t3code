@@ -9182,4 +9182,162 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
         assert.equal(calls.length, 1);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect(
+    "tracks active Codex generation duration across steps excluding TTFT, tool execution, and retries",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "codex-generation-speed",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                // Step 1: reasoning (1.2s) + tool call generation (0.3s) before 8s tool execution.
+                yield* controller.emitNotification("item/started", {
+                  threadId,
+                  turnId,
+                  startedAtMs: 10_000,
+                  item: { type: "reasoning", id: "r1", summary: [], content: [] },
+                });
+                yield* controller.emitNotification("item/completed", {
+                  threadId,
+                  turnId,
+                  completedAtMs: 11_200,
+                  item: { type: "reasoning", id: "r1", summary: ["Thinking"], content: [] },
+                });
+                yield* controller.emitNotification("item/started", {
+                  threadId,
+                  turnId,
+                  startedAtMs: 11_500,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd1",
+                    command: "ls",
+                    cwd: "/tmp",
+                    processId: null,
+                    status: "inProgress",
+                    commandActions: [],
+                    aggregatedOutput: null,
+                    exitCode: null,
+                    durationMs: null,
+                  },
+                });
+                yield* controller.emitNotification("item/completed", {
+                  threadId,
+                  turnId,
+                  completedAtMs: 19_500,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd1",
+                    command: "ls",
+                    cwd: "/tmp",
+                    processId: null,
+                    status: "completed",
+                    commandActions: [],
+                    aggregatedOutput: "ok",
+                    exitCode: 0,
+                    durationMs: 8_000,
+                  },
+                });
+                yield* controller.emitNotification("thread/tokenUsage/updated", {
+                  threadId,
+                  turnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_200,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 200,
+                      reasoningOutputTokens: 150,
+                    },
+                    last: {
+                      totalTokens: 1_200,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 200,
+                      reasoningOutputTokens: 150,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                });
+
+                // Retried attempt discarded before Step 2.
+                yield* controller.emitNotification("item/started", {
+                  threadId,
+                  turnId,
+                  startedAtMs: 21_000,
+                  item: { type: "agentMessage", id: "m_retry", text: "" },
+                });
+                yield* controller.emitNotification("error", {
+                  threadId,
+                  turnId,
+                  willRetry: true,
+                  error: { message: "transient error", codexErrorInfo: null },
+                });
+
+                // Step 2: 500ms final answer.
+                yield* controller.emitNotification("item/started", {
+                  threadId,
+                  turnId,
+                  startedAtMs: 25_000,
+                  item: { type: "agentMessage", id: "m2", text: "" },
+                });
+                yield* controller.emitNotification("item/completed", {
+                  threadId,
+                  turnId,
+                  completedAtMs: 25_500,
+                  item: { type: "agentMessage", id: "m2", text: "All set." },
+                });
+                yield* controller.emitNotification("thread/tokenUsage/updated", {
+                  threadId,
+                  turnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 2_300,
+                      inputTokens: 2_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 300,
+                      reasoningOutputTokens: 150,
+                    },
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        yield* thread.turn("Check workspace.");
+
+        const liveUsages = harness
+          .eventsOf("provider_turn.updated")
+          .flatMap((event) =>
+            event.providerTurn.tokenUsage?.turnGenerationDurationMs !== undefined
+              ? [event.providerTurn.tokenUsage]
+              : [],
+          );
+        assert.deepEqual(
+          liveUsages.map((u) => [u.turnGenerationDurationMs, u.turnGenerationOutputTokens]),
+          [
+            [1_500, 200],
+            [2_000, 300],
+          ],
+        );
+        const completed = harness
+          .eventsOf("provider_turn.updated")
+          .find((event) => event.providerTurn.status === "completed")?.providerTurn;
+        assert.deepInclude(completed?.turnTokenUsage, {
+          usageStatus: "complete",
+          outputTokens: 300,
+          generationDurationMs: 2_000,
+          generationOutputTokens: 300,
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });

@@ -35,8 +35,14 @@ import {
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
   completeCodexTurnTokenUsage,
+  recordCodexTurnOutputItemStarted,
+  recordCodexTurnOutputItemCompleted,
+  closeCodexTurnGenerationStep,
+  resetCodexTurnGenerationStep,
+  readCodexTurnLiveGenerationMetrics,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
+import type { LiveTurnGenerationMetrics } from "@t3tools/provider-core/server/usage";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
@@ -382,6 +388,7 @@ export function codexProviderTurnTokenUsage(
   tokenUsage: CodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
   updatedAt: string,
   turnOutputTokens?: number,
+  liveGeneration?: LiveTurnGenerationMetrics,
 ) {
   return {
     usedTokens: Math.max(0, tokenUsage.last.totalTokens),
@@ -390,6 +397,7 @@ export function codexProviderTurnTokenUsage(
     cachedInputTokens: Math.max(0, tokenUsage.last.cachedInputTokens),
     outputTokens: Math.max(0, tokenUsage.last.outputTokens),
     ...(turnOutputTokens !== undefined && turnOutputTokens > 0 ? { turnOutputTokens } : {}),
+    ...(liveGeneration === undefined ? {} : liveGeneration),
     reasoningOutputTokens: Math.max(0, tokenUsage.last.reasoningOutputTokens),
     updatedAt,
   };
@@ -6983,11 +6991,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
+            const usageState = usageStateForThread(payload.threadId);
             const turnOutputTokens = accumulateCodexTurnTokenUsage(
-              usageStateForThread(payload.threadId),
+              usageState,
               payload.turnId,
               payload.tokenUsage,
             );
+            const liveGeneration = readCodexTurnLiveGenerationMetrics(usageState, payload.turnId);
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
@@ -7015,6 +7025,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   payload.tokenUsage,
                   DateTime.formatIso(now),
                   turnOutputTokens,
+                  liveGeneration,
                 ),
               },
             });
@@ -7272,6 +7283,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               };
               return;
             }
+            resetCodexTurnGenerationStep(usageStateForThread(payload.threadId), payload.turnId);
             if (context.finalAnswerItemIds.size > 0) {
               const retried = (context.retriedFinalAnswers ??= new Map());
               for (const id of context.finalAnswerItemIds) {
@@ -7480,6 +7492,35 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
+            if (
+              payload.item.type === "reasoning" ||
+              payload.item.type === "agentMessage" ||
+              payload.item.type === "plan"
+            ) {
+              recordCodexTurnOutputItemStarted(
+                usageStateForThread(payload.threadId),
+                payload.turnId,
+                payload.startedAtMs,
+              );
+            } else if (
+              payload.item.type === "commandExecution" ||
+              payload.item.type === "fileChange" ||
+              payload.item.type === "mcpToolCall" ||
+              payload.item.type === "dynamicToolCall" ||
+              payload.item.type === "collabAgentToolCall" ||
+              payload.item.type === "webSearch" ||
+              payload.item.type === "imageView" ||
+              payload.item.type === "imageGeneration" ||
+              payload.item.type === "sleep" ||
+              (payload.item.type === "subAgentActivity" && payload.item.kind === "started")
+            ) {
+              closeCodexTurnGenerationStep(
+                usageStateForThread(payload.threadId),
+                payload.turnId,
+                payload.startedAtMs,
+              );
+            }
+
             if (payload.item.type === "contextCompaction") {
               yield* emitCompactionItem(
                 context,
@@ -7679,6 +7720,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
             const { context, settled } = resolved;
+
+            if (
+              !settled &&
+              (payload.item.type === "reasoning" ||
+                payload.item.type === "agentMessage" ||
+                payload.item.type === "plan")
+            ) {
+              recordCodexTurnOutputItemCompleted(
+                usageStateForThread(payload.threadId),
+                payload.turnId,
+                payload.completedAtMs,
+              );
+            }
 
             // A non-streaming reply may carry its first text only on completion.
             if (

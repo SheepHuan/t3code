@@ -70,6 +70,7 @@ import {
   normalizeClaudeTurnTokenUsage,
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
+  type ClaudeTurnGenerationObservation,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
 import {
   mcpElicitationOffersSessionApproval,
@@ -6770,6 +6771,14 @@ interface ActiveClaudeTurnContext {
   } | null;
   readonly outputTokensByMessage: Map<string, number>;
   turnOutputTokens: number;
+  generationStep: {
+    readonly messageId: string;
+    firstOutputMs: number | undefined;
+    lastOutputMs: number | undefined;
+  } | null;
+  readonly generationDurationByMessage: Map<string, number>;
+  readonly completedGenerationMessageIds: Set<string>;
+  hasUnmeasuredGenerationMessage: boolean;
   lastContextUsage?: OrchestrationV2ProviderTurnTokenUsage;
   compactionTokens: number | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
@@ -8712,6 +8721,70 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // Usage without input is a placeholder, not a context measurement.
+        const liveClaudeGenerationMetrics = (
+          context: ActiveClaudeTurnContext,
+          nowMs: number,
+        ): {
+          readonly turnGenerationDurationMs: number;
+          readonly turnGenerationOutputTokens: number;
+        } | null => {
+          let durationMs = 0;
+          let outputTokens = 0;
+          for (const [messageId, stepDurationMs] of context.generationDurationByMessage) {
+            const tokens = context.outputTokensByMessage.get(messageId) ?? 0;
+            if (stepDurationMs > 0 && tokens > 0) {
+              durationMs += stepDurationMs;
+              outputTokens += tokens;
+            }
+          }
+          const openStep = context.generationStep;
+          if (
+            openStep !== null &&
+            openStep.firstOutputMs !== undefined &&
+            !context.generationDurationByMessage.has(openStep.messageId)
+          ) {
+            const tokens = context.outputTokensByMessage.get(openStep.messageId) ?? 0;
+            const endMs = Math.max(openStep.lastOutputMs ?? nowMs, nowMs);
+            const openDurationMs = Math.round(endMs - openStep.firstOutputMs);
+            if (openDurationMs > 0 && tokens > 0) {
+              durationMs += openDurationMs;
+              outputTokens += tokens;
+            }
+          }
+          return durationMs > 0 && outputTokens > 0
+            ? { turnGenerationDurationMs: durationMs, turnGenerationOutputTokens: outputTokens }
+            : null;
+        };
+
+        const claudeTurnGenerationObservation = (
+          context: ActiveClaudeTurnContext,
+        ): ClaudeTurnGenerationObservation => {
+          let pairedDurationMs = 0;
+          let pairedOutputTokens = 0;
+          let totalMeasuredDurationMs = 0;
+          for (const [messageId, stepDurationMs] of context.generationDurationByMessage) {
+            if (stepDurationMs <= 0) continue;
+            totalMeasuredDurationMs += stepDurationMs;
+            const tokens = context.outputTokensByMessage.get(messageId) ?? 0;
+            if (tokens > 0) {
+              pairedDurationMs += stepDurationMs;
+              pairedOutputTokens += tokens;
+            }
+          }
+          const allMessagesMeasured =
+            !context.hasUnmeasuredGenerationMessage &&
+            context.completedGenerationMessageIds.size > 0 &&
+            [...context.completedGenerationMessageIds].every(
+              (messageId) => (context.generationDurationByMessage.get(messageId) ?? 0) > 0,
+            );
+          return {
+            pairedDurationMs,
+            pairedOutputTokens,
+            totalMeasuredDurationMs,
+            allMessagesMeasured,
+          };
+        };
+
         const emitContextUsage = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           usage: ClaudeMessageUsage | number,
@@ -8811,6 +8884,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
             }
           }
+          const liveGeneration = liveClaudeGenerationMetrics(context, DateTime.toEpochMillis(now));
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: CLAUDE_PROVIDER,
@@ -8823,6 +8897,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ...(context.turnOutputTokens > 0
                   ? { turnOutputTokens: context.turnOutputTokens }
                   : {}),
+                ...(liveGeneration === null ? {} : liveGeneration),
               },
             },
           });
@@ -12257,6 +12332,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             assistant.fallbackText = "";
           }
+          if (context.generationStep !== null) {
+            context.hasUnmeasuredGenerationMessage = true;
+            context.generationStep = null;
+          }
           context.steeredSegmentUsage.push(context.heldResult.usage);
           context.steeredLedgerUsage = addClaudeLedgerUsage(
             context.steeredLedgerUsage,
@@ -12792,6 +12871,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      generation: claudeTurnGenerationObservation(input.context),
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -14402,6 +14482,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const event = message.event;
             if (event.type === "message_start") {
               context.gatewayErrorStream = event.message.model === "error";
+              if (context.gatewayErrorStream) {
+                context.generationStep = null;
+              }
             }
             if (
               context.gatewayRetry !== null &&
@@ -14422,6 +14505,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (context.gatewayErrorStream) return;
             const reasoning = context.reasoning;
             if (event.type === "message_start") {
+              if (context.generationStep !== null) {
+                context.hasUnmeasuredGenerationMessage = true;
+              }
+              context.generationStep =
+                event.message.model === "<synthetic>"
+                  ? null
+                  : {
+                      messageId: event.message.id,
+                      firstOutputMs: undefined,
+                      lastOutputMs: undefined,
+                    };
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -14440,145 +14534,207 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               context.streamUsage = { messageId: event.message.id, usage };
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_stop") {
+              const step = context.generationStep;
+              context.generationStep = null;
+              if (step !== null) {
+                context.completedGenerationMessageIds.add(step.messageId);
+                if (step.firstOutputMs !== undefined) {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  const endMs = Math.max(step.lastOutputMs ?? nowMs, nowMs);
+                  const durationMs = Math.round(endMs - step.firstOutputMs);
+                  if (durationMs > 0) {
+                    context.generationDurationByMessage.set(
+                      step.messageId,
+                      (context.generationDurationByMessage.get(step.messageId) ?? 0) + durationMs,
+                    );
+                  } else {
+                    context.hasUnmeasuredGenerationMessage = true;
+                  }
+                } else {
+                  context.hasUnmeasuredGenerationMessage = true;
+                }
+              }
               if (reasoning.messageId !== null) {
                 reasoning.messageId = null;
                 yield* scheduleSteerBackgroundMoves(context, liveQuery);
               }
             } else if (event.type === "message_delta") {
+              if (context.generationStep?.firstOutputMs !== undefined) {
+                const nowMs = yield* Clock.currentTimeMillis;
+                context.generationStep.lastOutputMs = Math.max(
+                  context.generationStep.lastOutputMs ?? nowMs,
+                  nowMs,
+                );
+              }
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
                 yield* emitContextUsage(context, stream.usage);
               }
-            } else if (
-              event.type === "content_block_start" &&
-              event.content_block.type === "thinking" &&
-              reasoning.messageId !== null
-            ) {
-              const index = reasoning.nextBlockIndex.get(reasoning.messageId) ?? 0;
-              reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
-              const itemId = `${reasoning.messageId}:thinking:${index}`;
-              reasoning.streamBlocks.set(event.index, itemId);
-              yield* ensureReasoningBlock(context, itemId);
-              yield* reasoningDeltas.append({
-                turnId: context.nativeTurnId,
-                itemId,
-                delta: event.content_block.thinking,
-              });
-            } else if (
-              event.type === "content_block_delta" &&
-              event.delta.type === "thinking_delta"
-            ) {
-              const itemId = reasoning.streamBlocks.get(event.index);
-              if (itemId !== undefined) {
+            } else {
+              const step = context.generationStep;
+              if (step !== null) {
+                const startsOutput =
+                  (event.type === "content_block_start" &&
+                    (event.content_block.type === "tool_use" ||
+                      event.content_block.type === "server_tool_use" ||
+                      event.content_block.type === "mcp_tool_use" ||
+                      (event.content_block.type === "text" &&
+                        event.content_block.text.length > 0) ||
+                      (event.content_block.type === "thinking" &&
+                        event.content_block.thinking.length > 0))) ||
+                  (event.type === "content_block_delta" &&
+                    ((event.delta.type === "text_delta" && event.delta.text.length > 0) ||
+                      (event.delta.type === "thinking_delta" && event.delta.thinking.length > 0) ||
+                      (event.delta.type === "input_json_delta" &&
+                        event.delta.partial_json.length > 0) ||
+                      (event.delta.type === "signature_delta" &&
+                        event.delta.signature.length > 0)));
+                if (startsOutput) {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  step.firstOutputMs ??= nowMs;
+                  step.lastOutputMs = Math.max(step.lastOutputMs ?? nowMs, nowMs);
+                } else if (
+                  event.type === "content_block_stop" &&
+                  step.firstOutputMs !== undefined
+                ) {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  step.lastOutputMs = Math.max(step.lastOutputMs ?? nowMs, nowMs);
+                }
+              }
+              if (
+                event.type === "content_block_start" &&
+                event.content_block.type === "thinking" &&
+                reasoning.messageId !== null
+              ) {
+                const index = reasoning.nextBlockIndex.get(reasoning.messageId) ?? 0;
+                reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
+                const itemId = `${reasoning.messageId}:thinking:${index}`;
+                reasoning.streamBlocks.set(event.index, itemId);
+                yield* ensureReasoningBlock(context, itemId);
                 yield* reasoningDeltas.append({
                   turnId: context.nativeTurnId,
                   itemId,
-                  delta: event.delta.thinking,
+                  delta: event.content_block.thinking,
                 });
-              }
-            } else if (
-              event.type === "content_block_start" &&
-              event.content_block.type === "text" &&
-              reasoning.messageId !== null
-            ) {
-              const assistant = context.assistant;
-              const index = assistant.nextBlockIndex.get(reasoning.messageId) ?? 0;
-              assistant.nextBlockIndex.set(reasoning.messageId, index + 1);
-              const itemId = `${reasoning.messageId}:text:${index}`;
-              assistant.streamBlocks.set(event.index, itemId);
-              assistant.lastReply = null;
-              assistant.streamItems.set(itemId, {
-                startedAt: yield* DateTime.now,
-                status: "completed",
-                text: null,
-              });
-              yield* resolveItemOrdinal(context, itemId);
-              yield* assistantDeltas.append({
-                turnId: context.nativeTurnId,
-                itemId,
-                delta: event.content_block.text,
-              });
-            } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-              const itemId = context.assistant.streamBlocks.get(event.index);
-              if (itemId !== undefined) {
+              } else if (
+                event.type === "content_block_delta" &&
+                event.delta.type === "thinking_delta"
+              ) {
+                const itemId = reasoning.streamBlocks.get(event.index);
+                if (itemId !== undefined) {
+                  yield* reasoningDeltas.append({
+                    turnId: context.nativeTurnId,
+                    itemId,
+                    delta: event.delta.thinking,
+                  });
+                }
+              } else if (
+                event.type === "content_block_start" &&
+                event.content_block.type === "text" &&
+                reasoning.messageId !== null
+              ) {
+                const assistant = context.assistant;
+                const index = assistant.nextBlockIndex.get(reasoning.messageId) ?? 0;
+                assistant.nextBlockIndex.set(reasoning.messageId, index + 1);
+                const itemId = `${reasoning.messageId}:text:${index}`;
+                assistant.streamBlocks.set(event.index, itemId);
+                assistant.lastReply = null;
+                assistant.streamItems.set(itemId, {
+                  startedAt: yield* DateTime.now,
+                  status: "completed",
+                  text: null,
+                });
+                yield* resolveItemOrdinal(context, itemId);
                 yield* assistantDeltas.append({
                   turnId: context.nativeTurnId,
                   itemId,
-                  delta: event.delta.text,
+                  delta: event.content_block.text,
                 });
-              }
-            } else if (
-              event.type === "content_block_start" &&
-              (event.content_block.type === "tool_use" ||
-                event.content_block.type === "server_tool_use" ||
-                event.content_block.type === "mcp_tool_use")
-            ) {
-              const toolName = event.content_block.name;
-              if (toolName !== "Agent" && toolName !== "TodoWrite") {
-                context.streamToolBlocks.set(event.index, {
-                  nativeItemId: event.content_block.id,
-                  toolName,
-                  partialJson: "",
-                });
-                yield* ensureToolCallStarted({
-                  context,
-                  nativeItemId: event.content_block.id,
-                  toolName,
-                  toolInput: claudeNativeToolInputFromUnknown(event.content_block.input),
-                  parentToolUseId: null,
-                  streamed: true,
-                });
-              }
-            } else if (
-              event.type === "content_block_delta" &&
-              event.delta.type === "input_json_delta"
-            ) {
-              const block = context.streamToolBlocks.get(event.index);
-              if (block !== undefined) {
-                const chunk = event.delta.partial_json;
-                block.partialJson += chunk;
-                const fields = chunk.includes('"')
-                  ? extractStreamedToolField(block.partialJson)
-                  : null;
-                if (fields !== null) {
-                  context.streamToolBlocks.delete(event.index);
+              } else if (
+                event.type === "content_block_delta" &&
+                event.delta.type === "text_delta"
+              ) {
+                const itemId = context.assistant.streamBlocks.get(event.index);
+                if (itemId !== undefined) {
+                  yield* assistantDeltas.append({
+                    turnId: context.nativeTurnId,
+                    itemId,
+                    delta: event.delta.text,
+                  });
+                }
+              } else if (
+                event.type === "content_block_start" &&
+                (event.content_block.type === "tool_use" ||
+                  event.content_block.type === "server_tool_use" ||
+                  event.content_block.type === "mcp_tool_use")
+              ) {
+                const toolName = event.content_block.name;
+                if (toolName !== "Agent" && toolName !== "TodoWrite") {
+                  context.streamToolBlocks.set(event.index, {
+                    nativeItemId: event.content_block.id,
+                    toolName,
+                    partialJson: "",
+                  });
                   yield* ensureToolCallStarted({
                     context,
-                    nativeItemId: block.nativeItemId,
-                    toolName: block.toolName,
-                    toolInput: claudeNativeToolInputFromRecord(fields),
+                    nativeItemId: event.content_block.id,
+                    toolName,
+                    toolInput: claudeNativeToolInputFromUnknown(event.content_block.input),
                     parentToolUseId: null,
                     streamed: true,
                   });
-                } else if (block.partialJson.length >= STREAMED_TOOL_JSON_SCAN_LIMIT) {
-                  context.streamToolBlocks.delete(event.index);
                 }
-              }
-            } else if (event.type === "content_block_stop") {
-              context.streamToolBlocks.delete(event.index);
-              const itemId = reasoning.streamBlocks.get(event.index);
-              if (itemId !== undefined) {
-                yield* reasoningDeltas.complete({
-                  turnId: context.nativeTurnId,
-                  itemId,
-                  emitEmpty: false,
-                });
-                reasoning.streamBlocks.delete(event.index);
-              }
-              const textItemId = context.assistant.streamBlocks.get(event.index);
-              const textItem =
-                textItemId === undefined
-                  ? undefined
-                  : context.assistant.streamItems.get(textItemId);
-              if (textItemId !== undefined && textItem !== undefined) {
-                textItem.text = yield* assistantDeltas.complete({
-                  turnId: context.nativeTurnId,
-                  itemId: textItemId,
-                  emitEmpty: false,
-                });
-                context.assistant.streamBlocks.delete(event.index);
+              } else if (
+                event.type === "content_block_delta" &&
+                event.delta.type === "input_json_delta"
+              ) {
+                const block = context.streamToolBlocks.get(event.index);
+                if (block !== undefined) {
+                  const chunk = event.delta.partial_json;
+                  block.partialJson += chunk;
+                  const fields = chunk.includes('"')
+                    ? extractStreamedToolField(block.partialJson)
+                    : null;
+                  if (fields !== null) {
+                    context.streamToolBlocks.delete(event.index);
+                    yield* ensureToolCallStarted({
+                      context,
+                      nativeItemId: block.nativeItemId,
+                      toolName: block.toolName,
+                      toolInput: claudeNativeToolInputFromRecord(fields),
+                      parentToolUseId: null,
+                      streamed: true,
+                    });
+                  } else if (block.partialJson.length >= STREAMED_TOOL_JSON_SCAN_LIMIT) {
+                    context.streamToolBlocks.delete(event.index);
+                  }
+                }
+              } else if (event.type === "content_block_stop") {
+                context.streamToolBlocks.delete(event.index);
+                const itemId = reasoning.streamBlocks.get(event.index);
+                if (itemId !== undefined) {
+                  yield* reasoningDeltas.complete({
+                    turnId: context.nativeTurnId,
+                    itemId,
+                    emitEmpty: false,
+                  });
+                  reasoning.streamBlocks.delete(event.index);
+                }
+                const textItemId = context.assistant.streamBlocks.get(event.index);
+                const textItem =
+                  textItemId === undefined
+                    ? undefined
+                    : context.assistant.streamItems.get(textItemId);
+                if (textItemId !== undefined && textItem !== undefined) {
+                  textItem.text = yield* assistantDeltas.complete({
+                    turnId: context.nativeTurnId,
+                    itemId: textItemId,
+                    emitEmpty: false,
+                  });
+                  context.assistant.streamBlocks.delete(event.index);
+                }
               }
             }
             return;
@@ -15039,6 +15195,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           if (message.type === "system" && message.subtype === "api_retry") {
+            context.generationStep = null;
             const updatedAt = yield* DateTime.now;
             const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
             const retry: OrchestrationV2ProviderRetry = {
@@ -15098,6 +15255,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* completeProviderRetry(context, now);
             }
             // CLI-generated <synthetic> frames report zero usage, not context usage.
+            if (
+              message.parent_tool_use_id === null &&
+              message.message.model !== "<synthetic>" &&
+              message.message.model !== "error"
+            ) {
+              context.completedGenerationMessageIds.add(message.message.id);
+            }
             if (
               message.parent_tool_use_id === null &&
               message.message.usage != null &&
@@ -15965,6 +16129,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       attempt: gatewayRetry.attempts,
                       maxRetries: CLAUDE_GATEWAY_MAX_RETRIES,
                     });
+                    if (context.generationStep !== null) {
+                      context.hasUnmeasuredGenerationMessage = true;
+                      context.generationStep = null;
+                    }
                     context.steeredSegmentUsage.push(message.usage);
                     context.steeredLedgerUsage = addClaudeLedgerUsage(
                       context.steeredLedgerUsage,
@@ -15995,6 +16163,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   status: "interrupted",
                   completedAt,
                 });
+              }
+              if (context.generationStep !== null) {
+                context.hasUnmeasuredGenerationMessage = true;
+                context.generationStep = null;
               }
               context.steeredSegmentUsage.push(message.usage);
               context.steeredLedgerUsage = addClaudeLedgerUsage(
@@ -18210,6 +18382,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               streamUsage: null,
               outputTokensByMessage: new Map(),
               turnOutputTokens: 0,
+              generationStep: null,
+              generationDurationByMessage: new Map(),
+              completedGenerationMessageIds: new Set(),
+              hasUnmeasuredGenerationMessage: false,
               compactionTokens: undefined,
               toolCalls: new Map(),
               streamToolBlocks: new Map(),

@@ -155,3 +155,172 @@ export type ProviderUsageReader<Config, R> =
       /** Flushes any debounced disk cache associated with this scan reader. */
       readonly awaitPersisted?: (stateDir: string) => Effect.Effect<void, never, R>;
     });
+
+export interface TurnGenerationMetrics {
+  readonly generationDurationMs: number;
+  readonly generationOutputTokens: number;
+}
+
+export interface LiveTurnGenerationMetrics {
+  readonly turnGenerationDurationMs: number;
+  readonly turnGenerationOutputTokens: number;
+}
+
+/**
+ * Tracks active model output-streaming duration across the steps of a single turn.
+ *
+ * Each step starts on its first streamed output chunk (excluding TTFT) and ends at
+ * its latest output chunk or pre-tool stream boundary (excluding tool execution).
+ * Failed, aborted, or retried attempts are discarded via `resetGenerationStep`.
+ */
+export interface StepGenerationTracker {
+  stepStartMs: number | undefined;
+  stepEndMs: number | undefined;
+  stepClosed: boolean;
+  /** Duration accumulated from closed bursts within the current unbilled step/turn. */
+  pendingDurationMs: number;
+  completedDurationMs: number;
+  completedOutputTokens: number;
+  /** True when a step ran without any measurable active streaming duration (> 0 ms). */
+  hasUnmeasuredStep: boolean;
+}
+
+export function createStepGenerationTracker(): StepGenerationTracker {
+  return {
+    stepStartMs: undefined,
+    stepEndMs: undefined,
+    stepClosed: false,
+    pendingDurationMs: 0,
+    completedDurationMs: 0,
+    completedOutputTokens: 0,
+    hasUnmeasuredStep: false,
+  };
+}
+
+function finiteMillis(timestampMs: number): number | undefined {
+  return Number.isFinite(timestampMs) ? timestampMs : undefined;
+}
+
+/** Clears the in-progress step window without touching already committed steps. */
+export function resetGenerationStep(tracker: StepGenerationTracker): void {
+  tracker.stepStartMs = undefined;
+  tracker.stepEndMs = undefined;
+  tracker.stepClosed = false;
+  tracker.pendingDurationMs = 0;
+}
+
+/** Records active model output (e.g. text/reasoning/tool-input delta) in the open step. */
+export function recordGenerationOutput(tracker: StepGenerationTracker, timestampMs: number): void {
+  const ts = finiteMillis(timestampMs);
+  if (ts === undefined || tracker.stepClosed) return;
+  if (tracker.stepStartMs === undefined) {
+    tracker.stepStartMs = ts;
+    tracker.stepEndMs = ts;
+    return;
+  }
+  if (tracker.stepEndMs === undefined || ts > tracker.stepEndMs) {
+    tracker.stepEndMs = ts;
+  }
+}
+
+/** Extends an already started step (e.g. block end or stream completion) without starting one. */
+export function extendGenerationStep(tracker: StepGenerationTracker, timestampMs: number): void {
+  const ts = finiteMillis(timestampMs);
+  if (ts === undefined || tracker.stepClosed || tracker.stepStartMs === undefined) return;
+  if (tracker.stepEndMs === undefined || ts > tracker.stepEndMs) {
+    tracker.stepEndMs = ts;
+  }
+}
+
+/** Closes the open step window at `timestampMs` (e.g. before tool execution begins). */
+export function closeGenerationStep(tracker: StepGenerationTracker, timestampMs: number): number {
+  const ts = finiteMillis(timestampMs);
+  if (!tracker.stepClosed && tracker.stepStartMs !== undefined) {
+    if (ts !== undefined && (tracker.stepEndMs === undefined || ts > tracker.stepEndMs)) {
+      tracker.stepEndMs = ts;
+    }
+    const burstMs =
+      tracker.stepEndMs !== undefined && tracker.stepEndMs > tracker.stepStartMs
+        ? Math.round(tracker.stepEndMs - tracker.stepStartMs)
+        : 0;
+    tracker.pendingDurationMs += burstMs;
+  }
+  tracker.stepStartMs = undefined;
+  tracker.stepEndMs = undefined;
+  tracker.stepClosed = true;
+  return tracker.pendingDurationMs;
+}
+
+/** Reopens burst capture after a closed pre-tool burst when no per-step usage event separates bursts. */
+export function reopenGenerationBurst(tracker: StepGenerationTracker): void {
+  tracker.stepStartMs = undefined;
+  tracker.stepEndMs = undefined;
+  tracker.stepClosed = false;
+}
+
+/** Commits the current step's measured streaming duration paired with its output token count. */
+export function commitGenerationStep(
+  tracker: StepGenerationTracker,
+  outputTokens: number,
+  endTimestampMs?: number,
+): void {
+  const durationMs =
+    endTimestampMs === undefined
+      ? closeGenerationStep(tracker, tracker.stepEndMs ?? Number.NaN)
+      : closeGenerationStep(tracker, endTimestampMs);
+  const tokens = Number.isFinite(outputTokens) && outputTokens > 0 ? Math.trunc(outputTokens) : 0;
+  if (durationMs > 0 && tokens > 0) {
+    tracker.completedDurationMs += durationMs;
+    tracker.completedOutputTokens += tokens;
+  } else if (tokens > 0) {
+    tracker.hasUnmeasuredStep = true;
+  }
+  resetGenerationStep(tracker);
+}
+
+/**
+ * Commits accumulated unbilled bursts against a turn-level output token total (for providers
+ * that report billed output tokens only at turn end, not per model call).
+ */
+export function commitUnpairedGenerationTurn(
+  tracker: StepGenerationTracker,
+  turnOutputTokens: number,
+  endTimestampMs?: number,
+): void {
+  const durationMs =
+    endTimestampMs === undefined
+      ? closeGenerationStep(tracker, tracker.stepEndMs ?? Number.NaN)
+      : closeGenerationStep(tracker, endTimestampMs);
+  const tokens =
+    Number.isFinite(turnOutputTokens) && turnOutputTokens > 0 ? Math.trunc(turnOutputTokens) : 0;
+  if (durationMs > 0 && tokens > 0 && !tracker.hasUnmeasuredStep) {
+    tracker.completedDurationMs += durationMs;
+    tracker.completedOutputTokens += tokens;
+  }
+  tracker.hasUnmeasuredStep = false;
+  resetGenerationStep(tracker);
+}
+
+export function readTurnGenerationMetrics(
+  tracker: StepGenerationTracker,
+): TurnGenerationMetrics | undefined {
+  if (tracker.completedDurationMs <= 0 || tracker.completedOutputTokens <= 0) {
+    return undefined;
+  }
+  return {
+    generationDurationMs: tracker.completedDurationMs,
+    generationOutputTokens: tracker.completedOutputTokens,
+  };
+}
+
+export function readLiveTurnGenerationMetrics(
+  tracker: StepGenerationTracker,
+): LiveTurnGenerationMetrics | undefined {
+  if (tracker.completedDurationMs <= 0 || tracker.completedOutputTokens <= 0) {
+    return undefined;
+  }
+  return {
+    turnGenerationDurationMs: tracker.completedDurationMs,
+    turnGenerationOutputTokens: tracker.completedOutputTokens,
+  };
+}

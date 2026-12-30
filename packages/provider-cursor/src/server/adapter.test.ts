@@ -417,6 +417,111 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect.each(["model-call-completed", "turn-ended"] as const)(
+    "tracks active Cursor generation duration excluding TTFT and tool time (%s)",
+    (usageMode) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCursorHarness({
+          onSend: ({ emitDelta, agentId, runId }) =>
+            Effect.succeed({
+              agentId,
+              runId,
+              wait: Effect.gen(function* () {
+                // Step 1: 2s TTFT, 1s streaming before tool execution, then 6s tool run.
+                yield* emitDelta({ type: "step-started", stepId: 1 });
+                yield* TestClock.adjust("2 seconds");
+                yield* emitDelta({ type: "thinking-delta", text: "Checking" });
+                yield* TestClock.adjust("500 millis");
+                yield* emitDelta({ type: "text-delta", text: "Running tool." });
+                yield* TestClock.adjust("200 millis");
+                yield* emitDelta({
+                  type: "partial-tool-call",
+                  callId: "tool-1",
+                  modelCallId: "mc-1",
+                  toolCall: {
+                    type: "read",
+                    args: { path: "README.md" },
+                  },
+                });
+                yield* TestClock.adjust("300 millis");
+                yield* emitDelta({
+                  type: "tool-call-started",
+                  callId: "tool-1",
+                  modelCallId: "mc-1",
+                  toolCall: {
+                    type: "read",
+                    args: { path: "README.md" },
+                  },
+                });
+                yield* TestClock.adjust("6 seconds");
+                yield* emitDelta({
+                  type: "tool-call-completed",
+                  callId: "tool-1",
+                  modelCallId: "mc-1",
+                  toolCall: {
+                    type: "read",
+                    args: { path: "README.md" },
+                    result: {
+                      status: "success",
+                      value: { content: "hi", totalLines: 1, fileSize: 2 },
+                    },
+                  },
+                });
+                if (usageMode === "model-call-completed") {
+                  yield* emitDelta({
+                    type: "model-call-completed",
+                    modelCallId: "mc-1",
+                    usage: {
+                      inputTokens: 1_000,
+                      outputTokens: 120,
+                      cacheReadTokens: 0,
+                      cacheWriteTokens: 0,
+                    },
+                  });
+                }
+
+                // Step 2: 1.5s TTFT, 500ms answer streaming.
+                yield* TestClock.adjust("1500 millis");
+                yield* emitDelta({ type: "text-delta", text: "Done." });
+                yield* TestClock.adjust("500 millis");
+                yield* emitDelta({ type: "step-completed", stepId: 2, stepDurationMs: 500 });
+                if (usageMode === "model-call-completed") {
+                  yield* emitDelta({
+                    type: "model-call-completed",
+                    modelCallId: "mc-2",
+                    usage: {
+                      inputTokens: 1_200,
+                      outputTokens: 80,
+                      cacheReadTokens: 0,
+                      cacheWriteTokens: 0,
+                    },
+                  });
+                }
+                yield* emitDelta({
+                  type: "turn-ended",
+                  usage: {
+                    inputTokens: 2_200,
+                    outputTokens: 200,
+                    cacheReadTokens: 0,
+                    cacheWriteTokens: 0,
+                  },
+                });
+                return cursorRunResult("finished", { id: runId });
+              }),
+              cancel: Effect.void,
+            }),
+        });
+        yield* thread.turn("Inspect.");
+        const completed = harness.providerTurns().find((t) => t.completedAt !== null);
+        assert.deepInclude(completed?.turnTokenUsage, {
+          usageStatus: "complete",
+          outputTokens: 200,
+          generationDurationMs: 1_500,
+          generationOutputTokens: 200,
+        });
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("[#65694] lets a run continue past consecutive server-side tool steps", () =>
     Effect.gen(function* () {
       let cancelled = false;

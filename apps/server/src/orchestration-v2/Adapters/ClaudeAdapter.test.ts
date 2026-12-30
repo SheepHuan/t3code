@@ -14317,6 +14317,184 @@ describe("ClaudeAdapter fork customizations", () => {
       );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it.effect(
+    "tracks active generation duration across streamed Claude messages excluding TTFT, tools, and retries",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* h.startTurn("Inspect and reply.");
+        const streamFrame = (event: unknown, uuid: string): SDKMessage =>
+          ({
+            type: "stream_event",
+            event,
+            uuid,
+            session_id: NATIVE_SESSION,
+            parent_tool_use_id: null,
+          }) as unknown as SDKMessage;
+
+        // Message 1: 3s TTFT before first delta, 1.5s active streaming, then a 10s tool execution gap.
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "message_start",
+              message: {
+                id: "msg_gen_1",
+                usage: {
+                  input_tokens: 1_000,
+                  output_tokens: 1,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                },
+              },
+            },
+            "00000000-0000-4000-8000-000000000701",
+          ),
+        );
+        yield* TestClock.adjust("3 seconds");
+        yield* h.claude.emit(
+          streamFrame(
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            "00000000-0000-4000-8000-000000000702",
+          ),
+        );
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Checking" },
+            },
+            "00000000-0000-4000-8000-000000000703",
+          ),
+        );
+        yield* TestClock.adjust("1500 millis");
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "message_delta",
+              delta: { stop_reason: "tool_use", stop_sequence: null },
+              usage: { output_tokens: 300 },
+            },
+            "00000000-0000-4000-8000-000000000704",
+          ),
+        );
+        yield* h.claude.emit(
+          streamFrame({ type: "message_stop" }, "00000000-0000-4000-8000-000000000705"),
+        );
+
+        // Simulated 10s tool execution + failed API retry attempt discarded before message 2.
+        yield* TestClock.adjust("10 seconds");
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "message_start",
+              message: { id: "msg_gen_retried", usage: { input_tokens: 1_200, output_tokens: 1 } },
+            },
+            "00000000-0000-4000-8000-000000000706",
+          ),
+        );
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "aborted" },
+            },
+            "00000000-0000-4000-8000-000000000707",
+          ),
+        );
+        yield* TestClock.adjust("4 seconds");
+        yield* h.claude.emit({
+          type: "system",
+          subtype: "api_retry",
+          attempt: 1,
+          max_retries: 3,
+          retry_delay_ms: 500,
+          error_status: 529,
+          error: "overloaded",
+          uuid: "00000000-0000-4000-8000-000000000708",
+          session_id: NATIVE_SESSION,
+        } as unknown as SDKMessage);
+
+        // Message 2: 2s TTFT, 500ms active streaming.
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "message_start",
+              message: { id: "msg_gen_2", usage: { input_tokens: 1_200, output_tokens: 1 } },
+            },
+            "00000000-0000-4000-8000-000000000709",
+          ),
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* h.claude.emit(
+          streamFrame(
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            "00000000-0000-4000-8000-000000000710",
+          ),
+        );
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Done." },
+            },
+            "00000000-0000-4000-8000-000000000711",
+          ),
+        );
+        yield* TestClock.adjust("500 millis");
+        yield* h.claude.emit(
+          streamFrame(
+            {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn", stop_sequence: null },
+              usage: { output_tokens: 100 },
+            },
+            "00000000-0000-4000-8000-000000000712",
+          ),
+        );
+        yield* h.claude.emit(
+          streamFrame({ type: "message_stop" }, "00000000-0000-4000-8000-000000000713"),
+        );
+        yield* h.claude.emit(
+          F.result({
+            result: "Done.",
+            usage: {
+              input_tokens: 2_200,
+              output_tokens: 400,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          }),
+        );
+        yield* h.awaitTerminal(1);
+
+        const liveTokenUsages = h.harness
+          .eventsOf("provider_turn.updated")
+          .flatMap((e) =>
+            e.providerTurn.tokenUsage?.turnGenerationDurationMs !== undefined
+              ? [e.providerTurn.tokenUsage]
+              : [],
+          );
+        assert.deepEqual(
+          liveTokenUsages.map((u) => [u.turnGenerationDurationMs, u.turnGenerationOutputTokens]),
+          [
+            [1_500, 300],
+            [1_500, 300],
+            [1_500, 300],
+            [2_000, 400],
+          ],
+        );
+        assert.deepInclude(h.lastProviderTurn().turnTokenUsage, {
+          usageStatus: "complete",
+          outputTokens: 400,
+          generationDurationMs: 2_000,
+          generationOutputTokens: 400,
+        });
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("ClaudeAdapter managed skills local plugin projection and warm session policy", () => {
