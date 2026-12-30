@@ -346,6 +346,37 @@ describe("CodexAdapter runtime policy", () => {
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+
+      const childParams = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-child-context",
+        codexInput: [{ type: "text", text: "audit file" }],
+        runtimePolicy: policy,
+        modelSelection,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+        deviceToolsAvailable: false,
+        role: "child",
+      });
+      assert.isUndefined(childParams.additionalContext?.["t3_code_orchestration_02"]);
+      assert.include(
+        childParams.additionalContext?.["t3_code_orchestration_01"]?.value ?? "",
+        "## T3 Code delegated child",
+      );
+
+      const trackedParams = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-tracked-context",
+        codexInput: [{ type: "text", text: "ship issue" }],
+        runtimePolicy: policy,
+        modelSelection,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+        deviceToolsAvailable: false,
+        delivery: "tracked",
+      });
+      assert.include(
+        trackedParams.additionalContext?.["t3_code_orchestration_03"]?.value ?? "",
+        "work_item_update_delivery_scope",
+      );
     }),
   );
 });

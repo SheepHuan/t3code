@@ -176,6 +176,12 @@ import {
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
+  resolveInstructionDeliveryMode,
+  resolveInstructionRole,
+  type InstructionDeliveryMode,
+  type InstructionRole,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
   describeMcpElicitation,
   persistableCodexMcpTool,
   toMcpElicitationResponse,
@@ -1048,6 +1054,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly deviceToolsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly nativeSubagents?: boolean;
+    readonly role?: InstructionRole;
+    readonly delivery?: InstructionDeliveryMode;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
@@ -1088,6 +1096,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
               nativeSubagents: input.nativeSubagents ?? input.subscriptionSharing !== true,
+              ...(input.role === undefined ? {} : { role: input.role }),
+              ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
             },
           )
         : undefined;
@@ -10222,6 +10232,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeSubagents:
                 (yield* subagentDelegationMode) === "native" &&
                 codexConnectionMode(adapterOptions.settings) !== "chatgpt",
+              role: resolveInstructionRole(turnInput.appThread, mcpSession),
+              delivery: resolveInstructionDeliveryMode(turnInput.appThread),
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
