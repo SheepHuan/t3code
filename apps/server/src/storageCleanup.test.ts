@@ -399,7 +399,7 @@ const cleanupFixture = (
     }> = [];
     let workspaceReferenceQueries = 0;
     let beforeGitExecute:
-      | ((input: GitVcsDriver.ExecuteGitInput) => Effect.Effect<void>)
+      | ((input: GitVcsDriver.ExecuteGitInput) => Effect.Effect<void, GitCommandError>)
       | undefined;
     let afterGitExecute: ((input: GitVcsDriver.ExecuteGitInput) => Effect.Effect<void>) | undefined;
     // The real query only returns references owned by unarchived, undeleted threads.
@@ -620,6 +620,13 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        getCleanupThreadSnapshot: () =>
+          Effect.gen(function* () {
+            snapshotReads++;
+            snapshotInputs.push({ archivedScope: "worktree-backed" });
+            yield* onSnapshotRead;
+            return { threads: threads.filter((thread) => thread.deletedAt === null) };
+          }),
         getShellSnapshot: (input?: { location?: string; archivedScope?: string }) =>
           Effect.gen(function* () {
             snapshotReads++;
@@ -986,7 +993,9 @@ const cleanupFixture = (
         projectRoots = roots;
       },
       setBeforeGitExecute: (
-        hook: ((input: GitVcsDriver.ExecuteGitInput) => Effect.Effect<void>) | undefined,
+        hook:
+          | ((input: GitVcsDriver.ExecuteGitInput) => Effect.Effect<void, GitCommandError>)
+          | undefined,
       ) => {
         beforeGitExecute = hook;
       },
@@ -13233,6 +13242,112 @@ it.effect(
           "parent-feature",
         ]);
         expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "prewarms workspace localChanges concurrently and retries prewarm failures in the main loop",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeUnchanged: true,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const second = `${fixture.config.worktreesDir}/second`;
+        yield* command(repo, ["worktree", "add", "-b", "second", second]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "feature edit\n");
+        yield* fs.writeFileString(`${second}/tracked.txt`, "second edit\n");
+        const realFirst = yield* fs.realPath(worktree);
+        const realSecond = yield* fs.realPath(second);
+        const makeSingleWorkspace = (id: string, checkoutRoot: string, launchBranch: string) => {
+          const base = workspaceFixture();
+          return {
+            ...base,
+            id: WorkspaceRevisionId.make(id),
+            projectId: ProjectId.make("project-1"),
+            resources: [{ ...base.resources[0]!, checkoutRoot }],
+            bindings: [
+              {
+                ...base.bindings[0]!,
+                sourcePathAtBind: repo,
+                executionPath: checkoutRoot,
+                launchBranch,
+              },
+            ],
+          };
+        };
+        const settledAt = at(-2 * DAY_MS);
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "feature",
+            worktreePath: realFirst,
+            workspace: makeSingleWorkspace("workspace:local-1", realFirst, "feature"),
+            status: "completed",
+            settledAt,
+            updatedAt: settledAt,
+          }),
+          shell({
+            id: ThreadId.make("thread-2"),
+            branch: "second",
+            worktreePath: realSecond,
+            workspace: makeSingleWorkspace("workspace:local-2", realSecond, "second"),
+            status: "completed",
+            settledAt,
+            updatedAt: settledAt,
+          }),
+        ]);
+
+        const started = yield* Queue.unbounded<string>();
+        const release = yield* Deferred.make<void>();
+        const localChangesCwds: string[] = [];
+        let failedPrewarm = false;
+        fixture.setBeforeGitExecute((input) => {
+          if (input.operation !== "StorageCleanup.localChanges") return Effect.void;
+          localChangesCwds.push(input.cwd);
+          if (localChangesCwds.length > 2) return Effect.void;
+          return Queue.offer(started, input.cwd).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(
+              input.cwd === realFirst && !failedPrewarm
+                ? (() => {
+                    failedPrewarm = true;
+                    return Effect.fail(
+                      new GitCommandError({
+                        operation: input.operation,
+                        command: "git",
+                        cwd: input.cwd,
+                        detail: "simulated prewarm local changes failure",
+                      }),
+                    );
+                  })()
+                : Effect.void,
+            ),
+          );
+        });
+
+        const sweep = yield* fixture.service.runNow.pipe(Effect.forkChild());
+        const firstStarted = yield* Queue.take(started);
+        const secondStarted = yield* Queue.take(started);
+        expect(new Set([firstStarted, secondStarted])).toEqual(new Set([realFirst, realSecond]));
+        yield* Deferred.succeed(release, undefined);
+        const report = yield* Fiber.join(sweep);
+        expect(report.counts.failed).toBe(0);
+        expect(fixture.workspaceRemovals()).toBe(0);
+        expect(
+          report.entries
+            .filter((entry) => entry.kind === "worktree")
+            .map((entry) => [entry.outcome, entry.reason]),
+        ).toEqual([
+          ["kept", "Has uncommitted changes (1 file)"],
+          ["kept", "Has uncommitted changes (1 file)"],
+        ]);
+        expect(localChangesCwds.filter((cwd) => cwd === realFirst)).toHaveLength(2);
+        expect(localChangesCwds.filter((cwd) => cwd === realSecond)).toHaveLength(1);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
