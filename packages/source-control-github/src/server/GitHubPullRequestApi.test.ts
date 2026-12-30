@@ -3762,6 +3762,40 @@ layer("GitHubPullRequestApi.layer", (it) => {
       assert.isFalse(diff.truncated);
       assert.isNotNull(diff.nextCursor);
       assert.strictEqual(mockedExecute.mock.calls.length, 2);
+      expect(callAt(0)).toMatchObject({ kind: "rest", acceptNotAcceptable: true });
+
+      mockedExecute.mockReset();
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output("", false, false, {}, 406)));
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequestFiles(30, 0))));
+      const acceptedFallback = yield* cli.getPullRequestDiff({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      assert.isFalse(acceptedFallback.truncated);
+      assert.isUndefined(acceptedFallback.withheldFilesReadable);
+      assert.isNotNull(acceptedFallback.nextCursor);
+      assert.strictEqual(mockedExecute.mock.calls.length, 2);
+
+      mockedExecute.mockReset();
+      const filesPageFailure = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "getPullRequestDiff",
+        status: 502,
+      });
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output("", false, false, {}, 406)));
+      mockedExecute.mockReturnValueOnce(Effect.fail(filesPageFailure));
+      const failedFallback = yield* Effect.flip(
+        cli.getPullRequestDiff({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        }),
+      );
+      expect(failedFallback).toMatchObject({ _tag: "GitHubApiResponseError", status: 502 });
+      assert.strictEqual(mockedExecute.mock.calls.length, 2);
     }),
   );
 

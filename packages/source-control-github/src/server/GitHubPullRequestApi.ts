@@ -2912,7 +2912,7 @@ export const make = Effect.gen(function* () {
         return Effect.fail(new GitHubDiffCommitError({ cwd: input.cwd }));
       }
       const { owner, name } = parseRepositorySelector(input.repository);
-      const fullDiff = (maxResponseBytes: number) =>
+      const fullDiff = (maxResponseBytes: number, acceptNotAcceptable = false) =>
         api.rest({
           host: input.host,
           operation: "getPullRequestDiff",
@@ -2921,6 +2921,7 @@ export const make = Effect.gen(function* () {
               ? `repos/${owner}/${name}/pulls/${input.number}`
               : `repos/${owner}/${name}/commits/${input.commit}`,
           accept: "application/vnd.github.diff",
+          ...(acceptNotAcceptable ? { acceptNotAcceptable: true } : {}),
           maxResponseBytes,
           timeout: DIFF_TIMEOUT,
         });
@@ -2969,18 +2970,25 @@ export const make = Effect.gen(function* () {
       if (input.commit !== undefined) {
         return readableFirstPage();
       }
-      return fullDiff(DIFF_MAX_OUTPUT_BYTES).pipe(
-        Effect.flatMap((response) =>
-          response.truncated
-            ? readableFirstPage()
-            : Effect.succeed({ patch: response.body, truncated: false, nextCursor: null }),
-        ),
-        // Above 300 changed files (or about 20,000 lines), GitHub returns 406; use the paged
-        // files API. That refusal also covers a single file's read, so none is offered.
-        Effect.catchTags({
-          GitHubApiResponseError: (error) => filesPage(1).pipe(Effect.mapError(() => error)),
-        }),
-      );
+      // Above 300 changed files (or about 20,000 lines), GitHub returns 406; use the paged
+      // files API. That refusal also covers a single file's read, so none is offered.
+      return Effect.gen(function* () {
+        const result = yield* Effect.result(fullDiff(DIFF_MAX_OUTPUT_BYTES, true));
+        if (Result.isFailure(result)) {
+          const error = result.failure;
+          if (error._tag === "GitHubApiResponseError") {
+            return yield* filesPage(1).pipe(Effect.mapError(() => error));
+          }
+          return yield* error;
+        }
+        const response = result.success;
+        if (response.status === 406) {
+          return yield* filesPage(1);
+        }
+        return response.truncated
+          ? yield* readableFirstPage()
+          : { patch: response.body, truncated: false, nextCursor: null };
+      });
     }),
 
     getPullRequestDiffFileContents,
