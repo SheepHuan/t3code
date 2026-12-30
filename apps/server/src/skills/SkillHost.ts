@@ -188,7 +188,7 @@ const make = Effect.gen(function* () {
       bound.some((target) => target.id === "directory:shared") ||
       boundDirectories.has(sharedDirectory)
     ) {
-      yield* providers.refresh();
+      yield* providers.refresh(undefined, { fresh: true });
       return;
     }
     const ids = new Set<ProviderInstanceId>(
@@ -214,7 +214,9 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    yield* Effect.forEach([...ids], (id) => providers.refreshInstance(id), { discard: true });
+    yield* Effect.forEach([...ids], (id) => providers.refreshInstance(id, { fresh: true }), {
+      discard: true,
+    });
   });
   const discovered = providers.getProviders.pipe(
     Effect.map((entries) =>

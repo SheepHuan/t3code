@@ -4361,6 +4361,217 @@ it.layer(
       }),
     );
 
+    it.effect("runs one trailing probe when fresh refreshes overlap an in-flight probe", () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const claudeDriver = ProviderDriverKind.make("claudeAgent");
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const baseProvider = {
+          instanceId,
+          driver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-10T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        } as const satisfies ServerProvider;
+        const claudeProvider = {
+          ...baseProvider,
+          instanceId: claudeInstanceId,
+          driver: claudeDriver,
+          version: "2.0.0",
+        } as const satisfies ServerProvider;
+        const v1 = { ...baseProvider, version: "1.0.1" } as const satisfies ServerProvider;
+        const v2 = { ...baseProvider, version: "1.0.2" } as const satisfies ServerProvider;
+        const v3 = { ...baseProvider, version: "1.0.3" } as const satisfies ServerProvider;
+        const probeStarted = [
+          yield* Deferred.make<void>(),
+          yield* Deferred.make<void>(),
+          yield* Deferred.make<void>(),
+        ] as const;
+        const releaseProbe = [
+          yield* Deferred.make<void>(),
+          yield* Deferred.make<void>(),
+          yield* Deferred.make<void>(),
+        ] as const;
+        const probeResults = [v1, v2, v3] as const;
+        const currentSnapshot = yield* Ref.make<ServerProvider>(baseProvider);
+        const refreshCalls = yield* Ref.make(0);
+        const claudeProbeStarted = yield* Deferred.make<void>();
+        const releaseClaudeProbe = yield* Deferred.make<void>();
+        const claudeRefreshCalls = yield* Ref.make(0);
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: {
+            driverKind: driver,
+            continuationKey: "codex:instance:codex",
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: driver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Ref.get(currentSnapshot),
+            refresh: Effect.gen(function* () {
+              const index = yield* Ref.getAndUpdate(refreshCalls, (count) => count + 1);
+              yield* Deferred.succeed(probeStarted[index]!, undefined);
+              yield* Deferred.await(releaseProbe[index]!);
+              if (index === 0) {
+                return yield* Effect.die("stale probe crashed");
+              }
+              const next = probeResults[index]!;
+              yield* Ref.set(currentSnapshot, next);
+              return next;
+            }),
+            streamChanges: Stream.empty,
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const claudeInstance = {
+          instanceId: claudeInstanceId,
+          driverKind: claudeDriver,
+          continuationIdentity: {
+            driverKind: claudeDriver,
+            continuationKey: "claudeAgent:instance:claudeAgent",
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            resolveMaintenance: () =>
+              Effect.succeed(
+                makeManualOnlyProviderMaintenanceCapabilities({
+                  provider: claudeDriver,
+                  packageName: null,
+                }),
+              ),
+            getSnapshot: Effect.succeed(claudeProvider),
+            refresh: Effect.gen(function* () {
+              const count = yield* Ref.getAndUpdate(claudeRefreshCalls, (c) => c + 1);
+              if (count === 0) {
+                yield* Deferred.succeed(claudeProbeStarted, undefined);
+                yield* Deferred.await(releaseClaudeProbe);
+              }
+              return claudeProvider;
+            }),
+            streamChanges: Stream.empty,
+            applyUsageLimits: () => Effect.void,
+          },
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: {} as ProviderInstance["textGeneration"],
+        } satisfies ProviderInstance;
+        const instanceRegistryLayer = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (requestedId) =>
+              Effect.succeed(
+                requestedId === instanceId
+                  ? instance
+                  : requestedId === claudeInstanceId
+                    ? claudeInstance
+                    : undefined,
+              ),
+            listInstances: Effect.succeed([instance, claudeInstance]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+          },
+        );
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const runtimeServices = yield* Layer.build(
+          ProviderRegistry.layer.pipe(
+            Layer.provide(layerUnusedMutator),
+            Layer.provide(layerModelManifest),
+            Layer.provideMerge(instanceRegistryLayer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-fresh-refresh-",
+              }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ).pipe(Scope.provide(scope));
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          // Start ordinary (non-fresh) probes on both instances.
+          const claudeOrdinary = yield* registry
+            .refreshInstance(claudeInstanceId)
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(claudeProbeStarted);
+
+          const first = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+          yield* Deferred.await(probeStarted[0]);
+          const second = yield* registry
+            .refreshInstance(instanceId, { fresh: true })
+            .pipe(Effect.forkChild);
+          const third = yield* registry
+            .refreshInstance(instanceId, { fresh: true })
+            .pipe(Effect.forkChild);
+          for (let index = 0; index < 20; index++) yield* Effect.yieldNow;
+          assert.strictEqual(yield* Ref.get(refreshCalls), 1);
+
+          // An ordinary refresh() must not treat claude's unrelated probe as stale just because codex bumped fresh.
+          const ordinaryAll = yield* registry.refresh().pipe(Effect.forkChild);
+          for (let index = 0; index < 20; index++) yield* Effect.yieldNow;
+
+          // Even when the stale first probe crashes, overlapping fresh callers recover and share one trailing probe.
+          yield* Deferred.succeed(releaseProbe[0], undefined);
+          yield* Fiber.join(first);
+
+          yield* Deferred.await(probeStarted[1]);
+          assert.strictEqual(yield* Ref.get(claudeRefreshCalls), 1);
+          yield* Deferred.succeed(releaseClaudeProbe, undefined);
+          yield* Fiber.join(claudeOrdinary);
+
+          const freshAll = yield* registry
+            .refresh(undefined, { fresh: true })
+            .pipe(Effect.forkChild);
+          for (let index = 0; index < 20; index++) yield* Effect.yieldNow;
+          assert.strictEqual(yield* Ref.get(refreshCalls), 2);
+
+          yield* Deferred.succeed(releaseProbe[1], undefined);
+          expect(yield* Fiber.join(second)).toEqual(
+            expect.arrayContaining([expect.objectContaining(v2)]),
+          );
+          expect(yield* Fiber.join(third)).toEqual(
+            expect.arrayContaining([expect.objectContaining(v2)]),
+          );
+          yield* Fiber.join(ordinaryAll);
+          assert.strictEqual(yield* Ref.get(claudeRefreshCalls), 1);
+
+          // A fresh untargeted refresh overlapping a targeted probe runs a trailing probe on all instances.
+          yield* Deferred.await(probeStarted[2]);
+          yield* Deferred.succeed(releaseProbe[2], undefined);
+          expect(yield* Fiber.join(freshAll)).toEqual(
+            expect.arrayContaining([expect.objectContaining(v3)]),
+          );
+          assert.strictEqual(yield* Ref.get(refreshCalls), 3);
+          assert.strictEqual(yield* Ref.get(claudeRefreshCalls), 2);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
     it.effect("ignores a probe from an instance that settings replaced mid-refresh", () =>
       Effect.gen(function* () {
         const scenario = Effect.fn(function* (

@@ -215,7 +215,10 @@ it.effect("reads skill targets from live provider instances", () =>
 it.effect("refreshes provider skill discoveries after a shared location changes", () =>
   Effect.gen(function* () {
     const cached = yield* Ref.make<ReadonlyArray<ServerProvider>>([]);
-    const refreshedInstances = yield* Ref.make<ReadonlyArray<string>>([]);
+    const refreshedAllFresh = yield* Ref.make<ReadonlyArray<boolean>>([]);
+    const refreshedInstances = yield* Ref.make<
+      ReadonlyArray<{ readonly id: string; readonly fresh: boolean }>
+    >([]);
     const provider = yield* decodeProvider({
       instanceId: "codex",
       driver: "codex",
@@ -241,9 +244,16 @@ it.effect("refreshes provider skill discoveries after a shared location changes"
           Layer.provide(
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Ref.get(cached),
-              refresh: () => Ref.set(cached, [provider]).pipe(Effect.as([provider])),
-              refreshInstance: (id) =>
-                Ref.update(refreshedInstances, (items) => [...items, id]).pipe(Effect.as([])),
+              refresh: (_provider, options) =>
+                Ref.update(refreshedAllFresh, (items) => [...items, options?.fresh === true]).pipe(
+                  Effect.andThen(Ref.set(cached, [provider])),
+                  Effect.as([provider]),
+                ),
+              refreshInstance: (id, options) =>
+                Ref.update(refreshedInstances, (items) => [
+                  ...items,
+                  { id, fresh: options?.fresh === true },
+                ]).pipe(Effect.as([])),
             }),
           ),
           Layer.provide(
@@ -278,13 +288,15 @@ it.effect("refreshes provider skill discoveries after a shared location changes"
     expect(yield* host.discovered).toEqual([
       { name: "review", path: "/fixture/.agents/skills/review/SKILL.md", provider: "codex" },
     ]);
+    expect(yield* Ref.get(refreshedAllFresh)).toEqual([true]);
     yield* host.refresh([
       { id: "custom-gemini", label: "Custom", directory: "/fixture/.gemini/config/skills" },
     ]);
-    expect((yield* Ref.get(refreshedInstances)).toSorted()).toEqual([
+    expect((yield* Ref.get(refreshedInstances)).map((entry) => entry.id).toSorted()).toEqual([
       "antigravity",
       "antigravity-work",
     ]);
+    expect((yield* Ref.get(refreshedInstances)).every((entry) => entry.fresh)).toBe(true);
     yield* Ref.set(refreshedInstances, []);
     yield* host.refresh([
       {
@@ -293,9 +305,10 @@ it.effect("refreshes provider skill discoveries after a shared location changes"
         directory: "/fixture/.gemini/antigravity-cli/skills",
       },
     ]);
-    expect((yield* Ref.get(refreshedInstances)).toSorted()).toEqual([
+    expect((yield* Ref.get(refreshedInstances)).map((entry) => entry.id).toSorted()).toEqual([
       "antigravity",
       "antigravity-work",
     ]);
+    expect((yield* Ref.get(refreshedInstances)).every((entry) => entry.fresh)).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

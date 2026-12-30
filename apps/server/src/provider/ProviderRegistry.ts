@@ -74,11 +74,13 @@ export class ProviderRegistry extends Context.Service<
 
     readonly refresh: (
       provider?: ProviderDriverKind,
+      options?: { readonly fresh?: boolean },
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Unknown instance ids return the cached list without error. */
     readonly refreshInstance: (
       instanceId: ProviderInstanceId,
+      options?: { readonly fresh?: boolean },
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Re-reads secret-backed environments first, so a fixed secret applies without a restart. */
@@ -941,55 +943,124 @@ export const layer = Layer.effect(
       });
     });
 
+    interface RefreshGenerations {
+      readonly seq: number;
+      readonly global: number;
+      readonly byInstance: ReadonlyMap<ProviderInstanceId, number>;
+    }
+    const refreshGenerationsRef = yield* Ref.make<RefreshGenerations>({
+      seq: 0,
+      global: 0,
+      byInstance: new Map(),
+    });
+    const bumpGlobalRefreshGeneration = Ref.modify(refreshGenerationsRef, (state) => {
+      const seq = state.seq + 1;
+      return [seq, { ...state, seq, global: seq }] as const;
+    });
+    const bumpInstanceRefreshGeneration = (instanceId: ProviderInstanceId) =>
+      Ref.modify(refreshGenerationsRef, (state) => {
+        const seq = state.seq + 1;
+        const byInstance = new Map(state.byInstance);
+        byInstance.set(instanceId, seq);
+        return [seq, { ...state, seq, byInstance }] as const;
+      });
+    const requiredInstanceGeneration = (
+      state: RefreshGenerations,
+      instanceId: ProviderInstanceId,
+    ) => Math.max(state.global, state.byInstance.get(instanceId) ?? 0);
+
     interface RefreshOneInFlight {
       readonly instance: ProviderInstance;
       readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
+      readonly generation: number;
     }
-    type RefreshOneClaim =
-      | {
-          readonly kind: "join";
-          readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
-        }
-      | {
-          readonly kind: "owner";
-          readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
-        };
+    type RefreshOneClaim = {
+      readonly kind: "join" | "owner" | "wait-stale";
+      readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
+    };
     const refreshOneInFlightRef = yield* Ref.make<
       ReadonlyMap<ProviderInstanceId, RefreshOneInFlight>
     >(new Map());
 
-    // One probe per live instance at a time: concurrent target/untargeted refreshes share it.
-    const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
-      const claimed = yield* Ref.modify(
-        refreshOneInFlightRef,
-        (
-          inFlight,
-        ): readonly [RefreshOneClaim, ReadonlyMap<ProviderInstanceId, RefreshOneInFlight>] => {
-          const existing = inFlight.get(instance.instanceId);
-          if (existing !== undefined && existing.instance === instance) {
-            return [{ kind: "join", completion: existing.completion }, inFlight];
-          }
-          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
-          const next = new Map(inFlight);
-          next.set(instance.instanceId, { instance, completion });
-          return [{ kind: "owner", completion }, next];
-        },
+    // One probe per live instance at a time; fresh callers wait out an older probe so post-write scans run.
+    const refreshOneSource = Effect.fn("refreshOneSource")(function* (
+      instance: ProviderInstance,
+      minGeneration?: number,
+    ) {
+      let currentInstance = instance;
+      const initialState = yield* Ref.get(refreshGenerationsRef);
+      const targetGeneration = Math.max(
+        minGeneration ?? 0,
+        requiredInstanceGeneration(initialState, currentInstance.instanceId),
       );
-      if (claimed.kind === "join") {
+      while (true) {
+        const claimed = yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const currentSeq = (yield* Ref.get(refreshGenerationsRef)).seq;
+            const claim = yield* Ref.modify(
+              refreshOneInFlightRef,
+              (
+                inFlight,
+              ): readonly [
+                RefreshOneClaim,
+                ReadonlyMap<ProviderInstanceId, RefreshOneInFlight>,
+              ] => {
+                const existing = inFlight.get(currentInstance.instanceId);
+                if (existing !== undefined && existing.instance === currentInstance) {
+                  return [
+                    {
+                      kind: existing.generation >= targetGeneration ? "join" : "wait-stale",
+                      completion: existing.completion,
+                    },
+                    inFlight,
+                  ];
+                }
+                const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+                const next = new Map(inFlight);
+                next.set(currentInstance.instanceId, {
+                  instance: currentInstance,
+                  completion,
+                  generation: currentSeq,
+                });
+                return [{ kind: "owner", completion }, next];
+              },
+            );
+            if (claim.kind === "owner") {
+              const { completion } = claim;
+              const activeInstance = currentInstance;
+              yield* Effect.interruptible(refreshOneSourceProbe(activeInstance)).pipe(
+                Effect.onExit((exit) =>
+                  Ref.update(refreshOneInFlightRef, (inFlight) =>
+                    inFlight.get(activeInstance.instanceId)?.completion === completion
+                      ? new Map(
+                          [...inFlight].filter(
+                            ([instanceId]) => instanceId !== activeInstance.instanceId,
+                          ),
+                        )
+                      : inFlight,
+                  ).pipe(Effect.andThen(Deferred.done(completion, exit))),
+                ),
+                Effect.forkDetach,
+              );
+            }
+            return claim;
+          }),
+        );
+        if (claimed.kind === "wait-stale") {
+          yield* Deferred.await(claimed.completion).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
+            ),
+          );
+          const latest = (yield* Ref.get(liveSubsRef)).get(currentInstance.instanceId);
+          if (latest === undefined) {
+            return yield* Ref.get(providersRef);
+          }
+          currentInstance = latest;
+          continue;
+        }
         return yield* Deferred.await(claimed.completion);
       }
-      const { completion } = claimed;
-      yield* refreshOneSourceProbe(instance).pipe(
-        Effect.onExit((exit) =>
-          Ref.update(refreshOneInFlightRef, (inFlight) =>
-            inFlight.get(instance.instanceId)?.completion === completion
-              ? new Map([...inFlight].filter(([instanceId]) => instanceId !== instance.instanceId))
-              : inFlight,
-          ).pipe(Effect.andThen(Deferred.done(completion, exit))),
-        ),
-        Effect.forkDetach,
-      );
-      return yield* Deferred.await(completion);
     });
 
     type RefreshAllCompletion = Deferred.Deferred<ReadonlyArray<ServerProvider>>;
@@ -1024,7 +1095,6 @@ export const layer = Layer.effect(
       ),
       Effect.cachedWithTTL(Duration.seconds(10)),
     );
-    const cacheGenerationRef = yield* Ref.make(0);
     const refreshAllInFlightRef = yield* Ref.make<
       Option.Option<{ readonly completion: RefreshAllCompletion; readonly generation: number }>
     >(Option.none());
@@ -1032,111 +1102,132 @@ export const layer = Layer.effect(
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
-    const refreshAll = Effect.fn("refreshAll")(function* () {
+    const refreshAll = Effect.fn("refreshAll")(function* (options?: { readonly fresh?: boolean }) {
+      const targetGeneration =
+        options?.fresh === true
+          ? yield* bumpGlobalRefreshGeneration
+          : (yield* Ref.get(refreshGenerationsRef)).global;
       yield* refreshHostPath;
-      const targetGeneration = yield* Ref.get(cacheGenerationRef);
       while (true) {
-        const currentGeneration = yield* Ref.get(cacheGenerationRef);
-        const claimed = yield* Ref.modify(
-          refreshAllInFlightRef,
-          (
-            inFlight,
-          ): readonly [
-            {
-              readonly kind: "owner" | "join" | "wait-stale";
-              readonly completion: RefreshAllCompletion;
-            },
-            Option.Option<{
-              readonly completion: RefreshAllCompletion;
-              readonly generation: number;
-            }>,
-          ] => {
-            if (Option.isSome(inFlight)) {
-              return [
-                {
-                  kind: inFlight.value.generation >= targetGeneration ? "join" : "wait-stale",
-                  completion: inFlight.value.completion,
-                },
+        const claimed = yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const currentGeneration = (yield* Ref.get(refreshGenerationsRef)).seq;
+            const claim = yield* Ref.modify(
+              refreshAllInFlightRef,
+              (
                 inFlight,
-              ];
-            }
-            const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
-            return [
-              { kind: "owner", completion },
-              Option.some({ completion, generation: currentGeneration }),
-            ];
-          },
-        );
-        if (claimed.kind === "wait-stale") {
-          // A pass started before `invalidateModelCaches` may have already read stale caches.
-          // Wait for it to finish, then start or join a fresh pass for `targetGeneration`.
-          yield* Deferred.await(claimed.completion).pipe(Effect.catchDefect(() => Effect.void));
-          continue;
-        }
-        if (claimed.kind === "owner") {
-          // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
-          // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
-          yield* manifestService.current.pipe(
-            Effect.flatMap(({ updatedAt }) =>
-              syncLiveSourcesAndContinue.pipe(
-                Effect.andThen(Ref.get(liveSubsRef)),
-                Effect.flatMap((instances) =>
-                  Effect.forEach(
-                    instances.values(),
-                    (instance) =>
-                      refreshOneSource(instance).pipe(
-                        Effect.catchCause((cause) => {
-                          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-                          return Effect.logWarning(
-                            "provider refresh failed; preserving cached snapshot",
-                            {
-                              instanceId: instance.instanceId,
-                              cause: Cause.pretty(cause),
-                            },
-                          );
-                        }),
-                      ),
+              ): readonly [
+                {
+                  readonly kind: "owner" | "join" | "wait-stale";
+                  readonly completion: RefreshAllCompletion;
+                },
+                Option.Option<{
+                  readonly completion: RefreshAllCompletion;
+                  readonly generation: number;
+                }>,
+              ] => {
+                if (Option.isSome(inFlight)) {
+                  return [
                     {
-                      concurrency: "unbounded",
-                      discard: true,
+                      kind: inFlight.value.generation >= targetGeneration ? "join" : "wait-stale",
+                      completion: inFlight.value.completion,
                     },
+                    inFlight,
+                  ];
+                }
+                const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+                return [
+                  { kind: "owner", completion },
+                  Option.some({ completion, generation: currentGeneration }),
+                ];
+              },
+            );
+            if (claim.kind === "owner") {
+              // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
+              // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
+              yield* Effect.interruptible(
+                manifestService.current.pipe(
+                  Effect.flatMap(({ updatedAt }) =>
+                    syncLiveSourcesAndContinue.pipe(
+                      Effect.andThen(Ref.get(liveSubsRef)),
+                      Effect.flatMap((instances) =>
+                        Effect.forEach(
+                          instances.values(),
+                          (instance) =>
+                            refreshOneSource(instance, targetGeneration).pipe(
+                              Effect.catchCause((cause) => {
+                                if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+                                return Effect.logWarning(
+                                  "provider refresh failed; preserving cached snapshot",
+                                  {
+                                    instanceId: instance.instanceId,
+                                    cause: Cause.pretty(cause),
+                                  },
+                                );
+                              }),
+                            ),
+                          {
+                            concurrency: "unbounded",
+                            discard: true,
+                          },
+                        ),
+                      ),
+                      Effect.andThen(Ref.get(providersRef)),
+                      Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
+                    ),
                   ),
                 ),
-                Effect.andThen(Ref.get(providersRef)),
-                Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
-              ),
+              ).pipe(
+                Effect.onExit((exit) =>
+                  Ref.update(refreshAllInFlightRef, (current) =>
+                    Option.isSome(current) && current.value.completion === claim.completion
+                      ? Option.none()
+                      : current,
+                  ).pipe(Effect.andThen(Deferred.done(claim.completion, exit))),
+                ),
+                Effect.forkDetach,
+              );
+            }
+            return claim;
+          }),
+        );
+        if (claimed.kind === "wait-stale") {
+          // A pass started before a cache invalidation or fresh skill write may have read stale state.
+          // Wait for it to finish, then start or join a fresh pass for `targetGeneration`.
+          yield* Deferred.await(claimed.completion).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
             ),
-            Effect.onExit((exit) =>
-              Ref.update(refreshAllInFlightRef, (current) =>
-                Option.isSome(current) && current.value.completion === claimed.completion
-                  ? Option.none()
-                  : current,
-              ).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
-            ),
-            Effect.forkDetach,
           );
+          continue;
         }
         return yield* Deferred.await(claimed.completion);
       }
     });
 
-    const refresh = Effect.fn("refresh")(function* (provider?: ProviderDriverKind) {
+    const refresh = Effect.fn("refresh")(function* (
+      provider?: ProviderDriverKind,
+      options?: { readonly fresh?: boolean },
+    ) {
       if (provider === undefined) {
-        return yield* refreshAll();
+        return yield* refreshAll(options);
       }
-      return yield* refreshInstance(defaultInstanceIdForDriver(provider));
+      return yield* refreshInstance(defaultInstanceIdForDriver(provider), options);
     });
 
     const refreshInstance = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
+      options?: { readonly fresh?: boolean },
     ) {
+      const targetGeneration =
+        options?.fresh === true ? yield* bumpInstanceRefreshGeneration(instanceId) : undefined;
       yield* refreshHostPath;
       yield* syncLiveSourcesAndContinue;
       const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
       if (!instance) {
         return yield* Ref.get(providersRef);
       }
-      return yield* refreshOneSource(instance);
+      return yield* refreshOneSource(instance, targetGeneration);
     });
 
     const reloadSecretsAndRefresh = Effect.fn("reloadSecretsAndRefresh")(function* (
@@ -1180,7 +1271,9 @@ export const layer = Layer.effect(
       value: string,
     ) {
       const instanceIds = yield* instanceRegistryMutator.applySecret(reference, value);
-      yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
+      yield* Effect.forEach(instanceIds, (instanceId) => refreshInstance(instanceId), {
+        discard: true,
+      });
       return yield* Ref.get(providersRef);
     });
 
@@ -1782,7 +1875,7 @@ export const layer = Layer.effect(
         latestVersions.invalidate,
         { discard: true },
       );
-      yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
+      yield* bumpGlobalRefreshGeneration;
     });
 
     const refreshModelCatalog = Effect.fn("ProviderRegistry.refreshModelCatalog")(function* () {
@@ -1792,7 +1885,7 @@ export const layer = Layer.effect(
         if ((yield* Ref.get(probedManifestUpdatedAt)) === updatedAt) return;
         // A new model usually ships with the CLI release that supports it.
         yield* latestVersions.invalidateAll;
-        yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
+        yield* bumpGlobalRefreshGeneration;
         yield* refreshAll();
       }
     });
@@ -1899,10 +1992,10 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
-      refresh: (provider?: ProviderDriverKind) =>
-        refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshInstance: (instanceId: ProviderInstanceId) =>
-        refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refresh: (provider?: ProviderDriverKind, options?: { readonly fresh?: boolean }) =>
+        refresh(provider, options).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshInstance: (instanceId: ProviderInstanceId, options?: { readonly fresh?: boolean }) =>
+        refreshInstance(instanceId, options).pipe(Effect.catchCause(recoverRefreshFailure)),
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
         reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(
