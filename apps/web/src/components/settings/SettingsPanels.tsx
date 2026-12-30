@@ -1018,7 +1018,7 @@ export function SidebarGeneralSettingsRows() {
   );
 }
 
-export function SkillsInSlashMenuRow() {
+function SkillsInSlashMenuRow() {
   const t = useUiTranslation();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1630,6 +1630,7 @@ function ChatConversationSections() {
             </Select>
           }
         />
+        <SkillsInSlashMenuRow />
       </SettingsSection>
 
       <SettingsSection {...subsection("activity")}>
