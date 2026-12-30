@@ -170,17 +170,19 @@ describe("TagsAndRepositoriesSettings", () => {
 
     await userEvent.click(page.getByRole("button", { name: "New tag" }));
     await userEvent.fill(page.getByRole("textbox", { name: "Tag name" }), "Ops");
+    await userEvent.click(page.getByRole("radio", { name: "Violet" }));
     await userEvent.click(page.getByRole("radio", { name: "Terminal" }));
     await userEvent.click(page.getByRole("button", { name: "Create" }));
     expect(actions.createTag).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "Ops", icon: "terminal", sortOrder: 2 }),
+      expect.objectContaining({ name: "Ops", color: "violet", icon: "terminal", sortOrder: 2 }),
     );
 
-    // Edit Beidou to configure icon and specific default repository.
+    // Edit Beidou to configure color, icon, preferred server, and preferred repository.
     await userEvent.click(page.getByRole("button", { name: "Edit #Beidou" }));
+    await userEvent.click(page.getByRole("radio", { name: "Rose" }));
     await userEvent.click(page.getByRole("radio", { name: "Compass" }));
-    await userEvent.click(page.getByTestId("tag-edit-default-scope-trigger"));
-    await userEvent.click(page.getByRole("option", { name: "Specific repositories" }));
+    await userEvent.click(page.getByTestId("tag-edit-preferred-env-trigger"));
+    await userEvent.click(page.getByRole("option", { name: "GM5pro" }));
     await userEvent.click(
       page.getByTestId("tag-edit-default-repos").getByRole("option", { name: /beidou-fe/ }),
     );
@@ -188,9 +190,11 @@ describe("TagsAndRepositoriesSettings", () => {
     expect(actions.updateTag).toHaveBeenCalledWith(
       expect.objectContaining({
         id: TAG_A,
+        color: "rose",
         icon: "compass",
         draftScopeDefault: {
-          mode: "repositories",
+          mode: "auto",
+          preferredEnvironmentId: ENV_A,
           repositoryKeys: ["repo:beidou-fe"],
         },
       }),

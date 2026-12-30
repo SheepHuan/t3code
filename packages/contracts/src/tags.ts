@@ -83,46 +83,109 @@ export function normalizeTagIconName(value: TagIconName | null | undefined): Tag
   return TagIconName.make(trimmed);
 }
 
+const TagDraftScopeRepositoryKeys = Schema.Array(TrimmedNonEmptyString).check(
+  Schema.isMaxLength(MAX_TAG_DRAFT_SCOPE_REPOSITORIES),
+);
+
+const TagDraftScopePreferenceFields = {
+  preferredEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
+};
+
 export const TagDraftScopeDefault = Schema.Union([
   Schema.Struct({
     mode: Schema.Literal("auto"),
+    ...TagDraftScopePreferenceFields,
+    repositoryKeys: Schema.optionalKey(TagDraftScopeRepositoryKeys),
   }),
   Schema.Struct({
     mode: Schema.Literal("ask"),
+    ...TagDraftScopePreferenceFields,
+    repositoryKeys: Schema.optionalKey(TagDraftScopeRepositoryKeys),
   }),
   Schema.Struct({
     mode: Schema.Literal("scratch"),
+    ...TagDraftScopePreferenceFields,
   }),
   Schema.Struct({
     mode: Schema.Literal("repositories"),
-    repositoryKeys: Schema.Array(TrimmedNonEmptyString).check(
-      Schema.isMaxLength(MAX_TAG_DRAFT_SCOPE_REPOSITORIES),
-    ),
+    ...TagDraftScopePreferenceFields,
+    repositoryKeys: TagDraftScopeRepositoryKeys,
   }),
 ]);
 export type TagDraftScopeDefault = typeof TagDraftScopeDefault.Type;
 
+function normalizePreferredEnvironmentId(
+  value: EnvironmentId | null | undefined,
+): EnvironmentId | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? EnvironmentId.make(trimmed) : null;
+}
+
+function normalizeDraftScopeRepositoryKeys(
+  keys: ReadonlyArray<typeof TrimmedNonEmptyString.Type> | undefined,
+): ReadonlyArray<typeof TrimmedNonEmptyString.Type> {
+  if (keys === undefined || keys.length === 0) return [];
+  return Array.from(new Set(keys.map((key) => key.trim()).filter((key) => key.length > 0)))
+    .sort()
+    .map((key) => TrimmedNonEmptyString.make(key));
+}
+
 export function normalizeTagDraftScopeDefault(
   value: TagDraftScopeDefault | null | undefined,
 ): TagDraftScopeDefault | null {
-  if (value == null || value.mode === "auto") return null;
+  if (value == null) return null;
+  const preferredEnvironmentId = normalizePreferredEnvironmentId(value.preferredEnvironmentId);
+  const envField = preferredEnvironmentId === null ? {} : { preferredEnvironmentId };
+  if (value.mode === "scratch") {
+    return { mode: "scratch", ...envField };
+  }
+  const repositoryKeys = normalizeDraftScopeRepositoryKeys(value.repositoryKeys);
   if (value.mode === "repositories") {
-    const unique = Array.from(
-      new Set(value.repositoryKeys.map((key) => key.trim()).filter((key) => key.length > 0)),
-    ).sort();
-    if (unique.length === 0) return null;
+    if (repositoryKeys.length === 0) {
+      return preferredEnvironmentId === null ? null : { mode: "auto", preferredEnvironmentId };
+    }
     return {
       mode: "repositories",
-      repositoryKeys: unique.map((key) => TrimmedNonEmptyString.make(key)),
+      ...envField,
+      repositoryKeys,
     };
   }
-  return value;
+  if (value.mode === "ask") {
+    return {
+      mode: "ask",
+      ...envField,
+      ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
+    };
+  }
+  if (preferredEnvironmentId === null && repositoryKeys.length === 0) {
+    return null;
+  }
+  return {
+    mode: "auto",
+    ...envField,
+    ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
+  };
 }
 
 export function resolveTagDraftScopeDefault(
   tag: { readonly draftScopeDefault?: TagDraftScopeDefault | null | undefined } | null | undefined,
 ): TagDraftScopeDefault {
   return normalizeTagDraftScopeDefault(tag?.draftScopeDefault) ?? { mode: "auto" };
+}
+
+export function resolveTagPreferredEnvironmentId(
+  tag: { readonly draftScopeDefault?: TagDraftScopeDefault | null | undefined } | null | undefined,
+): EnvironmentId | null {
+  return resolveTagDraftScopeDefault(tag).preferredEnvironmentId ?? null;
+}
+
+export function resolveTagPreferredRepositoryKeys(
+  tag: { readonly draftScopeDefault?: TagDraftScopeDefault | null | undefined } | null | undefined,
+): ReadonlyArray<typeof TrimmedNonEmptyString.Type> {
+  const resolved = resolveTagDraftScopeDefault(tag);
+  if (resolved.mode === "scratch") return [];
+  return resolved.repositoryKeys ?? [];
 }
 
 function tagDraftScopeDefaultsEqual(
@@ -135,15 +198,19 @@ function tagDraftScopeDefaultsEqual(
     return normalizedLeft === normalizedRight;
   }
   if (normalizedLeft.mode !== normalizedRight.mode) return false;
-  if (normalizedLeft.mode !== "repositories" || normalizedRight.mode !== "repositories") {
-    return true;
-  }
-  if (normalizedLeft.repositoryKeys.length !== normalizedRight.repositoryKeys.length) {
+  if (
+    (normalizedLeft.preferredEnvironmentId ?? null) !==
+    (normalizedRight.preferredEnvironmentId ?? null)
+  ) {
     return false;
   }
-  return normalizedLeft.repositoryKeys.every(
-    (key, index) => key === normalizedRight.repositoryKeys[index],
-  );
+  const leftKeys = normalizedLeft.mode === "scratch" ? [] : (normalizedLeft.repositoryKeys ?? []);
+  const rightKeys =
+    normalizedRight.mode === "scratch" ? [] : (normalizedRight.repositoryKeys ?? []);
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+  return leftKeys.every((key, index) => key === rightKeys[index]);
 }
 
 export const TagId = TrimmedNonEmptyString.check(Schema.isMaxLength(TAG_ID_MAX_LENGTH)).pipe(

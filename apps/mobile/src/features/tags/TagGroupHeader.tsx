@@ -123,7 +123,7 @@ export const TagGroupHeader = memo(function TagGroupHeader(props: TagGroupHeader
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
       {tag !== null ? (
-        <TagGlyph icon={tag.icon} size={14} tintColorClassName={mutedTint} />
+        <TagGlyph icon={tag.icon} color={tag.color} size={14} tintColorClassName={mutedTint} />
       ) : props.kind === "scratch" ? (
         <SymbolView name="text.bubble" size={14} tintColorClassName={mutedTint} type="monochrome" />
       ) : (

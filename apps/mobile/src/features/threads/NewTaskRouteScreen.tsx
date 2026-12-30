@@ -45,6 +45,7 @@ import {
   AuthOrchestrationOperateScope,
   CommandId,
   ProjectId,
+  resolveTagPreferredEnvironmentId,
   type TagEntity,
   TagId,
 } from "@t3tools/contracts";
@@ -360,6 +361,45 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     }
     return { count, lastUsedAtMs };
   };
+  const activeTagScratchPreferredEnvId =
+    lockedEnvironmentId === null && activeTag !== null
+      ? (() => {
+          const prefEnvId = resolveTagPreferredEnvironmentId(activeTag);
+          if (
+            prefEnvId === null ||
+            !connectedEnvironmentIds.has(prefEnvId) ||
+            !permittedEnvironments.has(prefEnvId)
+          ) {
+            return null;
+          }
+          return prefEnvId;
+        })()
+      : null;
+  const activeTagPreferredEnvId =
+    activeTagScratchPreferredEnvId !== null && activeTag !== null
+      ? (() => {
+          const hasTagRepoOnPrefEnv = projects.some((project) => {
+            if (
+              project.environmentId !== activeTagScratchPreferredEnvId ||
+              !isPickableProjectMember(project) ||
+              isMultiRootProject(project) ||
+              isScratchProject(
+                project,
+                serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+              )
+            ) {
+              return false;
+            }
+            const repoKeys = resolveProjectRepositoryKeys(project, projectRepositoryLookup);
+            return getTagsForRepositoryKeys(tagRegistry, repoKeys).some(
+              (tag) => tag.id === activeTag.id,
+            );
+          });
+          return hasTagRepoOnPrefEnv ? activeTagScratchPreferredEnvId : null;
+        })()
+      : null;
+  const preferredSelectionEnvId =
+    lockedEnvironmentId ?? activeTagPreferredEnvId ?? selectedEnvironmentId;
   const selectionTargetByScopeKey = new Map<string, EnvironmentProject>();
   const scopeTagsByKey = new Map<string, readonly TagEntity[]>();
   const scopeRepoKeysByKey = new Map<string, ReadonlyArray<string>>();
@@ -382,11 +422,13 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       const normalizedScope = { ...scope, projects: eligibleProjects, representative };
       const baseSelectionTarget = getProjectScopeSelectionTarget(
         normalizedScope,
-        lockedEnvironmentId ?? selectedEnvironmentId,
+        preferredSelectionEnvId,
         connectedEnvironmentIds,
       );
       const selectionTarget =
-        lockedEnvironmentId !== null
+        lockedEnvironmentId !== null ||
+        (activeTagPreferredEnvId !== null &&
+          baseSelectionTarget.environmentId === activeTagPreferredEnvId)
           ? baseSelectionTarget
           : selectProjectWithProvider(
               baseSelectionTarget,
@@ -519,7 +561,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       ? resolveNewTaskScratchOption({
           environments: availableEnvironments,
           serverConfigs,
-          selectedEnvironmentId: lockedEnvironmentId ?? selectedEnvironmentId,
+          selectedEnvironmentId:
+            lockedEnvironmentId ?? activeTagScratchPreferredEnvId ?? selectedEnvironmentId,
         })
       : null;
   const canStartScratch = scratchOption?.ready === true;
@@ -629,7 +672,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
 
   function chooseProject(project: EnvironmentProject): void {
     cancelPendingScratch();
-    void selectProject(lockedEnvironmentId !== null ? project : readNewThreadProject(project));
+    const keepExplicitTarget =
+      lockedEnvironmentId !== null ||
+      (activeTagPreferredEnvId !== null && project.environmentId === activeTagPreferredEnvId);
+    void selectProject(keepExplicitTarget ? project : readNewThreadProject(project));
   }
 
   async function applyProjectSelection(
@@ -846,6 +892,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   >
                     <TagGlyph
                       icon={tag.icon}
+                      color={tag.color}
+                      monochrome={selected}
                       size={12}
                       tintColorClassName={
                         selected ? "accent-primary-foreground" : "accent-foreground-muted"
@@ -1179,6 +1227,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                               >
                                 <TagGlyph
                                   icon={tag.icon}
+                                  color={tag.color}
                                   size={10}
                                   tintColorClassName="accent-foreground-muted"
                                 />

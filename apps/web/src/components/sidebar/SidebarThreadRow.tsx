@@ -33,6 +33,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
+  type ProjectIconColor,
   type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
@@ -134,7 +135,7 @@ import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ProjectLabel } from "../ProjectLabel";
-import { TagGlyph } from "../TagGlyph";
+import { TagGlyph, tagColorChipClassName } from "../TagGlyph";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -849,6 +850,7 @@ type SidebarThreadRowProps = {
     | ReadonlyArray<{
         readonly id: TagId;
         readonly name: string;
+        readonly color?: ProjectIconColor | null | undefined;
         readonly icon?: TagIconName | null | undefined;
       }>
     | undefined;
@@ -1751,9 +1753,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {props.secondaryTags.map((tag) => (
           <span
             key={tag.id}
-            className="inline-flex shrink-0 items-center gap-1 rounded bg-sidebar-row-hover px-1 py-px text-2xs text-sidebar-muted-foreground"
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded border px-1 py-px text-2xs",
+              tagColorChipClassName(tag.color),
+            )}
           >
-            <TagGlyph icon={tag.icon} className="size-2.5 text-sidebar-muted-foreground/80" />
+            <TagGlyph
+              icon={tag.icon}
+              color={tag.color}
+              neutralClassName="text-sidebar-muted-foreground/80"
+              className="size-2.5"
+            />
             <span>{tag.name}</span>
           </span>
         ))}

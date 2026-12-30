@@ -33,6 +33,7 @@ import type {
 export interface TagPickerLaunchState {
   readonly initialTagFilter: TagId | null;
   readonly initialSelectedKeys: ReadonlyArray<string>;
+  readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
 }
 
 export function useTagQuickStart(input: {
@@ -84,6 +85,7 @@ export function useTagQuickStart(input: {
       input.onOpenPicker({
         initialTagFilter: action.initialTagFilter,
         initialSelectedKeys: action.initialSelectedKeys,
+        initialEnvironmentScope: action.initialEnvironmentScope ?? null,
       });
       return;
     }

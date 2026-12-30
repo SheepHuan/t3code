@@ -78,7 +78,12 @@ function TagMultiSelectSheet(props: {
                     checked ? "bg-subtle" : "active:bg-subtle",
                   )}
                 >
-                  <TagGlyph icon={tag.icon} size={15} tintColorClassName="accent-icon-muted" />
+                  <TagGlyph
+                    icon={tag.icon}
+                    color={tag.color}
+                    size={15}
+                    tintColorClassName="accent-icon-muted"
+                  />
                   <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
                     {tag.name}
                   </Text>

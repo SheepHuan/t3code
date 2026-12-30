@@ -2485,7 +2485,6 @@
   "1ff145de35f3d3d2": "Deregister",
   "1ffd2114f5398807": "The T3 Connect session is unavailable.",
   "2009fe299751c846": "Failed to copy admin request to the clipboard.",
-  "200a1caec792d442": "Update this tag's name, icon, and default new-thread scope.",
   "200b118f02777c45": "Add",
   "200ff55eaf23c2f1": [["provider"], " is unavailable."],
   "2011a2b6ad6ad620": [["label"], ". Show details"],
@@ -5499,6 +5498,7 @@
     ". The run goes on without you."
   ],
   "454cd49db346475a": "Tag",
+  "42c550438a206e01": "Color",
   "455a49ba1fb24aef": "New Terminal",
   "45694b93a2f11e41": "Allow",
   "457e3363ea87cb16": "This workbook has invalid or too many sheets.",
@@ -6070,6 +6070,10 @@
     ["title"]
   ],
   "4c67dcaaac41ba4d": "New thread default",
+  "0314a661c93fdee2": "Preferred server",
+  "ab1fe109073e8bd4": "Default repositories",
+  "7129a05dbf7190b9": "Preferred repositories",
+  "4f113bb0bc732b3d": "Clear",
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "4c844735e073081d": ["Downloading runtime on the SSH host: ", ["size"]],
   "4c8fdccc2aa47bd4": "Use lowercase letters, digits, - and _, starting with a letter.",
@@ -11650,6 +11654,8 @@
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92b3fd4692be3196": "This question was closed somewhere else, so nothing here can answer it. Press J for the next one.",
   "92beda1a69c0e207": "New thread default",
+  "6b4dc5995f227572": "Preferred server",
+  "aae66cfa9680ba02": "Follow default",
   "92dc35c84197a455": "Accent color",
   "92e7ba839f4303ed": "Couldn’t remove theme",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
@@ -12830,6 +12836,7 @@
   "a1cf50ddc345b7f3": "Search archived threads",
   "a1d31348fd8e97d0": "Use for dark mode only",
   "a1d3aa660a94d7cc": "Default repositories",
+  "5a9af6600b90a864": "Preferred repositories",
   "a1d45c3286cb951b": "Load the T3 Code extension in Zen Browser, then pair it with the one-time code from this page. You can revoke this access in Sharing & access at any time.",
   "a1dbcb6bfbe48af8": ["Could not send feedback to OpenAI.\n\n", ["errorMessage"]],
   "a1dc83d3996d9796": [
@@ -17328,6 +17335,7 @@
   "d8110806b37e275e": "Could not create thread",
   "d818fe0e2e529c56": "API estimate",
   "d81dc62319ba223e": "Main view",
+  "b0f77ed6e8fdf15b": ["Server: ", ["environment"]],
   "d82249f9e509cefe": "Paste a repository, local path, or CLI command (npx skills add ..., mtskills i ...).",
   "d8354291a8b6f4df": [
     [
@@ -19697,6 +19705,7 @@
   "f5e82c05eb031bff": [["provider"], " still needs an update"],
   "f5e9ef7cbfee24ea": "Upside down",
   "f5f8c03e18405e44": "New tag",
+  "94d01429a224851e": "Update this tag's name, appearance, and creation preferences.",
   "f5fb0b0689675a1d": "Backend paired",
   "f5fc4bc69775b43d": "The connected environment did not report any projects.",
   "f60a537cb7fe8969": [

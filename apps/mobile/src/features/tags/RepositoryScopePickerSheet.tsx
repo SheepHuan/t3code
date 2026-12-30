@@ -11,6 +11,7 @@ import {
   type RepositoryUsageLookup,
   resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
+  resolveTagPickerPreferences,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
@@ -51,7 +52,7 @@ import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { TagGlyph } from "./TagGlyph";
+import { TagGlyph, tagColorBadgeBackgroundClassName } from "./TagGlyph";
 
 export interface RepositoryScopePickerEnvironment {
   readonly environmentId: EnvironmentId;
@@ -126,6 +127,7 @@ export function RepositoryScopePickerSheet(props: {
   readonly initialTagFilter: TagId | null;
   readonly initialSelectedKeys?: ReadonlyArray<string>;
   readonly initialEnvironmentId?: EnvironmentId | null;
+  readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
   readonly onClose: () => void;
   readonly onResolved: (result: PickerSubmissionResult) => void;
 }) {
@@ -138,18 +140,69 @@ export function RepositoryScopePickerSheet(props: {
   const environmentLabelsById = new Map(
     orderedEnvironments.map((env) => [env.environmentId, env.label] as const),
   );
-  const initialSelectedKeys = props.initialSelectedKeys ?? [];
-  const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(() =>
-    resolveInitialPickerEnvironmentScope({
-      explicitScope: props.initialEnvironmentId,
-      preferredEnvironmentId,
-      availableEnvironmentIds: orderedEnvironments.map((env) => env.environmentId),
-    }),
+  const availableEnvironmentIds = orderedEnvironments.map((env) => env.environmentId);
+  const connectedEnvironmentIds = new Set(
+    orderedEnvironments.filter((env) => env.connected).map((env) => env.environmentId),
   );
+  const baseInitialScope = resolveInitialPickerEnvironmentScope({
+    explicitScope: props.initialEnvironmentScope ?? props.initialEnvironmentId,
+    preferredEnvironmentId,
+    availableEnvironmentIds,
+  });
+  const initialSelectedKeysProp = props.initialSelectedKeys ?? [];
+  const initialTagPreferences =
+    props.initialTagFilter !== null
+      ? resolveTagPickerPreferences({
+          tagId: props.initialTagFilter,
+          projects: props.projects,
+          tagRegistry: props.tagRegistry,
+          environmentLabelsById,
+          explicitEnvironmentScope: props.initialEnvironmentScope ?? props.initialEnvironmentId,
+          defaultEnvironmentScope: baseInitialScope,
+          defaultPreferredEnvironmentId: preferredEnvironmentId,
+          availableEnvironmentIds,
+          connectedEnvironmentIds,
+          resolveMessage: m,
+        })
+      : null;
+  const resolvedInitialSelectedKeys: ReadonlyArray<string> =
+    initialSelectedKeysProp.length > 0
+      ? initialSelectedKeysProp
+      : (initialTagPreferences?.selectedKeys ?? []);
+  const resolvedInitialScope: EnvironmentId | "all" = (() => {
+    const candidateScope = initialTagPreferences?.environmentScope ?? baseInitialScope;
+    if (
+      candidateScope === "all" ||
+      props.initialEnvironmentScope != null ||
+      resolvedInitialSelectedKeys.length === 0
+    ) {
+      return candidateScope;
+    }
+    const candidateKeys = new Set(
+      derivePickerRepositories({
+        projects: props.projects,
+        tagRegistry: props.tagRegistry,
+        environmentLabelsById,
+        environmentScope: candidateScope,
+        preferredEnvironmentId,
+        tagFilter: null,
+        showAllRepositories: true,
+        resolveMessage: m,
+      }).map((entry) => entry.key),
+    );
+    return resolvedInitialSelectedKeys.some((key) => !candidateKeys.has(key))
+      ? "all"
+      : candidateScope;
+  })();
+  const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(
+    () => resolvedInitialScope,
+  );
+  const [userChangedEnvironmentScope, setUserChangedEnvironmentScope] = useState(false);
+  const [userModifiedSelection, setUserModifiedSelection] = useState(false);
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(props.initialTagFilter);
   const [showAllRepositories, setShowAllRepositories] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>(
-    () => initialSelectedKeys,
+    () => resolvedInitialSelectedKeys,
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -247,6 +300,7 @@ export function RepositoryScopePickerSheet(props: {
   const toggleEntry = (entry: PickerRepositoryEntry<EnvironmentProject>) => {
     if (submitting || entry.disabledByEnvironmentIntersection) return;
     setError(null);
+    setUserModifiedSelection(true);
     setSelectedKeys((current) => {
       if (current.includes(entry.key)) {
         return current.filter((key) => key !== entry.key);
@@ -259,6 +313,42 @@ export function RepositoryScopePickerSheet(props: {
       }
       return [...current, entry.key];
     });
+  };
+
+  const handleSelectTagFilter = (nextTagId: TagId | null) => {
+    setError(null);
+    setActiveTagFilter(nextTagId);
+    const keepSelection = userModifiedSelection && selectedKeys.length > 0;
+    const keepEnvironmentScope = userChangedEnvironmentScope || keepSelection;
+    if (nextTagId === null) {
+      if (!keepSelection) {
+        setSelectedKeys([]);
+      }
+      if (!keepEnvironmentScope) {
+        setEnvironmentScope(baseInitialScope);
+      }
+      return;
+    }
+    const prefs = resolveTagPickerPreferences({
+      tagId: nextTagId,
+      projects: props.projects,
+      tagRegistry: props.tagRegistry,
+      environmentLabelsById,
+      explicitEnvironmentScope: keepEnvironmentScope
+        ? environmentScope
+        : (props.initialEnvironmentScope ?? props.initialEnvironmentId),
+      defaultEnvironmentScope: baseInitialScope,
+      defaultPreferredEnvironmentId: preferredEnvironmentId,
+      availableEnvironmentIds,
+      connectedEnvironmentIds,
+      resolveMessage: m,
+    });
+    if (!keepEnvironmentScope) {
+      setEnvironmentScope(prefs.environmentScope);
+    }
+    if (!keepSelection) {
+      setSelectedKeys(prefs.selectedKeys);
+    }
   };
 
   const handleConfirm = async () => {
@@ -426,6 +516,7 @@ export function RepositoryScopePickerSheet(props: {
   };
 
   const handleEnvironmentScopeChange = (nextScope: EnvironmentId | "all") => {
+    setUserChangedEnvironmentScope(true);
     setEnvironmentScope(nextScope);
     if (nextScope !== "all") {
       const validKeys = new Set(
@@ -563,7 +654,7 @@ export function RepositoryScopePickerSheet(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: activeTagFilter === null }}
-              onPress={() => setActiveTagFilter(null)}
+              onPress={() => handleSelectTagFilter(null)}
               className={cn(
                 "rounded-full border px-3 py-1.5",
                 activeTagFilter === null
@@ -587,7 +678,7 @@ export function RepositoryScopePickerSheet(props: {
                   key={tag.id}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  onPress={() => setActiveTagFilter(selected ? null : tag.id)}
+                  onPress={() => handleSelectTagFilter(selected ? null : tag.id)}
                   className={cn(
                     "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
                     selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
@@ -595,6 +686,8 @@ export function RepositoryScopePickerSheet(props: {
                 >
                   <TagGlyph
                     icon={tag.icon}
+                    color={tag.color}
+                    monochrome={selected}
                     size={12}
                     tintColorClassName={
                       selected ? "accent-primary-foreground" : "accent-foreground-muted"
@@ -702,14 +795,18 @@ export function RepositoryScopePickerSheet(props: {
                         return (
                           <View
                             key={tagId}
-                            className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5"
+                            className={cn(
+                              "flex-row items-center gap-1 rounded-md px-1.5 py-0.5",
+                              tagColorBadgeBackgroundClassName(tag.color),
+                            )}
                           >
                             <TagGlyph
                               icon={tag.icon}
+                              color={tag.color}
                               size={11}
                               tintColorClassName="accent-foreground-muted"
                             />
-                            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                            <Text className="text-xs text-foreground" numberOfLines={1}>
                               {tag.name}
                             </Text>
                           </View>

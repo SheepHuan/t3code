@@ -7,21 +7,31 @@ import {
   normalizeTagDraftScopeDefault,
   normalizeTagIconName,
   resolveTagDraftScopeDefault,
+  resolveTagPreferredEnvironmentId,
+  resolveTagPreferredRepositoryKeys,
   TrimmedNonEmptyString,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
   type TagIconName,
   type TagId,
 } from "@t3tools/contracts";
-import { CheckIcon, FolderIcon } from "lucide-react";
+import { CheckIcon, FolderIcon, LayersIcon } from "lucide-react";
 import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
 import { useMergedTagRegistry } from "../state/tags";
-import { TAG_ICON_OPTIONS, TagGlyph } from "./TagGlyph";
+import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import {
+  TAG_COLOR_OPTIONS,
+  TAG_ICON_OPTIONS,
+  TagGlyph,
+  tagColorChipClassName,
+  tagColorIconClassName,
+} from "./TagGlyph";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -106,7 +116,9 @@ export function ScratchThreadTagDialog({
                     >
                       <TagGlyph
                         icon={tag.icon}
-                        className="size-3.5 shrink-0 text-muted-foreground"
+                        color={tag.color}
+                        neutralClassName="text-muted-foreground"
+                        className="size-3.5 shrink-0"
                       />
                       <span className="min-w-0 flex-1 truncate font-medium">{tag.name}</span>
                       {selected ? (
@@ -153,12 +165,16 @@ export function ScratchThreadTagDialog({
 
 type TagDraftDefaultMode = TagDraftScopeDefault["mode"];
 
+const DEFAULT_ENV_VALUE = "__default__";
+
 export function TagEditDialog({
   open,
   tag,
   defaultColor = "gray",
   boundRepositories = [],
+  environments = [],
   environmentLabelsById,
+  environmentMachinesById,
   saving,
   onOpenChange,
   onSave,
@@ -167,7 +183,12 @@ export function TagEditDialog({
   readonly tag: TagEntity | null;
   readonly defaultColor?: ProjectIconColor;
   readonly boundRepositories?: ReadonlyArray<TagBoundRepositoryOption>;
+  readonly environments?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
+  readonly environmentMachinesById?: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly saving?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSave: (input: {
@@ -181,11 +202,15 @@ export function TagEditDialog({
   const m = useMessages();
   const initialDefault = resolveTagDraftScopeDefault(tag);
   const [name, setName] = useState(tag?.name ?? "");
+  const [color, setColor] = useState<ProjectIconColor>(tag?.color ?? defaultColor);
   const [icon, setIcon] = useState<TagIconName | null>(normalizeTagIconName(tag?.icon));
   const [defaultMode, setDefaultMode] = useState<TagDraftDefaultMode>(initialDefault.mode);
-  const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(
-    initialDefault.mode === "repositories" ? initialDefault.repositoryKeys : [],
+  const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
+    resolveTagPreferredEnvironmentId(tag),
   );
+  const [defaultRepoKeys, setDefaultRepoKeys] = useState<ReadonlyArray<string>>(() => [
+    ...resolveTagPreferredRepositoryKeys(tag),
+  ]);
   const [lastKey, setLastKey] = useState<string | null>(null);
   const currentKey = open ? (tag?.id ?? "__new__") : null;
   if (currentKey !== lastKey) {
@@ -193,15 +218,41 @@ export function TagEditDialog({
     if (open) {
       const nextDefault = resolveTagDraftScopeDefault(tag);
       setName(tag?.name ?? "");
+      setColor(tag?.color ?? defaultColor);
       setIcon(normalizeTagIconName(tag?.icon));
       setDefaultMode(nextDefault.mode);
-      setDefaultRepoKeys(nextDefault.mode === "repositories" ? nextDefault.repositoryKeys : []);
+      setPreferredEnvironmentId(resolveTagPreferredEnvironmentId(tag));
+      setDefaultRepoKeys([...resolveTagPreferredRepositoryKeys(tag)]);
     }
   }
-  const persistedColor = tag?.color ?? defaultColor;
   const trimmedName = name.trim();
   const boundRepoKeySet = new Set(boundRepositories.map((repo) => repo.repositoryKey));
   const activeSelectedRepoKeys = defaultRepoKeys.filter((key) => boundRepoKeySet.has(key));
+  const envOptions: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }> = (() => {
+    const byId = new Map<EnvironmentId, string>();
+    for (const env of environments) {
+      byId.set(env.environmentId, env.label);
+    }
+    if (environmentLabelsById) {
+      for (const [envId, label] of environmentLabelsById) {
+        if (!byId.has(envId)) byId.set(envId, label);
+      }
+    }
+    if (preferredEnvironmentId !== null && !byId.has(preferredEnvironmentId)) {
+      byId.set(
+        preferredEnvironmentId,
+        environmentLabelsById?.get(preferredEnvironmentId) ?? preferredEnvironmentId,
+      );
+    }
+    return [...byId.entries()].map(([environmentId, label]) => ({ environmentId, label }));
+  })();
+
+  const preferredEnvHasBoundRepos =
+    preferredEnvironmentId !== null &&
+    boundRepositories.some((repo) => repo.availableEnvironmentIds.includes(preferredEnvironmentId));
   const compatibleEnvIds = computeCompatibleEnvironmentIds(
     boundRepositories
       .filter((repo) => repo.availableEnvironmentIds.length > 0)
@@ -212,17 +263,35 @@ export function TagEditDialog({
     activeSelectedRepoKeys,
   );
   const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
-    if (defaultMode === "auto") return null;
-    if (defaultMode === "ask") return { mode: "ask" };
-    if (defaultMode === "scratch") return { mode: "scratch" };
+    const envField = preferredEnvironmentId === null ? {} : { preferredEnvironmentId };
+    if (defaultMode === "scratch") {
+      return normalizeTagDraftScopeDefault({ mode: "scratch", ...envField });
+    }
+    const repositoryKeys = activeSelectedRepoKeys.map((key) => TrimmedNonEmptyString.make(key));
+    if (defaultMode === "repositories") {
+      return normalizeTagDraftScopeDefault({
+        mode: "repositories",
+        ...envField,
+        repositoryKeys,
+      });
+    }
+    if (defaultMode === "ask") {
+      return normalizeTagDraftScopeDefault({
+        mode: "ask",
+        ...envField,
+        ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
+      });
+    }
     return normalizeTagDraftScopeDefault({
-      mode: "repositories",
-      repositoryKeys: activeSelectedRepoKeys.map((key) => TrimmedNonEmptyString.make(key)),
+      mode: "auto",
+      ...envField,
+      ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
     });
   };
   const requiresRepositories =
     defaultMode === "repositories" && activeSelectedRepoKeys.length === 0;
   const canSave = !saving && trimmedName.length > 0 && !requiresRepositories;
+  const selectedIconColorClass = tagColorIconClassName(color);
 
   const modeLabel = (mode: TagDraftDefaultMode): string => {
     switch (mode) {
@@ -234,6 +303,27 @@ export function TagEditDialog({
         return gt`No repository`;
       case "ask":
         return gt`Always ask`;
+    }
+  };
+
+  const handlePreferredEnvironmentChange = (value: string | null) => {
+    if (value === null) return;
+    const nextEnvId = value === DEFAULT_ENV_VALUE ? null : (value as EnvironmentId);
+    setPreferredEnvironmentId(nextEnvId);
+    if (
+      nextEnvId !== null &&
+      boundRepositories.some((repo) => repo.availableEnvironmentIds.includes(nextEnvId))
+    ) {
+      setDefaultRepoKeys((current) =>
+        current.filter((key) => {
+          const repo = boundRepositories.find((item) => item.repositoryKey === key);
+          if (!repo) return false;
+          return (
+            repo.availableEnvironmentIds.length === 0 ||
+            repo.availableEnvironmentIds.includes(nextEnvId)
+          );
+        }),
+      );
     }
   };
 
@@ -249,6 +339,15 @@ export function TagEditDialog({
     });
   };
 
+  const showRepositoriesPicker =
+    defaultMode !== "scratch" && (boundRepositories.length > 0 || defaultMode === "repositories");
+  const preferredEnvLabel =
+    preferredEnvironmentId === null
+      ? null
+      : (envOptions.find((env) => env.environmentId === preferredEnvironmentId)?.label ??
+        environmentLabelsById?.get(preferredEnvironmentId) ??
+        preferredEnvironmentId);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-md">
@@ -256,7 +355,7 @@ export function TagEditDialog({
           <DialogTitle>{tag ? gt`Edit tag` : gt`New tag`}</DialogTitle>
           <DialogDescription>
             {tag
-              ? gt`Update this tag's name, icon, and default new-thread scope.`
+              ? gt`Update this tag's name, appearance, and creation preferences.`
               : gt`Create a tag to group repositories and scratch threads.`}
           </DialogDescription>
         </DialogHeader>
@@ -276,7 +375,7 @@ export function TagEditDialog({
                     event.preventDefault();
                     onSave({
                       name: trimmedName,
-                      color: persistedColor,
+                      color,
                       icon,
                       draftScopeDefault: buildDraftScopeDefault(),
                     });
@@ -286,16 +385,65 @@ export function TagEditDialog({
                 aria-label={gt`Tag name`}
               />
             </div>
+
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">
-                  <T>Icon</T>
+                  <T>Color</T>
                 </span>
-                <span className="inline-flex max-w-44 items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs font-medium text-foreground">
-                  <TagGlyph icon={icon} className="size-3 text-muted-foreground" />
+                <span
+                  data-testid="tag-edit-preview"
+                  data-tag-color={color}
+                  className={cn(
+                    "inline-flex max-w-44 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
+                    tagColorChipClassName(color),
+                  )}
+                >
+                  <TagGlyph
+                    icon={icon}
+                    color={color}
+                    neutralClassName="text-muted-foreground"
+                    className="size-3"
+                  />
                   <span className="truncate">{trimmedName || gt`Tag`}</span>
                 </span>
               </div>
+              <div
+                className="grid grid-cols-9 gap-1"
+                role="radiogroup"
+                aria-label={gt`Color`}
+                data-testid="tag-edit-color-picker"
+              >
+                {TAG_COLOR_OPTIONS.map((option) => {
+                  const selected = option.value === color;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-label={m(option.label)}
+                      aria-checked={selected}
+                      data-tag-color-option={option.value}
+                      onClick={() => setColor(option.value)}
+                      className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span
+                        className={cn(
+                          "size-4 rounded-full",
+                          option.swatchClassName,
+                          selected && "ring-2 ring-foreground/80 ring-offset-2 ring-offset-popover",
+                        )}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Icon</T>
+              </span>
               <div
                 className="grid grid-cols-8 gap-1"
                 role="radiogroup"
@@ -321,7 +469,10 @@ export function TagEditDialog({
                       className={cn(
                         "flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         selected
-                          ? "border-foreground/30 bg-accent text-foreground"
+                          ? cn(
+                              "border-foreground/30 bg-accent",
+                              selectedIconColorClass ?? "text-foreground",
+                            )
                           : "border-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground",
                       )}
                     >
@@ -331,109 +482,220 @@ export function TagEditDialog({
                 })}
               </div>
             </div>
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>New thread default</T>
-              </span>
-              <Select<TagDraftDefaultMode>
-                value={defaultMode}
-                onValueChange={(value) => {
-                  if (value === null) return;
-                  setDefaultMode(value);
-                }}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label={gt`New thread default`}
-                  data-testid="tag-edit-default-scope-trigger"
+
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>New thread default</T>
+                </span>
+                <Select<TagDraftDefaultMode>
+                  value={defaultMode}
+                  onValueChange={(value) => {
+                    if (value === null) return;
+                    setDefaultMode(value);
+                  }}
                 >
-                  <SelectValue>{modeLabel(defaultMode)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup alignItemWithTrigger={false} className="w-(--anchor-width)">
-                  <SelectItem value="auto">{modeLabel("auto")}</SelectItem>
-                  <SelectItem value="repositories" disabled={boundRepositories.length === 0}>
-                    {modeLabel("repositories")}
-                  </SelectItem>
-                  <SelectItem value="scratch">{modeLabel("scratch")}</SelectItem>
-                  <SelectItem value="ask">{modeLabel("ask")}</SelectItem>
-                </SelectPopup>
-              </Select>
-              {defaultMode === "repositories" ? (
-                boundRepositories.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    <T>Bind repositories to this tag in Settings first.</T>
-                  </p>
-                ) : (
-                  <div
-                    role="listbox"
-                    aria-multiselectable="true"
-                    aria-label={gt`Default repositories`}
-                    data-testid="tag-edit-default-repos"
-                    className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-border/75 bg-muted/20 p-1.5"
+                  <SelectTrigger
+                    className="w-full"
+                    aria-label={gt`New thread default`}
+                    data-testid="tag-edit-default-scope-trigger"
                   >
-                    {boundRepositories.map((repo) => {
-                      const selected = activeSelectedRepoKeys.includes(repo.repositoryKey);
-                      const disabledByEnv =
-                        !selected &&
-                        compatibleEnvIds !== null &&
-                        repo.availableEnvironmentIds.length > 0 &&
-                        !repo.availableEnvironmentIds.some((envId) => compatibleEnvIds.has(envId));
-                      const envLabels = repo.availableEnvironmentIds
-                        .map((envId) => environmentLabelsById?.get(envId) ?? envId)
-                        .join(", ");
-                      return (
-                        <button
-                          key={repo.repositoryKey}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          aria-disabled={disabledByEnv}
-                          disabled={disabledByEnv}
-                          onClick={() => toggleDefaultRepo(repo.repositoryKey, disabledByEnv)}
-                          className={cn(
-                            "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            disabledByEnv
-                              ? "cursor-not-allowed opacity-45"
-                              : "cursor-pointer hover:bg-accent/80",
-                            selected && "bg-accent",
+                    <SelectValue>{modeLabel(defaultMode)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup alignItemWithTrigger={false} className="w-(--anchor-width)">
+                    <SelectItem value="auto">{modeLabel("auto")}</SelectItem>
+                    <SelectItem value="repositories" disabled={boundRepositories.length === 0}>
+                      {modeLabel("repositories")}
+                    </SelectItem>
+                    <SelectItem value="scratch">{modeLabel("scratch")}</SelectItem>
+                    <SelectItem value="ask">{modeLabel("ask")}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+
+              {envOptions.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    <T>Preferred server</T>
+                  </span>
+                  <Select<string>
+                    value={preferredEnvironmentId ?? DEFAULT_ENV_VALUE}
+                    onValueChange={handlePreferredEnvironmentChange}
+                  >
+                    <SelectTrigger
+                      className="w-full"
+                      aria-label={gt`Preferred server`}
+                      data-testid="tag-edit-preferred-env-trigger"
+                    >
+                      <SelectValue>
+                        <span className="flex min-w-0 items-center gap-2">
+                          {preferredEnvironmentId === null ? (
+                            <LayersIcon
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                          ) : (
+                            <EnvironmentMachineIcon
+                              aria-hidden
+                              kind={
+                                environmentMachinesById?.get(preferredEnvironmentId) ?? "server"
+                              }
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
                           )}
-                        >
-                          <FolderIcon
+                          <span
+                            data-privacy={preferredEnvironmentId === null ? undefined : "project"}
+                            className="min-w-0 truncate"
+                          >
+                            {preferredEnvLabel ?? gt`Follow default`}
+                          </span>
+                        </span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup alignItemWithTrigger={false} className="w-(--anchor-width)">
+                      <SelectItem value={DEFAULT_ENV_VALUE}>
+                        <span className="flex items-center gap-2">
+                          <LayersIcon
                             aria-hidden
                             className="size-3.5 shrink-0 text-muted-foreground"
                           />
-                          <span className="min-w-0 flex-1">
-                            <span
-                              data-privacy="project"
-                              className="block truncate font-medium text-foreground"
-                            >
-                              {repo.displayName}
+                          <span>{gt`Follow default`}</span>
+                        </span>
+                      </SelectItem>
+                      {envOptions.map((env) => (
+                        <SelectItem
+                          key={env.environmentId}
+                          value={env.environmentId}
+                          data-testid="tag-edit-preferred-env-option"
+                          data-environment-id={env.environmentId}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <EnvironmentMachineIcon
+                              aria-hidden
+                              kind={environmentMachinesById?.get(env.environmentId) ?? "server"}
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span data-privacy="project" className="min-w-0 truncate">
+                              {env.label}
                             </span>
-                            {envLabels.length > 0 ? (
-                              <span
-                                data-privacy="project"
-                                className="block truncate text-2xs text-muted-foreground"
-                              >
-                                {envLabels}
-                              </span>
-                            ) : null}
                           </span>
-                          <span
-                            aria-hidden
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
+
+              {showRepositoriesPicker ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {defaultMode === "repositories" ? (
+                        <T>Default repositories</T>
+                      ) : (
+                        <T>Preferred repositories</T>
+                      )}
+                    </span>
+                    {activeSelectedRepoKeys.length > 0 && defaultMode !== "repositories" ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setDefaultRepoKeys([])}
+                      >
+                        <T>Clear</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                  {boundRepositories.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>Bind repositories to this tag in Settings first.</T>
+                    </p>
+                  ) : (
+                    <div
+                      role="listbox"
+                      aria-multiselectable="true"
+                      aria-label={
+                        defaultMode === "repositories"
+                          ? gt`Default repositories`
+                          : gt`Preferred repositories`
+                      }
+                      data-testid="tag-edit-default-repos"
+                      className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-border/75 bg-muted/20 p-1.5"
+                    >
+                      {boundRepositories.map((repo) => {
+                        const selected = activeSelectedRepoKeys.includes(repo.repositoryKey);
+                        const disabledByPreferredEnv =
+                          !selected &&
+                          preferredEnvHasBoundRepos &&
+                          preferredEnvironmentId !== null &&
+                          repo.availableEnvironmentIds.length > 0 &&
+                          !repo.availableEnvironmentIds.includes(preferredEnvironmentId);
+                        const disabledByEnv =
+                          disabledByPreferredEnv ||
+                          (!selected &&
+                            compatibleEnvIds !== null &&
+                            repo.availableEnvironmentIds.length > 0 &&
+                            !repo.availableEnvironmentIds.some((envId) =>
+                              compatibleEnvIds.has(envId),
+                            ));
+                        const envLabels = repo.availableEnvironmentIds
+                          .map((envId) => environmentLabelsById?.get(envId) ?? envId)
+                          .join(", ");
+                        return (
+                          <button
+                            key={repo.repositoryKey}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            aria-disabled={disabledByEnv}
+                            disabled={disabledByEnv}
+                            onClick={() => toggleDefaultRepo(repo.repositoryKey, disabledByEnv)}
                             className={cn(
-                              "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
-                              selected
-                                ? "border-primary bg-primary text-primary-foreground"
-                                : "border-border/90 bg-background/70",
+                              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              disabledByEnv
+                                ? "cursor-not-allowed opacity-45"
+                                : "cursor-pointer hover:bg-accent/80",
+                              selected && "bg-accent",
                             )}
                           >
-                            {selected ? <CheckIcon className="size-3" /> : null}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )
+                            <FolderIcon
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span
+                                data-privacy="project"
+                                className="block truncate font-medium text-foreground"
+                              >
+                                {repo.displayName}
+                              </span>
+                              {envLabels.length > 0 ? (
+                                <span
+                                  data-privacy="project"
+                                  className="block truncate text-2xs text-muted-foreground"
+                                >
+                                  {envLabels}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                                selected
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border/90 bg-background/70",
+                              )}
+                            >
+                              {selected ? <CheckIcon className="size-3" /> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               ) : null}
             </div>
           </div>
@@ -453,7 +715,7 @@ export function TagEditDialog({
             onClick={() =>
               onSave({
                 name: trimmedName,
-                color: persistedColor,
+                color,
                 icon,
                 draftScopeDefault: buildDraftScopeDefault(),
               })

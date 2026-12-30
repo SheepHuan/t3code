@@ -1001,7 +1001,12 @@ export function NewTaskDraftScreen(props: {
         renderIcon={
           scratchTags.length > 0
             ? () => (
-                <TagGlyph icon={scratchTags[0]!.icon} size={13} tintColorClassName="accent-icon" />
+                <TagGlyph
+                  icon={scratchTags[0]!.icon}
+                  color={scratchTags[0]!.color}
+                  size={13}
+                  tintColorClassName="accent-icon"
+                />
               )
             : undefined
         }
@@ -1080,7 +1085,12 @@ export function NewTaskDraftScreen(props: {
       >
         <View className="flex-row items-center gap-2 rounded-xl border border-input-border bg-subtle px-3.5 py-2">
           {!flow.isScratchDraft && derivedTags[0] ? (
-            <TagGlyph icon={derivedTags[0].icon} size={16} tintColorClassName="accent-icon" />
+            <TagGlyph
+              icon={derivedTags[0].icon}
+              color={derivedTags[0].color}
+              size={16}
+              tintColorClassName="accent-icon"
+            />
           ) : (
             <SymbolView
               name="folder"

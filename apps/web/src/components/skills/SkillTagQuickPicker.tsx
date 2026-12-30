@@ -354,7 +354,12 @@ export function SkillTagQuickPicker({
                       selected && "bg-accent/70 font-medium text-foreground",
                     )}
                   >
-                    <TagGlyph icon={entity?.icon} className="size-3 text-muted-foreground" />
+                    <TagGlyph
+                      icon={entity?.icon}
+                      color={entity?.color}
+                      neutralClassName="text-muted-foreground"
+                      className="size-3"
+                    />
                     <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     {selected ? (
                       <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />

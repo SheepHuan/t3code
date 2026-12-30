@@ -9,6 +9,7 @@ import {
   ProjectId,
   SourceControlProviderKind,
   TagId,
+  TrimmedNonEmptyString,
   WorkspaceRootId,
   type TagEntity,
 } from "@t3tools/contracts";
@@ -925,6 +926,211 @@ describe("RepositoryScopePicker", () => {
       "repo:beidou-fe",
       "repo:beidou-cron",
     ]);
+    void screen;
+  });
+
+  it("applies tag preferred server and preferred sub-repositories on tag selection and falls back when missing", async () => {
+    const tagPrefId = TagId.make("33333333-3333-4333-8333-333333333333");
+    const tagFallbackId = TagId.make("44444444-4444-4444-8444-444444444444");
+    const repoB1 = makeProject({
+      id: ProjectId.make("proj-b-1"),
+      environmentId: ENV_B,
+      title: "dcim-api",
+      workspaceRoot: "/srv/dcim-api",
+      canonicalKey: "repo:dcim-api",
+    });
+    const repoB2 = makeProject({
+      id: ProjectId.make("proj-b-2"),
+      environmentId: ENV_B,
+      title: "dcim-web",
+      workspaceRoot: "/srv/dcim-web",
+      canonicalKey: "repo:dcim-web",
+    });
+    const repoA1 = makeProject({
+      id: ProjectId.make("proj-a-1"),
+      environmentId: ENV_A,
+      title: "dcim-api",
+      workspaceRoot: "/work/dcim-api",
+      canonicalKey: "repo:dcim-api",
+    });
+    const prefRegistry = deriveMergedTagRegistry([
+      {
+        tags: [
+          {
+            id: tagPrefId,
+            name: "DCIM",
+            normalizedName: "dcim",
+            color: "violet",
+            sortOrder: 0,
+            pinnedAt: null,
+            draftScopeDefault: {
+              mode: "auto",
+              preferredEnvironmentId: ENV_B,
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("repo:dcim-api"),
+                TrimmedNonEmptyString.make("repo:dcim-web"),
+              ],
+            },
+            createdAt: NOW,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+          {
+            id: tagFallbackId,
+            name: "Fallback",
+            normalizedName: "fallback",
+            color: "amber",
+            sortOrder: 1,
+            pinnedAt: null,
+            draftScopeDefault: {
+              mode: "auto",
+              preferredEnvironmentId: ENV_B,
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("repo:beidou-fe"),
+                TrimmedNonEmptyString.make("repo:missing"),
+              ],
+            },
+            createdAt: NOW,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [
+          {
+            repositoryKey: "repo:dcim-api",
+            tagId: tagPrefId,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "repo:dcim-web",
+            tagId: tagPrefId,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: tagFallbackId,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    const onConfirm = vi.fn();
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, repoA1, repoB1, repoB2]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={prefRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Starts on current machine ENV_A (GM5pro).
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
+
+    // Selecting #DCIM automatically switches machine to preferred server GM3Pro and pre-selects both sub-repos.
+    await userEvent.click(page.getByRole("button", { name: "DCIM" }));
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM3Pro",
+    );
+    await expect
+      .element(page.getByRole("option", { name: /dcim-api/ }))
+      .toHaveAttribute("aria-selected", "true");
+    await expect
+      .element(page.getByRole("option", { name: /dcim-web/ }))
+      .toHaveAttribute("aria-selected", "true");
+
+    // Switching to #Fallback (preferred server GM3Pro has no repos for #Fallback, and one sub-repo is missing)
+    // falls back server to default GM5pro and clears sub-repo pre-selection.
+    await userEvent.click(page.getByRole("button", { name: "Fallback" }));
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
+    await expect
+      .element(page.getByRole("option", { name: /beidou-fe/ }))
+      .toHaveAttribute("aria-selected", "false");
+    void screen;
+  });
+
+  it("falls back from an offline preferred server when connectedEnvironmentIds excludes it", async () => {
+    const tagOfflinePref = TagId.make("55555555-5555-4555-8555-555555555555");
+    const repoB1 = makeProject({
+      id: ProjectId.make("proj-offline-b"),
+      environmentId: ENV_B,
+      title: "beidou-fe",
+      workspaceRoot: "/srv/beidou-fe",
+      canonicalKey: "repo:beidou-fe",
+    });
+    const offlineRegistry = deriveMergedTagRegistry([
+      {
+        tags: [
+          {
+            id: tagOfflinePref,
+            name: "OfflinePref",
+            normalizedName: "offlinepref",
+            color: "blue",
+            sortOrder: 0,
+            pinnedAt: null,
+            draftScopeDefault: {
+              mode: "auto",
+              preferredEnvironmentId: ENV_B,
+              repositoryKeys: [TrimmedNonEmptyString.make("repo:beidou-fe")],
+            },
+            createdAt: NOW,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: tagOfflinePref,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={tagOfflinePref}
+        currentEnvironmentId={ENV_A}
+        connectedEnvironmentIds={new Set([ENV_A])}
+        projects={[SCRATCH_A, REPO_BEIDOU, repoB1]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={offlineRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
+    await expect
+      .element(page.getByRole("option", { name: /beidou-fe/ }))
+      .toHaveAttribute("aria-selected", "true");
     void screen;
   });
 });

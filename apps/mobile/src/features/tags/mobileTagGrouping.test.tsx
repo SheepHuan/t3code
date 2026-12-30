@@ -1280,4 +1280,144 @@ describe("Neon review regression guards (mobile)", () => {
       expect(screen.container.textContent).toContain("Continue with 16 repositories");
     }
   });
+
+  it("applies tag preferred server and sub-repositories in RepositoryScopePickerSheet and falls back when missing", () => {
+    const tagPrefId = TagId.make("tag-mobile-pref");
+    const tagFallbackId = TagId.make("tag-mobile-fallback");
+    const repoB1 = makeProject({
+      environmentId: envB,
+      id: ProjectId.make("proj-b-1"),
+      title: "dcim-api",
+      workspaceRoot: "/srv/dcim-api",
+      repositoryIdentity: {
+        canonicalKey: "github.com/org/dcim-api",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "git@github.com:org/dcim-api.git",
+        },
+      },
+    });
+    const repoB2 = makeProject({
+      environmentId: envB,
+      id: ProjectId.make("proj-b-2"),
+      title: "dcim-web",
+      workspaceRoot: "/srv/dcim-web",
+      repositoryIdentity: {
+        canonicalKey: "github.com/org/dcim-web",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "git@github.com:org/dcim-web.git",
+        },
+      },
+    });
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [
+          makeTag({
+            id: tagPrefId,
+            name: "DCIM",
+            color: "violet",
+            sortOrder: 0,
+            draftScopeDefault: {
+              mode: "auto",
+              preferredEnvironmentId: envB,
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("github.com/org/dcim-api"),
+                TrimmedNonEmptyString.make("github.com/org/dcim-web"),
+              ],
+            },
+          }),
+          makeTag({
+            id: tagFallbackId,
+            name: "Fallback",
+            color: "amber",
+            sortOrder: 1,
+            draftScopeDefault: {
+              mode: "auto",
+              preferredEnvironmentId: envB,
+              repositoryKeys: [
+                TrimmedNonEmptyString.make("github.com/org/dipper-fe"),
+                TrimmedNonEmptyString.make("github.com/org/missing"),
+              ],
+            },
+          }),
+        ],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/dcim-api",
+            tagId: tagPrefId,
+            updatedAt: nowIso,
+            updatedByEnvironmentId: envA,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dcim-web",
+            tagId: tagPrefId,
+            updatedAt: nowIso,
+            updatedByEnvironmentId: envA,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/dipper-fe",
+            tagId: tagFallbackId,
+            updatedAt: nowIso,
+            updatedByEnvironmentId: envA,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[repoA, repoB1, repoB2, scratchProject]}
+        tagRegistry={registry}
+        environments={[
+          { environmentId: envA, label: "GM5pro", connected: true },
+          { environmentId: envB, label: "GM3Pro", connected: true },
+        ]}
+        initialTagFilter={null}
+        initialEnvironmentId={null}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    const dcimTagBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "DCIM",
+    )!;
+    act(() => dcimTagBtn.click());
+
+    const envBBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "GM3Pro",
+    )!;
+    expect(envBBtn.getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="dcim-api"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="dcim-web"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+
+    const fallbackTagBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Fallback",
+    )!;
+    act(() => fallbackTagBtn.click());
+
+    const allEnvsBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "All environments",
+    )!;
+    expect(allEnvsBtn.getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="dipper-fe"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
+  });
 });
