@@ -84,8 +84,21 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
         Activity.expectReports(hostB, "unchanged hostB skipped", (reports, { mark }) => {
           expect(reports).toHaveLength(mark);
         }),
+        Story.advance("25 seconds"),
+        Activity.markReports(hostA),
+        Activity.markReports(hostB),
         Activity.releaseVcs("repo-a"),
         Story.advance("1 second"),
+        Activity.expectReports(hostA, "scope release reported to hostA", (reports, { mark }) => {
+          expect(reports).toHaveLength(mark + 1);
+        }),
+        Activity.expectReports(
+          hostB,
+          "unchanged hostB still skipped past 15s window until scheduled renewal",
+          (reports, { mark }) => {
+            expect(reports).toHaveLength(mark);
+          },
+        ),
 
         Activity.markReports(hostB),
         Story.advance("300 seconds"),

@@ -57,6 +57,7 @@ interface ReportAttempt extends ReportStateKey {
 interface PendingGenerationLookup {
   readonly entry: unknown;
   isRetry: boolean;
+  isRenewal: boolean;
   fiber: Fiber.Fiber<void, never> | undefined;
   cancelled: boolean;
 }
@@ -212,7 +213,12 @@ export function makeBackgroundActivity<R>(options: {
       const layerScope = yield* Effect.scope;
       const getClientId = yield* Effect.cached(options.clientId);
       const reportRequests = yield* Queue.sliding<void>(1);
+      let renewalPending = false;
       const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+      const requestRenewal = () => {
+        renewalPending = true;
+        requestReport();
+      };
       // Android pauses JS timers in the background, so a debounced report would wait for the
       // next foreground, and hosts would keep treating this device as visible until its lease ends.
       const backgroundReports = yield* Queue.sliding<void>(1);
@@ -412,14 +418,18 @@ export function makeBackgroundActivity<R>(options: {
         environmentId: EnvironmentId,
         entry: unknown,
         clientId: string,
-        reportOptions?: { readonly isRetry?: boolean },
+        reportOptions?: { readonly isRetry?: boolean; readonly isRenewal?: boolean },
       ): Effect.fn.Return<void> {
         const isRetry = reportOptions?.isRetry === true;
+        const isRenewal = reportOptions?.isRenewal === true;
         const existingLookup = lookupInFlightByEnvironment.get(environmentId);
         if (existingLookup !== undefined) {
           if (existingLookup.entry === entry) {
             if (!isRetry) {
               existingLookup.isRetry = false;
+            }
+            if (isRenewal) {
+              existingLookup.isRenewal = true;
             }
             return;
           }
@@ -428,6 +438,7 @@ export function makeBackgroundActivity<R>(options: {
         const lookupRecord: PendingGenerationLookup = {
           entry,
           isRetry,
+          isRenewal,
           fiber: undefined,
           cancelled: false,
         };
@@ -463,6 +474,7 @@ export function makeBackgroundActivity<R>(options: {
             return;
           }
           const attemptIsRetry = lookupRecord.isRetry;
+          const attemptIsRenewal = lookupRecord.isRenewal;
           const attemptLifecycleVersion = lifecycleVersion;
           const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
           const currentAppState = appState;
@@ -496,6 +508,7 @@ export function makeBackgroundActivity<R>(options: {
           if (
             unchanged &&
             (!foreground ||
+              !attemptIsRenewal ||
               (observedAtNanos >= previous.sentAtNanos &&
                 observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
           ) {
@@ -599,17 +612,19 @@ export function makeBackgroundActivity<R>(options: {
         }
       });
 
-      const report = Effect.gen(function* () {
-        const entries = yield* SubscriptionRef.get(registry.entries);
-        const enabledEntries = [...entries.entries()].filter(([, entry]) => entry.enabled);
-        const enabledIds = new Set(enabledEntries.map(([environmentId]) => environmentId));
-        pruneDisabledEnvironments(enabledIds);
-        if (enabledEntries.length === 0) return;
-        const clientId = yield* getClientId;
-        for (const [environmentId, entry] of enabledEntries) {
-          yield* forkEnvironmentReport(environmentId, entry, clientId);
-        }
-      }).pipe(Effect.withSpan("client.backgroundActivity.report", { attributes: routineSpan }));
+      const report = Effect.fn("client.backgroundActivity.report", { attributes: routineSpan })(
+        function* (isRenewal: boolean) {
+          const entries = yield* SubscriptionRef.get(registry.entries);
+          const enabledEntries = [...entries.entries()].filter(([, entry]) => entry.enabled);
+          const enabledIds = new Set(enabledEntries.map(([environmentId]) => environmentId));
+          pruneDisabledEnvironments(enabledIds);
+          if (enabledEntries.length === 0) return;
+          const clientId = yield* getClientId;
+          for (const [environmentId, entry] of enabledEntries) {
+            yield* forkEnvironmentReport(environmentId, entry, clientId, { isRenewal });
+          }
+        },
+      );
 
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -645,15 +660,19 @@ export function makeBackgroundActivity<R>(options: {
       );
       yield* Stream.fromQueue(reportRequests).pipe(
         Stream.debounce("250 millis"),
-        Stream.runForEach(() => (isForeground(appState) ? report : Effect.void)),
+        Stream.runForEach(() => {
+          const isRenewal = renewalPending;
+          renewalPending = false;
+          return isForeground(appState) ? report(isRenewal) : Effect.void;
+        }),
         Effect.forkScoped,
       );
       yield* Stream.fromQueue(backgroundReports).pipe(
-        Stream.runForEach(() => (!isForeground(appState) ? report : Effect.void)),
+        Stream.runForEach(() => (!isForeground(appState) ? report(false) : Effect.void)),
         Effect.forkScoped,
       );
       yield* Effect.sync(() => {
-        if (isForeground(appState)) requestReport();
+        if (isForeground(appState)) requestRenewal();
       }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
     }),
   );
