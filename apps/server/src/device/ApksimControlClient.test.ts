@@ -881,4 +881,42 @@ describe("connectApksimControl", () => {
       }
     }),
   );
+
+  it.live("returns matching failure-prefixed replies only when acceptFailureReply matches", () =>
+    Effect.gen(function* () {
+      const server = yield* startFakeServer((socket) => {
+        attachLineReader(socket, (line) => {
+          if (line.startsWith("settle ")) {
+            socket.write("error: not settled after 5003 ms: a message is due\n");
+          } else {
+            socket.write("error: unknown command\n");
+          }
+        });
+      });
+
+      const session = yield* Effect.acquireRelease(
+        connectApksimControl({ port: server.port }),
+        (client) => client.close,
+      );
+
+      const isSoftSettle = (reply: string) => /^error:\s*not settled\b/i.test(reply);
+      const settled = yield* session.command("settle 5000 200 1000", {
+        acceptFailureReply: isSoftSettle,
+      });
+      expect(settled).toBe("error: not settled after 5003 ms: a message is due");
+
+      const rejected = yield* Effect.exit(
+        session.command("bogus", { acceptFailureReply: isSoftSettle }),
+      );
+      expect(Exit.isFailure(rejected)).toBe(true);
+      if (Exit.isFailure(rejected)) {
+        const failure = rejected.cause.reasons.find((r) => r._tag === "Fail");
+        expect(failure?._tag === "Fail" && failure.error).toMatchObject({
+          _tag: "ApksimControlError",
+          operation: "bogus",
+          reason: "command_failed",
+        });
+      }
+    }),
+  );
 });

@@ -3945,8 +3945,14 @@ export const make = Effect.gen(function* () {
         );
       // A job that never started (billing block, skipped) or whose log expired has no log;
       // its check run (an Actions job id is its check run id) says why.
-      const missingLog = (check: ProviderCheckReference, jobId: string, fallback: string) =>
-        readCheckRun(`repos/${owner}/${name}/check-runs/${jobId}`, decodeCheckRun).pipe(
+      const missingLog = (check: ProviderCheckReference, jobId: string, fallback?: string) => {
+        const missingDetail =
+          fallback ??
+          new GitHubRequestPolicy.GitHubApiNotFoundError({
+            host: input.host,
+            operation: "readCheckLog",
+          }).withinRepository;
+        return readCheckRun(`repos/${owner}/${name}/check-runs/${jobId}`, decodeCheckRun).pipe(
           Effect.flatMap((run) =>
             (run.output?.annotations_count === 0
               ? Effect.succeed([])
@@ -3968,12 +3974,18 @@ export const make = Effect.gen(function* () {
             ),
           ),
           Effect.catchTags({
-            GitHubApiNotFoundError: () => Effect.succeed(fallback),
-            GitHubApiResponseError: () => Effect.succeed(fallback),
-            SchemaError: () => Effect.succeed(fallback),
+            GitHubApiNotFoundError: (error) => Effect.succeed(fallback ?? error.withinRepository),
+            GitHubApiResponseError: () => Effect.succeed(missingDetail),
+            SchemaError: () => Effect.succeed(missingDetail),
           }),
-          Effect.map((detail) => ({ ...check, log: null, truncated: false, detail })),
+          Effect.map((detail): ProviderCheckLog => ({
+            ...check,
+            log: null,
+            truncated: false,
+            detail,
+          })),
         );
+      };
       return yield* Effect.forEach(
         input.checks,
         (check) => {
@@ -3992,20 +4004,24 @@ export const make = Effect.gen(function* () {
               host: input.host,
               operation: "readCheckLog",
               path: `repos/${owner}/${name}/actions/jobs/${jobId}/logs`,
+              acceptNotFound: true,
               maxResponseBytes: CHECK_LOG_MAX_BYTES,
               timeout: "60 seconds",
             })
             .pipe(
-              Effect.map((response) => {
+              Effect.flatMap((response) => {
+                if (response.status === 404) {
+                  return missingLog(check, jobId);
+                }
                 const tail = tailLogLines(response.body, input.tailLines);
-                return {
+                return Effect.succeed<ProviderCheckLog>({
                   ...check,
                   log: tail.log,
                   truncated: tail.truncated || response.truncated,
                   detail: response.truncated
                     ? "The log is too large; this is from its start."
                     : null,
-                };
+                });
               }),
               // Sign-in and rate-limit failures fail the call; the rest are this check's.
               Effect.catchTags({

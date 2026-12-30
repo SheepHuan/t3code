@@ -148,7 +148,12 @@ interface FakeControlHarness {
   nodes: ReadonlyArray<ApksimNode>;
   pendingPermissions: ReadonlyArray<string>;
   screenshotBytes: Uint8Array;
-  onCommand?: (line: string) => Effect.Effect<string, ApksimControlError>;
+  onCommand?: (
+    line: string,
+    options?:
+      | number
+      | { readonly timeoutMs?: number; readonly acceptFailureReply?: (reply: string) => boolean },
+  ) => Effect.Effect<string, ApksimControlError>;
   onPendingPermissions?: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
   waitForCommands: (count: number) => Promise<void>;
   waitForSubscription: (index: number) => Promise<FakeStreamSubscription>;
@@ -161,7 +166,12 @@ const makeFakeControl = (options?: {
   readonly nodes?: ReadonlyArray<ApksimNode>;
   readonly pendingPermissions?: ReadonlyArray<string>;
   readonly screenshotBytes?: Uint8Array;
-  readonly onCommand?: (line: string) => Effect.Effect<string, ApksimControlError>;
+  readonly onCommand?: (
+    line: string,
+    options?:
+      | number
+      | { readonly timeoutMs?: number; readonly acceptFailureReply?: (reply: string) => boolean },
+  ) => Effect.Effect<string, ApksimControlError>;
   readonly onPendingPermissions?: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
 }): FakeControlHarness => {
   const commands: Array<string> = [];
@@ -223,7 +233,7 @@ const makeFakeControl = (options?: {
       return deferred.promise;
     },
     session: {
-      command: (line) => {
+      command: (line, options) => {
         commands.push(line);
         for (let i = commandWaiters.length - 1; i >= 0; i -= 1) {
           if (commands.length >= commandWaiters[i]!.target) {
@@ -231,7 +241,7 @@ const makeFakeControl = (options?: {
             waiter.resolve();
           }
         }
-        return harness.onCommand ? harness.onCommand(line) : Effect.succeed("ok");
+        return harness.onCommand ? harness.onCommand(line, options) : Effect.succeed("ok");
       },
       info: () => Effect.succeed(harness.info),
       nodes: () => Effect.succeed(harness.nodes),
@@ -1456,7 +1466,7 @@ describe("ApksimBridgeServer", () => {
               role: "TextView",
             },
           ],
-          onCommand: (line) => {
+          onCommand: (line, options) => {
             if (line === "permission") {
               return Effect.succeed(
                 permissionPending
@@ -1472,11 +1482,15 @@ describe("ApksimBridgeServer", () => {
               return Effect.succeed("ok");
             }
             if (line.startsWith("settle ")) {
+              const reply = "error: not settled after 5003 ms: a message is due";
+              if (typeof options === "object" && options.acceptFailureReply?.(reply) === true) {
+                return Effect.succeed(reply);
+              }
               return Effect.fail(
                 new ApksimControlError({
                   operation: "settle",
                   reason: "command_failed",
-                  cause: "error: not settled after 5003 ms: a message is due",
+                  cause: reply,
                 }),
               );
             }

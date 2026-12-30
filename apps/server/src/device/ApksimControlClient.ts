@@ -89,8 +89,17 @@ export interface ApksimFrame {
   readonly payload: Uint8Array;
 }
 
+export interface ApksimControlCommandOptions {
+  readonly timeoutMs?: number;
+  /** Allows expected failure-prefixed replies to resolve without failing the command span. */
+  readonly acceptFailureReply?: (reply: string) => boolean;
+}
+
 export interface ApksimControlSession {
-  readonly command: (line: string, timeoutMs?: number) => Effect.Effect<string, ApksimControlError>;
+  readonly command: (
+    line: string,
+    timeoutMsOrOptions?: number | ApksimControlCommandOptions,
+  ) => Effect.Effect<string, ApksimControlError>;
   readonly info: () => Effect.Effect<ApksimInfo, ApksimControlError>;
   readonly nodes: () => Effect.Effect<ReadonlyArray<ApksimNode>, ApksimControlError>;
   readonly pendingPermissions: () => Effect.Effect<ReadonlyArray<string>, ApksimControlError>;
@@ -1006,8 +1015,14 @@ export const connectApksimControl = Effect.fn("ApksimControlClient.connect")(fun
 
     const command = Effect.fn("ApksimControlClient.command")(function* (
       line: string,
-      timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+      timeoutMsOrOptions?: number | ApksimControlCommandOptions,
     ): Effect.fn.Return<string, ApksimControlError> {
+      const timeoutMs =
+        typeof timeoutMsOrOptions === "number"
+          ? timeoutMsOrOptions
+          : (timeoutMsOrOptions?.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+      const acceptFailureReply =
+        typeof timeoutMsOrOptions === "object" ? timeoutMsOrOptions.acceptFailureReply : undefined;
       const operation = commandOperation(line);
       if (line.trim().length === 0 || /[\r\n]/.test(line)) {
         return yield* new ApksimControlError({ operation, reason: "command_failed" });
@@ -1018,7 +1033,7 @@ export const connectApksimControl = Effect.fn("ApksimControlClient.connect")(fun
             return yield* new ApksimControlError({ operation, reason: "closed" });
           }
           const reply = yield* sendLineAndReadReply(connection, operation, line, timeoutMs);
-          if (isControlFailureReply(reply)) {
+          if (isControlFailureReply(reply) && acceptFailureReply?.(reply) !== true) {
             return yield* new ApksimControlError({
               operation,
               reason: "command_failed",
