@@ -1414,11 +1414,21 @@ export const startApksimBridgeServer: Effect.Effect<
         return state.handle.getPendingPermissionsState?.().permissions ?? [];
       };
 
+      const isSoftSettleReply = (reply: string): boolean => {
+        const trimmed = reply.trim();
+        return (
+          /^(?:error:\s*)?(?:timeout|not settled)\b/i.test(trimmed) ||
+          /app in background/i.test(trimmed)
+        );
+      };
+
       const settleAndSnapshot = async (
         control: ApksimControlSession,
         interactiveOnly: boolean,
       ): Promise<ApksimAgentCommandResponse> => {
-        const settleExit = await runPromiseExit(control.command(SETTLE_COMMAND));
+        const settleExit = await runPromiseExit(
+          control.command(SETTLE_COMMAND, { acceptFailureReply: isSoftSettleReply }),
+        );
         let settleNote: string | null = null;
         if (Exit.isFailure(settleExit)) {
           const message = firstFailureMessage(settleExit, formatControlError);
@@ -1431,10 +1441,7 @@ export const startApksimBridgeServer: Effect.Effect<
           }
         } else {
           const settleReply = settleExit.value.trim();
-          if (
-            /^(?:timeout|not settled)\b/i.test(settleReply) ||
-            /app in background/i.test(settleReply)
-          ) {
+          if (isSoftSettleReply(settleReply)) {
             settleNote = settleReply;
           }
         }
