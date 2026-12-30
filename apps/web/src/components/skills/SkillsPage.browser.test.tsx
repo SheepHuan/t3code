@@ -102,9 +102,9 @@ function makeDefinition(input: {
 function makeInstallation(
   skillId: SkillId,
   environmentId: EnvironmentId,
-  digest: string,
+  digest: string | null,
   status: SkillInstallation["status"],
-  localVersions: ReadonlyArray<string> = [digest],
+  localVersions: ReadonlyArray<string> = digest === null ? [] : [digest],
 ): SkillInstallation {
   return {
     skillId,
@@ -1352,4 +1352,140 @@ it("applies the global rail environment filter to visible skills and restores th
       )!,
     )
     .toBeVisible();
+});
+
+it("stretches the Settings policy listbox to match the detail panel height on desktop and distinguishes replicated same-name definitions by scoped environment", async () => {
+  await using _viewport = await useDesktopViewport();
+
+  const defs: Array<SkillDefinition> = [];
+  const macInsts: Array<SkillInstallation> = [];
+  const linuxInsts: Array<SkillInstallation> = [];
+
+  for (const [index, name] of [
+    "banner-design",
+    "brainstorming",
+    "brand",
+    "design",
+    "design-system",
+    "doc-coauthoring",
+  ].entries()) {
+    const macId = SkillId.make(`00000000-0000-4000-8000-0000000000a${index}`);
+    const linuxId = SkillId.make(`ffffffff-ffff-4fff-8fff-fffffffffff${index}`);
+    defs.push(
+      makeDefinition({
+        id: macId,
+        name,
+        description: `${name} on MacBook Pro`,
+        digest: `dig-${index}`,
+        environments: { mode: "selected", ids: [ENV_MAC] },
+      }),
+      makeDefinition({
+        id: linuxId,
+        name,
+        description: `${name} on GM3Pro`,
+        digest: `dig-${index}`,
+        environments: { mode: "selected", ids: [ENV_LINUX] },
+      }),
+    );
+    macInsts.push(
+      makeInstallation(macId, ENV_MAC, `dig-${index}`, "installed"),
+      makeInstallation(linuxId, ENV_MAC, null, "not-in-scope"),
+    );
+    linuxInsts.push(
+      makeInstallation(macId, ENV_LINUX, null, "not-in-scope"),
+      makeInstallation(linuxId, ENV_LINUX, `dig-${index}`, "installed"),
+    );
+  }
+
+  const registry = deriveMergedSkillsRegistry([
+    { environmentId: ENV_MAC, definitions: defs, installations: macInsts, releases: [] },
+    { environmentId: ENV_LINUX, definitions: defs, installations: linuxInsts, releases: [] },
+  ]);
+
+  const { overrides } = buildWorkbenchFixture({ includeConflict: false });
+  const richSnapshot: SkillSnapshot = {
+    ...overrides.legacySnapshots!.get(ENV_LINUX)!,
+    targets: [
+      {
+        id: "claude-api",
+        label: "Claude · API",
+        directory: "/users/dev/.claude-api/skills",
+        enabled: true,
+      },
+      {
+        id: "codex-api",
+        label: "Codex · API",
+        directory: "/users/dev/.codex-api/skills",
+        enabled: true,
+      },
+      {
+        id: "claude-team",
+        label: "Claude · Team",
+        directory: "/users/dev/.claude-team/skills",
+        enabled: true,
+      },
+      {
+        id: "codex-team",
+        label: "Codex · Team",
+        directory: "/users/dev/.codex-team/skills",
+        enabled: true,
+      },
+      {
+        id: "antigravity",
+        label: "Antigravity",
+        directory: "/users/dev/.gemini/skills",
+        enabled: true,
+      },
+      {
+        id: "directory:shared",
+        label: "Shared skills",
+        directory: "/users/dev/.agents/skills",
+        enabled: true,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SkillsWorkbenchOverridesContext
+        value={{
+          ...overrides,
+          registry,
+          legacySnapshots: new Map([
+            [ENV_MAC, richSnapshot],
+            [ENV_LINUX, richSnapshot],
+          ]),
+        }}
+      >
+        <SyncedEnvironmentSkillsSettings environmentId={ENV_LINUX} connected />
+      </SkillsWorkbenchOverridesContext>
+    </AppAtomRegistryProvider>,
+    { router: "/settings/skills?machine=env-linux" },
+  );
+
+  // On GM3Pro, the active GM3Pro banner-design definition sorts first and shows only GM3Pro,
+  // while the replicated MacBook Pro definition shows only MacBook Pro (not both gossip peers).
+  const linuxBannerRow = screen.container.querySelector<HTMLElement>(
+    '[data-settings-skill-row="shared:ffffffff-ffff-4fff-8fff-fffffffffff0"]',
+  )!;
+  const macBannerRow = screen.container.querySelector<HTMLElement>(
+    '[data-settings-skill-row="shared:00000000-0000-4000-8000-0000000000a0"]',
+  )!;
+  await expect.element(linuxBannerRow).toHaveAttribute("aria-selected", "true");
+  expect(linuxBannerRow.textContent).toContain("GM3Pro");
+  expect(linuxBannerRow.textContent).not.toContain("MacBook Pro");
+  expect(macBannerRow.textContent).toContain("MacBook Pro");
+  expect(macBannerRow.textContent).not.toContain("GM3Pro");
+
+  // Desktop listbox stretches beyond the old max-h-96 (384px) cap and its frame aligns with the right card.
+  const listbox = screen.container.querySelector<HTMLElement>(
+    '[role="listbox"][aria-label="Skills policy list"]',
+  )!;
+  const listboxFrame = listbox.parentElement as HTMLElement;
+  const detailCard = screen.container.querySelector<HTMLElement>("[data-settings-skill-detail]")!;
+  const listboxRect = listbox.getBoundingClientRect();
+  const listboxFrameRect = listboxFrame.getBoundingClientRect();
+  const detailRect = detailCard.getBoundingClientRect();
+  expect(listboxRect.height).toBeGreaterThan(450);
+  expect(Math.abs(listboxFrameRect.bottom - detailRect.bottom)).toBeLessThanOrEqual(4);
 });

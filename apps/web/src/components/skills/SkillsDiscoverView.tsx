@@ -740,7 +740,7 @@ function SkillsDiscoverEnvironmentPane({
                 </InputGroup>
               </div>
 
-              <div className="w-32 shrink-0">
+              <div className="w-36 shrink-0">
                 <Select
                   value={sort}
                   disabled={!canUseMarketplace}
@@ -789,7 +789,6 @@ function SkillsDiscoverEnvironmentPane({
               </Button>
 
               <Button
-                size="sm"
                 variant="outline"
                 disabled={!canUseMarketplace}
                 onClick={() => setAddSourceOpen(true)}

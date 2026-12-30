@@ -800,6 +800,177 @@ export function partitionWorkbenchSkillGroups(groups: ReadonlyArray<WorkbenchSki
   return { attention, synced, local };
 }
 
+export interface PolicySkillDiscriminator {
+  readonly environmentLabel: string | null;
+  readonly detailLabel: string | null;
+}
+
+function isPolicySkillInEnvironmentScope(
+  item: WorkbenchSkillItem,
+  environmentId: EnvironmentId,
+): boolean {
+  if (item.kind === "local-only") {
+    return item.originEnvironmentId === environmentId;
+  }
+  const envScope = item.definition.scope.value.environments;
+  return (
+    isEnvironmentPropagated(item, environmentId) &&
+    (envScope.mode === "all" || envScope.ids.includes(environmentId))
+  );
+}
+
+function policySkillRelevanceForEnvironment(
+  item: WorkbenchSkillItem,
+  environmentId: EnvironmentId,
+): number {
+  let score = 0;
+  const installation = item.installations.get(environmentId);
+  const isActiveInstallation = installation !== undefined && installation.status !== "not-in-scope";
+  if (isActiveInstallation && installation.installedDigest != null) {
+    score += 8;
+  }
+  if (isActiveInstallation || isPolicySkillInEnvironmentScope(item, environmentId)) {
+    score += 4;
+  }
+  if (item.definitionEnvironmentIds.has(environmentId) || installation !== undefined) {
+    score += 2;
+  }
+  if (item.originEnvironmentId === environmentId) {
+    score += 1;
+  }
+  return score;
+}
+
+export function sortPolicySkillItemsForEnvironment(
+  items: ReadonlyArray<WorkbenchSkillItem>,
+  environmentId: EnvironmentId,
+): ReadonlyArray<WorkbenchSkillItem> {
+  return [...items].sort((left, right) => {
+    const byName = compareStrings(
+      left.definition.meta.value.name.trim().toLowerCase(),
+      right.definition.meta.value.name.trim().toLowerCase(),
+    );
+    if (byName !== 0) return byName;
+    const relevanceDiff =
+      policySkillRelevanceForEnvironment(right, environmentId) -
+      policySkillRelevanceForEnvironment(left, environmentId);
+    if (relevanceDiff !== 0) return relevanceDiff;
+    if (left.kind !== right.kind) return left.kind === "shared" ? -1 : 1;
+    return compareStrings(left.key, right.key);
+  });
+}
+
+function resolvePolicySkillDiscriminatorEnvIds(
+  item: WorkbenchSkillItem,
+): ReadonlyArray<EnvironmentId> {
+  if (item.kind === "local-only") {
+    return [item.originEnvironmentId];
+  }
+  const activeInstallEnvIds = Array.from(item.installations.entries())
+    .filter(([, installation]) => installation.status !== "not-in-scope")
+    .map(([envId]) => envId);
+  const envScope = item.definition.scope.value.environments;
+  if (envScope.mode === "selected") {
+    const effectiveScopeIds = Array.from(
+      new Set(envScope.ids.filter((envId) => isEnvironmentPropagated(item, envId))),
+    );
+    return effectiveScopeIds.length > 0 ? effectiveScopeIds : activeInstallEnvIds;
+  }
+  if (activeInstallEnvIds.length > 0) {
+    return activeInstallEnvIds;
+  }
+  const propagation = item.definition.propagation.value;
+  if (propagation.mode === "selected-environments" && propagation.environmentIds.length > 0) {
+    return Array.from(new Set(propagation.environmentIds));
+  }
+  return Array.from(new Set([...item.definitionEnvironmentIds, ...item.installations.keys()]));
+}
+
+function pickCollisionDetailLabels(
+  colliding: ReadonlyArray<WorkbenchSkillItem>,
+): ReadonlyMap<string, string> {
+  const candidates: ReadonlyArray<(item: WorkbenchSkillItem) => string> = [
+    (item) => item.definition.meta.value.source.sourceId.trim(),
+    (item) => item.definition.meta.value.source.locator.trim(),
+    (item) => item.definition.desiredRelease.value.digest.slice(0, 8),
+    (item) => item.skillId.slice(0, 8),
+    (item) => item.skillId,
+  ];
+  for (const extract of candidates) {
+    const values = colliding.map(extract);
+    if (values.every((value) => value.length > 0) && new Set(values).size === colliding.length) {
+      return new Map(colliding.map((item, index) => [item.key, values[index]!] as const));
+    }
+  }
+  return new Map(colliding.map((item) => [item.key, item.key] as const));
+}
+
+export function buildPolicySkillDiscriminators(
+  items: ReadonlyArray<WorkbenchSkillItem>,
+  environmentLabels: ReadonlyMap<EnvironmentId, string>,
+): ReadonlyMap<string, PolicySkillDiscriminator> {
+  const byName = new Map<string, Array<WorkbenchSkillItem>>();
+  for (const item of items) {
+    const normalizedName = item.definition.meta.value.name.trim().toLowerCase();
+    let group = byName.get(normalizedName);
+    if (group === undefined) {
+      group = [];
+      byName.set(normalizedName, group);
+    }
+    group.push(item);
+  }
+
+  const discriminators = new Map<string, PolicySkillDiscriminator>();
+  for (const group of byName.values()) {
+    if (group.length <= 1) continue;
+
+    const envLabelByKey = new Map<string, string | null>();
+    const collisionBuckets = new Map<string, Array<WorkbenchSkillItem>>();
+
+    for (const item of group) {
+      const envLabels = resolvePolicySkillDiscriminatorEnvIds(item)
+        .map((id) => environmentLabels.get(id) ?? id)
+        .sort(compareStrings);
+      const envLabel = envLabels.length > 0 ? envLabels.join(", ") : null;
+      envLabelByKey.set(item.key, envLabel);
+
+      const collisionKey = `${item.kind}\0${envLabel ?? ""}`;
+      let bucket = collisionBuckets.get(collisionKey);
+      if (bucket === undefined) {
+        bucket = [];
+        collisionBuckets.set(collisionKey, bucket);
+      }
+      bucket.push(item);
+    }
+
+    for (const bucket of collisionBuckets.values()) {
+      if (bucket.length > 1) {
+        const detailByKey = pickCollisionDetailLabels(bucket);
+        for (const item of bucket) {
+          discriminators.set(item.key, {
+            environmentLabel: envLabelByKey.get(item.key) ?? null,
+            detailLabel: detailByKey.get(item.key) ?? item.skillId.slice(0, 8),
+          });
+        }
+        continue;
+      }
+      const item = bucket[0]!;
+      const envLabel = envLabelByKey.get(item.key) ?? null;
+      discriminators.set(item.key, {
+        environmentLabel: envLabel,
+        detailLabel:
+          envLabel !== null
+            ? null
+            : item.definition.meta.value.source.locator.trim() ||
+              item.definition.meta.value.source.sourceId.trim() ||
+              item.skillId.slice(0, 8),
+      });
+    }
+  }
+
+  return discriminators;
+}
+
 export function pickPreferredSkillEnvironmentId(
   item: WorkbenchSkillItem,
   connectedSkillSyncEnvironmentIds: ReadonlyArray<EnvironmentId>,
