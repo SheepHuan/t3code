@@ -170,7 +170,8 @@ describe("Meituan authorization", () => {
               process: {
                 run: (input) => {
                   expect(input.env?.MCODE_SKIP_MOA).not.toBe("1");
-                  expect(input.timeoutMs).toBe(15_000);
+                  // Auth leaves 1s headroom under the 15s outer probe deadline so a slow check keeps version.
+                  expect(input.timeoutMs).toBe(input.args[0] === "--version" ? 15_000 : 14_000);
                   commands.push(input.args);
                   return input.args[0] === "--version"
                     ? runProbe(input)
