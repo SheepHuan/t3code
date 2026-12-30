@@ -146,6 +146,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("restored-managed-account");
       const catalogTokens: Array<string | undefined> = [];
+      const catalogReads = yield* Queue.unbounded<void>();
+      const sharedHomeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const fs = yield* FileSystem.FileSystem;
       const probeEntered = yield* Deferred.make<void>();
       const resumeProbe = yield* Deferred.make<void>();
       const installedVersion = yield* Ref.make("0.156.1");
@@ -230,6 +233,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
           ],
           config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
         }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            watch: (directory, options) =>
+              directory === sharedHome
+                ? Stream.fromQueue(sharedHomeEvents)
+                : fs.watch(directory, options),
+          }),
           Effect.provideService(
             CodexAdapterSupport.CodexAppServerClientFactory,
             CodexAdapterSupport.CodexAppServerClientFactory.of({
@@ -297,6 +307,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           return;
         }
         expect(catalogTokens).toEqual(["Bearer dummy-owned-access"]);
+        yield* Queue.take(catalogReads);
+        yield* fromTimer(Queue.offer(sharedHomeEvents, { _tag: "Update", path: "config.toml" }));
+        yield* TestClock.adjust("251 millis");
+        yield* Queue.take(catalogReads);
         expect(restored.auth.email).toBe("account@example.test");
         expect(restored.runtimePaths?.homePath).toBe(sharedHome);
         expect(restored.runtimePaths?.shadowHomePath).toContain(
@@ -314,7 +328,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
           installedVersion: "0.156.2",
         }));
         expect(Option.isSome(yield* Fiber.join(updated))).toBe(true);
-        expect(catalogTokens).toEqual(["Bearer dummy-owned-access", "Bearer dummy-owned-access"]);
+        expect(catalogTokens).toEqual([
+          "Bearer dummy-owned-access",
+          "Bearer dummy-owned-access",
+          "Bearer dummy-owned-access",
+        ]);
         const scan = yield* instance.snapshotForCwd!(serverConfig.stateDir).pipe(Effect.exit);
         expect(Exit.isFailure(scan)).toBe(true);
         failAcquire = true;
@@ -370,7 +388,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         Effect.provideService(
           HttpClient.HttpClient,
           HttpClient.make((request) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               expect([
                 "https://auth.openai.com/.well-known/openid-configuration",
                 "https://auth.openai.com/revoke",
@@ -378,6 +396,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
               ]).toContain(request.url);
               if (request.url.endsWith("/models")) {
                 catalogTokens.push(request.headers.authorization);
+                yield* Queue.offer(catalogReads, undefined);
                 return HttpClientResponse.fromWeb(request, Response.json({ models: [] }));
               }
               return HttpClientResponse.fromWeb(
@@ -1280,7 +1299,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }),
   );
 
-  it.effect("ends idle retention and probes again when auth.json in the Codex home changes", () =>
+  it.effect("probes config edits but only ends idle retention for auth changes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
@@ -1329,6 +1348,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* Queue.take(probes);
       const policy = instance.orchestrationAdapter.viewedIdlePolicy!();
       const invalidated = yield* Effect.forkScoped(policy.invalidated);
+
+      yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "config.toml" }));
+      yield* TestClock.adjust("251 millis");
+
+      yield* Queue.take(probes);
+      expect(invalidated.pollUnsafe()).toBeUndefined();
 
       yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
       yield* TestClock.adjust("251 millis");

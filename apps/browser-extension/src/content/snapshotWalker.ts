@@ -22,7 +22,6 @@ export interface SnapshotResult {
   readonly url: string;
   readonly title: string;
   readonly loading: boolean;
-  readonly maskedValues: readonly string[];
 }
 
 interface Rect {
@@ -385,7 +384,6 @@ const isDisabled = (element: Element): boolean =>
 
 interface BuildState {
   readonly options: SnapshotOptions;
-  readonly maskedValues: string[];
   readonly secrets: Set<string>;
 }
 
@@ -418,7 +416,6 @@ const buildNode = (element: Element, state: BuildState): SnapshotNode | null => 
     const secret = readFieldValue(element as HTMLElement);
     if (secret.length > 0) {
       state.secrets.add(secret);
-      state.maskedValues.push(MASKED_VALUE);
     }
   } else if (
     element instanceof HTMLInputElement ||
@@ -615,7 +612,7 @@ export const snapshotPage = (options: SnapshotOptions = {}): SnapshotResult => {
   };
   const rootElement = resolveRoot(options);
   if (options.diff !== true) resetSnapshotRefs();
-  const state: BuildState = { options, maskedValues: [], secrets: new Set<string>() };
+  const state: BuildState = { options, secrets: new Set<string>() };
   let root = buildNode(rootElement, state);
   if (root === null) {
     throw new Error("The snapshot root is not visible.");
@@ -648,6 +645,5 @@ export const snapshotPage = (options: SnapshotOptions = {}): SnapshotResult => {
     url: location.href,
     title: document.title,
     loading: document.readyState !== "complete",
-    maskedValues: state.maskedValues,
   };
 };

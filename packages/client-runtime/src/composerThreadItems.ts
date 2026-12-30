@@ -11,7 +11,11 @@ import { fileBasename } from "@t3tools/shared/path";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 import { toServerClock } from "./clock.ts";
-import { threadSearchSubject, type ThreadSearchShell } from "./state/threadSearch.ts";
+import {
+  filterWithoutMovedCopies,
+  threadSearchSubject,
+  type ThreadSearchShell,
+} from "./state/threadSearch.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -62,7 +66,7 @@ export type ComposerThreadCandidate = ThreadSearchShell &
     | "pendingSubagentRequest"
     | "blockedOnThreadWait"
   > &
-  Partial<Pick<EnvironmentThreadShell, "delegatedFrom" | "handoff">>;
+  Partial<Pick<EnvironmentThreadShell, "delegatedFrom" | "handoff" | "movedFrom">>;
 
 const THREAD_STATUS_LABELS: Record<
   NonNullable<EnvironmentThreadShell["runtime"]>["status"],
@@ -108,6 +112,8 @@ export interface ComposerThreadItem {
   readonly thread: ScopedThreadRef;
   readonly label: string;
   readonly description: string;
+  /** Found only by allowing for a typo in the query. */
+  readonly matchedByTypo: boolean;
   readonly isBot?: boolean;
   readonly botIcon?: BotIconId;
 }
@@ -147,17 +153,26 @@ export function matchComposerThreadItems(
     shell.lineage.parentThreadId === input.excludeThreadId &&
     shell.latestUserMessageAt !== null;
   const botThreadId = input.bot?.threadId ?? null;
-  const candidates = input.shells.filter(
+  const candidates = filterWithoutMovedCopies(
+    input.shells,
     (shell) =>
       (shell.environmentId === input.environmentId ||
         input.linkedEnvironments.has(shell.environmentId)) &&
       !(shell.environmentId === input.environmentId && shell.id === input.excludeThreadId) &&
       shell.archivedAt === null &&
-      shell.handoff?.state !== "departed" &&
       shell.delegatedFrom == null &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
-  const toItem = (shell: ComposerThreadCandidate, isBot: boolean): ComposerThreadItem => {
+  const score = (shell: ComposerThreadCandidate, options: { readonly typos: boolean }) =>
+    scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
+      ...options,
+      picks: false,
+    });
+  const toItem = (
+    shell: ComposerThreadCandidate,
+    isBot: boolean,
+    matchedByTypo: boolean,
+  ): ComposerThreadItem => {
     const machine =
       shell.environmentId === input.environmentId
         ? (input.environmentLabel ?? resolve(msg("Local machine")))
@@ -186,6 +201,7 @@ export function matchComposerThreadItems(
         threadStatusLabel(shell, resolve),
         timestampLabel,
       ].join(" · "),
+      matchedByTypo,
       ...(isBot
         ? {
             isBot: true,
@@ -218,20 +234,20 @@ export function matchComposerThreadItems(
           (shell) => !(shell.environmentId === input.environmentId && shell.id === botThreadId),
         )
       : candidates,
-    (shell, options) =>
-      scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
-        ...options,
-        picks: false,
-      }),
+    score,
   )
     .slice(0, botMatches ? COMPOSER_THREAD_RESULT_LIMIT - 1 : COMPOSER_THREAD_RESULT_LIMIT)
     .map(({ item: shell }) =>
-      toItem(shell, shell.environmentId === input.environmentId && shell.id === botThreadId),
+      toItem(
+        shell,
+        shell.environmentId === input.environmentId && shell.id === botThreadId,
+        score(shell, { typos: false }) === null,
+      ),
     );
   if (!botMatches || !input.bot || botThreadId === null) return ranked;
   const botItem: ComposerThreadItem =
     botShell !== undefined
-      ? toItem(botShell, true)
+      ? toItem(botShell, true, false)
       : {
           id: `thread:${input.environmentId}:${botThreadId}`,
           type: "thread",
@@ -242,6 +258,7 @@ export function matchComposerThreadItems(
             resolve(msg({ context: "thread kind badge for personal assistant" })`Bot`),
             resolve(msg("Ready")),
           ].join(" · "),
+          matchedByTypo: false,
           isBot: true,
           ...(input.bot.icon ? { botIcon: input.bot.icon } : {}),
         };

@@ -56,6 +56,7 @@ vi.mock("../../native/NativeWorkspaceColumns", () => ({
   useNativeWorkspaceColumnsSupported: () => header.nativeColumns,
 }));
 vi.mock("../../native/native-layout-metrics", () => ({ useDeviceType: () => header.deviceType }));
+vi.mock("../../native/TitleMenuTapArea.ios", () => ({ TitleMenuTapArea: () => null }));
 vi.mock("../../native/use-native-mail-search-toolbar", () => ({
   useNativeMailSearchToolbar: () => header.mailSearchToolbar,
 }));

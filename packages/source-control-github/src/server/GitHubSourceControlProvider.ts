@@ -37,7 +37,7 @@ import { routineSpan } from "@t3tools/shared/routineSpan";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
-import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubIssues from "./GitHubIssues.ts";
@@ -278,7 +278,8 @@ export const makeDiscovery = Effect.gen(function* () {
       const cliProbe = probeSourceControlProvider({
         cwd,
         process: {
-          run: (input) => process.run({ ...input, concurrency: GH_PROCESS_CONCURRENCY }),
+          run: (input) =>
+            process.run({ ...input, concurrency: GitHubCredentials.GH_PROCESS_CONCURRENCY }),
         },
         spec: { ...discovery, parseAuth: (input) => parseGitHubAuth(input, settings) },
       });
@@ -439,7 +440,9 @@ function fromGitHubApiError(
   switch (error._tag) {
     case "GitHubCliMissingError":
       return failure(
-        "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`.",
+        GitHubCredentials.isGitHubDotCom(error.host)
+          ? "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`."
+          : GitHubCredentials.missingCredentialMessage(error.host),
         error,
         "missing-tool",
       );
@@ -449,7 +452,11 @@ function fromGitHubApiError(
       return failure(error.message, error, "unauthenticated");
     case "GitHubApiAuthenticationError":
       return failure(
-        "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
+        GitHubCredentials.isGitHubDotCom(error.host) &&
+          error.credential !== "settings" &&
+          error.credential !== "env"
+          ? "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry."
+          : GitHubRequestPolicy.refusedCredentialMessage(error.host, error.credential),
         error,
         "unauthenticated",
       );
@@ -464,7 +471,7 @@ function fromGitHubApiError(
       return failure(
         error.accessHint === undefined
           ? notFound
-          : `${notFound} ${error.accessHint} ${ACCESS_HINT_STAKES}`,
+          : `${notFound} ${error.accessHint} ${GitHubCredentials.ACCESS_HINT_STAKES}`,
         error,
         "not-found",
       );

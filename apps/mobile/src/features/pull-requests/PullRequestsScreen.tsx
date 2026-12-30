@@ -45,6 +45,7 @@ import {
 } from "../../state/global-environment-filter";
 import { environmentPresentations } from "../../state/presentation";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import { appReturningAtom } from "../../state/threads";
 import { PullRequestListRow } from "./PullRequestListRow";
 import { PullRequestRepoQuickBar } from "./PullRequestRepoQuickBar";
 import {
@@ -326,6 +327,8 @@ export function PullRequestsScreen(
         environment.connectionState === "connected",
     ),
   );
+  const reconnecting =
+    useAtomValue(appReturningAtom) && targets.length > 0 && connectedTargets.length === 0;
   const { actions, select, busyKey } = usePullRequestListActions(
     connectedTargets.map((target) => target.environmentId),
     result.updateEntry,
@@ -970,8 +973,8 @@ export function PullRequestsScreen(
           ) : undefined
         }
         ListEmptyComponent={
-          result.meituanSignIns.size > 0 && result.error === null ? null : result.isPending &&
-            connectedTargets.length > 0 ? (
+          result.meituanSignIns.size > 0 && result.error === null ? null : reconnecting ||
+            (result.isPending && connectedTargets.length > 0) ? (
             <View className="items-center py-12">
               <AppActivityIndicator colorClassName="accent-icon" />
             </View>

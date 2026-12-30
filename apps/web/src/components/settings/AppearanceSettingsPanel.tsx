@@ -38,7 +38,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
@@ -106,6 +106,7 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
 
 export function AppearanceSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const [syncAudio, setSyncAudio] = useMinimapAudioSync();
   const {
@@ -170,7 +171,7 @@ export function AppearanceSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="appearance" title={t("Colors & themes")} variant="plain" hideTitle>
+      <SettingsSection {...subsection("appearance")} variant="plain" hideTitle>
         <div id={searchableSetting("theme").id}>
           <ThemeLibrary
             appearanceMode={appearanceMode}
@@ -188,7 +189,7 @@ export function AppearanceSettingsPanel() {
         </div>
       </SettingsSection>
 
-      <SettingsSection id="appearance-interface" title={gt`Interface`}>
+      <SettingsSection {...subsection("appearance-interface")}>
         <BroadcastModeRow />
         <ShowUsageConsumedRow />
         <ProactivePanelsRow />

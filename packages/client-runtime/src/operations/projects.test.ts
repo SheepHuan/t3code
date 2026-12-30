@@ -22,6 +22,7 @@ import {
   type KnownSourceControlHosts,
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
+  resolveAddProjectPath,
   selectProjectFolders,
   sortAddProjectProviderSources,
 } from "./projects.ts";
@@ -150,6 +151,10 @@ describe("add project shared logic", () => {
     expect(normalizePastedCloneUrl("  pingdotgg/t3code  ")).toBe(
       "https://github.com/pingdotgg/t3code.git",
     );
+    expect(normalizePastedCloneUrl("octocat_acme/notes")).toBe(
+      "https://github.com/octocat_acme/notes.git",
+    );
+    expect(normalizePastedCloneUrl("_org/repo")).toBe("_org/repo");
   });
 
   it("keeps explicit clone URLs and local paths unchanged", () => {
@@ -354,11 +359,19 @@ describe("add project shared logic", () => {
 
     expect(pick("/Users/me/code")).toBe("/Users/me/code/repo");
     expect(pick("/Users/me/code/")).toBe("/Users/me/code/repo");
+    expect(pick("/Users/me/code ")).toBe("/Users/me/code /repo");
     expect(pick("/Users/me/repo")).toBe("/Users/me/repo/");
     expect(pick("/Users/me/Repo")).toBe("/Users/me/Repo/repo");
     expect(pick("C:\\Projects\\Repo", false)).toBe("C:\\Projects\\Repo\\");
     expect(pick("C:\\Projects", false)).toBe("C:\\Projects\\repo");
     expect(pick("/")).toBe("/repo");
+  });
+
+  it("ignores a stray space after a typed path but not one inside its last folder name", () => {
+    const resolve = (rawPath: string) => resolveAddProjectPath({ rawPath, platform: "Linux" });
+    expect(resolve("/srv/demo ")).toEqual({ ok: true, path: "/srv/demo" });
+    expect(resolve("/srv/demo/ ")).toEqual({ ok: true, path: "/srv/demo" });
+    expect(resolve("/srv/demo / ").ok).toBe(false);
   });
 
   it("finds existing projects by normalized path in the target environment", () => {

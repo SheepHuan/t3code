@@ -80,7 +80,7 @@ export function matchComposerModelItems(input: {
     driverKind: candidate.driverKind,
     providerDisplayName: candidate.providerDisplayName,
     ...(candidate.environmentLabel ? { environmentLabel: candidate.environmentLabel } : {}),
-  })).map((candidate) => ({
+  })).map(({ candidate, searchText }) => ({
     id:
       candidate.environmentId === undefined
         ? `local-model:${encodeURIComponent(candidate.instanceId)}:${encodeURIComponent(candidate.option.slug)}`
@@ -98,5 +98,6 @@ export function matchComposerModelItems(input: {
     acpRegistryIconUrl: candidate.acpRegistryIconUrl,
     label: getDisplayModelName(candidate.option),
     description: candidate.option.subProvider ?? candidate.providerDisplayName,
+    modelSearchText: searchText,
   }));
 }

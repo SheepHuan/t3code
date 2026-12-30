@@ -212,6 +212,7 @@ export interface StartTurnOptions {
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
   readonly onPromptOffer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
+  readonly bareCommand?: ProviderAdapter.ProviderAdapterTurnInput["bareCommand"];
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -240,6 +241,7 @@ export interface TurnHandle {
     text: string,
     options?: {
       readonly messageId?: MessageId;
+      readonly requeuedIfUnread?: boolean;
       readonly providerTurnId?: ProviderTurnId;
       readonly modelSelection?: ModelSelection;
       readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
@@ -766,6 +768,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.onPromptOffer === undefined
             ? {}
             : { onPromptOffer: turnOptions.onPromptOffer }),
+          ...(turnOptions.bareCommand === undefined
+            ? {}
+            : { bareCommand: turnOptions.bareCommand }),
           ...(turnOptions.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: turnOptions.nativeThreadHasTurns }),
@@ -870,6 +875,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
                     providerThread: refreshProviderThread(),
                     providerTurnId,
                     message: turnMessage(steerText, { messageId }),
+                    ...(steerOptions.requeuedIfUnread === undefined
+                      ? {}
+                      : { requeuedIfUnread: steerOptions.requeuedIfUnread }),
                     ...(steerOptions.modelSelection === undefined
                       ? {}
                       : { modelSelection: steerOptions.modelSelection }),

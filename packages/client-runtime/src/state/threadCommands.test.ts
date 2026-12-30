@@ -41,6 +41,9 @@ import {
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
+import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+import { EnvironmentThreads } from "./threads.ts";
+import { EMPTY_ENVIRONMENT_THREAD_STATE, type EnvironmentThreadState } from "./threadState.ts";
 import { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 
@@ -93,6 +96,7 @@ let randomCalls = 0;
 
 const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (options?: {
   readonly getLanguage?: () => ClientSettings["uiLanguage"];
+  readonly threadChanges?: Stream.Stream<EnvironmentThreadState>;
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
@@ -108,6 +112,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     command: OrchestrationV2Command;
     reply: Deferred.Deferred<{ sequence: number }, Error>;
   }>();
+  const cancelled: OrchestrationV2Command[] = [];
   const reconciled = yield* Queue.unbounded<ThreadId>();
   const liveSession = Option.some({
     client: {
@@ -115,7 +120,9 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
         Effect.gen(function* () {
           const reply = yield* Deferred.make<{ sequence: number }, Error>();
           yield* Queue.offer(requests, { command, reply });
-          return yield* Deferred.await(reply);
+          return yield* Deferred.await(reply).pipe(
+            Effect.onInterrupt(() => Effect.sync(() => cancelled.push(command))),
+          );
         }),
       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { threadId: ThreadId }) =>
         options?.family?.(input) ?? Effect.die("unused"),
@@ -175,6 +182,12 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
             options?.reconcilePendingWork?.(threadId) ?? Queue.offer(reconciled, threadId),
         }),
       ),
+      Layer.succeed(
+        EnvironmentThreads,
+        EnvironmentThreads.of({
+          changes: () => options?.threadChanges ?? Stream.empty,
+        }),
+      ),
     ),
   );
   const snapshotAtom = Atom.family((_environmentId: EnvironmentId) =>
@@ -212,11 +225,100 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     reconnect,
     store,
     requests,
+    cancelled,
     reconciled,
     connection,
     connectionFollowed,
   };
 });
+
+it.effect.each(["queue", "auto"] as const)(
+  "%s releases the next send when the host shows both the queued run and its message",
+  (dispatchMode) =>
+    Effect.gen(function* () {
+      const threadId = v2Projection.thread.id;
+      const messageId = MessageId.make("first");
+      const queued = {
+        id: RunId.make("queued"),
+        threadId,
+        ordinal: 2,
+        providerInstanceId: v2Projection.thread.providerInstanceId,
+        modelSelection: v2Projection.thread.modelSelection,
+        providerThreadId: null,
+        userMessageId: messageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "queued" as const,
+        requestedAt: NOW,
+        startedAt: null,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      const message = {
+        id: messageId,
+        threadId,
+        runId: queued.id,
+        nodeId: null,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        role: "user" as const,
+        text: "Check the tests",
+        attachments: [],
+        streaming: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const update = (
+        sequence: number,
+        status: "live" | "cached",
+        userMessageId: MessageId,
+        runStatus: "queued" | "running" = "queued",
+        messages = [message],
+      ): EnvironmentThreadState => ({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        sequence,
+        status,
+        data: Option.some({
+          ...v2Projection,
+          runs: [{ ...queued, userMessageId, status: runStatus }],
+          messages,
+        }),
+      });
+      const ready = yield* Deferred.make<void>();
+      const threadChanges = Stream.make(
+        update(0, "live", messageId, "running", dispatchMode === "queue" ? [] : [message]),
+        update(1, "cached", messageId),
+        update(2, "live", MessageId.make("unrelated")),
+        update(3, "live", messageId, "queued", []),
+        update(4, "live", messageId, dispatchMode === "queue" ? "running" : "queued"),
+      ).pipe(Stream.onStart(Deferred.await(ready)));
+      const h = yield* makeHarness({ threadChanges });
+      const send = (messageId: MessageId) =>
+        h.commands.startTurn.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: {
+            threadId,
+            message: { messageId, role: "user", text: "Check the tests", attachments: [] },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            dispatchMode,
+          },
+        });
+      const first = yield* Effect.forkChild(send(messageId));
+      const pending = yield* Queue.take(h.requests);
+      const second = yield* Effect.forkChild(send(MessageId.make("second")));
+      yield* Deferred.succeed(ready, undefined);
+      expect(yield* Fiber.join(first)).toEqual({ sequence: 4 });
+      const next = yield* Queue.take(h.requests);
+      expect(next.command).toMatchObject({ type: "message.dispatch", messageId: "second" });
+      yield* Deferred.succeed(next.reply, { sequence: 5 });
+      expect(yield* Fiber.join(second)).toEqual({ sequence: 5 });
+      // The host may still have work to do after the commit that the thread showed.
+      expect(h.cancelled).toEqual([]);
+      yield* Deferred.succeed(pending.reply, { sequence: 4 });
+    }),
+);
 
 describe("history loading", () => {
   it.effect.each(["start", "auto", "queue", "steer", "restart"] as const)(
@@ -483,7 +585,7 @@ describe("remote thread lifecycle commands", () => {
     }),
   );
 
-  it.effect.each(["resume"])("shows restored placement after %s", (when) =>
+  it.effect("shows restored placement after resume", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const h = yield* makeHarness();
@@ -498,13 +600,12 @@ describe("remote thread lifecycle commands", () => {
         );
         const request = yield* Queue.take(h.requests);
         expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("settled");
-        if (when === "late") h.registry.set(source, SNAPSHOT);
+
         yield* Deferred.succeed(request.reply, { sequence: 11 });
         yield* Fiber.join(settle);
 
         h.registry.set(h.statusAtom(ENVIRONMENT_ID), "synchronizing");
-        if (when !== "resume") h.registry.set(source, SNAPSHOT);
-        else h.registry.set(h.history(ENVIRONMENT_ID), { synchronizedSession: {} as RpcSession });
+        h.registry.set(h.history(ENVIRONMENT_ID), { synchronizedSession: {} as RpcSession });
         h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
 
         expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();

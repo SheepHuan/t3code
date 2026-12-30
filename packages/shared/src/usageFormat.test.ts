@@ -6,6 +6,7 @@ import {
   formatDateTimeShort,
   formatDayShort,
   formatHourShort,
+  formatOutputRate,
   formatRelativeHourShort,
   formatTokens,
   makeWindow,
@@ -57,6 +58,15 @@ describe("token formatting", () => {
       "12,3K",
       "1M",
     ]);
+  });
+
+  it("formats output rates with a fixed decimal place and locale separators", () => {
+    expect([50, 76.24, 1_234.56].map((rate) => formatOutputRate(rate))).toEqual([
+      "50.0",
+      "76.2",
+      "1,234.6",
+    ]);
+    expect(formatOutputRate(76.2, "de")).toBe("76,2");
   });
 });
 

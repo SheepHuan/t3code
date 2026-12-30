@@ -350,7 +350,7 @@ describe("shouldShowComposerContextStrip", () => {
     const base = {
       persistInActiveThreads: true,
       hasActiveProject: true,
-      isGitRepo: true,
+      workspaceModesOffered: true,
       showEnvironmentIndicator: false,
     };
     expect(

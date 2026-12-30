@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- lease canonicalization resolves symlinks across missing path tails
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -8,6 +12,58 @@ import * as Semaphore from "effect/Semaphore";
 
 const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
+// Resolve symlinks on the nearest existing ancestor so symlinked parents and
+// removed-then-recreated checkouts share one semaphore key across callers.
+const canonicalizeLeaseKey = async (cwd: string) => {
+  let candidate = cwd;
+  const missingSuffix: Array<string> = [];
+  let links = 0;
+  while (true) {
+    try {
+      const ancestor = await NodeFSP.realpath(candidate);
+      // After missing/.. the next component may be a symlink. Resolve it before any later "..".
+      const up = missingSuffix.indexOf("..");
+      const rest = up < 0 ? [] : missingSuffix.splice(up + 1);
+      const resolved = NodePath.resolve(ancestor, ...missingSuffix);
+      if (rest.length === 0) return resolved;
+      candidate = [resolved, ...rest].join(NodePath.sep);
+      missingSuffix.length = 0;
+      continue;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+        break;
+      }
+    }
+    const linkPath = candidate.replace(NodePath.sep === "/" ? /\/+$/ : /[/\\]+$/, "");
+    const parent = NodePath.dirname(linkPath);
+    if (!linkPath || parent === linkPath) break;
+    const target = await NodeFSP.readlink(linkPath).catch(() => undefined);
+    if (target !== undefined) {
+      if (++links > 40) break;
+      // Let the filesystem follow symlinks before interpreting any ".." components.
+      candidate = NodePath.isAbsolute(target) ? target : `${parent}${NodePath.sep}${target}`;
+    } else {
+      missingSuffix.unshift(NodePath.basename(linkPath));
+      candidate = parent;
+    }
+  }
+  return NodePath.resolve(cwd);
+};
+
+// Share only in-flight lookups so a later turn cannot race a checkout to the
+// same semaphore, and a subsequent operation can still observe a changed link.
+const pendingKeys = new Map<string, Promise<string>>();
+const leaseKey = (cwd: string) =>
+  Effect.promise(() => {
+    const pending = pendingKeys.get(cwd);
+    if (pending) return pending;
+    const key = canonicalizeLeaseKey(cwd).finally(() => pendingKeys.delete(cwd));
+    pendingKeys.set(cwd, key);
+    return key;
+  });
+
+/** One key for every spelling of a workspace path, whether or not the folder exists. */
+export const workspaceKey = (cwd: string) => leaseKey(cwd);
 const makeKeyedLease = () => {
   const leases = new Map<
     string,

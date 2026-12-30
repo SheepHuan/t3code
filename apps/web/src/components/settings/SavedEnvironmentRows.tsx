@@ -293,11 +293,13 @@ export function SavedBackendListRow({
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
   const routeCount = connectionRoutes(environment.entry).length;
+  const lastKnownVersion =
+    serverVersion === null ? null : gt`Last known host version ${{ version: serverVersion }}`;
   const subtitleText = [
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     installText ?? (diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text),
-    enabled && versionMismatch ? serverVersion : null,
+    enabled && versionMismatch ? (isConnected ? serverVersion : lastKnownVersion) : null,
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -317,7 +319,7 @@ export function SavedBackendListRow({
         : t("Switched off")
   }${
     versionMismatch
-      ? `\n${t("Update available: {from} → {to}", { from: versionMismatch.serverVersion, to: versionMismatch.clientVersion })}`
+      ? `\n${isConnected ? t("Update available: {from} → {to}", { from: versionMismatch.serverVersion, to: versionMismatch.clientVersion }) : lastKnownVersion}`
       : ""
   }`;
 

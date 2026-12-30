@@ -146,6 +146,25 @@ function percentFormatter(locale: string, digits: number): Intl.NumberFormat {
   return formatter;
 }
 
+const outputRateFormatters = new Map<string, Intl.NumberFormat>();
+
+function outputRateFormatter(locale: string, digits: number): Intl.NumberFormat {
+  const key = `${locale}:${digits}`;
+  let formatter = outputRateFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    outputRateFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+export function formatOutputRate(rate: number, locale?: string, digits = 1): string {
+  return outputRateFormatter(formatLocale(locale), digits).format(rate);
+}
+
 export function formatPercent(share: number, digits = 1, locale?: string): string {
   const format = (percent: number) =>
     percentFormatter(formatLocale(locale), digits).format(Number(percent.toFixed(digits)) / 100);

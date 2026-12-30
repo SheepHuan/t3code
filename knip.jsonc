@@ -2,9 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
-  // Disabled integrations retain their driver entry points so registration can be restored.
   "ignoreIssues": {
-    "packages/source-control-gitlab/src/server/driver.ts": ["exports"],
     // Re-exported from the public `./state/threadList` entry, so knip cannot see the barrel's
     // consumers; the fork keeps the upstream thread-list V2 API surface intact.
     "packages/client-runtime/src/state/threadListLayout.ts": ["exports"],
@@ -122,10 +120,13 @@
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
     "apps/mobile": {
+      // Read the resolver and transformer without bundling WebViews or generating licenses.
+      "metro": { "config": ["metro.base.js", "package.json"] },
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",
         "fingerprint.config.js",
+        "metro.config.js!",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
         "src/features/devices/device-stream.browser.ts!",

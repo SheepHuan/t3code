@@ -231,6 +231,7 @@
     ["provider"],
     " is not authenticated. Open Source Control settings for setup guidance."
   ],
+  "49bebc42afdc9546": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "0513507264b264c3": "Require approval",
   "0515115a707117e7": "Clone into host folders",
   "051ac11e2729216e": [
@@ -601,6 +602,7 @@
   ],
   "0cfebee8b40cdf6e": "Archived thread",
   "0d152217ba893473": "Stopped by the provider",
+  "f8f6f073d678ce29": "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
   "0d15945149507ad6": [
     [
       "count",
@@ -1311,6 +1313,7 @@
   "1c0b60942485e277": [["organization"], " manages T3 Code updates."],
   "1c1afe1e73f2f505": ["Could not mint a pairing code via ", ["host"], " (", ["cause"], ")."],
   "1c4e7e2f24933ff0": ["T3 Code on ", ["host"], " returned an error"],
+  "b55a208cde6310e5": [["host"], " did not answer in time"],
   "1c536540feb64924": "Update queued message",
   "1c58480c6ab4f8f5": [
     [
@@ -2630,6 +2633,7 @@
   "34eb59d0956c8bd9": "On webhook",
   "34edf13e0fbde802": "Enter a project path.",
   "3506f333d9e42368": "This connection does not have permission to manage the environment.",
+  "75b83f2e72610e07": ["Last known host version ", ["version"]],
   "350a8c37a8518226": "Repeat",
   "350ec8605ea56527": "On-device voice transcription is not available for this device language.",
   "3511278d5dd9baa7": "ahead of pace",
@@ -3091,6 +3095,27 @@
   "3cf2fa389e1d366c": "Filtered by tag",
   "3cf5edff32d8b019": "Dismiss usage limits",
   "3cf7b570ee237caa": "Automatic recovery requires your confirmation before resuming.",
+  "338d305935fe6937": [
+    "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ",
+    ["prRef"],
+    " directly."
+  ],
+  "75673db86085127b": "Auto-remediation stopped retrying. Open the thread to guide the fix or review the PR.",
+  "b148a4bb2caf6c67": [
+    "Auto-remediation is off. Open the thread to handle ",
+    ["prRef"],
+    ", or inspect the PR directly."
+  ],
+  "5225e898ef2c9f50": "Auto-remediation is off. Open the thread to review and handle this PR.",
+  "404264cb6cdc2d4f": [
+    "The supervision circuit is open for this thread. Open the thread to intervene, or inspect ",
+    ["prRef"],
+    " directly."
+  ],
+  "e18ed52e62c3bbc6": "The supervision circuit is open for this thread. Open the thread to decide how to proceed.",
+  "209f95a7a9e16cea": "Supervision paused after repeated automatic cycles. Open the thread to review progress and guide the next step.",
+  "c3f41e9a71cbd100": "The supervision lane failed to dispatch and events were routed back to the coordinator. Open the thread to check status.",
+  "58ac68d3e3b6a750": "The latest run ended with an error. Open the thread to inspect what failed and decide how to proceed.",
   "3cfa4620b84de811": "Client not supported",
   "3d01047596ba4f86": [["organization"], " limits threads to Auto-accept edits."],
   "3d04fa76db44a4c8": ["This connection requires ", ["scope"], "."],
@@ -3551,6 +3576,8 @@
   "46f0bf07a021151c": "All history",
   "46f608cd8fa95054": "Worktree ready, setup script failed",
   "46f91eae2220c770": "Open deliveries",
+  "e02c53730a220170": "Dismiss",
+  "aafff7419638bdb2": "You",
   "4706e84535c91ec9": [
     "by you,",
     " ",
@@ -4028,6 +4055,24 @@
   "50202720d8a9c7b6": "Clone from a remote URL",
   "50313f4fcf8196cb": "Manage providers",
   "50438f6f8c6a1bfd": "Create",
+  "52996f33a5905dde": "Gray",
+  "02459e49980f15ae": "Red",
+  "49e4ad8d387ebf04": "Orange",
+  "cb10e86972b86b02": "Amber",
+  "9cccc9dc16730c5c": "Yellow",
+  "cb7b10e50bd43e96": "Lime",
+  "f93ac15225c4283e": "Green",
+  "9fed083bb2332f81": "Emerald",
+  "29bd12aee224f239": "Teal",
+  "0058c842663c98e3": "Cyan",
+  "8a62d13454159f71": "Sky",
+  "10ad261017f10545": "Blue",
+  "4f023bbb52b9cedd": "Indigo",
+  "b1c8df65d2fde072": "Violet",
+  "6a38409c1bc85773": "Purple",
+  "920dfae472bd3fc4": "Fuchsia",
+  "6cfd95832dd09bdd": "Pink",
+  "e457937f17e862de": "Rose",
   "7ead57e0d2616dd1": "Default (#)",
   "05c3932b114d789b": "Compass",
   "027a2b5c04443ae5": "Terminal",
@@ -4233,9 +4278,11 @@
   "5324cad1631ac8fc": "photo",
   "533dc4383434bc67": ["Timed out obtaining the T3 Connect session token (", ["detail"], ")."],
   "5340698fdf39b0a2": "Create a tag first to bind this repository.",
+  "b0f77ed6e8fdf15b": ["Server: ", ["environment"]],
   "53448af1cb6be211": "Use a trusted pairing link",
   "534ca1f3a56c84db": "Open settings",
   "5363258747067212": "Relay returned a descriptor for a different environment.",
+  "1ffd2114f5398807": "The T3 Connect session is unavailable.",
   "53662b2b0650e791": "Select more surrounding text to cite its source accurately.",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "537331f98ad3f311": "Could not start a thread without a project.",
@@ -4333,6 +4380,9 @@
     ["host"],
     " for the trace ID."
   ],
+  "da20a85d67fc4a71": "Wait a few minutes. T3 Code retries on its own.",
+  "886730f4461ac81a": "A VPN, firewall, or ad blocker on this device can block T3 Connect.",
+  "1a91e028fcc66d25": "Try another network, or add a direct route such as a Tailscale address.",
   "55b3d573e44ed675": "Tried to link pull requests",
   "55b4658514f95743": ["Details for ", ["setting"]],
   "55b84e11252e3862": "Agent activity updates are enabled. Add an environment to start receiving updates.",
@@ -4443,6 +4493,17 @@
   "58d130323d1dea57": "Reasoning",
   "58d242340f308726": "Browse host files, search workspaces, and inspect local changes.",
   "58d2f89f470f1f63": "Dismissed",
+  "5775d33e0ea59ee7": "CI checks failing, merge conflicts, and changes requested",
+  "dac518f993857124": "CI checks failing and merge conflicts",
+  "b3922494528c16de": "CI checks failing and changes requested",
+  "29c6a0da43a68b55": "merge conflicts and changes requested",
+  "0d3b5de62e8a49b1": "CI checks failing",
+  "49b5b0c1bc8af286": "merge conflicts",
+  "ef7acfc281bc1cbb": "changes requested",
+  "f56461b14f584b84": "PR issue",
+  "72dba8a6224b38cf": "Run failed",
+  "f000d0d8b2ca17c5": "Supervision paused",
+  "cb801a1557564eb7": "Supervision blocker",
   "58d90a37cb666e21": "Could not resolve this project's repository. Check that its workspace exists and is a Git repository.",
   "58e26374ba52ebca": [["provider"], " config folder"],
   "58e50732a57c3e94": "Removed when you sign out of T3 Connect or switch accounts.",
@@ -4920,6 +4981,60 @@
   ],
   "638b01f59d874191": ["Target environment: ", ["environment"]],
   "638ff9829071899b": "Command preview is truncated. Inspect the full command in the thread.",
+  "adfb1defad348daa": "Allow this command to run?",
+  "6c2cc1a142811a31": "Answer this agent question to continue",
+  "b8a4fbd19fd05d10": "Automatic retries paused. Resume and retry?",
+  "24b9e7a757e6266b": "Confirm recovery for this stalled thread?",
+  "9e74c68221906af9": "Start a supervised thread for this newly assigned issue?",
+  "6fbcac56e675481b": "Delivery needs your attention before finishing",
+  "1308b7b85edc95ac": "Create or bind an MCM release plan?",
+  "3a660ded2a1c26f1": "Review and confirm this delivery scope?",
+  "3575c09c050f5729": "Confirm creating this issue?",
+  "d598a1175e9ee661": "Milestone ready for review",
+  "760d51ddb7f124be": "New mention in this thread",
+  "ce332f7146f5a9dd": [
+    "PR #",
+    ["number"],
+    " CI is still failing after auto-remediation. Needs your input."
+  ],
+  "9fe4c9f58cd209b3": [
+    "PR #",
+    ["number"],
+    " still has merge conflicts after auto-remediation. Needs your input."
+  ],
+  "029f35543363dc49": [
+    "PR #",
+    ["number"],
+    " still has requested changes after auto-remediation. Needs your input."
+  ],
+  "ae8fed9f6ebf09c2": [
+    "PR #",
+    ["number"],
+    " still needs your input after auto-remediation (",
+    ["issue"],
+    ")"
+  ],
+  "d3b328671473fedc": ["PR #", ["number"], " still needs your input after auto-remediation"],
+  "fca2e2d86bec22cd": "Pull request still needs your input after auto-remediation",
+  "c05605e92ff0805f": ["PR #", ["number"], " CI checks failed. Needs your action."],
+  "fdd1005a0df4b3ca": ["PR #", ["number"], " has merge conflicts. Needs your action."],
+  "e97834e289ba9ae2": ["PR #", ["number"], " has requested changes. Needs your action."],
+  "140b5abc718d8d25": ["PR #", ["number"], " needs attention (", ["issue"], ")"],
+  "d4807f98e3ad8a3e": ["PR #", ["number"], " needs your attention"],
+  "0e4d56e6d2de8960": "Watched pull request needs your attention",
+  "1fb0730086d8a884": [
+    "Auto-remediation paused for PR #",
+    ["number"],
+    " (",
+    ["issue"],
+    "). Decide how to proceed."
+  ],
+  "d41aea262623a6a6": ["Auto-remediation paused for PR #", ["number"], ". Decide how to proceed."],
+  "792e6e1fe5517eb8": "Auto-remediation paused for this PR. Decide how to proceed.",
+  "354257abec56bdca": "Supervision reached its retry limit. Decide the next step.",
+  "ebc38e3bf6ba3efc": "Supervision could not start. Check this thread manually.",
+  "5739c2882253225c": "Run failed. Inspect the error and decide how to proceed.",
+  "eb1048092b149aee": "Supervision hit a blocker and needs your decision",
   "639eca5ec1a73f26": "A risk to judge",
   "63b1d0d5fac389c6": "Live Activities unavailable",
   "63b544ca065ab8d5": "Hide skipped",
@@ -5898,6 +6013,13 @@
   "747726b231f0889c": [["label"], ", selected"],
   "747a2a601e144c99": "Text generation model",
   "7489306a36fff015": "Connect this environment to manage it.",
+  "3acb3ded546dd009": [
+    "Version ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "749971a0806cfceb": "No reset credits banked",
   "74af4f04a85b01e1": [
     [
@@ -6597,6 +6719,36 @@
   "82d9625338708d43": "Open Settings",
   "82da957e7e4f0b27": "Could not stop workflow",
   "82e06f1c9780e8ed": [["days"], "d"],
+  "e48dba0e71d104c4": [
+    "Snoozed, ",
+    [
+      "minutes",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "1b43172eb12c288d": [
+    "Snoozed, ",
+    [
+      "hours",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
+  "fcc134741bd4606a": [
+    "Snoozed, ",
+    [
+      "days",
+      "plural",
+      {
+        "other": [["remaining"], " left"]
+      }
+    ]
+  ],
   "8307e928c5f662f2": "Disconnected · showing saved usage",
   "830ed4961b01d18e": "Could not change limit recovery.",
   "8312a274eac915b3": ["Environment returned HTTP ", ["status"], "."],
@@ -7613,10 +7765,15 @@
   "92aea06216a52d30": "Restart and reclaim",
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92beda1a69c0e207": "New thread default",
+  "6b4dc5995f227572": "Preferred server",
+  "aae66cfa9680ba02": "Follow default",
+  "a1d3aa660a94d7cc": "Default repositories",
+  "5a9af6600b90a864": "Preferred repositories",
   "92c2bd8b839ab9ac": "Decline",
   "92d06a062c5b5236": "Add Environment",
   "92e9afbfdc86045e": "This server's host blocks the sandbox its browser runs in. Run this once on the host, then try again:",
   "92ec6fee3f2afee1": "Sign in to T3 Connect before adding or rejecting a machine.",
+  "b63d4751811bce1d": "It was already removed or linked again. Check the updated list and try again.",
   "92ed539faf354b73": "mcp gateway",
   "92edc0b5b449b42c": "No tags",
   "930f844df88f813a": "long press",
@@ -8962,6 +9119,7 @@
   "a7176246592abe76": "View only",
   "a71dbfe78544267d": ["Delete ", ["title"]],
   "a73818744f5dc8fa": "Skip release",
+  "acac5c5a5d0e74f5": "Open thread to handle",
   "a739c0fdb95bf5cd": "Create local copy",
   "a73ae39f3f5e394f": "Scoped memories",
   "a73f75d3b7d5a956": "Mark every layer being merged ready for review.",
@@ -10616,7 +10774,6 @@
   "c90db88f9421b5ae": ["Open ", ["account"]],
   "c91c01fe3601b4bb": "Write guide",
   "c91d9833437dbf90": "The reset time has passed. Retry the thread manually.",
-  "c92b6506debbe40f": ["Snoozed, ", ["time"], " left"],
   "c935146ed628e321": "This preview exceeds the size limit. Changes shown are incomplete.",
   "c9399e30edaa8c40": "Hidden",
   "c944c3df7077dad9": "Diagnosis",
@@ -10703,6 +10860,8 @@
   "cbd275d81dc7eb35": "The guest loses access and the link stops working.",
   "cbd3ec6cecae9059": "Already synced on another environment.",
   "cbd76164d9b3af6b": "Update for full support.",
+  "3ef224a6d1edb064": "Could not check for updates",
+  "0408f69f10dfe816": "This machine could not look up the latest version. A newer one may be out.",
   "cbdb7eeda277d715": [
     "Provider management permission is required on ",
     ["environment"],
@@ -10811,6 +10970,7 @@
   "cdb305d7c5065a39": "Thread",
   "cdba86ce40c29852": "Hand off",
   "cddefc89c74b753c": "Provider updates failed",
+  "b69a52f49e86a2bd": ["Could not check for provider updates: ", ["machines"]],
   "ce06f2664d54ec51": ["Model slugs must be ", ["max"], " characters or less."],
   "ce08b7729a29377b": "Monitoring disabled",
   "ce1b5bbd4fb7b003": "Reviews",
@@ -11127,6 +11287,7 @@
     ]
   ],
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
+  "3945bcdfea44d57c": "T3 Connect may be slow right now, or your network may be blocking it. Try again in a few minutes, or try another network.",
   "d3262164682ff1f5": ["Edit ", ["server"]],
   "d34728de093178e2": "The server did not report whether this project is at the repository root, so this worktree cannot be reused safely. Update the server or choose another branch.",
   "d35062d3bf8aee3b": "provider updates",
@@ -11809,6 +11970,7 @@
     ]
   ],
   "de8c535b20542f32": "Forget",
+  "7e11663d5385e332": "Shared threads",
   "de9f2cc636afcbcc": [
     "Segment ",
     ["index"],
@@ -12209,6 +12371,26 @@
     ]
   ],
   "e33b2780c2056117": ["Edited ", ["label"]],
+  "5c77c39ac18de9b7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to change ", ["count"], " file"],
+        "other": ["Tried to change ", ["count"], " files"]
+      }
+    ]
+  ],
+  "8d57cc63381c466a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to run ", ["count"], " command"],
+        "other": ["Tried to run ", ["count"], " commands"]
+      }
+    ]
+  ],
   "e33dc050b7a0a7f9": ["Rolled back to ", ["digest"]],
   "e350a6fa48c9b2f8": "Drag an item here.",
   "e35363e1e444e3b5": [
@@ -12667,6 +12849,8 @@
   "ebb735b9586017cf": "Get a tour of the change, with code excerpts and notes on what needs a closer look.",
   "ebd4ab6ce2d5cbed": "Use thread model settings",
   "ebdacb96fa2d82b1": "Allow for session",
+  "db80931f570b5438": "View PR",
+  "0b2601591f8e171a": "Supervision log",
   "ebdbdde697bb064d": "The MCP gateway is off, so agents don't use these sign-ins.",
   "ebecc712208e02ad": [["address"], " · found automatically"],
   "ec21b232e0eacd4a": "Sign in",
@@ -13677,6 +13861,7 @@
     ]
   ],
   "fe90f29781029dc3": "A tag with this name already exists.",
+  "42c550438a206e01": "Color",
   "b647f53a6b1b9128": "Icon",
   "454cd49db346475a": "Tag",
   "feb74aaaa671c005": "That snooze time has passed. Choose another time.",

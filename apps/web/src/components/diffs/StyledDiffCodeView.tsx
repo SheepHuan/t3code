@@ -33,6 +33,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
     transparent
   );
   --diffs-fg-search-match-override: currentColor;
+  --diffs-selection-base: var(--diff-selection, var(--diffs-modified-base));
 }
 
 :is(
@@ -46,12 +47,12 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
     color-mix(
       in lab,
       var(--code-background) 88%,
-      color-mix(in srgb, var(--code-background) 50%, var(--diffs-modified-base))
+      color-mix(in srgb, var(--code-background) 50%, var(--diffs-selection-base))
     ),
     color-mix(
       in lab,
       var(--code-background) 80%,
-      color-mix(in srgb, var(--code-background) 70%, var(--diffs-modified-base))
+      color-mix(in srgb, var(--code-background) 70%, var(--diffs-selection-base))
     )
   ) !important;
 }
@@ -61,12 +62,12 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
     color-mix(
       in lab,
       var(--code-background) 91%,
-      color-mix(in srgb, var(--code-background) 35%, var(--diffs-modified-base))
+      color-mix(in srgb, var(--code-background) 35%, var(--diffs-selection-base))
     ),
     color-mix(
       in lab,
       var(--code-background) 85%,
-      color-mix(in srgb, var(--code-background) 60%, var(--diffs-modified-base))
+      color-mix(in srgb, var(--code-background) 60%, var(--diffs-selection-base))
     )
   ) !important;
 }
@@ -88,7 +89,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
   height: auto !important;
   padding: 0 !important;
   content: "" !important;
-  background-color: var(--diffs-modified-base) !important;
+  background-color: var(--diffs-selection-base) !important;
   background-image: none !important;
 }
 

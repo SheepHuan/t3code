@@ -1,5 +1,6 @@
 import {
   canDismissBotRouterInboxItem,
+  formatBotInboxHeadline,
   formatBotInboxSummary,
 } from "@t3tools/client-runtime/bot-inbox";
 import {
@@ -22,7 +23,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
-import { botDecisionQuestionMsg, isBotApprovalPreviewTruncated } from "./botPetState";
+import { isBotApprovalPreviewTruncated } from "./botPetState";
 import type { BotInboxActions } from "./useBotInboxActions";
 
 export interface BotPendingSummaryBarProps {
@@ -105,7 +106,12 @@ export function BotPendingSummaryBar({
       : null;
 
   const primary = topItem.kind === "approval" ? null : inbox.resolvePrimaryAction(topItem);
+  const headline = formatBotInboxHeadline(topItem, m);
   const summaryBody = formatBotInboxSummary(topItem, m);
+  const showSummaryBody =
+    summaryBody.trim() !== "" &&
+    summaryBody.trim() !== headline.trim() &&
+    summaryBody.trim() !== topItem.targetTitle.trim();
   const canDismissItem = inbox.permissions.canDismiss && canDismissBotRouterInboxItem(topItem);
   const canMute = inbox.permissions.canAct && targetThreadId !== null;
 
@@ -187,10 +193,8 @@ export function BotPendingSummaryBar({
         >
           <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2.5">
             <div className="flex flex-col gap-0.5">
-              <p className="text-xs font-semibold text-foreground">
-                {m(botDecisionQuestionMsg(topItem))}
-              </p>
-              {summaryBody.trim() !== "" ? (
+              <p className="text-xs font-semibold text-foreground">{headline}</p>
+              {showSummaryBody ? (
                 <p
                   data-privacy="message"
                   className="line-clamp-2 text-xs leading-relaxed text-muted-foreground"

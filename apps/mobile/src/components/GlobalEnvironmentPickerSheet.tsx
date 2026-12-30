@@ -8,12 +8,41 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../lib/cn";
 import { useGlobalEnvironmentFilter } from "../state/global-environment-filter";
 import { threadListEnvironmentsAtom } from "../state/presentation";
+import { appReturningAtom } from "../state/threads";
 import { useWorkspaceState } from "../state/workspace";
-import { homeListFilterEnvironments } from "../features/home/home-list-filter-menu";
+import {
+  homeListFilterEnvironments,
+  type HomeListFilterMenuEnvironment,
+} from "../features/home/home-list-filter-menu";
 import { SymbolView } from "./ui/AppSymbol";
 import { AppText as Text } from "./ui/AppText";
 import { Sheet } from "./ui/Sheet";
 import { SheetScrollView } from "./ui/SheetScrollView";
+
+function isQuietConnecting(
+  connectionState: HomeListFilterMenuEnvironment["connectionState"],
+  appReturning: boolean,
+): boolean {
+  return appReturning && (connectionState === "connecting" || connectionState === "reconnecting");
+}
+
+function showsEnvironmentOffline(
+  connectionState: HomeListFilterMenuEnvironment["connectionState"],
+  appReturning: boolean,
+): boolean {
+  return connectionState !== "connected" && !isQuietConnecting(connectionState, appReturning);
+}
+
+function sortEnvironmentsOfflineLast(
+  environments: ReadonlyArray<HomeListFilterMenuEnvironment>,
+  appReturning: boolean,
+): Array<HomeListFilterMenuEnvironment> {
+  return [...environments].sort(
+    (a, b) =>
+      Number(showsEnvironmentOffline(a.connectionState, appReturning)) -
+      Number(showsEnvironmentOffline(b.connectionState, appReturning)),
+  );
+}
 
 export interface GlobalEnvironmentPickerSheetProps {
   readonly open: boolean;
@@ -28,17 +57,14 @@ export function GlobalEnvironmentPickerSheet({
 }: GlobalEnvironmentPickerSheetProps) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const appReturning = useAtomValue(appReturningAtom);
   const { environments: workspaceEnvironments } = useWorkspaceState();
   const machines = useAtomValue(
     threadListEnvironmentsAtom,
     (state) => state.machineByEnvironmentId,
   );
   const rawEnvironments = homeListFilterEnvironments(workspaceEnvironments, machines);
-  const environments = [...rawEnvironments].sort((a, b) => {
-    const aOnline = a.connectionState === "connected" ? 0 : 1;
-    const bOnline = b.connectionState === "connected" ? 0 : 1;
-    return aOnline - bOnline;
-  });
+  const environments = sortEnvironmentsOfflineLast(rawEnvironments, appReturning);
   const knownIds = environments.map((env) => env.environmentId);
   const filter = useGlobalEnvironmentFilter(knownIds);
 
@@ -46,6 +72,10 @@ export function GlobalEnvironmentPickerSheet({
 
   const totalCount = environments.length;
   const onlineCount = environments.filter((env) => env.connectionState === "connected").length;
+  const offlineCount = environments.filter((env) =>
+    showsEnvironmentOffline(env.connectionState, appReturning),
+  ).length;
+  const quietConnectingCount = totalCount - onlineCount - offlineCount;
   const selectedCount = filter.visibleEnvironmentIds.length;
   const allSelected = selectedCount === totalCount;
   const summaryDotClass =
@@ -65,7 +95,7 @@ export function GlobalEnvironmentPickerSheet({
           <Text className="text-xs font-t3-medium text-foreground-muted">
             {gt`Applies across threads, Bot, board, PRs, skills, and usage`}
           </Text>
-          {totalCount > 0 ? (
+          {totalCount > 0 && quietConnectingCount === 0 ? (
             <View className="flex-row items-center gap-1.5">
               <View className={cn("size-2 rounded-full", summaryDotClass)} />
               <Text className="text-xs font-t3-medium text-foreground-muted tabular-nums">
@@ -126,6 +156,8 @@ export function GlobalEnvironmentPickerSheet({
         <View className="gap-1">
           {environments.map((environment) => {
             const connected = environment.connectionState === "connected";
+            const quietConnecting = isQuietConnecting(environment.connectionState, appReturning);
+            const showsOffline = !connected && !quietConnecting;
             const checked = !filter.excludedEnvironmentIds.has(environment.environmentId);
             const isOnlySelected = checked && selectedCount === 1;
             const canSolo = totalCount > 1 && !isOnlySelected;
@@ -165,7 +197,9 @@ export function GlobalEnvironmentPickerSheet({
                   <SymbolView
                     name={environment.icon ?? "server.rack"}
                     size={16}
-                    tintColorClassName={connected ? "accent-foreground" : "accent-foreground-muted"}
+                    tintColorClassName={
+                      showsOffline ? "accent-foreground-muted" : "accent-foreground"
+                    }
                     type="monochrome"
                   />
                   <View className="min-w-0 flex-1">
@@ -173,24 +207,28 @@ export function GlobalEnvironmentPickerSheet({
                       numberOfLines={1}
                       className={cn(
                         "text-sm font-t3-medium",
-                        connected ? "text-foreground" : "text-foreground-muted",
+                        showsOffline ? "text-foreground-muted" : "text-foreground",
                       )}
                     >
                       {environment.label}
                     </Text>
-                    <Text
-                      numberOfLines={1}
-                      className={cn(
-                        "text-xs",
-                        connected ? "text-foreground-muted" : "text-danger-foreground",
-                      )}
-                    >
-                      {connected
-                        ? (environment.displayUrl ?? gt`Connected`)
-                        : environment.displayUrl
-                          ? gt`Offline · ${{ url: environment.displayUrl }}`
-                          : gt`Offline`}
-                    </Text>
+                    {!quietConnecting || environment.displayUrl ? (
+                      <Text
+                        numberOfLines={1}
+                        className={cn(
+                          "text-xs",
+                          showsOffline ? "text-danger-foreground" : "text-foreground-muted",
+                        )}
+                      >
+                        {connected
+                          ? (environment.displayUrl ?? gt`Connected`)
+                          : quietConnecting
+                            ? environment.displayUrl
+                            : environment.displayUrl
+                              ? gt`Offline · ${{ url: environment.displayUrl }}`
+                              : gt`Offline`}
+                      </Text>
+                    ) : null}
                   </View>
                 </Pressable>
 
@@ -210,12 +248,14 @@ export function GlobalEnvironmentPickerSheet({
                       </Text>
                     </Pressable>
                   ) : null}
-                  <View
-                    className={cn(
-                      "size-2 rounded-full",
-                      connected ? "bg-adaptive-emerald-600-400" : "bg-danger-foreground",
-                    )}
-                  />
+                  {connected || showsOffline ? (
+                    <View
+                      className={cn(
+                        "size-2 rounded-full",
+                        showsOffline ? "bg-danger-foreground" : "bg-adaptive-emerald-600-400",
+                      )}
+                    />
+                  ) : null}
                 </View>
               </View>
             );
@@ -260,17 +300,14 @@ export function GlobalEnvironmentPill(props: {
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
+  const appReturning = useAtomValue(appReturningAtom);
   const { environments: workspaceEnvironments } = useWorkspaceState();
   const machines = useAtomValue(
     threadListEnvironmentsAtom,
     (state) => state.machineByEnvironmentId,
   );
   const rawEnvironments = homeListFilterEnvironments(workspaceEnvironments, machines);
-  const environments = [...rawEnvironments].sort((a, b) => {
-    const aOnline = a.connectionState === "connected" ? 0 : 1;
-    const bOnline = b.connectionState === "connected" ? 0 : 1;
-    return aOnline - bOnline;
-  });
+  const environments = sortEnvironmentsOfflineLast(rawEnvironments, appReturning);
   const knownIds: ReadonlyArray<EnvironmentId> = environments.map((env) => env.environmentId);
   const filter = useGlobalEnvironmentFilter(knownIds);
 
@@ -281,12 +318,17 @@ export function GlobalEnvironmentPill(props: {
     (env) => !filter.excludedEnvironmentIds.has(env.environmentId),
   );
   const onlineSelectedCount = selected.filter((env) => env.connectionState === "connected").length;
+  const offlineSelectedCount = selected.filter((env) =>
+    showsEnvironmentOffline(env.connectionState, appReturning),
+  ).length;
   const statusTone =
-    selected.length === 0 || onlineSelectedCount === 0
+    selected.length === 0 || offlineSelectedCount === selected.length
       ? "bg-danger-foreground"
-      : onlineSelectedCount < selected.length
+      : offlineSelectedCount > 0
         ? "bg-warning-foreground"
-        : "bg-adaptive-emerald-600-400";
+        : onlineSelectedCount === selected.length
+          ? "bg-adaptive-emerald-600-400"
+          : null;
 
   const label = !filter.isFiltered
     ? environments.length === 1
@@ -319,7 +361,7 @@ export function GlobalEnvironmentPill(props: {
             filter.isFiltered ? "border-input-border bg-subtle" : "border-border bg-screen",
           )}
         >
-          <View className={cn("size-2 shrink-0 rounded-full", statusTone)} />
+          {statusTone ? <View className={cn("size-2 shrink-0 rounded-full", statusTone)} /> : null}
           <Text
             numberOfLines={1}
             className="min-w-0 max-w-36 shrink text-xs font-t3-semibold text-foreground"

@@ -10,7 +10,7 @@ import { EditorState } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import {
@@ -709,4 +709,37 @@ it("stops the run on bare Escape from an empty ProseMirror composer", async () =
   expect(stops).toEqual([]);
   await userEvent.keyboard("{Escape}");
   expect(stops).toEqual(["main"]);
+});
+
+it("does not type an IME processing key into the composer before composition starts", async () => {
+  const composerKeys: string[] = [];
+  await using _screen = await render(<Chat composerKeys={composerKeys} />, options);
+  const key = new KeyboardEvent("keydown", {
+    key: "a",
+    code: "KeyA",
+    keyCode: 229,
+    bubbles: true,
+    cancelable: true,
+  });
+  document.body.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(false);
+  expect(composerKeys).toEqual([]);
+});
+
+it("keeps Space out of the composer while a video is fullscreen", async () => {
+  const composerKeys: string[] = [];
+  await using screen = await render(
+    <>
+      <Chat composerKeys={composerKeys} />
+      <video controls aria-label="clip" />
+    </>,
+    options,
+  );
+  const video = screen.getByLabelText("clip").element();
+  using _fullscreen = vi.spyOn(document, "fullscreenElement", "get").mockReturnValue(video);
+
+  await userEvent.keyboard(" ");
+
+  expect(document.activeElement).toBe(document.body);
+  expect(composerKeys).toEqual([]);
 });

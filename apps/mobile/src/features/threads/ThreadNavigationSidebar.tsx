@@ -752,7 +752,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               item.item.secondaryTagIds.length > 0
                 ? item.item.secondaryTagIds.flatMap((id) => {
                     const tag = tagRegistry.activeTagsById.get(id);
-                    return tag ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }] : [];
+                    return tag
+                      ? [{ id: tag.id, name: tag.name, color: tag.color, icon: tag.icon ?? null }]
+                      : [];
                   })
                 : undefined
             }
@@ -1029,6 +1031,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           initialTagFilter={pickerLaunch.initialTagFilter}
           initialSelectedKeys={pickerLaunch.initialSelectedKeys}
           initialEnvironmentId={options.selectedEnvironmentId}
+          initialEnvironmentScope={pickerLaunch.initialEnvironmentScope}
           onClose={() => setPickerLaunch(null)}
           onResolved={handlePickerResolved}
         />
@@ -1046,6 +1049,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             preferredEnvironmentId: options.selectedEnvironmentId,
             repositoryUsage: tagEditRepositoryUsage,
           })}
+          environments={pickerEnvironments}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
           onSubmit={async ({ name, color, icon, draftScopeDefault }) => {

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -8,6 +9,7 @@ import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-co
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -26,6 +28,7 @@ import {
   useActiveBotTarget,
   useActiveBotTargets,
   useAllConnectedBotOverviews,
+  useConfiguredBotTargets,
   useEffectiveBotPetStyle,
 } from "../../state/bot";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
@@ -33,6 +36,7 @@ import {
   filterVisibleEnvironments,
   useGlobalEnvironmentFilter,
 } from "../../state/global-environment-filter";
+import { appReturningAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import {
@@ -77,8 +81,10 @@ export function BotBriefHomeScreen() {
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
 
+  const appReturning = useAtomValue(appReturningAtom);
   const { environments: workspaceEnvironments } = useWorkspaceState();
   const allTargets = useActiveBotTargets(!headerOnly);
+  const configuredTargets = useConfiguredBotTargets(!headerOnly);
   const defaultBotName = useActiveBotName();
   const activeTarget = useActiveBotTarget();
   const overviewsByEnv = useAllConnectedBotOverviews(!headerOnly);
@@ -97,6 +103,12 @@ export function BotBriefHomeScreen() {
       knownEnvironmentIds.push(environment.environmentId);
     }
   }
+  for (const target of configuredTargets) {
+    if (!seenEnvironmentIds.has(target.environmentId)) {
+      seenEnvironmentIds.add(target.environmentId);
+      knownEnvironmentIds.push(target.environmentId);
+    }
+  }
   for (const target of allTargets) {
     if (!seenEnvironmentIds.has(target.environmentId)) {
       seenEnvironmentIds.add(target.environmentId);
@@ -106,6 +118,12 @@ export function BotBriefHomeScreen() {
 
   const globalFilter = useGlobalEnvironmentFilter(knownEnvironmentIds);
   const visibleTargets = filterVisibleEnvironments(allTargets, globalFilter.excludedEnvironmentIds);
+  const visibleConfiguredTargets = filterVisibleEnvironments(
+    configuredTargets,
+    globalFilter.excludedEnvironmentIds,
+  );
+  const reconnecting =
+    appReturning && visibleTargets.length === 0 && visibleConfiguredTargets.length > 0;
   const showEnvironmentMeta = visibleTargets.length > 1;
 
   const dispatchTarget: ActiveBotTarget | null =
@@ -374,7 +392,10 @@ export function BotBriefHomeScreen() {
   }
 
   const filteredOutAllBots =
-    allTargets.length > 0 && visibleTargets.length === 0 && globalFilter.isFiltered;
+    globalFilter.isFiltered &&
+    visibleTargets.length === 0 &&
+    (allTargets.length > 0 ||
+      (configuredTargets.length > 0 && visibleConfiguredTargets.length === 0));
 
   return (
     <View className="flex-1 bg-screen">
@@ -398,24 +419,12 @@ export function BotBriefHomeScreen() {
         </>
       )}
 
-      {allTargets.length === 0 ? (
+      {reconnecting ? (
         <View
           className="flex-1 items-center justify-center px-6"
           style={{ paddingBottom: bottomClearance }}
         >
-          <EmptyState
-            variant="plain"
-            icon="cat"
-            title={gt`Assistant unavailable`}
-            detail={gt`Enable Bot on a connected environment in Bot settings.`}
-            action={
-              <Button
-                label={gt`Bot settings`}
-                tone="primary"
-                onPress={() => handleOpenSettings()}
-              />
-            }
-          />
+          <AppActivityIndicator colorClassName="accent-icon" />
         </View>
       ) : filteredOutAllBots ? (
         <View
@@ -432,6 +441,25 @@ export function BotBriefHomeScreen() {
                 label={gt`Show all environments`}
                 tone="primary"
                 onPress={() => globalFilter.clearEnvironmentFilter()}
+              />
+            }
+          />
+        </View>
+      ) : allTargets.length === 0 ? (
+        <View
+          className="flex-1 items-center justify-center px-6"
+          style={{ paddingBottom: bottomClearance }}
+        >
+          <EmptyState
+            variant="plain"
+            icon="cat"
+            title={gt`Assistant unavailable`}
+            detail={gt`Enable Bot on a connected environment in Bot settings.`}
+            action={
+              <Button
+                label={gt`Bot settings`}
+                tone="primary"
+                onPress={() => handleOpenSettings()}
               />
             }
           />

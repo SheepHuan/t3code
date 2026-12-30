@@ -28,7 +28,6 @@ import {
   REQUIREMENTS_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
   rightPanelHostRef,
-  selectActiveRightPanel,
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
@@ -318,16 +317,10 @@ export function useOpenChangeRequestLink(
               (source) => source.kind === "commit" && source.headRef === commit.sha,
             )
           ) {
-            const diffOpen =
-              selectActiveRightPanel(
-                useRightPanelStore.getState().byThreadKey,
-                resolvedThreadRef,
-              ) === "diff";
             if (resourceId !== undefined) {
               useDiffPanelStore.getState().selectRepository(resolvedThreadRef, resourceId);
             }
             useDiffPanelStore.getState().selectCommit(resolvedThreadRef, commit.sha, {
-              keepSelectionOnOpen: !diffOpen,
               repositoryPath: null,
             });
             useRightPanelStore.getState().open(resolvedThreadRef, "diff");

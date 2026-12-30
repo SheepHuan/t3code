@@ -431,7 +431,11 @@ const locateNoiseWorkspaceFile = Effect.fn("AssetAccess.locateNoiseWorkspaceFile
   const realRoot = yield* fs
     .realPath(root)
     .pipe(
-      Effect.mapError((cause) => new AssetWorkspaceRootNormalizationError({ resource, cause })),
+      Effect.mapError((cause) =>
+        cause.reason._tag === "NotFound"
+          ? new AssetWorkspaceContextNotFoundError({ resource })
+          : new AssetWorkspaceRootNormalizationError({ resource, cause }),
+      ),
     );
   if (!(yield* known.contains(realRoot)))
     return yield* new AssetWorkspaceContextNotFoundError({ resource });
@@ -783,6 +787,13 @@ const issueAssetUrlUncached = Effect.fn("AssetAccess.issueAssetUrl.uncached")(fu
   let imageDimensions: ImageDimensions | null = null;
   let fileRevision: string | undefined;
 
+  const mapWorkspaceRootError =
+    (resource: AssetResource) =>
+    <E extends { readonly _tag: string }>(cause: E) =>
+      cause._tag === "WorkspaceRootNotExistsError"
+        ? new AssetWorkspaceContextNotFoundError({ resource })
+        : new AssetWorkspaceRootNormalizationError({ resource, cause });
+
   switch (input.resource._tag) {
     case "media-file": {
       let requestedPath = expandHomePath(
@@ -795,12 +806,7 @@ const issueAssetUrlUncached = Effect.fn("AssetAccess.issueAssetUrl.uncached")(fu
         }
         const workspaceRoot = yield* workspacePaths
           .normalizeWorkspaceRoot(input.workspaceRoot)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new AssetWorkspaceRootNormalizationError({ resource: input.resource, cause }),
-            ),
-          );
+          .pipe(Effect.mapError(mapWorkspaceRootError(input.resource)));
         requestedPath = path.resolve(workspaceRoot, requestedPath);
       }
       const finalized = yield* finalizeAbsoluteMediaFileAsset({
@@ -821,15 +827,9 @@ const issueAssetUrlUncached = Effect.fn("AssetAccess.issueAssetUrl.uncached")(fu
           resource: input.resource,
         });
       }
-      const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.workspaceRoot).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AssetWorkspaceRootNormalizationError({
-              resource: input.resource,
-              cause,
-            }),
-        ),
-      );
+      const workspaceRoot = yield* workspacePaths
+        .normalizeWorkspaceRoot(input.workspaceRoot)
+        .pipe(Effect.mapError(mapWorkspaceRootError(input.resource)));
       const finalized = yield* finalizeWorkspaceFileAsset({
         workspaceRoot,
         requestedPath: input.resource.path,
@@ -861,15 +861,9 @@ const issueAssetUrlUncached = Effect.fn("AssetAccess.issueAssetUrl.uncached")(fu
         fileRevision = finalized.fileRevision;
         break;
       }
-      const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(draftWorkspaceRoot).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AssetWorkspaceRootNormalizationError({
-              resource: input.resource,
-              cause,
-            }),
-        ),
-      );
+      const workspaceRoot = yield* workspacePaths
+        .normalizeWorkspaceRoot(draftWorkspaceRoot)
+        .pipe(Effect.mapError(mapWorkspaceRootError(input.resource)));
       const finalized = yield* finalizeWorkspaceFileAsset({
         workspaceRoot,
         requestedPath: input.resource.path,
@@ -933,15 +927,9 @@ const issueAssetUrlUncached = Effect.fn("AssetAccess.issueAssetUrl.uncached")(fu
       break;
     }
     case "project-favicon": {
-      const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.resource.cwd).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AssetWorkspaceRootNormalizationError({
-              resource: input.resource,
-              cause,
-            }),
-        ),
-      );
+      const workspaceRoot = yield* workspacePaths
+        .normalizeWorkspaceRoot(input.resource.cwd)
+        .pipe(Effect.mapError(mapWorkspaceRootError(input.resource)));
       const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
       const resolvedFavicon = yield* Effect.gen(function* () {
         // A lookup in a half-cloned checkout would cache a miss that outlives the clone.

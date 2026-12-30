@@ -372,6 +372,16 @@ const isOrchestratorCommandRejectedError = Schema.is(Orchestrator.OrchestratorCo
 const isOrchestratorProjectionError = Schema.is(Orchestrator.OrchestratorProjectionError);
 const isOrchestratorProviderAdapterError = Schema.is(Orchestrator.OrchestratorProviderAdapterError);
 
+/** Whether the Git driver marked the failure behind a preparation as temporary. */
+function isRetryableGitFailure(error: unknown): boolean {
+  for (let cause = error, depth = 0; depth < 4; depth++) {
+    if (isGitCommandError(cause)) return cause.retryable === true;
+    if (typeof cause !== "object" || cause === null || !("cause" in cause)) return false;
+    cause = cause.cause;
+  }
+  return false;
+}
+
 const isOrchestrationWrapperError = (value: unknown): boolean =>
   isOrchestratorDispatchError(value) ||
   isOrchestratorCommandRejectedError(value) ||
@@ -790,11 +800,15 @@ const make = Effect.gen(function* () {
         resources: snapshotResources,
         checkoutRoot: missingWorktreePath,
       });
+      const savedWorktreeHead = yield* git
+        .findSavedWorktreeHead({ cwd, path: missingWorktreePath })
+        .pipe(Effect.orElseSucceed(() => null));
       return yield* resolveMissingCarryBase({
         sourcePath: cwd,
         defaultBaseRef: undefined,
         verifiedSourceBranches: sourceBranch ? [sourceBranch] : [],
         snapshotResource,
+        savedWorktreeHead,
         git: missingCarryGitOps,
       });
     },
@@ -1279,8 +1293,7 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
           startRef = fallback.baseRef;
           baseRefName = fallback.recordedBaseRef;
-          inheritedSourceBase =
-            fallback.source === "snapshot" || fallback.source === "source-branch";
+          inheritedSourceBase = fallback.source !== "default-fallback";
         }
         const remote =
           !carryChanges &&
@@ -1855,7 +1868,7 @@ const make = Effect.gen(function* () {
         cause,
         message: failureDetail(cause),
         class: "validation_error",
-        retryable: false,
+        retryable: isRetryableGitFailure(cause),
       }),
     });
     const runIsPreparing = threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] }).pipe(

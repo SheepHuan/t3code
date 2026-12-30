@@ -2425,6 +2425,7 @@ describe("Cross-project delegate_task", () => {
                 Effect.succeed(threadId === childThreadId ? childProjection : parentProjection),
               hasReceipt: () => Effect.succeed(false),
               isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              recoveredQuestionPending: () => Effect.succeed(false),
               dispatch: (command) =>
                 Effect.sync(() => {
                   dispatched.push(command as OrchestrationV2Command);
@@ -4960,6 +4961,16 @@ describe("BotSweeper", () => {
         assert.include(charter, "`plan`-mode");
         assert.include(charter, "`scratch`");
         assert.include(charter, "t3_bot_memory");
+        assert.include(charter, "Simplified Chinese");
+
+        const englishCharter = buildBotAgentsMd({
+          botName: "Bot",
+          globalSupervision: true,
+          autoRemediate: true,
+          customInstructions: "",
+          replyLanguage: "en",
+        });
+        assert.include(englishCharter, "in English");
       }),
   );
 
@@ -12120,6 +12131,102 @@ describe("BotSupervisionLaneService", () => {
           assert.equal(fixture.commands.length, 1);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("attaches up to 2 bounded user/assistant recentMessages to router inbox items", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-lane-recent-messages-",
+      });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:router-recent-messages");
+      const projectId = ProjectId.make("project:app");
+      const target = ThreadId.make("thread:recent-messages");
+      const createdAt = DateTime.makeUnsafe(WATCHDOG_NOW_MS);
+      const makeMessage = (
+        id: string,
+        role: "user" | "assistant" | "system",
+        text: string,
+        extra?: Partial<OrchestrationV2ConversationMessage>,
+      ): OrchestrationV2ConversationMessage => ({
+        id: MessageId.make(id),
+        threadId: target,
+        runId: null,
+        nodeId: null,
+        role,
+        text,
+        attachments: [],
+        streaming: false,
+        createdAt,
+        updatedAt: createdAt,
+        createdBy: role === "user" ? "user" : "agent",
+        creationSource: "web",
+        ...extra,
+      });
+
+      const longReply = `${"x".repeat(310)} tail`;
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        },
+        shells: [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Router",
+            worktreePath: `${baseDir}/scratch/bot`,
+          }),
+          makeThreadShell({ id: target, projectId, title: "Fix CI" }),
+        ],
+        recordsByThread: new Map([
+          [
+            target,
+            {
+              messages: [
+                makeMessage("msg-1", "user", "First message should be dropped"),
+                makeMessage("msg-2", "user", "Fix the failing matrix test"),
+                makeMessage("msg-3", "system", "System prompt should be skipped"),
+                makeMessage("msg-4", "user", "Notification should be skipped", {
+                  notification: {
+                    source: { kind: "monitor" },
+                    summary: "monitor",
+                  } as OrchestrationV2ConversationMessage["notification"],
+                }),
+                makeMessage("msg-5", "assistant", longReply),
+              ],
+            },
+          ],
+        ]),
+      });
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        yield* lane.recordEscalation({
+          kind: "lane_attention",
+          targetThreadId: target,
+          targetTitle: "Fix CI",
+          summary: "CI still failing",
+          detail: "matrix_bounds_test.cpp:142",
+          dedupeKey: `${String(target)}\0recent_messages_test`,
+        });
+
+        const overview = yield* lane.getRouterOverview();
+        assert.equal(overview.inboxItems.length, 1);
+        const recent = overview.inboxItems[0]?.recentMessages;
+        assert.isDefined(recent);
+        assert.equal(recent?.length, 2);
+        assert.equal(recent?.[0]?.role, "user");
+        assert.equal(recent?.[0]?.text, "Fix the failing matrix test");
+        assert.equal(recent?.[1]?.role, "assistant");
+        assert.equal(recent?.[1]?.text.length, 280);
+        assert.isTrue(recent?.[1]?.text.endsWith("…"));
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("clears stale lane blocker and cycle limit cards when a milestone is reported", () =>
@@ -19931,6 +20038,35 @@ describe("BotWatchReactor supervision lane policy", () => {
             },
           } as unknown as OrchestrationV2DomainEvent);
           yield* TestClock.adjust(0);
+          assert.deepEqual(recordQueries, []);
+
+          // Missing receiver threads (e.g. a first-time supervision lane) skip getThreadRecords.
+          shells.delete(botThreadId);
+          recordQueries.length = 0;
+          const missingReceiverRunId = RunId.make("run:missing-receiver-completed");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Fix CI",
+              latestRunId: missingReceiverRunId,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:missing-receiver-completed"),
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            type: "thread.run_settled",
+            runId: missingReceiverRunId,
+            outcome: "completed",
+          } as MilestoneEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
           assert.deepEqual(recordQueries, []);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),

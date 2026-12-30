@@ -116,6 +116,7 @@ function ActiveSshPasswordPrompt({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const isRespondingRef = useRef(false);
   const formId = useId();
+  const promptId = useId();
 
   const expiresAtMs = Date.parse(request.expiresAt);
   const now = useNowSecond();
@@ -214,7 +215,9 @@ function ActiveSshPasswordPrompt({
           >
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-medium text-foreground">{request.prompt}</p>
+                <label htmlFor={promptId} className="text-sm font-medium text-foreground">
+                  {request.prompt}
+                </label>
                 <div className="flex shrink-0 items-center gap-2">
                   {isCloudIdePort ? (
                     <SshCopyCommandButton
@@ -240,6 +243,7 @@ function ActiveSshPasswordPrompt({
                 aria-label={gt`SSH password`}
                 autoComplete="current-password"
                 disabled={isResponding || isExpired}
+                id={promptId}
                 name="ssh-password"
                 type="password"
                 value={password}
@@ -259,7 +263,10 @@ function ActiveSshPasswordPrompt({
               </label>
             ) : null}
             {visibleResponseError ? (
-              <p className="text-sm text-destructive">{visibleResponseError}</p>
+              // The key gives the error its own element, so it is announced as a new alert.
+              <p key="error" role="alert" className="text-sm text-destructive">
+                {visibleResponseError}
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">
                 <T>

@@ -114,7 +114,7 @@ import {
   isProviderSettingsUpdateCandidate,
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
-import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { ProviderUpdatesAction, UncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { Button } from "../ui/button";
 import {
   Empty,
@@ -146,7 +146,7 @@ import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSectio
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
 import { getProviderReinstallCommand } from "@t3tools/client-runtime/provider-update";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { ProviderUpdateChecksRow } from "./SettingsPanels";
 import {
   buildProviderInstanceUpdatePatch,
@@ -742,6 +742,7 @@ export function EnvironmentProviderSettings({
 }) {
   const resolveNow = useMessages();
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -1312,6 +1313,7 @@ export function EnvironmentProviderSettings({
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
+        description={<UncheckedProvidersNote />}
         headerAction={
           headerAction ?? (
             <div className="flex min-w-0 items-center gap-2 sm:-me-2">
@@ -1508,7 +1510,7 @@ export function EnvironmentProviderSettings({
         environmentId={environmentId}
         readOnly={readOnly}
       />
-      <SettingsSection title={t("Advanced")}>
+      <SettingsSection {...subsection("providers-advanced")}>
         <ProviderUpdateChecksRow />
         <SettingsRow
           {...searchableSetting("provider-auto-update")}

@@ -10,12 +10,12 @@ export interface AppBarAction {
   readonly loading?: boolean;
   readonly selected?: boolean;
   readonly tintColor?: ColorValue;
-  /** Android overflow menu: the row's second line. */
+  /** Overflow menu: the row's second line. */
   readonly subtitle?: string;
   readonly destructive?: boolean;
   /** Android: scales the toolbar glyph, for one that overshoots its neighbours' bounds. */
   readonly iconScale?: number;
-  /** Android: always in the overflow menu, never a toolbar button. */
+  /** Always in the overflow menu, never a toolbar button. */
   readonly overflowOnly?: boolean;
   /** Android: stays directly visible alongside primary menus on compact widths. */
   readonly primaryInCompactAndroid?: boolean;

@@ -1164,6 +1164,10 @@ describe("Bot router delivery and issue-create contracts", () => {
         withheldReason: "high-risk boundary",
         fingerprint: "restart_orphan:abc",
       },
+      recentMessages: [
+        { role: "user", text: "Fix the failing CI check", createdAt },
+        { role: "assistant", text: "CI still fails on matrix_bounds_test.cpp:142", createdAt },
+      ],
     });
     expect(decodeBotRouterInboxItem(encodeBotRouterInboxItem(watchdogItem))).toEqual(watchdogItem);
   });

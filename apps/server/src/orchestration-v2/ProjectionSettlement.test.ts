@@ -26,7 +26,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isAutoSettlementCandidate, resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
+import * as ThreadSettlementService from "./ThreadSettlementService.ts";
+
+const { isAutoSettlementCandidate, resolveAutoSettlementAt } = ThreadSettlementService;
 
 const layerSql = ProjectionStore.layer.pipe(
   Layer.provide(NodeCrypto.layerDigest),
@@ -81,6 +83,7 @@ const createRun = Effect.fn(function* (
   threadId: ThreadId,
   status: OrchestrationV2Run["status"] = "completed",
   ordinal = 1,
+  overrides: Partial<OrchestrationV2Run> = {},
 ) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const runId = RunId.make(`run:${threadId}:${ordinal}`);
@@ -105,6 +108,7 @@ const createRun = Effect.fn(function* (
       completedAt: ["completed", "rolled_back", "failed"].includes(status) ? old : null,
       checkpointId: null,
       contextHandoffId: null,
+      ...overrides,
     },
   });
   return runId;
@@ -299,6 +303,68 @@ it.effect(
     }).pipe(Effect.provide(layerSql)),
 );
 
+// regression: #18386
+it.effect("sql: blocked tool calls hold settlement until the user opens the thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const denied = yield* createThread("denied");
+    const deniedRun = yield* createRun(denied, "completed", 1, { permissionDenied: true });
+    const held = yield* createThread("denied-held-successor");
+    const heldBehind = yield* createRun(held, "completed", 1, { permissionDenied: true });
+    yield* createRun(held, "queued", 2, { queueHeld: true });
+    const opened = yield* createThread("denied-opened", { lastVisitedAt: old });
+    yield* createRun(opened, "completed", 1, { permissionDenied: true });
+    const reopened = yield* createThread("denied-visited-before", {
+      lastVisitedAt: DateTime.subtract(old, { minutes: 1 }),
+    });
+    yield* createRun(reopened, "completed", 1, { permissionDenied: true });
+    const answered = yield* createThread("denied-answered");
+    yield* createRun(answered, "completed", 1, { permissionDenied: true });
+    const answer = yield* createRun(answered, "completed", 2);
+
+    const candidates = yield* store.getSettlementCandidates();
+    const settles = (threadId: ThreadId) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: candidates.find((thread) => thread.id === threadId)!,
+        pullRequest: null,
+        nowMs: DateTime.toEpochMillis(now),
+        autoSettleAfterDays: 7,
+        autoSettleOnMerge: false,
+      }) !== null;
+    assert.deepEqual([denied, held, reopened, opened, answered].map(settles), [
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // A delegated thread's outcome goes to its parent, so nobody has to open it.
+    const blocked = candidates.find((thread) => thread.id === denied)!;
+    const lineage = { ...blocked.lineage, relationshipToParent: "subagent" as const };
+    assert.isTrue(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        { ...blocked, lineage },
+        DateTime.toEpochMillis(now),
+      ),
+    );
+
+    const { threads } = yield* store.getShellSnapshot({ location: "active" });
+    for (const [threadId, runId, permissionDenied] of [
+      [denied, deniedRun, true],
+      [held, heldBehind, true],
+      [answered, answer, false],
+    ] as const) {
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      for (const shell of [threads.find((thread) => thread.id === threadId)!, memory]) {
+        assert.equal(shell.latestRunId, runId);
+        assert.equal(shell.latestRunPermissionDenied, permissionDenied);
+      }
+    }
+  }).pipe(Effect.provide(layerSql)),
+);
+
 const pullRequestWatch: ThreadPullRequestWatch = {
   startedAt: DateTime.formatIso(old),
   headSha: null,
@@ -372,8 +438,9 @@ it.effect("sql: lists only active threads with pull request links, oldest first"
     );
     assert.lengthOf(sweepQueries, 3);
     const sql = yield* SqlClient.SqlClient;
-    // All sweeps walk the pull request index in order instead of scanning and sorting every thread.
-    for (const sweepQuery of sweepQueries) {
+    // The full sweeps walk the pull request index in order instead of scanning and sorting every
+    // thread; the watched-only sweep walks the partial watch candidate index.
+    for (const sweepQuery of sweepQueries.slice(0, 2)) {
       const plan = (yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${sweepQuery}`,
       ))
@@ -382,6 +449,14 @@ it.effect("sql: lists only active threads with pull request links, oldest first"
       assert.include(plan, "orchestration_v2_projection_threads_pull_requests_idx");
       assert.notInclude(plan, "TEMP B-TREE");
     }
+    const watchedSweep = sweepQueries[2];
+    assert.isDefined(watchedSweep);
+    const watchedPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${watchedSweep}`,
+    ))
+      .map((row) => row.detail)
+      .join("\n");
+    assert.include(watchedPlan, "orchestration_v2_projection_threads_pull_request_watch_idx");
     assert.deepEqual(
       threads.map((thread) => [thread.id, thread.settledOverride, thread.pullRequests?.length]),
       [

@@ -356,14 +356,6 @@ interface RightPanelStoreState {
   openIssue: (ref: ScopedThreadRef, target: IssueSurfaceTarget) => void;
   openRequirementIssue: (ref: ScopedThreadRef, target: RequirementIssueSurfaceTarget) => void;
   openWorkItem: (ref: ScopedThreadRef, target: WorkItemSurfaceTarget) => void;
-  /**
-   * Makes `target` the panel's one tab, in place of the run it held. The panel opens only the
-   * first time; after that it stays as the user left it.
-   */
-  openWorkflowRun: (
-    ref: ScopedThreadRef,
-    target: { environmentId: string; runId: string; title: string },
-  ) => void;
 
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
@@ -1776,31 +1768,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return sameThreadPanelState(current, result) ? current : result;
           }),
         ),
-      openWorkflowRun: (ref, target) =>
-        set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => {
-            const surface = {
-              id: `workflow-run:${target.environmentId}:${target.runId}`,
-              kind: "workflow-run",
-              ...target,
-            } as const;
-            const [shown] = current.surfaces;
-            if (
-              current.surfaces.length === 1 &&
-              shown?.kind === "workflow-run" &&
-              shown.id === surface.id &&
-              shown.title === surface.title
-            ) {
-              return current;
-            }
-            return {
-              ...current,
-              isOpen: current.isOpen || current.surfaces.length === 0,
-              activeSurfaceId: surface.id,
-              surfaces: [surface],
-            };
-          }),
-        ),
       setPullRequestDetailTab: (ref, surfaceId, detailTab) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
@@ -2392,7 +2359,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         })),
       removeThread: (ref) => {
         const threadKey = scopedThreadKey(ref);
-        rightPanelStorage.forget(threadKey);
+        rightPanelStorage.claim(threadKey);
         set((state) => {
           if (
             !(threadKey in state.byThreadKey) &&

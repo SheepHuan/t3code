@@ -1,6 +1,6 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { cloudSpeechDisclosure } from "@t3tools/shared/speech";
+import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
@@ -392,7 +392,7 @@ export function CloudVoiceConfiguration({
                 ? t("Anyone with dictation access to {environment} can use this API key.", {
                     environment: environment.label,
                   })
-                : cloudSpeechDisclosure(provider, environment.label, t)}
+                : cloudSpeechDisclosure(provider, environment.label, messages)}
           </DialogDescription>
         </DialogHeader>
         {!remove && (

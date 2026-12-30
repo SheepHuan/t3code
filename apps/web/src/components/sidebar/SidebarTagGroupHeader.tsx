@@ -140,7 +140,12 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
         >
           <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
             {isTag ? (
-              <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
+              <TagGlyph
+                icon={tag.icon}
+                color={tag.color}
+                neutralClassName="text-(--sidebar-icon-color)"
+                className="size-3.5 shrink-0"
+              />
             ) : (
               <FolderIcon
                 className={cn(

@@ -13,7 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
-import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
+import { markdownWithWholeDisplayMath, mayContainMath } from "@t3tools/shared/markdownDisplayMath";
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import { ascendingRangeLookup, type MarkdownRange } from "@t3tools/shared/markdownRanges";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
@@ -1540,7 +1540,9 @@ function makeInert(node: Root | Element) {
     }
     if (
       child.tagName === "code" &&
-      String(child.properties.className ?? "").includes("language-mermaid")
+      [child.properties.className]
+        .flat()
+        .some((name) => String(name).toLowerCase() === "language-mermaid")
     ) {
       child.properties.className = ["language-text"];
     }
@@ -1913,10 +1915,33 @@ export function markdownTree(
   });
 }
 
+// Raw HTML can hide a formula in an open quote or comment, or write its own `<svg>`.
+const RAW_HTML = /<[a-z/!?]/i;
+// `parseSource` turns formulas in a file link's label back into text.
+const DOLLAR_LINK = /<a [^>]*?href="[^"]*(?:\$|%24)/;
+const SVG_POSITION = /<svg [^<>]*?data-sourcepos="(\d+)-(\d+)"/g;
+
 /** The formulas Words reads in `text`, as source offsets, for editors that keep math as source. */
 export function markdownMathRanges(text: string): Array<{ start: number; end: number }> {
-  if (!/[$\\]|(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*math\b/.test(text)) return [];
-  return mathRanges(parse(text, { math: true, texDelimiters: true }));
+  // Most drafts hold none of these, and one scan settles that.
+  if (!/[$\\`~]/.test(text)) return [];
+  // Words also reads a `$` formula across a line that ends in a backslash.
+  if (!mayContainMath(text) && !(text.includes("$") && /\\[\r\n]/.test(text))) return [];
+  const options: RenderOptions = { math: true, texDelimiters: true };
+  const parsedSource = markdownWithWholeDisplayMath(text, false);
+  const offsetOf = utf16Offsets(text);
+  const html = decoder.decode(
+    renderToHtml(parsedSource, { ...options, sourcePositions: true }, text),
+  );
+  if (!html.includes("<svg")) return [];
+  // The composer asks on every key press, and most of the HTML is glyph paths.
+  if (!RAW_HTML.test(text) && !DOLLAR_LINK.test(html)) {
+    return Array.from(html.matchAll(SVG_POSITION), (match) => ({
+      start: offsetOf(Number(match[1])),
+      end: offsetOf(Number(match[2])),
+    }));
+  }
+  return mathRanges(parse(text, options));
 }
 
 function mathRanges(tree: Root, linkStarts?: Set<number>) {

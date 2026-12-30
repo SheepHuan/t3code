@@ -101,6 +101,8 @@ export interface ConnectionDriverOptions {
   readonly bypassSshUnreachableBackoff?: boolean;
   /** Route IDs recently seen silent, deferred behind un-cooled routes during connect. */
   readonly silentRouteIds?: ReadonlySet<string>;
+  /** SSH routes whose preparation used up the last setup go last, even after cooled-down routes. */
+  readonly stalledSshRouteIds?: ReadonlySet<string>;
   /** Reports route probe outcomes so the supervisor shares silent-route backoff with preflight. */
   readonly onRouteChecked?: (routeId: string, result: RouteCheck) => Effect.Effect<void>;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
@@ -131,9 +133,9 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     route: ConnectionRoute,
   ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
   routeOrder: RouteOrder = "responsive",
-  options?: Pick<ConnectionDriverOptions, "silentRouteIds" | "onlyRouteId">,
+  options?: Pick<ConnectionDriverOptions, "silentRouteIds" | "stalledSshRouteIds" | "onlyRouteId">,
 ) {
-  const routes = usableRoutes(entry).filter(
+  const allRoutes = usableRoutes(entry).filter(
     (route) =>
       options?.onlyRouteId === undefined || connectionRouteId(route.target) === options.onlyRouteId,
   );
@@ -166,96 +168,112 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     }
     return result;
   });
-  if (routes.length === 1) {
-    const result = yield* attempt(routes[0]!);
-    if (result._tag === "Failure") return yield* result.failure;
-    return { ...result.success, refusedRouteIds };
-  }
-  const hasUnmutedRoute =
-    options?.silentRouteIds !== undefined &&
-    options.silentRouteIds.size > 0 &&
-    routes.some((route) => !options.silentRouteIds!.has(connectionRouteId(route.target)));
-  const isDeferredSilent = (route: ConnectionRoute) =>
-    hasUnmutedRoute && options!.silentRouteIds!.has(connectionRouteId(route.target));
-  const checks = yield* Effect.forEach(routes, (route) =>
-    isDeferredSilent(route) ? Effect.undefined : Effect.forkChild(checkRoute(route)),
-  );
-  const headStart =
-    routeOrder === "responsive"
-      ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
-      : undefined;
-  const isNearby = routes.map((route) => {
-    const kind = connectionRouteKind(route);
-    return kind === "loopback" || kind === "lan";
-  });
-  const nearbyHeadStart =
-    headStart === undefined || !isNearby.includes(false)
-      ? headStart
-      : yield* Effect.raceAll(
-          checks
-            .filter(
-              (check, index): check is NonNullable<typeof check> =>
-                check !== undefined && !isNearby[index],
-            )
-            .map((check) =>
-              Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
-            ),
-        ).pipe(
-          Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),
-          Effect.catch(() => Effect.never),
-          Effect.raceFirst(Fiber.join(headStart)),
-          Effect.forkChild,
-        );
-  const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
-  const stillSilent: typeof silent = [];
-  for (const [index, route] of routes.entries()) {
-    const checkFiber = checks[index];
-    if (checkFiber === undefined) {
-      stillSilent.push({ route, index });
-      continue;
+  const tryTier = Effect.fnUntraced(function* (routes: ReadonlyArray<ConnectionRoute>) {
+    if (routes.length === 1) {
+      const result = yield* attempt(routes[0]!);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      if (result.failure.reason === "unsupported") return yield* result.failure;
+      return undefined;
     }
-    const checked = Fiber.join(checkFiber);
-    const patience = isNearby[index] ? nearbyHeadStart : headStart;
-    const check = yield* patience === undefined
-      ? checked
-      : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>("silent")));
-    if (check === "silent") {
-      (headStart === undefined ? stillSilent : silent).push({ route, index });
-      continue;
-    }
-    const result = yield* attempt(route);
-    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
-    // An incompatible server is the same server on every route.
-    if (result.failure.reason === "unsupported") return yield* result.failure;
-  }
-  while (silent.length > 0) {
-    const { candidate, position, check } = yield* Effect.raceAllFirst(
-      silent.map((candidate, position) =>
-        Fiber.join(checks[candidate.index]!).pipe(
-          Effect.map((check) => ({ candidate, position, check })),
-        ),
-      ),
+    const hasUnmutedRoute =
+      options?.silentRouteIds !== undefined &&
+      options.silentRouteIds.size > 0 &&
+      routes.some((route) => !options.silentRouteIds!.has(connectionRouteId(route.target)));
+    const isDeferredSilent = (route: ConnectionRoute) =>
+      hasUnmutedRoute && options!.silentRouteIds!.has(connectionRouteId(route.target));
+    const checks = yield* Effect.forEach(routes, (route) =>
+      isDeferredSilent(route) ? Effect.undefined : Effect.forkChild(checkRoute(route)),
     );
-    silent.splice(position, 1);
-    if (check === "silent") {
-      stillSilent.push(candidate);
-      continue;
+    const headStart =
+      routeOrder === "responsive"
+        ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
+        : undefined;
+    const isNearby = routes.map((route) => {
+      const kind = connectionRouteKind(route);
+      return kind === "loopback" || kind === "lan";
+    });
+    const nearbyHeadStart =
+      headStart === undefined || !isNearby.includes(false)
+        ? headStart
+        : yield* Effect.raceAll(
+            checks
+              .filter(
+                (check, index): check is NonNullable<typeof check> =>
+                  check !== undefined && !isNearby[index],
+              )
+              .map((check) =>
+                Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
+              ),
+          ).pipe(
+            Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),
+            Effect.catch(() => Effect.never),
+            Effect.raceFirst(Fiber.join(headStart)),
+            Effect.forkChild,
+          );
+    const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
+    const stillSilent: typeof silent = [];
+    for (const [index, route] of routes.entries()) {
+      const checkFiber = checks[index];
+      if (checkFiber === undefined) {
+        stillSilent.push({ route, index });
+        continue;
+      }
+      const checked = Fiber.join(checkFiber);
+      const patience = isNearby[index] ? nearbyHeadStart : headStart;
+      const check = yield* patience === undefined
+        ? checked
+        : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>("silent")));
+      if (check === "silent") {
+        (headStart === undefined ? stillSilent : silent).push({ route, index });
+        continue;
+      }
+      const result = yield* attempt(route);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      // An incompatible server is the same server on every route.
+      if (result.failure.reason === "unsupported") return yield* result.failure;
     }
-    const result = yield* attempt(candidate.route);
-    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
-    if (result.failure.reason === "unsupported") return yield* result.failure;
+    while (silent.length > 0) {
+      const { candidate, position, check } = yield* Effect.raceAllFirst(
+        silent.map((candidate, position) =>
+          Fiber.join(checks[candidate.index]!).pipe(
+            Effect.map((check) => ({ candidate, position, check })),
+          ),
+        ),
+      );
+      silent.splice(position, 1);
+      if (check === "silent") {
+        stillSilent.push(candidate);
+        continue;
+      }
+      const result = yield* attempt(candidate.route);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      if (result.failure.reason === "unsupported") return yield* result.failure;
+    }
+    stillSilent.sort((left, right) => left.index - right.index);
+    for (const { route } of stillSilent) {
+      // A route still silent after its whole check can hold the attempt open far
+      // longer than the check did. Once another route failed in a way that
+      // retries, the retry reaches it sooner than waiting here would.
+      if (transient !== undefined) break;
+      const result = yield* attempt(route);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      if (result.failure.reason === "unsupported") return yield* result.failure;
+      // A route that never answered cannot explain why a host that answered refused.
+      if ((blocked ?? relayRefused) !== undefined) transient = undefined;
+    }
+    return undefined;
+  });
+
+  const ready: Array<ConnectionRoute> = [];
+  const stalled: Array<ConnectionRoute> = [];
+  for (const route of allRoutes) {
+    if (options?.stalledSshRouteIds?.has(connectionRouteId(route.target))) stalled.push(route);
+    else ready.push(route);
   }
-  stillSilent.sort((left, right) => left.index - right.index);
-  for (const { route } of stillSilent) {
-    // A route still silent after its whole check can hold the attempt open far
-    // longer than the check did. Once another route failed in a way that
-    // retries, the retry reaches it sooner than waiting here would.
-    if (transient !== undefined) break;
-    const result = yield* attempt(route);
-    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
-    if (result.failure.reason === "unsupported") return yield* result.failure;
-    // A route that never answered cannot explain why a host that answered refused.
-    if ((blocked ?? relayRefused) !== undefined) transient = undefined;
+  for (const tier of [ready, stalled]) {
+    if (tier.length === 0) continue;
+    const connected = yield* tryTier(tier);
+    if (connected !== undefined) return connected;
   }
   return yield* (
     transient ??
@@ -517,7 +535,10 @@ export const make = Effect.gen(function* () {
           );
           if (encrypted !== null) return encrypted;
         }
-        const prepared = yield* resolver.prepare(routeEntry(entry, route), options);
+        // A failed route must not be blamed for time the next route's check spends.
+        const prepared = yield* resolver
+          .prepare(routeEntry(entry, route), options)
+          .pipe(Effect.tapError(() => reportProgress({ stage: "preparing" })));
         const directBearerToken =
           prepared.socketHeaders !== undefined && prepared.httpAuthorization?._tag === "Bearer"
             ? prepared.httpAuthorization.token

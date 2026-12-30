@@ -1,3 +1,4 @@
+import { INLINE_CODE_POSITION_PATTERN } from "@t3tools/shared/markdownLinks";
 import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import { useGT } from "gt-react";
@@ -110,10 +111,13 @@ function MarkdownCodeBlockTitleContent({
   const t = useUiTranslation();
 
   if (fenceTitle) {
+    const filePath = fenceTitle.replace(INLINE_CODE_POSITION_PATTERN, "");
     return (
       <>
-        <PierreEntryIcon pathValue={fenceTitle} kind="file" theme={theme} className="size-3.5" />
-        <span className="truncate">{fenceTitle}</span>
+        <PierreEntryIcon pathValue={filePath} kind="file" theme={theme} className="size-3.5" />
+        <span dir="ltr" className="truncate">
+          {fenceTitle}
+        </span>
       </>
     );
   }
@@ -185,7 +189,7 @@ export function MarkdownCodeBlock({
   const canRun =
     onRunShellCommand !== undefined &&
     !isStreaming &&
-    /^(?:sh|bash|zsh|fish|shell|powershell|pwsh)$/.test(language) &&
+    /^(?:sh|bash|zsh|fish|shell|powershell|pwsh)$/i.test(language) &&
     code.endsWith("\n") &&
     command.length > 0 &&
     !command.endsWith("\\") &&

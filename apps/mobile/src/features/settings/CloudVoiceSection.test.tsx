@@ -36,9 +36,10 @@ vi.mock("@effect/atom-react", () => ({
   },
   useAtomRefresh: () => () => {},
 }));
-vi.mock("gt-react-native", () => ({
-  useMessages: () => (message: string) => message,
-}));
+vi.mock("gt-react-native", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react-native")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,

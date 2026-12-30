@@ -55,7 +55,7 @@ export function ThreadDetailsItemsRow() {
               />
             }
           >
-            {t("{enabled} of {total} on", { enabled, total: THREAD_DETAILS_ITEMS.length })}
+            {gt`${{ enabled }} of ${{ total: THREAD_DETAILS_ITEMS.length }} on`}
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">

@@ -572,7 +572,9 @@ export function DraftHeroHeadline({
             primaryDerivedTag !== null ? (
               <TagGlyph
                 icon={primaryDerivedTag.icon}
-                className="size-[0.9em] shrink-0 text-muted-foreground"
+                color={primaryDerivedTag.color}
+                neutralClassName="text-muted-foreground"
+                className="size-[0.9em] shrink-0"
               />
             ) : (
               <FolderIcon
@@ -643,7 +645,12 @@ export function DraftHeroHeadline({
             <span className="inline-flex min-w-0 max-w-full items-center gap-2">
               {scratchTags.slice(0, MAX_VISIBLE_INLINE_TAGS).map((tag) => (
                 <span key={tag.id} className="inline-flex min-w-0 items-center gap-1.5">
-                  <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                  <TagGlyph
+                    icon={tag.icon}
+                    color={tag.color}
+                    neutralClassName="text-muted-foreground"
+                    className="size-3.5 shrink-0"
+                  />
                   <span className="truncate">{tag.name}</span>
                 </span>
               ))}
@@ -683,7 +690,12 @@ export function DraftHeroHeadline({
                       selected && "bg-accent",
                     )}
                   >
-                    <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                    <TagGlyph
+                      icon={tag.icon}
+                      color={tag.color}
+                      neutralClassName="text-muted-foreground"
+                      className="size-3.5 shrink-0"
+                    />
                     <span className="min-w-0 flex-1 truncate font-medium">{tag.name}</span>
                     {selected ? (
                       <CheckIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
@@ -737,6 +749,7 @@ export function DraftHeroHeadline({
       <TriageDraftHero
         machineLabel={environment?.label ?? null}
         serverVersion={environment?.serverConfig?.environment.serverVersion ?? null}
+        connected={environment?.connection.phase === "connected"}
       />
     );
   }

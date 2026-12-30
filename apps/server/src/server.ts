@@ -31,7 +31,9 @@ import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.t
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
 // oxlint-disable effecttsgo/node-builtin-import
 import * as NodeHttp from "node:http";
+import * as NodeUtil from "node:util";
 
+import { CliError } from "effect/cli";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -129,6 +131,7 @@ import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceR
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as LaunchNotices from "./mcp/LaunchNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
@@ -927,32 +930,33 @@ const layerSkillManager = SkillManager.layer.pipe(
   Layer.provide(layerServerEnvironment),
 );
 
-const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  layerDeliveryAutomation,
-  DeliverySync.layer.pipe(
-    Layer.provide(layerSourceControlRepositoryService),
-    Layer.provide(layerPullRequestService),
-    Layer.provide(
-      McmRelease.layer.pipe(
-        Layer.provide(ProcessRunner.layer),
-        Layer.provide(layerMeituanExternalStatusCache),
-      ),
+const layerDeliverySync = DeliverySync.layer.pipe(
+  Layer.provideMerge(layerDeliveryAutomation),
+  Layer.provide(layerSourceControlRepositoryService),
+  Layer.provide(layerPullRequestService),
+  Layer.provide(
+    McmRelease.layer.pipe(
+      Layer.provide(ProcessRunner.layer),
+      Layer.provide(layerMeituanExternalStatusCache),
     ),
-    Layer.provide(
-      PlusRelease.layer.pipe(
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provide(layerServerSettings),
-        Layer.provide(layerMeituanExternalStatusCache),
-      ),
-    ),
-    Layer.provide(
-      DeliveryCommitVerification.layer.pipe(
-        Layer.provide(ProcessRunner.layer),
-        Layer.provide(ProjectStore.layer),
-      ),
-    ),
-    Layer.provide(layerMeituanExternalStatusCache),
   ),
+  Layer.provide(
+    PlusRelease.layer.pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(layerServerSettings),
+      Layer.provide(layerMeituanExternalStatusCache),
+    ),
+  ),
+  Layer.provide(
+    DeliveryCommitVerification.layer.pipe(
+      Layer.provide(ProcessRunner.layer),
+      Layer.provide(ProjectStore.layer),
+    ),
+  ),
+  Layer.provide(layerMeituanExternalStatusCache),
+);
+
+const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   WechatBridge.layer.pipe(
     Layer.provide(layerBotService),
     Layer.provide(RuntimeLayer.layerEventSink),
@@ -1088,59 +1092,61 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       );
     }),
   ),
-).pipe(
-  Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(layerSkillManager))),
-  // One hub, which the feeders above and the workflow store inside the runtime publish to.
-  Layer.provideMerge(MilestoneHub.layer),
-  Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
-  Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
-  // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.
-  Layer.provideMerge(
-    Layer.mergeAll(ProjectStore.layer, ThreadSearch.layer, PendingSettleScripts.layer),
-  ),
-  Layer.provideMerge(SecretCheck.layer),
-  Layer.provideMerge(SecretResolver.layer),
-  // Above the settings it writes when a theme is applied.
-  Layer.provideMerge(EnvironmentTheme.layer),
-  Layer.provideMerge(layerServerSettings),
-  Layer.provideMerge(layerSourceControlProviderRegistry),
-  Layer.provideMerge(layerGit),
-  Layer.provideMerge(layerVcs),
-  Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
-  Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
-  Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      ProviderRegistry.layer,
-      MeituanOidc.layer.pipe(
-        Layer.provide(ProcessRunner.layer),
-        Layer.provide(layerServerSettings),
+)
+  .pipe(Layer.provideMerge(layerDeliverySync))
+  .pipe(
+    Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(layerSkillManager))),
+    // One hub, which the feeders above and the workflow store inside the runtime publish to.
+    Layer.provideMerge(MilestoneHub.layer),
+    Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
+    Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
+    // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.
+    Layer.provideMerge(
+      Layer.mergeAll(ProjectStore.layer, ThreadSearch.layer, PendingSettleScripts.layer),
+    ),
+    Layer.provideMerge(SecretCheck.layer),
+    Layer.provideMerge(SecretResolver.layer),
+    // Above the settings it writes when a theme is applied.
+    Layer.provideMerge(EnvironmentTheme.layer),
+    Layer.provideMerge(layerServerSettings),
+    Layer.provideMerge(layerSourceControlProviderRegistry),
+    Layer.provideMerge(layerGit),
+    Layer.provideMerge(layerVcs),
+    Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
+    Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
+    Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        ProviderRegistry.layer,
+        MeituanOidc.layer.pipe(
+          Layer.provide(ProcessRunner.layer),
+          Layer.provide(layerServerSettings),
+        ),
       ),
     ),
-  ),
-  Layer.provideMerge(
-    ProviderInstanceRegistryHydration.layer.pipe(
-      Layer.provide(SqlitePersistence.layerConfig),
-      Layer.provide(layerNativeTelemetry),
-    ),
-  ),
-  // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
-  // Provider hydration builds the Claude runner, which reports agents to the same scanner the
-  // terminal and preview layers share.
-  Layer.provideMerge(layerPortScanner),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      AntigravityInstallation.AntigravityInstallation.layer.pipe(
-        Layer.provide(layerServerSettings),
+    Layer.provideMerge(
+      ProviderInstanceRegistryHydration.layer.pipe(
+        Layer.provide(SqlitePersistence.layerConfig),
+        Layer.provide(layerNativeTelemetry),
       ),
-      CodexInstallation.CodexInstallation.layer.pipe(Layer.provide(layerServerSettings)),
-      ClaudeInstallation.layer,
-      VendorCliInstallation.layer,
     ),
-  ),
-);
+    // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
+    // reference, so the runtime layer shares it.
+    Layer.provideMerge(ProviderInstallationGate.layer),
+    // Provider hydration builds the Claude runner, which reports agents to the same scanner the
+    // terminal and preview layers share.
+    Layer.provideMerge(layerPortScanner),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        AntigravityInstallation.AntigravityInstallation.layer.pipe(
+          Layer.provide(layerServerSettings),
+        ),
+        CodexInstallation.CodexInstallation.layer.pipe(Layer.provide(layerServerSettings)),
+        ClaudeInstallation.layer,
+        VendorCliInstallation.layer,
+      ),
+    ),
+  );
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
@@ -1310,8 +1316,14 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
     ),
   ),
-  // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  // delegate_task to a linked environment, from /mcp and the follower above, and what
+  // t3_thread_launch owes its caller when the launch ends.
+  Layer.provide(
+    Layer.merge(
+      RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+      LaunchNotices.layer,
+    ),
+  ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
@@ -1842,4 +1854,18 @@ export const runServer = Layer.launch(
   layerMakeServer.pipe(
     Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
   ),
+).pipe(
+  // Its own message is empty; the system error under it has the address and the reason.
+  Effect.catchTags({
+    ServeError: (error) => {
+      const { address, code, errno, hostname, port } = error.cause as NodeJS.ErrnoException &
+        Partial<Record<"address" | "hostname" | "port", string | number>>;
+      const at = [address ?? hostname, port].filter((part) => part !== undefined).join(":");
+      const reason = errno ? ` on ${at}: ${NodeUtil.getSystemErrorMessage(errno)} (${code})` : "";
+      return new CliError.UserError({
+        cause: error,
+        userMessage: `Could not start the server${reason}. Choose another address with --port or --host.`,
+      });
+    },
+  }),
 );

@@ -34,8 +34,13 @@ const decodeManagedWorktreeSnapshotResources = Schema.decodeEffect(
 export type MissingCarryBaseResolution = {
   readonly baseRef: string;
   readonly recordedBaseRef: string;
-  readonly source: "snapshot" | "source-branch" | "default-fallback";
+  readonly source: "snapshot" | "saved-head" | "source-branch" | "default-fallback";
 };
+
+export interface SavedWorktreeHead {
+  readonly savedRef: string;
+  readonly refName: string;
+}
 
 /**
  * Returns false only when the path is confirmed missing (`NotFound`).
@@ -176,7 +181,42 @@ export interface MissingCarryBaseGitOps<E = unknown> {
   readonly listLocalBranchNames: (cwd: string) => Effect.Effect<ReadonlyArray<string>, never>;
 }
 
-/** Resolves fallback base when a fork's source checkout is missing: snapshot -> verified source branch -> default branch. */
+/**
+ * Resolves a head ref saved by `git.removeKeepingHead` (`refs/t3/removed-worktrees/...`).
+ * Matches `restoreMissingWorktree.addSavedCheckout` (live branch first, then savedRef) without
+ * deleting the ref so the source thread can still resume later.
+ */
+export const resolveSavedWorktreeHeadBase = Effect.fn(
+  "missingCarryFallback.resolveSavedWorktreeHeadBase",
+)(function* (args: {
+  readonly sourcePath: string;
+  readonly savedHead: SavedWorktreeHead | null | undefined;
+  readonly resolveCommitSha: (cwd: string, refName: string) => Effect.Effect<string | null, never>;
+}) {
+  const { sourcePath, savedHead, resolveCommitSha } = args;
+  if (savedHead == null) return null;
+  if (savedHead.refName !== savedHead.savedRef) {
+    const branchRef = `refs/heads/${savedHead.refName}`;
+    if ((yield* resolveCommitSha(sourcePath, branchRef)) !== null) {
+      return {
+        baseRef: branchRef,
+        recordedBaseRef: savedHead.refName,
+        source: "saved-head",
+      } satisfies MissingCarryBaseResolution;
+    }
+  }
+  const savedSha = yield* resolveCommitSha(sourcePath, savedHead.savedRef);
+  if (savedSha !== null) {
+    return {
+      baseRef: savedSha,
+      recordedBaseRef: savedHead.refName !== savedHead.savedRef ? savedHead.refName : savedSha,
+      source: "saved-head",
+    } satisfies MissingCarryBaseResolution;
+  }
+  return null;
+});
+
+/** Resolves fallback base when a fork's source checkout is missing: snapshot -> saved worktree head -> verified source branch -> default branch. */
 export const resolveMissingCarryBase = Effect.fn("missingCarryFallback.resolveBase")(function* <
   E,
 >(args: {
@@ -184,9 +224,17 @@ export const resolveMissingCarryBase = Effect.fn("missingCarryFallback.resolveBa
   readonly defaultBaseRef: string | undefined;
   readonly verifiedSourceBranches: ReadonlyArray<string>;
   readonly snapshotResource: ManagedWorktreeSnapshotResource | undefined;
+  readonly savedWorktreeHead?: SavedWorktreeHead | null | undefined;
   readonly git: MissingCarryBaseGitOps<E>;
 }) {
-  const { sourcePath, defaultBaseRef, verifiedSourceBranches, snapshotResource, git } = args;
+  const {
+    sourcePath,
+    defaultBaseRef,
+    verifiedSourceBranches,
+    snapshotResource,
+    savedWorktreeHead,
+    git,
+  } = args;
   if (snapshotResource !== undefined) {
     const snapshotSha = yield* git.resolveCommitSha(sourcePath, snapshotResource.ref);
     if (snapshotSha !== null) {
@@ -215,6 +263,12 @@ export const resolveMissingCarryBase = Effect.fn("missingCarryFallback.resolveBa
       }
     }
   }
+  const savedHeadBase = yield* resolveSavedWorktreeHeadBase({
+    sourcePath,
+    savedHead: savedWorktreeHead,
+    resolveCommitSha: git.resolveCommitSha,
+  });
+  if (savedHeadBase !== null) return savedHeadBase;
   const seen = new Set<string>();
   for (const candidate of verifiedSourceBranches) {
     if (!candidate || candidate === "HEAD" || seen.has(candidate)) continue;

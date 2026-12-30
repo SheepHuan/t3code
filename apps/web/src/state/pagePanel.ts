@@ -3,11 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useLocation } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 
-import {
-  ISSUES_PANEL_REF,
-  PULL_REQUESTS_PANEL_REF,
-  REQUIREMENTS_PANEL_REF,
-} from "../rightPanelStore";
+import { PULL_REQUESTS_PANEL_REF, REQUIREMENTS_PANEL_REF } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSummaries } from "./presentation";
 
@@ -15,14 +11,10 @@ const NO_PANEL_ATOM = Atom.make<ScopedThreadRef | null>(null);
 const pullRequestsPanelAtom = Atom.make((get) =>
   get(environmentSummaries.pullRequestsSupportedAtom) ? PULL_REQUESTS_PANEL_REF : null,
 );
-const issuesPanelAtom = Atom.make((get) =>
-  get(environmentSummaries.issuesSupportedAtom) ? ISSUES_PANEL_REF : null,
-);
 const requirementsPanelAtom = Atom.make<ScopedThreadRef | null>(REQUIREMENTS_PANEL_REF);
 
 function pagePanelAtom(pathname: string): Atom.Atom<ScopedThreadRef | null> {
   if (pathname === "/pull-requests") return pullRequestsPanelAtom;
-  if (pathname === "/issues") return issuesPanelAtom;
   if (pathname === "/requirements") return requirementsPanelAtom;
   return NO_PANEL_ATOM;
 }

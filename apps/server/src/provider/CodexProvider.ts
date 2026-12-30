@@ -178,6 +178,7 @@ export interface CodexAppServerProviderSnapshot {
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
   readonly modelCatalogError?: string | undefined;
+  readonly reasoningEffort?: string | undefined;
   readonly serviceTier?: string | undefined;
   /** Undefined when `config/read` failed, so T3 cannot know Codex's default program. */
   readonly daybreakEnabled?: boolean | undefined;
@@ -439,12 +440,15 @@ function mapCodexOptionDescriptors(
 function withConfiguredSelectDefault(
   models: ReadonlyArray<ServerProviderModel>,
   descriptorId: string,
-  pick: (options: ReadonlyArray<{ readonly id: string }>) => string | undefined,
+  pick: (
+    options: ReadonlyArray<{ readonly id: string }>,
+    model: ServerProviderModel,
+  ) => string | undefined,
 ): ReadonlyArray<ServerProviderModel> {
-  return mapCodexOptionDescriptors(models, (descriptors) =>
+  return mapCodexOptionDescriptors(models, (descriptors, model) =>
     descriptors.map((descriptor) => {
       if (descriptor.id !== descriptorId || descriptor.type !== "select") return descriptor;
-      const value = pick(descriptor.options);
+      const value = pick(descriptor.options, model);
       if (!value) return descriptor;
       return {
         ...descriptor,
@@ -454,6 +458,18 @@ function withConfiguredSelectDefault(
         ),
       };
     }),
+  );
+}
+
+export function applyConfiguredCodexReasoningEffort(
+  models: ReadonlyArray<ServerProviderModel>,
+  effort: string | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (!effort) return models;
+  // Custom slugs can borrow another model's options. Only the target model's
+  // own catalog can confirm that Codex accepts the configured effort.
+  return withConfiguredSelectDefault(models, "reasoningEffort", (options, model) =>
+    model.isCustom ? undefined : options.find((option) => option.id === effort)?.id,
   );
 }
 
@@ -835,191 +851,194 @@ const readCodexRateLimits = (
     ),
   );
 
-const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(function* (input: {
-  readonly probeTimeoutMs: number;
-  readonly binaryPath: string;
-  readonly homePath?: string;
-  readonly launchArgs?: string;
-  readonly cwd: string;
-  readonly environment?: NodeJS.ProcessEnv;
-  readonly skipNativeUsage?: boolean;
-  readonly assumeNativeQuota?: boolean;
-  readonly startupWorkScope: Scope.Scope;
-}) {
-  const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  // Returning the snapshot must not wait for Codex's own startup work. Codex belongs to the
-  // provider's scope, so closing the provider stops it even mid-probe, when the wait below
-  // can no longer start in the already-closing scope.
-  const processScope = yield* Scope.fork(input.startupWorkScope);
-  let pid: number | undefined;
-  yield* Effect.addFinalizer(() =>
-    pid === undefined
-      ? Scope.close(processScope, Exit.void)
-      : stopCodexAfterStartupWork(pid, processScope).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.forkIn(input.startupWorkScope),
-          Effect.asVoid,
-        ),
-  );
-  const opened = yield* withCodexAppServerClient(input).pipe(Scope.provide(processScope));
-  pid = opened.pid;
-  const { client, initialize } = opened;
+export const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(
+  function* (input: {
+    readonly probeTimeoutMs: number;
+    readonly binaryPath: string;
+    readonly homePath?: string;
+    readonly launchArgs?: string;
+    readonly cwd: string;
+    readonly environment?: NodeJS.ProcessEnv;
+    readonly skipNativeUsage?: boolean;
+    readonly assumeNativeQuota?: boolean;
+    readonly startupWorkScope: Scope.Scope;
+  }) {
+    const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    // Returning the snapshot must not wait for Codex's own startup work. Codex belongs to the
+    // provider's scope, so closing the provider stops it even mid-probe, when the wait below
+    // can no longer start in the already-closing scope.
+    const processScope = yield* Scope.fork(input.startupWorkScope);
+    let pid: number | undefined;
+    yield* Effect.addFinalizer(() =>
+      pid === undefined
+        ? Scope.close(processScope, Exit.void)
+        : stopCodexAfterStartupWork(pid, processScope).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.forkIn(input.startupWorkScope),
+            Effect.asVoid,
+          ),
+    );
+    const opened = yield* withCodexAppServerClient(input).pipe(Scope.provide(processScope));
+    pid = opened.pid;
+    const { client, initialize } = opened;
 
-  const versionMatch = initialize.userAgent.match(/\/([^\s]+)/);
-  const version = versionMatch ? versionMatch[1] : undefined;
+    const versionMatch = initialize.userAgent.match(/\/([^\s]+)/);
+    const version = versionMatch ? versionMatch[1] : undefined;
 
-  // Optional discovery must finish before the outer timeout can discard the account result.
-  const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
-  const readConfigOnce = withCodexDiscoveryDeadline(
-    client.request("config/read", { includeLayers: false }),
-    deadlineMs,
-    CODEX_CONFIG_PROBE_TIMEOUT_MS,
-  ).pipe(
-    Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
-  );
-  // On later probes the account route is usually still the native one; overlap the slow native
-  // quota read with account/read once config confirms it, instead of paying both serially.
-  const prefetchNativeQuota = !input.skipNativeUsage && input.assumeNativeQuota === true;
-  const prefetchedAccountFiber = prefetchNativeQuota
-    ? yield* client.request("account/read", {}).pipe(Effect.forkChild({ startImmediately: true }))
-    : undefined;
-  const prefetchedConfig = prefetchNativeQuota ? { value: yield* readConfigOnce } : undefined;
-  const speculativeRateLimits =
-    prefetchedConfig?.value !== undefined && routesToNativeOpenai(prefetchedConfig.value.config)
-      ? yield* readCodexRateLimits(client, deadlineMs).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
+    // Optional discovery must finish before the outer timeout can discard the account result.
+    const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
+    const readConfigOnce = withCodexDiscoveryDeadline(
+      client.request("config/read", { includeLayers: false }),
+      deadlineMs,
+      CODEX_CONFIG_PROBE_TIMEOUT_MS,
+    ).pipe(
+      Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
+    );
+    // On later probes the account route is usually still the native one; overlap the slow native
+    // quota read with account/read once config confirms it, instead of paying both serially.
+    const prefetchNativeQuota = !input.skipNativeUsage && input.assumeNativeQuota === true;
+    const prefetchedAccountFiber = prefetchNativeQuota
+      ? yield* client.request("account/read", {}).pipe(Effect.forkChild({ startImmediately: true }))
       : undefined;
+    const prefetchedConfig = prefetchNativeQuota ? { value: yield* readConfigOnce } : undefined;
+    const speculativeRateLimits =
+      prefetchedConfig?.value !== undefined && routesToNativeOpenai(prefetchedConfig.value.config)
+        ? yield* readCodexRateLimits(client, deadlineMs).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          )
+        : undefined;
 
-  const accountResponse = yield* prefetchedAccountFiber === undefined
-    ? client.request("account/read", {})
-    : Fiber.join(prefetchedAccountFiber);
-  if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
-    if (speculativeRateLimits !== undefined) {
-      yield* Fiber.interrupt(speculativeRateLimits);
+    const accountResponse = yield* prefetchedAccountFiber === undefined
+      ? client.request("account/read", {})
+      : Fiber.join(prefetchedAccountFiber);
+    if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
+      if (speculativeRateLimits !== undefined) {
+        yield* Fiber.interrupt(speculativeRateLimits);
+      }
+      return {
+        account: accountResponse,
+        version,
+        models: [],
+        skills: [],
+      } satisfies CodexAppServerProviderSnapshot;
     }
+
+    const readConfig =
+      prefetchedConfig === undefined
+        ? yield* Effect.cached(readConfigOnce)
+        : Effect.succeed(prefetchedConfig.value);
+    const [skillsResponse, catalog, configResponse, rateLimits, requirements] = yield* Effect.all(
+      [
+        withCodexDiscoveryDeadline(opened.listSkills(input.cwd), deadlineMs),
+        Effect.gen(function* () {
+          const config = yield* readConfig;
+          const apiResult =
+            input.skipNativeUsage || !config
+              ? undefined
+              : yield* withCodexDiscoveryDeadline(
+                  codexApiModels(
+                    config.config,
+                    input.environment ?? process.env,
+                    initialize.codexHome,
+                  ).pipe(Effect.result),
+                  deadlineMs,
+                );
+          if (config && !input.skipNativeUsage && apiResult === undefined) {
+            return { models: undefined, error: "Custom model catalog discovery timed out." };
+          }
+          if (apiResult && Result.isFailure(apiResult)) {
+            return { models: undefined, error: apiResult.failure.message };
+          }
+          const apiModels = apiResult?.success;
+          if (apiModels !== undefined) {
+            const nativeModels = yield* withCodexDiscoveryDeadline(
+              requestAllCodexModels(client),
+              deadlineMs,
+              CODEX_CONFIG_PROBE_TIMEOUT_MS,
+            ).pipe(Effect.option, Effect.map(Option.getOrUndefined));
+            const nativeBySlug = new Map(nativeModels?.map((model) => [model.slug, model]));
+            return {
+              models: apiModels.map((model) => ({
+                ...model,
+                capabilities: nativeBySlug.get(model.slug)?.capabilities ?? null,
+              })),
+              error: undefined,
+            };
+          }
+          const models = yield* accountResponse.account?.type === "chatgpt"
+            ? requestCodexChatGptModels({
+                client,
+                codexHome: initialize.codexHome,
+                spawnedAtMs,
+                deadlineMs,
+              })
+            : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs);
+          return { models, error: undefined };
+        }),
+        // The shared catalog must exclude config from the server's launch project.
+        readConfig,
+        // Usage is an enrichment: a failure or a slow answer degrades to "no
+        // usage this probe" rather than costing the account and models.
+        readConfig.pipe(
+          Effect.flatMap((config) => {
+            if (
+              input.skipNativeUsage ||
+              config === undefined ||
+              !codexRoutesSpendNativeQuota(accountResponse, config.config)
+            ) {
+              return speculativeRateLimits === undefined
+                ? Effect.undefined
+                : Fiber.interrupt(speculativeRateLimits).pipe(Effect.as(undefined));
+            }
+            if (speculativeRateLimits === undefined) {
+              return readCodexRateLimits(client, deadlineMs);
+            }
+            return Fiber.join(speculativeRateLimits).pipe(
+              Effect.filterOrElse(
+                (rateLimits) => !("failure" in rateLimits),
+                () => readCodexRateLimits(client, deadlineMs),
+              ),
+            );
+          }),
+        ),
+        withCodexDiscoveryDeadline(
+          client.request("configRequirements/read", undefined),
+          deadlineMs,
+          CODEX_CONFIG_PROBE_TIMEOUT_MS,
+        ).pipe(
+          Effect.catch(() =>
+            Effect.logDebug("Codex config requirements read failed.").pipe(Effect.as(undefined)),
+          ),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    const config = configResponse?.config;
+    const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
     return {
       account: accountResponse,
+      endpoint: config ? codexCustomEndpoint(config) : undefined,
+      nativeUsage:
+        !input.skipNativeUsage &&
+        configResponse !== undefined &&
+        codexRoutesSpendNativeQuota(accountResponse, configResponse.config),
+      ...(rateLimits ? { rateLimits } : {}),
       version,
-      models: [],
-      skills: [],
+      models: catalog.models,
+      modelCatalogError: catalog.error,
+      reasoningEffort: config?.model_reasoning_effort ?? undefined,
+      serviceTier: config?.service_tier ?? undefined,
+      daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
+      cyberAccessProgramsUnavailable:
+        accountResponse.account?.type === "apiKey" &&
+        (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
+      skills: skillsResponse ?? [],
+      supportedRuntimeModes: codexSupportedRuntimeModes(requirements),
     } satisfies CodexAppServerProviderSnapshot;
-  }
-
-  const readConfig =
-    prefetchedConfig === undefined
-      ? yield* Effect.cached(readConfigOnce)
-      : Effect.succeed(prefetchedConfig.value);
-  const [skillsResponse, catalog, configResponse, rateLimits, requirements] = yield* Effect.all(
-    [
-      withCodexDiscoveryDeadline(opened.listSkills(input.cwd), deadlineMs),
-      Effect.gen(function* () {
-        const config = yield* readConfig;
-        const apiResult =
-          input.skipNativeUsage || !config
-            ? undefined
-            : yield* withCodexDiscoveryDeadline(
-                codexApiModels(
-                  config.config,
-                  input.environment ?? process.env,
-                  initialize.codexHome,
-                ).pipe(Effect.result),
-                deadlineMs,
-              );
-        if (config && !input.skipNativeUsage && apiResult === undefined) {
-          return { models: undefined, error: "Custom model catalog discovery timed out." };
-        }
-        if (apiResult && Result.isFailure(apiResult)) {
-          return { models: undefined, error: apiResult.failure.message };
-        }
-        const apiModels = apiResult?.success;
-        if (apiModels !== undefined) {
-          const nativeModels = yield* withCodexDiscoveryDeadline(
-            requestAllCodexModels(client),
-            deadlineMs,
-            CODEX_CONFIG_PROBE_TIMEOUT_MS,
-          ).pipe(Effect.option, Effect.map(Option.getOrUndefined));
-          const nativeBySlug = new Map(nativeModels?.map((model) => [model.slug, model]));
-          return {
-            models: apiModels.map((model) => ({
-              ...model,
-              capabilities: nativeBySlug.get(model.slug)?.capabilities ?? null,
-            })),
-            error: undefined,
-          };
-        }
-        const models = yield* accountResponse.account?.type === "chatgpt"
-          ? requestCodexChatGptModels({
-              client,
-              codexHome: initialize.codexHome,
-              spawnedAtMs,
-              deadlineMs,
-            })
-          : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs);
-        return { models, error: undefined };
-      }),
-      // The shared catalog must exclude config from the server's launch project.
-      readConfig,
-      // Usage is an enrichment: a failure or a slow answer degrades to "no
-      // usage this probe" rather than costing the account and models.
-      readConfig.pipe(
-        Effect.flatMap((config) => {
-          if (
-            input.skipNativeUsage ||
-            config === undefined ||
-            !codexRoutesSpendNativeQuota(accountResponse, config.config)
-          ) {
-            return speculativeRateLimits === undefined
-              ? Effect.undefined
-              : Fiber.interrupt(speculativeRateLimits).pipe(Effect.as(undefined));
-          }
-          if (speculativeRateLimits === undefined) {
-            return readCodexRateLimits(client, deadlineMs);
-          }
-          return Fiber.join(speculativeRateLimits).pipe(
-            Effect.filterOrElse(
-              (rateLimits) => !("failure" in rateLimits),
-              () => readCodexRateLimits(client, deadlineMs),
-            ),
-          );
-        }),
-      ),
-      withCodexDiscoveryDeadline(
-        client.request("configRequirements/read", undefined),
-        deadlineMs,
-        CODEX_CONFIG_PROBE_TIMEOUT_MS,
-      ).pipe(
-        Effect.catch(() =>
-          Effect.logDebug("Codex config requirements read failed.").pipe(Effect.as(undefined)),
-        ),
-      ),
-    ],
-    { concurrency: "unbounded" },
-  );
-
-  const config = configResponse?.config;
-  const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
-  return {
-    account: accountResponse,
-    endpoint: config ? codexCustomEndpoint(config) : undefined,
-    nativeUsage:
-      !input.skipNativeUsage &&
-      configResponse !== undefined &&
-      codexRoutesSpendNativeQuota(accountResponse, configResponse.config),
-    ...(rateLimits ? { rateLimits } : {}),
-    version,
-    models: catalog.models,
-    modelCatalogError: catalog.error,
-    serviceTier: config?.service_tier ?? undefined,
-    daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
-    cyberAccessProgramsUnavailable:
-      accountResponse.account?.type === "apiKey" &&
-      (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
-    skills: skillsResponse ?? [],
-    supportedRuntimeModes: codexSupportedRuntimeModes(requirements),
-  } satisfies CodexAppServerProviderSnapshot;
-});
+  },
+);
 
 // Old CLIs can exit before initialize reports the version needed for compatibility advice.
 export const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
@@ -1578,6 +1597,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         codexSettings.customModels,
       ),
       applyPreferredCodexDefaultModel,
+      (models) => applyConfiguredCodexReasoningEffort(models, snapshot.reasoningEffort),
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
     ),

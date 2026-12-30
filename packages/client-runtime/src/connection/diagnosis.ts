@@ -46,6 +46,7 @@ export interface ConnectionDiagnosisInput {
     "status" | "endpointFailure" | "endpointStatus" | "offlineReason"
   > | null;
   readonly clientVersion?: string | undefined;
+  /** From the last connection; the host may have been updated since. */
   readonly serverVersion?: string | null | undefined;
 }
 
@@ -160,6 +161,9 @@ function headline(
     case "device":
       return t("This device could not prepare the connection");
     case "relay":
+      if (failure?.reason === "timeout") {
+        return resolve(msg`${{ host: "T3 Connect" }} did not answer in time`);
+      }
       return failure?.reason === "authentication"
         ? t("T3 Connect did not accept this device's sign-in")
         : t("This device can't reach T3 Connect");
@@ -325,6 +329,13 @@ function steps(
         t("If it keeps failing, remove {host} from this device and add it again.", { host }),
       ];
     case "relay":
+      if (failure?.reason === "timeout") {
+        return [
+          resolve(msg("Wait a few minutes. T3 Code retries on its own.")),
+          resolve(msg("A VPN, firewall, or ad blocker on this device can block T3 Connect.")),
+          resolve(msg("Try another network, or add a direct route such as a Tailscale address.")),
+        ];
+      }
       return failure?.reason === "authentication"
         ? [t("Sign out of T3 Connect and sign in again.")]
         : [
@@ -497,7 +508,7 @@ export function presentConnectionDiagnosis(
   );
   add("Route", relayPath ? "T3 Connect" : t("Direct"));
   add("App version", input.clientVersion);
-  add("Host version", input.serverVersion);
+  add("Last known host version", input.serverVersion);
   add(
     "Error",
     failure?.i18nMessage === undefined

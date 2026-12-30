@@ -61,7 +61,7 @@ import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withGitWorktreeRegistrationLeases, withWorkspaceLease } from "./workspaceLease.ts";
 import { applyCarriedCheckoutChanges, readCarriedCheckoutChanges } from "./carryCheckoutChanges.ts";
-import { checkoutExistsOrFail } from "./missingCarryFallback.ts";
+import { checkoutExistsOrFail, resolveSavedWorktreeHeadBase } from "./missingCarryFallback.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
 // to leave Git's server-wide process slots to running threads.
@@ -228,12 +228,14 @@ export class TaskFolders extends Context.Service<
     /**
      * Removes nested checkouts before their parents. Teardown inspection must leave files in
      * place for the layout command. `forget` shrinks the record to what was kept. Otherwise
-     * the full record stays so the folder can be restored when its thread resumes.
+     * the full record stays so the folder can be restored when its thread resumes. Checkouts
+     * that are not on `resumeBranch`, that thread's branch, then come back on what they held.
      */
     readonly remove: (input: {
       readonly root: string;
       readonly force: boolean;
       readonly forget: boolean;
+      readonly resumeBranch?: string | null | undefined;
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
       readonly deleteBranch?: string | undefined;
@@ -1104,6 +1106,12 @@ const make = Effect.gen(function* () {
     const inspect = (checkout: TaskFolderCheckout, phase: "teardown" | "remove") =>
       input.inspect?.(checkout, phase) ??
       Effect.succeed({ keep: null, force: input.force, allowUntracked: false });
+    // A project's own layout command rebuilds every checkout on the thread's branch.
+    const resumeBranch =
+      input.resumeBranch !== undefined &&
+      (yield* worktreeLayout(taskFolder.projectRoot))?.create === undefined
+        ? input.resumeBranch
+        : undefined;
     // The project's own teardown goes first; what it leaves is removed below as usual. Only when
     // every checkout may go: the command cannot be told which ones to keep.
     const layout = laidOut
@@ -1158,11 +1166,16 @@ const make = Effect.gen(function* () {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
       }
-      return yield* removeCheckout(
+      const removal = removeCheckout(
         checkout,
         force,
         keepBranchIn.has(checkout.repositoryPath) ? undefined : input.deleteBranch,
         allowUntracked,
+      );
+      return yield* (
+        resumeBranch === undefined
+          ? removal
+          : git.removeKeepingHead({ path: checkout.worktreePath, branch: resumeBranch }, removal)
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
@@ -1280,6 +1293,7 @@ const make = Effect.gen(function* () {
     options: {
       readonly childWorktree?: boolean;
       readonly carryChangesFromCwd?: string;
+      readonly missingCarrySourcePath?: string;
       readonly inheritedSourceBranch?: string | null;
     },
     recordBranch: <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<void>,
@@ -1299,32 +1313,55 @@ const make = Effect.gen(function* () {
     )
       return null;
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
+    const savedHeadStart =
+      options.carryChangesFromCwd === undefined && options.missingCarrySourcePath !== undefined
+        ? yield* resolveSavedWorktreeHeadBase({
+            sourcePath: repository.path,
+            savedHead: yield* git
+              .findSavedWorktreeHead({
+                cwd: repository.path,
+                path: options.missingCarrySourcePath,
+              })
+              .pipe(Effect.orElseSucceed(() => null)),
+            resolveCommitSha: (cwd, refName) =>
+              git.resolveCommit({ cwd, revision: refName }).pipe(
+                Effect.map(({ commitSha }) => commitSha),
+                Effect.orElseSucceed(() => null),
+              ),
+          })
+        : null;
     const start =
-      options.carryChangesFromCwd === undefined
-        ? yield* repositoryStart(
-            repository.path,
-            startFromOrigin,
-            options.inheritedSourceBranch ?? baseBranch,
-            options.inheritedSourceBranch !== undefined,
-          )
-        : {
+      options.carryChangesFromCwd !== undefined
+        ? {
             refName: (yield* git.resolveCommit({
               cwd: options.carryChangesFromCwd,
               revision: "HEAD",
             })).commitSha,
             baseRefName:
               (yield* git.currentBranch(options.carryChangesFromCwd)) ?? baseBranch ?? "HEAD",
-          };
+          }
+        : savedHeadStart !== null
+          ? {
+              refName: savedHeadStart.baseRef,
+              baseRefName: savedHeadStart.recordedBaseRef,
+            }
+          : yield* repositoryStart(
+              repository.path,
+              startFromOrigin,
+              options.inheritedSourceBranch ?? baseBranch,
+              options.inheritedSourceBranch !== undefined,
+            );
     const normalizedInheritedBranch = options.inheritedSourceBranch?.replace(
       /^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/,
       "",
     );
     const inheritedSourceBase =
       options.carryChangesFromCwd === undefined &&
-      normalizedInheritedBranch != null &&
-      normalizedInheritedBranch.length > 0 &&
-      (start.baseRefName === `refs/heads/${normalizedInheritedBranch}` ||
-        start.baseRefName === `refs/remotes/origin/${normalizedInheritedBranch}`);
+      (savedHeadStart !== null ||
+        (normalizedInheritedBranch != null &&
+          normalizedInheritedBranch.length > 0 &&
+          (start.baseRefName === `refs/heads/${normalizedInheritedBranch}` ||
+            start.baseRefName === `refs/remotes/origin/${normalizedInheritedBranch}`)));
     let madeBranch = false;
     yield* git
       .createWorktree(
@@ -1372,7 +1409,10 @@ const make = Effect.gen(function* () {
       );
     return {
       repository: created,
-      fromOrigin: options.carryChangesFromCwd === undefined && start.refName !== start.baseRefName,
+      fromOrigin:
+        options.carryChangesFromCwd === undefined &&
+        savedHeadStart === null &&
+        start.refName !== start.baseRefName,
     };
   });
 
@@ -1648,16 +1688,32 @@ const make = Effect.gen(function* () {
                     ));
                   if (!hasLiveSource) {
                     if (hadBranch.has(repositoryPath)) return;
+                    const savedHeadStart =
+                      !isProject && source !== undefined
+                        ? yield* resolveSavedWorktreeHeadBase({
+                            sourcePath: repositoryPath,
+                            savedHead: yield* git
+                              .findSavedWorktreeHead({ cwd: repositoryPath, path: source })
+                              .pipe(Effect.orElseSucceed(() => null)),
+                            resolveCommitSha: (cwd, refName) =>
+                              git.resolveCommit({ cwd, revision: refName }).pipe(
+                                Effect.map(({ commitSha }) => commitSha),
+                                Effect.orElseSucceed(() => null),
+                              ),
+                          })
+                        : null;
                     const expectedRef = isProject
                       ? input.projectStart.refName
-                      : input.inheritedSourceBranch != null
-                        ? (yield* repositoryStart(
-                            repositoryPath,
-                            false,
-                            input.inheritedSourceBranch,
-                            true,
-                          )).refName
-                        : null;
+                      : savedHeadStart !== null
+                        ? savedHeadStart.baseRef
+                        : input.inheritedSourceBranch != null
+                          ? (yield* repositoryStart(
+                              repositoryPath,
+                              false,
+                              input.inheritedSourceBranch,
+                              true,
+                            )).refName
+                          : null;
                     if (expectedRef === null) return;
                     const expected = yield* gitDriver
                       .resolveCommit({ cwd: repositoryPath, revision: expectedRef })
@@ -1777,6 +1833,10 @@ const make = Effect.gen(function* () {
                   (yield* checkoutExistsOrFail(fileSystem, rawCarrySource))
                     ? rawCarrySource
                     : undefined;
+                const missingCarrySourcePath =
+                  rawCarrySource !== undefined && carryChangesFromCwd === undefined
+                    ? rawCarrySource
+                    : undefined;
                 return yield* skipped.some((outer) => isWithinRoot(path, repository.path, outer))
                   ? Effect.succeed(null)
                   : createRepositoryWorktree(
@@ -1790,6 +1850,7 @@ const make = Effect.gen(function* () {
                           ? {}
                           : { childWorktree: input.childWorktree }),
                         ...(carryChangesFromCwd === undefined ? {} : { carryChangesFromCwd }),
+                        ...(missingCarrySourcePath === undefined ? {} : { missingCarrySourcePath }),
                         ...(input.inheritedSourceBranch === undefined
                           ? {}
                           : { inheritedSourceBranch: input.inheritedSourceBranch }),

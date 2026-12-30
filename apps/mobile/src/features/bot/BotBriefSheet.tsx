@@ -5,6 +5,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
@@ -59,7 +60,6 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
     globallyVisibleTargets.length > 0
       ? globalFilter.excludedEnvironmentIds
       : new Set<EnvironmentId>();
-
   const overviewsByEnv = useAllConnectedBotOverviews();
   const threadShells = useQuietThreadShells();
   const projects = useProjects();
@@ -155,7 +155,7 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                 accessibilityState={{ selected: validFilterEnvId === null }}
                 onPress={() => setFilterEnvironmentId(null)}
                 className={cn(
-                  "min-h-8 flex-row items-center gap-1.5 rounded-full border px-3 py-1",
+                  "min-h-8 flex-row items-center gap-1.5 rounded-md border px-2.5 py-1",
                   validFilterEnvId === null
                     ? "border-foreground bg-foreground"
                     : "border-border bg-subtle active:bg-card",
@@ -202,17 +202,17 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                       setHandoffEnvironmentId(target.environmentId);
                     }}
                     className={cn(
-                      "min-h-8 flex-row items-center gap-1.5 rounded-full border px-3 py-1",
+                      "min-h-8 flex-row items-center gap-1.5 rounded-md border px-2.5 py-1",
                       selected
                         ? "border-foreground bg-foreground"
                         : "border-border bg-subtle active:bg-card",
                     )}
                   >
-                    {hasDanger ? (
-                      <View className="size-1.5 shrink-0 rounded-full bg-danger-foreground" />
-                    ) : pendingCount > 0 ? (
-                      <View className="size-1.5 shrink-0 rounded-full bg-warning-foreground" />
-                    ) : null}
+                    <EnvironmentMachineSymbol
+                      kind={target.machineKind ?? "server"}
+                      size={12}
+                      tintColorClassName={selected ? "text-screen" : "text-foreground-muted"}
+                    />
                     <Text
                       data-privacy="project"
                       className={cn(
@@ -223,6 +223,11 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
                     >
                       {target.label}
                     </Text>
+                    {hasDanger ? (
+                      <View className="size-1.5 shrink-0 rounded-full bg-danger-foreground" />
+                    ) : pendingCount > 0 ? (
+                      <View className="size-1.5 shrink-0 rounded-full bg-warning-foreground" />
+                    ) : null}
                     {pendingCount > 0 ? (
                       <Text
                         className={cn(

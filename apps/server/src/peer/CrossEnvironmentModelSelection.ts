@@ -48,6 +48,33 @@ function modelAliases(model: PeerCatalogModel): ReadonlyArray<string> {
   return [model.slug, model.name, ...(model.shortName ? [model.shortName] : [])];
 }
 
+function tokenizeNormalizedModel(value: string): ReadonlyArray<string> {
+  return value.split(/\s+/u).filter(Boolean);
+}
+
+function tokenCounts(tokens: ReadonlyArray<string>): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const token of tokens) {
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function isOrderedSubsequence(
+  needles: ReadonlyArray<string>,
+  haystack: ReadonlyArray<string>,
+): boolean {
+  let needleIndex = 0;
+  for (const item of haystack) {
+    if (needleIndex < needles.length && item === needles[needleIndex]) {
+      needleIndex += 1;
+    }
+  }
+  return needleIndex === needles.length;
+}
+
+const NUMERIC_TOKEN_PATTERN = /^\d+$/u;
+
 /** Matches a user-supplied model name or slug against a provider's visible catalog. */
 export function matchCatalogModel(
   models: ReadonlyArray<PeerCatalogModel>,
@@ -57,7 +84,9 @@ export function matchCatalogModel(
   if (trimmed.length === 0) return undefined;
   const lower = trimmed.toLowerCase();
   const normalizedQuery = normalizeModelMatchToken(trimmed);
-  const queryTokens = normalizedQuery.split(/\s+/u).filter(Boolean);
+  const queryTokens = tokenizeNormalizedModel(normalizedQuery);
+  const queryCounts = tokenCounts(queryTokens);
+  const queryNumbers = queryTokens.filter((token) => NUMERIC_TOKEN_PATTERN.test(token));
 
   let best: CatalogModelMatch | undefined;
   const consider = (model: PeerCatalogModel, rank: number) => {
@@ -89,8 +118,20 @@ export function matchCatalogModel(
       continue;
     }
     if (queryTokens.length > 0) {
-      const haystackWords = new Set(normalizedAliases.join(" ").split(/\s+/u).filter(Boolean));
-      if (queryTokens.every((token) => haystackWords.has(token))) {
+      // Match each alias independently with multiplicity and numeric order so e.g. "gpt-5.5" never matches "gpt-5.6" and "gpt-4.5" never matches "gpt-5.4".
+      const matchedAlias = normalizedAliases.some((alias) => {
+        const aliasTokens = tokenizeNormalizedModel(alias);
+        const aliasCounts = tokenCounts(aliasTokens);
+        for (const [token, needed] of queryCounts) {
+          if ((aliasCounts.get(token) ?? 0) < needed) return false;
+        }
+        if (queryNumbers.length > 1) {
+          const aliasNumbers = aliasTokens.filter((token) => NUMERIC_TOKEN_PATTERN.test(token));
+          if (!isOrderedSubsequence(queryNumbers, aliasNumbers)) return false;
+        }
+        return true;
+      });
+      if (matchedAlias) {
         consider(model, 4);
       }
     }

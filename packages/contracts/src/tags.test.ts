@@ -10,6 +10,8 @@ import {
   resolveCanonicalTagIds,
   resolveRepositoryKey,
   resolveTagDraftScopeDefault,
+  resolveTagPreferredEnvironmentId,
+  resolveTagPreferredRepositoryKeys,
   ScratchThreadTagAssignment,
   TagEntity,
   TagIconName,
@@ -495,5 +497,73 @@ describe("tag contracts", () => {
     const iconSync = mergeTagRegistries(merged, { tags: [remoteWithIcon], repositoryTags: [] });
     expect(iconSync.changed.tags).toHaveLength(1);
     expect(iconSync.merged.tags[0]?.icon).toBe("compass");
+
+    // Preferred server and preferred sub-repositories normalize and diff cleanly across auto/ask/repositories.
+    expect(
+      normalizeTagDraftScopeDefault({
+        mode: "auto",
+        preferredEnvironmentId: envB,
+        repositoryKeys: [
+          TrimmedNonEmptyString.make("repo:b"),
+          TrimmedNonEmptyString.make("repo:a"),
+          TrimmedNonEmptyString.make("repo:b"),
+        ],
+      }),
+    ).toEqual({
+      mode: "auto",
+      preferredEnvironmentId: envB,
+      repositoryKeys: [TrimmedNonEmptyString.make("repo:a"), TrimmedNonEmptyString.make("repo:b")],
+    });
+    expect(
+      normalizeTagDraftScopeDefault({
+        mode: "repositories",
+        preferredEnvironmentId: envB,
+        repositoryKeys: [],
+      }),
+    ).toEqual({
+      mode: "auto",
+      preferredEnvironmentId: envB,
+    });
+    expect(
+      resolveTagPreferredEnvironmentId({
+        draftScopeDefault: { mode: "ask", preferredEnvironmentId: envB },
+      }),
+    ).toBe(envB);
+    expect(
+      resolveTagPreferredRepositoryKeys({
+        draftScopeDefault: {
+          mode: "auto",
+          repositoryKeys: [TrimmedNonEmptyString.make("repo:b")],
+        },
+      }),
+    ).toEqual([TrimmedNonEmptyString.make("repo:b")]);
+    expect(
+      resolveTagPreferredRepositoryKeys({
+        draftScopeDefault: { mode: "scratch", preferredEnvironmentId: envB },
+      }),
+    ).toEqual([]);
+
+    const remoteWithPrefEnv = makeTag({
+      id: "tag-sync-default",
+      name: "Beidou",
+      updatedAt: IsoDateTime.make("2026-12-25T03:00:00.000Z"),
+      updatedByEnvironmentId: envB,
+      icon: TagIconName.make("compass"),
+      draftScopeDefault: {
+        mode: "repositories",
+        preferredEnvironmentId: envB,
+        repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
+      },
+    });
+    const prefSync = mergeTagRegistries(iconSync.merged, {
+      tags: [remoteWithPrefEnv],
+      repositoryTags: [],
+    });
+    expect(prefSync.changed.tags).toHaveLength(1);
+    expect(prefSync.merged.tags[0]?.draftScopeDefault).toEqual({
+      mode: "repositories",
+      preferredEnvironmentId: envB,
+      repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
+    });
   });
 });

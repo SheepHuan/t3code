@@ -27,6 +27,7 @@ import {
   resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
+  resolveTagPickerPreferences,
   resolveTagQuickStartAction,
   resolveThreadRepositoryPaths,
   sameRepositoryUsageLookup,
@@ -1115,6 +1116,304 @@ describe("resolveTagQuickStartAction and deriveTagBoundRepositories", () => {
         availableEnvironmentIds: [],
       },
     ]);
+  });
+
+  it("resolves preferred server and preferred sub-repositories with fallback when missing or absent on server", () => {
+    const envLocal = EnvironmentId.make("env-local");
+    const localLabels = new Map<EnvironmentId, string>([
+      [envLocal, "Mac"],
+      [envGM5, "GM5pro"],
+      [envGM3, "GM3Pro"],
+    ]);
+    const tagPref = makeTag("tag-pref", "Beidou", 0, {
+      mode: "auto",
+      preferredEnvironmentId: envGM5,
+      repositoryKeys: [
+        TrimmedNonEmptyString.make("github.com/org/beidou-api"),
+        TrimmedNonEmptyString.make("github.com/org/beidou-web"),
+      ],
+    });
+    const tagMissingRepo = makeTag("tag-missing", "Partial", 1, {
+      mode: "auto",
+      preferredEnvironmentId: envGM5,
+      repositoryKeys: [
+        TrimmedNonEmptyString.make("github.com/org/beidou-api"),
+        TrimmedNonEmptyString.make("github.com/org/beidou-missing"),
+      ],
+    });
+    const tagSinglePrefEnv = makeTag("tag-single-pref", "T3code", 2, {
+      mode: "auto",
+      preferredEnvironmentId: envGM3,
+    });
+
+    const apiGm5 = makeProject({
+      env: envGM5,
+      id: "api-gm5",
+      title: "beidou-api",
+      root: "/work/beidou-api",
+      canonicalKey: "github.com/org/beidou-api",
+    });
+    const webGm5 = makeProject({
+      env: envGM5,
+      id: "web-gm5",
+      title: "beidou-web",
+      root: "/work/beidou-web",
+      canonicalKey: "github.com/org/beidou-web",
+    });
+    const apiGm3 = makeProject({
+      env: envGM3,
+      id: "api-gm3",
+      title: "beidou-api",
+      root: "/srv/beidou-api",
+      canonicalKey: "github.com/org/beidou-api",
+    });
+    const webGm3 = makeProject({
+      env: envGM3,
+      id: "web-gm3",
+      title: "beidou-web",
+      root: "/srv/beidou-web",
+      canonicalKey: "github.com/org/beidou-web",
+    });
+    const t3Gm5 = makeProject({
+      env: envGM5,
+      id: "t3-gm5",
+      title: "t3code",
+      root: "/work/t3code",
+      canonicalKey: "github.com/org/t3code",
+    });
+    const t3Gm3 = makeProject({
+      env: envGM3,
+      id: "t3-gm3",
+      title: "t3code",
+      root: "/srv/t3code",
+      canonicalKey: "github.com/org/t3code",
+    });
+
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagPref, tagMissingRepo, tagSinglePrefEnv],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/beidou-api",
+            tagId: tagPref.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/beidou-web",
+            tagId: tagPref.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/beidou-api",
+            tagId: tagMissingRepo.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/t3code",
+            tagId: tagSinglePrefEnv.id,
+            updatedAt: now,
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    // 1. Preferred server has the tag's repositories and all preferred sub-repos -> selects both.
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagPref.id,
+        projects: [apiGm5, webGm5, apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      environmentScope: envGM5,
+      selectedKeys: ["github.com/org/beidou-api", "github.com/org/beidou-web"],
+      usedPreferredEnvironment: true,
+      usedPreferredRepositories: true,
+    });
+
+    // 2. Preferred server has NO repos for this tag -> server falls back to default ("all" here),
+    //    and preferred sub-repos still resolve on remaining server (GM3).
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagPref.id,
+        projects: [apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      environmentScope: "all",
+      selectedKeys: ["github.com/org/beidou-api", "github.com/org/beidou-web"],
+      usedPreferredEnvironment: false,
+      usedPreferredRepositories: true,
+    });
+
+    // 3. Preferred server has tag repos, but one preferred sub-repo is missing on it ->
+    //    keeps preferred server and falls back sub-repo selection to default [].
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagPref.id,
+        projects: [apiGm5, apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      environmentScope: envGM5,
+      selectedKeys: [],
+      usedPreferredEnvironment: true,
+      usedPreferredRepositories: false,
+    });
+
+    // 4. Preferred sub-repo doesn't exist anywhere -> keeps preferred server and falls back to [].
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagMissingRepo.id,
+        projects: [apiGm5, webGm5],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      environmentScope: envGM5,
+      selectedKeys: [],
+      usedPreferredEnvironment: true,
+      usedPreferredRepositories: false,
+    });
+
+    // 5. Quick-start on single-repo auto tag honors tag's preferred server over default local/GM5.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagSinglePrefEnv.id,
+        projects: [t3Gm5, t3Gm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM5, envGM3],
+      }),
+    ).toEqual({
+      kind: "start-repositories",
+      tagId: tagSinglePrefEnv.id,
+      targetEnvironmentId: envGM3,
+      projects: [t3Gm3],
+      usedPreferredEnvironment: true,
+    });
+
+    // 6. Single-repo auto tag falls back to default server when preferred server lacks the repo.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagSinglePrefEnv.id,
+        projects: [t3Gm5],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM5, envGM3],
+      }),
+    ).toEqual({
+      kind: "start-repositories",
+      tagId: tagSinglePrefEnv.id,
+      targetEnvironmentId: envGM5,
+      projects: [t3Gm5],
+    });
+
+    // 7. Multi-repo auto tag opens picker with preferred server and preferred sub-repos pre-selected.
+    expect(
+      resolveTagQuickStartAction({
+        tagId: tagPref.id,
+        projects: [apiGm5, webGm5, apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        preferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      kind: "open-picker",
+      initialTagFilter: tagPref.id,
+      initialSelectedKeys: ["github.com/org/beidou-api", "github.com/org/beidou-web"],
+      initialEnvironmentScope: envGM5,
+    });
+
+    // 8. Explicit "all" scope is never overridden by preferred server, and sub-repos still resolve on "all".
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagPref.id,
+        projects: [apiGm5, apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        explicitEnvironmentScope: "all",
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+      }),
+    ).toEqual({
+      environmentScope: "all",
+      selectedKeys: ["github.com/org/beidou-api", "github.com/org/beidou-web"],
+      usedPreferredEnvironment: false,
+      usedPreferredRepositories: true,
+    });
+
+    // 9. Disconnected preferred server falls back to default and resolves on connected environments.
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagPref.id,
+        projects: [apiGm5, webGm5, apiGm3, webGm3],
+        tagRegistry: registry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+        connectedEnvironmentIds: new Set([envLocal, envGM3]),
+      }),
+    ).toEqual({
+      environmentScope: "all",
+      selectedKeys: ["github.com/org/beidou-api", "github.com/org/beidou-web"],
+      usedPreferredEnvironment: false,
+      usedPreferredRepositories: true,
+    });
+
+    // 10. Scratch-mode tag honors preferred server in picker even with 0 bound repositories.
+    const tagScratchPref = makeTag("tag-scratch-pref", "Notes", 3, {
+      mode: "scratch",
+      preferredEnvironmentId: envGM3,
+    });
+    const scratchRegistry = deriveMergedTagRegistry([
+      { tags: [tagScratchPref], repositoryTags: [] },
+    ]);
+    expect(
+      resolveTagPickerPreferences({
+        tagId: tagScratchPref.id,
+        projects: [],
+        tagRegistry: scratchRegistry,
+        environmentLabelsById: localLabels,
+        defaultEnvironmentScope: envLocal,
+        defaultPreferredEnvironmentId: envLocal,
+        availableEnvironmentIds: [envLocal, envGM5, envGM3],
+        connectedEnvironmentIds: new Set([envLocal, envGM3]),
+      }),
+    ).toEqual({
+      environmentScope: envGM3,
+      selectedKeys: [],
+      usedPreferredEnvironment: true,
+      usedPreferredRepositories: false,
+    });
   });
 });
 

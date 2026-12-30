@@ -86,7 +86,7 @@ import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
-import { resolveBotWorkspaceDir } from "./botCharter.ts";
+import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
 import { extractReferencedLocalThreadIds, truncateChars } from "./botMemoryScoring.ts";
 import { deriveDeliveryAttention, type BotDeliveryAttention } from "./botDeliveryDerivation.ts";
 import {
@@ -950,6 +950,7 @@ const make = Effect.gen(function* () {
     }
   >();
   const completedMentionWakeMessageIds = new Set<MessageId>();
+  const capturedTurnRunKeys = new Set<string>();
   let activeBotRun: {
     readonly botThreadId: ThreadId;
     readonly runId: RunId;
@@ -1139,6 +1140,14 @@ const make = Effect.gen(function* () {
     if (completedMentionWakeMessageIds.size > MAX_TRACKED_MENTION_IDS) {
       const oldest = completedMentionWakeMessageIds.values().next().value;
       if (oldest !== undefined) completedMentionWakeMessageIds.delete(oldest);
+    }
+  };
+
+  const rememberCapturedTurnRunKey = (key: string) => {
+    capturedTurnRunKeys.add(key);
+    if (capturedTurnRunKeys.size > MAX_TRACKED_MENTION_IDS) {
+      const oldest = capturedTurnRunKeys.values().next().value;
+      if (oldest !== undefined) capturedTurnRunKeys.delete(oldest);
     }
   };
 
@@ -1505,7 +1514,13 @@ const make = Effect.gen(function* () {
           finalSettings.botAutoRemediate,
         ),
       );
-      const text = [`${botDisplayName} fleet supervision update:`, "", ...lines].join("\n");
+      const text = [
+        `${botDisplayName} fleet supervision update:`,
+        "",
+        ...lines,
+        "",
+        formatBotReplyLanguageDirective(finalSettings.botReplyLanguage),
+      ].join("\n");
       const completedRuns = finalBatch.flatMap<MonitorCompletedRunStamp>((item) =>
         !item.escalation &&
         item.laneCycleLimit !== true &&
@@ -1586,6 +1601,13 @@ const make = Effect.gen(function* () {
     if (receivers.size === 0) return false;
     if (typeof projections.getThreadRecords !== "function") return false;
     for (const receiverId of receivers) {
+      // Skip receivers whose thread does not exist yet (e.g. a first-time supervision lane) so
+      // `getThreadRecords` does not trip `ProjectionStoreThreadNotFoundError` failure spans.
+      const receiverShellRead = yield* readShellChecked(receiverId);
+      if (receiverShellRead.ok && receiverShellRead.shell === null) {
+        tracked?.delete(receiverId);
+        continue;
+      }
       const runRecords = yield* projections
         .getThreadRecords(receiverId, ["runs"], { runStatuses: ["queued"] })
         .pipe(
@@ -2080,6 +2102,7 @@ const make = Effect.gen(function* () {
               summary: `Supervision lane cycle limit reached on "${completedItem.thread.title}"`,
               detail: String(completedEvent.runId),
               dedupeKey: `${String(targetThreadId)}\0lane_cycle_limit\0${String(completedEvent.runId)}`,
+              laneAttention: { reason: "lane_cycle_limit" },
             })
             .pipe(Effect.ignore);
           yield* dispatchRouterWake(
@@ -2531,6 +2554,7 @@ const make = Effect.gen(function* () {
           summary: `Supervision lane unavailable for "${laneAttentionTitle}"`,
           detail: "The lane dispatch failed; events were forwarded to the global Bot router.",
           dedupeKey: BotSupervisionLaneService.botLaneDispatchFailedDedupeKey(targetThreadId),
+          laneAttention: { reason: "lane_unavailable" },
         })
         .pipe(Effect.ignore);
       yield* commitDeliveredPendingItems(
@@ -4099,6 +4123,13 @@ const make = Effect.gen(function* () {
           summary: `Pull request ${prLabelText} needs attention on "${thread.title}": ${faultsText}`,
           detail: prLabelText,
           dedupeKey: attentionDedupeKey,
+          laneAttention: {
+            reason: "pr_attention" as const,
+            prRef: TrimmedNonEmptyString.make(prLabelText),
+            prUrl: TrimmedNonEmptyString.make(link.url),
+            prNumber: link.number,
+            prFaults: [...faults],
+          },
         };
         const recordEscalationDurable = readOptionalServiceMember(
           () => service.recordEscalationDurable,
@@ -4263,6 +4294,13 @@ const make = Effect.gen(function* () {
                 summary: `Auto-remediation paused for ${prLabelText} on "${thread.title}": ${faultsText}`,
                 detail: prLabelText,
                 dedupeKey: attentionDedupeKey,
+                laneAttention: {
+                  reason: "pr_remediation_paused",
+                  prRef: TrimmedNonEmptyString.make(prLabelText),
+                  prUrl: TrimmedNonEmptyString.make(link.url),
+                  prNumber: link.number,
+                  prFaults: [...faults],
+                },
               })
               .pipe(Effect.ignore);
           }
@@ -4343,6 +4381,13 @@ const make = Effect.gen(function* () {
             summary: blockerSummary,
             detail: prLabelText,
             dedupeKey: blockerDedupeKey,
+            laneAttention: {
+              reason: "pr_blocker",
+              prRef: TrimmedNonEmptyString.make(prLabelText),
+              prUrl: TrimmedNonEmptyString.make(link.url),
+              prNumber: link.number,
+              prFaults: [...faults],
+            },
           })
           .pipe(Effect.ignore);
         if (prFaultDispatchEpochs.get(entryKey) !== expectedEpoch) {
@@ -5842,14 +5887,42 @@ const make = Effect.gen(function* () {
           );
         }
         if (!settings.botAutoRemediate) {
+          const matchedLink =
+            event.pullRequests.length > 0
+              ? visibleThreadPullRequests(threadPullRequestsOf(thread)).find((candidate) =>
+                  threadPullRequestKeysEqual(candidate, event.pullRequests[0]!),
+                )
+              : undefined;
+          const firstPrKey = event.pullRequests[0];
+          const prRefText =
+            matchedLink !== undefined
+              ? `${matchedLink.repository}#${matchedLink.number}`
+              : firstPrKey !== undefined
+                ? `${firstPrKey.repository}#${firstPrKey.number}`
+                : undefined;
+          const matchedFaults =
+            matchedLink === undefined ? [] : extractOpenPullRequestFaults(matchedLink);
+          const eventDetail = event.summary.trim();
           yield* lane
             .recordEscalation({
               kind: "lane_attention",
               targetThreadId: thread.id,
               targetTitle: thread.title,
-              summary: event.summary.trim() || `Watched pull request update on "${thread.title}"`,
+              summary: eventDetail || `Watched pull request update on "${thread.title}"`,
               detail: prs.length === 0 ? null : prs,
               dedupeKey: `${String(thread.id)}\0pr_attention\0${event.id}`,
+              laneAttention: {
+                reason: "pr_attention",
+                ...(prRefText ? { prRef: TrimmedNonEmptyString.make(prRefText) } : {}),
+                ...(matchedLink?.url ? { prUrl: TrimmedNonEmptyString.make(matchedLink.url) } : {}),
+                ...(matchedLink !== undefined
+                  ? { prNumber: matchedLink.number }
+                  : firstPrKey !== undefined
+                    ? { prNumber: firstPrKey.number }
+                    : {}),
+                ...(matchedFaults.length > 0 ? { prFaults: [...matchedFaults] } : {}),
+                ...(eventDetail.length > 0 ? { detail: eventDetail } : {}),
+              },
             })
             .pipe(Effect.ignore);
           return;
@@ -5871,6 +5944,7 @@ const make = Effect.gen(function* () {
           if (yield* watchdog.value.isMuted(thread.id)) return;
         }
         if (!settings.botAutoRemediate) {
+          const errorDetail = thread.lastError?.trim() || undefined;
           yield* lane
             .recordEscalation({
               kind: "lane_attention",
@@ -5879,6 +5953,10 @@ const make = Effect.gen(function* () {
               summary: `Run failed on "${thread.title}"`,
               detail: String(event.runId),
               dedupeKey: `${String(thread.id)}\0failed_run\0${String(event.runId)}`,
+              laneAttention: {
+                reason: "run_failed",
+                ...(errorDetail === undefined ? {} : { detail: errorDetail }),
+              },
             })
             .pipe(Effect.ignore);
           return;
@@ -6150,6 +6228,8 @@ const make = Effect.gen(function* () {
             activeBotRun = null;
           }
           // Non-blocking background Perception Gate capture on completed Router Bot turns.
+          // A completed run emits follow-up `run.updated` events (e.g. post-turn checkpoint
+          // capture), so claim each `(threadId, runId)` once before forking.
           if (
             event.payload.status === "completed" &&
             !isSilentIdleCompactionRun(event.payload) &&
@@ -6157,50 +6237,63 @@ const make = Effect.gen(function* () {
           ) {
             const botThreadId = event.threadId;
             const completedRunId = event.payload.id;
-            const userMessageId = event.payload.userMessageId;
-            const mentionTargetThreadId = trackedMention?.targetThreadId;
-            yield* Effect.gen(function* () {
-              const records = yield* projections
-                .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
-                .pipe(Effect.orElseSucceed(() => null));
-              if (records === null) return;
-              const userMessage = records.messages.find((m) => m.id === userMessageId);
-              const assistantMessages = records.messages
-                .filter((m) => m.role === "assistant")
-                .toSorted(
-                  (a, b) =>
-                    DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
-                );
-              const userText = userMessage?.text.trim() ?? "";
-              const assistantText = assistantMessages[0]?.text.trim() ?? "";
-              if (userText.length === 0 && assistantText.length === 0) return;
-              const inferredProjectId = yield* inferConversationProjectId({
-                botThreadId,
-                mentionTargetThreadId,
-                userText,
-                assistantText,
-              });
-              yield* memoryEvolution.value.captureFromConversation({
-                threadId: botThreadId,
-                runId: completedRunId,
-                userText,
-                assistantText,
-                ...(inferredProjectId !== undefined ? { projectId: inferredProjectId } : {}),
-                reason: "turn_end",
-              });
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Bot memory turn capture failed", {
-                      threadId: botThreadId,
-                      runId: completedRunId,
-                      cause,
-                    }),
-              ),
-              Effect.forkIn(scope),
-              Effect.asVoid,
-            );
+            const captureKey = `${String(botThreadId)}\0${String(completedRunId)}`;
+            if (!capturedTurnRunKeys.has(captureKey)) {
+              rememberCapturedTurnRunKey(captureKey);
+              const userMessageId = event.payload.userMessageId;
+              const mentionTargetThreadId = trackedMention?.targetThreadId;
+              yield* Effect.gen(function* () {
+                const records = yield* projections
+                  .getThreadRecords(botThreadId, ["messages"], { recentMessageLimit: 8 })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (records === null) {
+                  capturedTurnRunKeys.delete(captureKey);
+                  return;
+                }
+                const userMessage = records.messages.find((m) => m.id === userMessageId);
+                const assistantMessages = records.messages
+                  .filter((m) => m.role === "assistant")
+                  .toSorted(
+                    (a, b) =>
+                      DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
+                  );
+                const userText = userMessage?.text.trim() ?? "";
+                const assistantText = assistantMessages[0]?.text.trim() ?? "";
+                if (userText.length === 0 && assistantText.length === 0) return;
+                const inferredProjectId = yield* inferConversationProjectId({
+                  botThreadId,
+                  mentionTargetThreadId,
+                  userText,
+                  assistantText,
+                });
+                yield* memoryEvolution.value.captureFromConversation({
+                  threadId: botThreadId,
+                  runId: completedRunId,
+                  userText,
+                  assistantText,
+                  ...(inferredProjectId !== undefined ? { projectId: inferredProjectId } : {}),
+                  reason: "turn_end",
+                });
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.sync(() => {
+                        capturedTurnRunKeys.delete(captureKey);
+                      }).pipe(
+                        Effect.andThen(
+                          Effect.logWarning("Bot memory turn capture failed", {
+                            threadId: botThreadId,
+                            runId: completedRunId,
+                            cause,
+                          }),
+                        ),
+                      ),
+                ),
+                Effect.forkIn(scope),
+                Effect.asVoid,
+              );
+            }
           }
           if (trackedMention?.botThreadId === event.threadId) {
             if (event.payload.status === "completed") {
@@ -7280,6 +7373,7 @@ const make = Effect.gen(function* () {
                     return;
                   }
                   const title = freshRead.ok && fresh !== null ? fresh.title : shell.title;
+                  const errorDetail = (fresh ?? shell).lastError?.trim() || undefined;
                   yield* lane
                     .recordEscalation({
                       kind: "lane_attention",
@@ -7288,6 +7382,10 @@ const make = Effect.gen(function* () {
                       summary: `Run failed on "${title}"`,
                       detail: shell.latestRunId === null ? null : String(shell.latestRunId),
                       dedupeKey,
+                      laneAttention: {
+                        reason: "run_failed",
+                        ...(errorDetail === undefined ? {} : { detail: errorDetail }),
+                      },
                     })
                     .pipe(Effect.ignore);
                 });
@@ -7310,6 +7408,7 @@ const make = Effect.gen(function* () {
           freshRead.shell.status === "failed" &&
           freshRead.shell.latestRunId === shell.latestRunId
         ) {
+          const errorDetail = freshRead.shell.lastError?.trim() || undefined;
           yield* laneService.value
             .recordEscalation({
               kind: "lane_attention",
@@ -7318,6 +7417,10 @@ const make = Effect.gen(function* () {
               summary: `Run failed on "${freshRead.shell.title}"`,
               detail: shell.latestRunId === null ? null : String(shell.latestRunId),
               dedupeKey,
+              laneAttention: {
+                reason: "run_failed",
+                ...(errorDetail === undefined ? {} : { detail: errorDetail }),
+              },
             })
             .pipe(Effect.ignore);
         }

@@ -570,6 +570,76 @@ it.live.each([false, true])(
           "carry-me",
         );
         assert.equal(yield* run(layoutForkB, "rev-parse", "HEAD"), siblingBSha);
+
+        // When storage cleanup removed a task folder via removeKeepingHead while a sibling was on
+        // another branch (later deleted), both normal and layout forks inherit that saved commit
+        // under newWorktreesMainBranchOnly without forgetting the saved ref.
+        const savedLayoutJson = yield* fileSystem.readFileString(path.join(shop, "t3.json"));
+        yield* fileSystem.remove(path.join(shop, "t3.json"));
+        const plainPlan = (yield* taskFolders.plan({ projectId }))!;
+        const savedSource = yield* taskFolders.create({
+          plan: plainPlan,
+          branch: "feature/saved-task",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "main",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const savedSourceB = savedSource.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        yield* run(savedSourceB, "checkout", "-b", "feature/other-sibling");
+        yield* fileSystem.writeFileString(path.join(savedSourceB, "saved.txt"), "saved-sibling");
+        yield* run(savedSourceB, "add", ".");
+        yield* run(savedSourceB, "commit", "-m", "saved sibling head");
+        const savedSiblingSha = yield* run(savedSourceB, "rev-parse", "HEAD");
+        yield* taskFolders.remove({
+          root: savedSource.taskFolder.root,
+          force: false,
+          forget: false,
+          resumeBranch: "feature/saved-task",
+          projectCommands: "permitted",
+        });
+        yield* run(siblingB, "branch", "-D", "feature/other-sibling");
+
+        const normalSavedFork = yield* taskFolders.create({
+          plan: plainPlan,
+          branch: "feature/fork-saved-normal",
+          carrySourcePath: savedSource.taskFolder.projectPath,
+          inheritedSourceBranch: "feature/saved-task",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "feature/saved-task",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        assert.isFalse(normalSavedFork.repositoriesStartedFromOrigin);
+        const normalSavedB = normalSavedFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        assert.equal(yield* run(normalSavedB, "rev-parse", "HEAD"), savedSiblingSha);
+
+        yield* fileSystem.writeFileString(path.join(shop, "t3.json"), savedLayoutJson);
+        yield* approveLayoutCommands.pipe(Effect.provide(context));
+        const savedLayoutPlan = (yield* taskFolders.plan({ projectId }))!;
+        const layoutSavedFork = yield* taskFolders.create({
+          plan: savedLayoutPlan,
+          branch: "feature/fork-saved-layout",
+          carrySourcePath: savedSource.taskFolder.projectPath,
+          inheritedSourceBranch: "feature/saved-task",
+          projectStart: { refName: "refs/heads/main", baseRefName: "main" },
+          baseBranch: "feature/saved-task",
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        assert.isTrue(layoutSavedFork.laidOutByProject);
+        const layoutSavedB = layoutSavedFork.taskFolder.repositories.find(
+          (entry) => entry.repositoryPath === siblingB,
+        )!.worktreePath;
+        assert.equal(yield* run(layoutSavedB, "rev-parse", "HEAD"), savedSiblingSha);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        assert.isNotNull(
+          yield* driver.findSavedWorktreeHead({ cwd: siblingB, path: savedSourceB }),
+        );
       }
     }).pipe(Effect.provide(layerGit), Effect.scoped);
   },

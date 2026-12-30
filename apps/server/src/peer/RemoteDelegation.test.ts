@@ -734,6 +734,28 @@ const boxToolkitLayer = (
             }
             return yield* base.listProjectThreads(input);
           }),
+        readShellSnapshot: (input) =>
+          base.readShellSnapshot(input).pipe(
+            Effect.map(
+              Effect.flatMap((snapshot) =>
+                Effect.gen(function* () {
+                  if (input?.location === "archive") return snapshot;
+                  const launchedId = yield* Ref.get(thread.launched);
+                  if (
+                    launchedId === null ||
+                    (input?.threadIds !== undefined && !input.threadIds.includes(launchedId)) ||
+                    snapshot.threads.some((entry) => entry.id === launchedId)
+                  ) {
+                    return snapshot;
+                  }
+                  const shell = yield* shellOf(launchedId);
+                  return shell === null
+                    ? snapshot
+                    : { ...snapshot, threads: [shell, ...snapshot.threads] };
+                }),
+              ),
+            ),
+          ),
         getShellSnapshot: (input) =>
           Effect.gen(function* () {
             const snapshot = yield* base.getShellSnapshot(input);

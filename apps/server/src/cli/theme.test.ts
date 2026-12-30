@@ -1,6 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the filesystem boundary.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -8,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -45,7 +45,10 @@ const runCliIn = (cwd: string, args: ReadonlyArray<string>) =>
     (previous) => Effect.sync(() => process.chdir(previous)),
   );
 
-const makeBaseDir = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-theme-cli-"));
+const makeBaseDir = FileSystem.FileSystem.pipe(
+  Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3code-theme-cli-" })),
+  Effect.provide(NodeServices.layer),
+);
 
 const settingsPathFor = (baseDir: string) => NodePath.join(baseDir, "userdata", "settings.json");
 
@@ -70,7 +73,7 @@ const writeSettings = (baseDir: string, settings: Record<string, unknown>) => {
 describe("t3 theme", () => {
   it.effect("preserves settings it does not recognise", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       writeSettings(baseDir, {
         enableProviderUpdateChecks: false,
         somethingFromANewerBuild: { nested: true },
@@ -89,7 +92,7 @@ describe("t3 theme", () => {
     "publishes a .$extension theme file under its filename and sets it",
     ({ extension, relativePath }) =>
       Effect.gen(function* () {
-        const baseDir = makeBaseDir();
+        const baseDir = yield* makeBaseDir;
         const themeFile = NodePath.join(baseDir, `nightfall.${extension}`);
         NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
 
@@ -113,7 +116,7 @@ describe("t3 theme", () => {
 
   it.effect("publishes the file named with a leading space, not its trimmed sibling", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       NodeFS.mkdirSync(NodePath.join(baseDir, " palettes"));
       NodeFS.mkdirSync(NodePath.join(baseDir, "palettes"));
       NodeFS.writeFileSync(
@@ -132,7 +135,7 @@ describe("t3 theme", () => {
 
   it.effect("refuses --id with a theme id, which has no file to publish", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
 
       const exit = yield* runCli([
         "theme",
@@ -153,7 +156,7 @@ describe("t3 theme", () => {
   // Win32 resolves both names to one file.
   it.effect.skipIf(windowsHost)("publishes a file whose name ends in a space", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       NodeFS.writeFileSync(NodePath.join(baseDir, "nightfall.json "), NIGHTFALL_THEME_JSON);
       NodeFS.writeFileSync(NodePath.join(baseDir, "nightfall.json"), JUNK_THEME_JSON);
 
@@ -174,7 +177,7 @@ describe("t3 theme", () => {
 
   it.effect("still trims a path that only names a file once trimmed", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themeFile = NodePath.join(baseDir, "palettes", "nightfall.json");
       NodeFS.mkdirSync(NodePath.dirname(themeFile));
       NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
@@ -187,7 +190,7 @@ describe("t3 theme", () => {
 
   it.effect("refuses to publish over a directory with the theme's file name", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const taken = NodePath.join(baseDir, "userdata", "themes", "nightfall.json");
       NodeFS.mkdirSync(taken, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(taken, "notes.txt"), "notes");
@@ -207,7 +210,7 @@ describe("t3 theme", () => {
 
   it.effect("refuses to publish over a directory created just before backup", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themeFile = NodePath.join(baseDir, "nightfall.json");
       NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
       const themesDir = NodePath.join(baseDir, "userdata", "themes");
@@ -230,7 +233,7 @@ describe("t3 theme", () => {
 
   it.effect("publishes a theme despite a rollback file left by an earlier process", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themeFile = NodePath.join(baseDir, "nightfall.json");
       NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
       const themesDir = NodePath.join(baseDir, "userdata", "themes");
@@ -255,7 +258,7 @@ describe("t3 theme", () => {
     "refuses to publish %s into a full theme catalog",
     (themeId) =>
       Effect.gen(function* () {
-        const baseDir = makeBaseDir();
+        const baseDir = yield* makeBaseDir;
         const themesDir = NodePath.join(baseDir, "userdata", "themes");
         const existingThemes = Array.from(
           { length: 32 },
@@ -285,7 +288,7 @@ describe("t3 theme", () => {
 
   it.effect("keeps the theme catalog and settings when another publisher holds the lock", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themesDir = NodePath.join(baseDir, "userdata", "themes");
       const previousSettings = { defaultTheme: "original" };
       writeSettings(baseDir, previousSettings);
@@ -313,7 +316,7 @@ describe("t3 theme", () => {
 
   it.effect("rejects a file that is not a theme and sets nothing", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       const themeFile = NodePath.join(baseDir, "junk.json");
       NodeFS.writeFileSync(themeFile, JUNK_THEME_JSON);
 
@@ -329,7 +332,7 @@ describe("t3 theme", () => {
 
   it.effect.skipIf(windowsHost)("restores the previous theme when a re-publish fails to set", () =>
     Effect.gen(function* () {
-      const baseDir = makeBaseDir();
+      const baseDir = yield* makeBaseDir;
       writeSettings(baseDir, {});
       const userdataDir = NodePath.dirname(settingsPathFor(baseDir));
       const themesDir = NodePath.join(userdataDir, "themes");

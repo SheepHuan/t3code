@@ -38,6 +38,10 @@ export interface GitHubRestInput {
   readonly accept?: string;
   /** Revalidate cached answers; 304 returns successfully without spending quota. */
   readonly ifNoneMatch?: string;
+  /** Return 404 responses instead of failing (e.g. missing/expired Actions job logs fallback). */
+  readonly acceptNotFound?: boolean;
+  /** Return 406 responses instead of failing (e.g. GitHub's >300-file diff fallback). */
+  readonly acceptNotAcceptable?: boolean;
   readonly maxResponseBytes?: number;
   /** Use the status and headers for a success, but still read error bodies. */
   readonly discardSuccessBody?: boolean;
@@ -96,19 +100,32 @@ function restErrorMessages(body: string): ReadonlyArray<string> | undefined {
   });
 }
 
-/** Accept 304 only for cache revalidation. */
+/** Accept 304 for cache revalidation, and 404/406 only when the caller handles the fallback. */
 function classify(input: {
   readonly answer: GitHubRestResponse;
   readonly acceptNotModified: boolean;
+  readonly acceptNotFound: boolean;
+  readonly acceptNotAcceptable: boolean;
 }): GitHubRequestPolicy.GitHubAnswer<GitHubRestResponse> {
   const { status, headers, body } = input.answer;
   const meta = { status, headers };
   const limit = GitHubRequestPolicy.rateLimitTag({ status, headers, body });
   if (limit) return { _tag: limit, ...meta };
   if (status === 401) return { _tag: "Unauthorized", ...meta };
-  if (status === 404) return { _tag: "NotFound", ...meta };
-  if ((status >= 200 && status < 300) || (status === 304 && input.acceptNotModified)) {
-    return { _tag: "Ok", value: input.answer, ...meta };
+  if (status === 404 && !input.acceptNotFound) return { _tag: "NotFound", ...meta };
+  if (
+    (status >= 200 && status < 300) ||
+    (status === 304 && input.acceptNotModified) ||
+    (status === 404 && input.acceptNotFound) ||
+    (status === 406 && input.acceptNotAcceptable)
+  ) {
+    return {
+      _tag: "Ok",
+      value: input.answer,
+      // Keep 404 retryable for GitHub App credentials that lack access to a private repo.
+      ...(status === 404 ? { withheld: true } : {}),
+      ...meta,
+    };
   }
   return { _tag: "Failed", messages: restErrorMessages(body), ...meta };
 }
@@ -127,6 +144,8 @@ export const make = Effect.gen(function* () {
     readonly timeout?: Duration.Input | undefined;
     readonly allowReserve: boolean;
     readonly acceptNotModified: boolean;
+    readonly acceptNotFound: boolean;
+    readonly acceptNotAcceptable: boolean;
     readonly discardSuccessBody: boolean;
   }) {
     const host = normalizeHost(input.host);
@@ -181,7 +200,12 @@ export const make = Effect.gen(function* () {
             truncated: collected.truncated,
             invalidUtf8: collected.invalidUtf8,
           };
-          return classify({ answer, acceptNotModified: input.acceptNotModified });
+          return classify({
+            answer,
+            acceptNotModified: input.acceptNotModified,
+            acceptNotFound: input.acceptNotFound,
+            acceptNotAcceptable: input.acceptNotAcceptable,
+          });
         }).pipe(
           Effect.scoped,
           Effect.mapError(
@@ -219,6 +243,8 @@ export const make = Effect.gen(function* () {
           timeout: input.timeout,
           allowReserve: input.allowReserve ?? interactive,
           acceptNotModified: input.ifNoneMatch !== undefined,
+          acceptNotFound: input.acceptNotFound === true,
+          acceptNotAcceptable: input.acceptNotAcceptable === true,
           discardSuccessBody: input.discardSuccessBody === true,
         }),
       ),

@@ -238,8 +238,10 @@ it.each([false, true])(
           : {}),
       },
     });
-    // ChatView resets a pane opened without an explicit request to Changes unless this is set.
-    expect(useDiffPanelStore.getState().consumeKeepSelectionOnOpen(threadRef)).toBe(true);
+    expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "diff",
+    });
   },
 );
 

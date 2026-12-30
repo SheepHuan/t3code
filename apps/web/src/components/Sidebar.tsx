@@ -502,6 +502,12 @@ type SidebarOptimisticDrop = {
   readonly assignedKeys: ReadonlyMap<string, string>;
 };
 
+/** Stays in the section its rename began in, so a run or a settle does not take the typed title. */
+interface SidebarRenamingRow {
+  readonly key: string;
+  readonly section: SidebarSection;
+}
+
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly observedThreads: readonly EnvironmentThreadShell[];
@@ -513,6 +519,7 @@ interface SidebarThreadPartitionInput {
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
+  readonly renamingRow: SidebarRenamingRow | null;
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
@@ -561,6 +568,7 @@ function useSidebarThreads(input: {
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
+  readonly renamingRow: SidebarRenamingRow | null;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly observedThreads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -582,6 +590,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    renamingRow,
     threads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -657,6 +666,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    renamingRow,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
@@ -816,6 +826,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     delegatedUnderParent,
     serverConfigs,
     optimisticDrop,
+    renamingRow,
     workingShelfEnabled,
     sortActiveBySend,
   } = input;
@@ -836,6 +847,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
     sortSettled,
+    heldRow: renamingRow,
     overrideThread:
       optimisticDrop === null
         ? undefined
@@ -1248,7 +1260,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly open: boolean;
     readonly initialTagFilter: TagId | null;
     readonly initialSelectedKeys: ReadonlyArray<string>;
-  }>({ open: false, initialTagFilter: null, initialSelectedKeys: [] });
+    readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
+  }>({
+    open: false,
+    initialTagFilter: null,
+    initialSelectedKeys: [],
+    initialEnvironmentScope: null,
+  });
   const [scratchTagDialogState, setScratchTagDialogState] = useState<{
     readonly open: boolean;
     readonly environmentId: EnvironmentId;
@@ -1328,6 +1346,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     renamingThreadRef !== null && canOperateRenamingThread
       ? scopedThreadKey(renamingThreadRef)
       : null;
+  const [renamingSection, setRenamingSection] = useState<SidebarSection>("active");
   const [renamingTitle, setRenamingTitle] = useState("");
   const renamingOriginalTitleRef = useRef("");
   const settlingThreadKeysRef = useRef(new Set<string>());
@@ -1794,6 +1813,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    renamingRow:
+      renamingThreadKey === null ? null : { key: renamingThreadKey, section: renamingSection },
     threads,
     observedThreads: sidebarObservedThreads,
     delegatedUnderParent,
@@ -1961,6 +1982,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...renderedSettledThreads.map(threadShellKey),
     ];
   })();
+  // An archived, deleted or filtered row takes its editor along without a blur. End the rename, or
+  // the editor would take focus when the row returns.
+  if (renamingThreadKey !== null && !renderedOrderedThreadKeys.includes(renamingThreadKey)) {
+    setRenamingThreadRef(null);
+  }
   const orderedThreadKeysRef = useRef(renderedOrderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
@@ -2148,6 +2174,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const startThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
     if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
     setRenamingThreadRef(threadRef);
+    setRenamingSection(sectionByThreadKey.get(scopedThreadKey(threadRef)) ?? "active");
     setRenamingTitle(title);
     renamingOriginalTitleRef.current = title;
   });
@@ -4100,7 +4127,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : (remainingEnvironmentIds[0] ?? null)
       : null);
   const openNewThreadPicker = () =>
-    setRepoPickerState({ open: true, initialTagFilter: null, initialSelectedKeys: [] });
+    setRepoPickerState({
+      open: true,
+      initialTagFilter: null,
+      initialSelectedKeys: [],
+      initialEnvironmentScope: null,
+    });
 
   const applyRepositoryScopeSelection = (selection: RepositoryScopePickerSelection) => {
     if (isMobile) setOpenMobile(false);
@@ -4187,6 +4219,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           open: true,
           initialTagFilter: action.initialTagFilter,
           initialSelectedKeys: action.initialSelectedKeys,
+          initialEnvironmentScope: action.initialEnvironmentScope ?? null,
         });
         return;
       }
@@ -4245,7 +4278,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const target = action.projects[0]!;
         const ref = scopeProjectRef(target.environmentId, target.id);
         applyRepositoryScopeSelection({
-          projectRef: effectiveEnvironmentId === null ? readNewThreadProjectRef(ref) : ref,
+          projectRef:
+            effectiveEnvironmentId === null && !action.usedPreferredEnvironment
+              ? readNewThreadProjectRef(ref)
+              : ref,
           selectedProjectIds: null,
           initialScratchTagIds: null,
         });
@@ -4801,7 +4837,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? occurrence.secondaryTagIds.flatMap((id) => {
                                   const tag = tagRegistry.activeTagsById.get(id);
                                   return tag
-                                    ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }]
+                                    ? [
+                                        {
+                                          id: tag.id,
+                                          name: tag.name,
+                                          color: tag.color,
+                                          icon: tag.icon ?? null,
+                                        },
+                                      ]
                                     : [];
                                 })
                               : undefined;
@@ -5252,7 +5295,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         open={repoPickerState.open}
         initialTagFilter={repoPickerState.initialTagFilter}
         initialSelectedKeys={repoPickerState.initialSelectedKeys}
-        initialEnvironmentScope={effectiveEnvironmentId}
+        initialEnvironmentScope={repoPickerState.initialEnvironmentScope ?? effectiveEnvironmentId}
         excludedEnvironmentIds={excludedEnvironmentIds}
         onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
         onConfirm={applyRepositoryScopeSelection}
@@ -5303,7 +5346,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               })
             : []
         }
+        environments={environments}
         environmentLabelsById={environmentLabelById}
+        environmentMachinesById={environmentMachineById}
         saving={tagMutationPending}
         onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
         onSave={({ name, color, icon, draftScopeDefault }) => {

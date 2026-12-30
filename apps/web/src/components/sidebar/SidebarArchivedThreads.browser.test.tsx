@@ -14,15 +14,13 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useEnvironmentScope } from "../../state/session";
 import { SidebarProvider } from "../ui/sidebar";
-import { useSidebarArchivedThreads } from "./SidebarArchivedThreads";
+import { useSidebarArchivedShelf } from "./SidebarArchivedThreads";
 
 const { unarchiveThread, confirmAndDeleteThread } = vi.hoisted(() => ({
   unarchiveThread: vi.fn(),
@@ -71,54 +69,35 @@ function archived(id: string, projectIdForThread = projectId): OrchestrationV2Th
 }
 
 function Harness({
-  query: initialQuery = "",
+  query = "",
   projectKeys = null,
   matchesProjectScope = null,
-  environmentScopeLabel = null,
-  environmentScopeIsPrivacySensitive = false,
-  onClearEnvironmentScope = vi.fn(),
+  hasEnvironmentFilter = false,
+  onClearFilters = vi.fn(),
   onOpenThread = vi.fn(),
 }: {
   readonly query?: string;
   readonly projectKeys?: ReadonlySet<string> | null;
   readonly matchesProjectScope?: Parameters<
-    typeof useSidebarArchivedThreads
+    typeof useSidebarArchivedShelf
   >[0]["matchesProjectScope"];
-  readonly environmentScopeLabel?: string | null;
-  readonly environmentScopeIsPrivacySensitive?: boolean;
-  readonly onClearEnvironmentScope?: () => void;
+  readonly hasEnvironmentFilter?: boolean;
+  readonly onClearFilters?: () => void;
   readonly onOpenThread?: (target: { environmentId: EnvironmentId; threadId: ThreadId }) => void;
 }) {
-  const [query, setQuery] = useState(initialQuery);
-  const [open, setOpen] = useState(true);
-  const view = useSidebarArchivedThreads({
+  const shelf = useSidebarArchivedShelf({
+    enabled: true,
     environmentIds: [environmentId],
     environmentLabelById: new Map([[environmentId, "Local"]]),
     projectKeys,
     matchesProjectScope,
-    scopedProjectNames: projectKeys === null ? "" : "Selected project",
-    environmentScopeLabel,
-    environmentScopeIsPrivacySensitive,
+    hasEnvironmentFilter,
     query,
-    onQueryChange: setQuery,
-    onClearProjectScope: () => {},
-    onClearEnvironmentScope,
-    onExit: () => setOpen(false),
+    onClearFilters,
     onOpenThread,
     routeThreadKey: null,
   });
-  return (
-    <SidebarProvider>
-      {open ? (
-        <>
-          {view.header}
-          {view.content}
-        </>
-      ) : (
-        <p>Regular threads</p>
-      )}
-    </SidebarProvider>
-  );
+  return <SidebarProvider>{shelf.content}</SidebarProvider>;
 }
 
 function mockSnapshots(
@@ -159,18 +138,16 @@ it("lists archived threads with their project and filters by title and project n
     threadId: ThreadId.make("Release notes"),
   });
 
-  await screen.getByRole("button", { name: "Search archived threads" }).click();
-  const search = screen.getByRole("searchbox", { name: "Search archived threads" });
-  await userEvent.fill(search, "release");
+  await screen.rerender(<Harness query="release" onOpenThread={onOpenThread} />);
   await expect.element(screen.getByText("Release notes")).toBeVisible();
   await expect.element(screen.getByText("Other topic")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Misc")).not.toBeInTheDocument();
 
-  await userEvent.fill(search, "elsewhere");
+  await screen.rerender(<Harness query="elsewhere" onOpenThread={onOpenThread} />);
   await expect.element(screen.getByText("Misc")).toBeVisible();
   await expect.element(screen.getByText("Release notes")).not.toBeInTheDocument();
 
-  await screen.getByRole("button", { name: "Clear archived search" }).click();
+  await screen.rerender(<Harness query="" onOpenThread={onOpenThread} />);
   await expect.element(screen.getByText("Release notes")).toBeVisible();
 });
 
@@ -186,8 +163,6 @@ it("scopes archived threads to the selected projects", async () => {
 
   await expect.element(screen.getByText("In scope")).toBeVisible();
   await expect.element(screen.getByText("Out of scope")).not.toBeInTheDocument();
-  await expect.element(screen.getByText("Searching in Selected project")).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Show all projects" })).toBeVisible();
 });
 
 it("restores and deletes archived threads, refreshing the snapshots", async () => {
@@ -225,15 +200,6 @@ it("paginates archived threads in pages of fifty", async () => {
   await vi.waitFor(() => expect(list.element().querySelectorAll("li")).toHaveLength(60));
 });
 
-it("returns to the regular list from the back button", async () => {
-  vi.mocked(useEnvironmentScope).mockReturnValue(true);
-  mockSnapshots([archived("Release notes")]);
-  await using screen = await render(<Harness />);
-
-  await screen.getByRole("button", { name: "Back to threads" }).click();
-  await expect.element(screen.getByText("Regular threads")).toBeVisible();
-});
-
 it("does not show the empty state when loading archived threads fails", async () => {
   vi.mocked(useEnvironmentScope).mockReturnValue(true);
   const refresh = vi.fn();
@@ -261,28 +227,18 @@ it("offers a clear action when filters match no archived threads", async () => {
     .toBeVisible();
 });
 
-it("shows the active environment scope in archived view and clears it from the empty state", async () => {
+it("clears the active environment filter from the empty state", async () => {
   vi.mocked(useEnvironmentScope).mockReturnValue(true);
   mockSnapshots([]);
-  const onClearEnvironmentScope = vi.fn();
+  const onClearFilters = vi.fn();
   await using screen = await render(
-    <Harness
-      environmentScopeLabel="Studio"
-      environmentScopeIsPrivacySensitive
-      onClearEnvironmentScope={onClearEnvironmentScope}
-    />,
+    <Harness hasEnvironmentFilter onClearFilters={onClearFilters} />,
   );
 
-  const envBanner = screen.getByText("Environment: Studio");
-  await expect.element(envBanner).toBeVisible();
-  expect(envBanner.element().getAttribute("data-privacy")).toBe("project");
   await expect.element(screen.getByText("No archived threads match your filters")).toBeVisible();
 
   await screen.getByRole("button", { name: "Show all archived threads" }).click();
-  expect(onClearEnvironmentScope).toHaveBeenCalledTimes(1);
-
-  await screen.getByRole("button", { name: "Show all environments" }).click();
-  expect(onClearEnvironmentScope).toHaveBeenCalledTimes(2);
+  expect(onClearFilters).toHaveBeenCalledTimes(1);
 });
 
 it("matches archived multi-repo threads using workspace bindings ahead of workspaceConfiguration", async () => {

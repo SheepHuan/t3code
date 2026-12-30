@@ -1,17 +1,26 @@
 import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
   canDismissBotRouterInboxItem,
+  formatBotInboxHeadline,
+  formatBotInboxKindLabel,
   formatBotInboxSummary,
   formatDeliveryPullRequestShortRef,
   formatIssueTrackerLabel,
   isBotApprovalPreviewTruncated,
+  isSafeBotExternalUrl,
+  resolveBotLaneAttention,
 } from "@t3tools/client-runtime/bot-inbox";
 import type { MenuAction } from "@react-native-menu/menu";
-import type { BotRouterInboxItem, ProjectId, ThreadId } from "@t3tools/contracts";
+import type {
+  BotRouterInboxItem,
+  EnvironmentMachineKind,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Linking, Pressable, View } from "react-native";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -36,9 +45,12 @@ const KIND_PILL_CLASS: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
 };
 
 function kindPillClass(item: BotRouterInboxItem): string {
+  const laneReason = resolveBotLaneAttention(item)?.reason;
   if (
-    item.kind === "delivery_attention" &&
-    (item.delivery?.reason === "delivery_exception" || item.delivery?.reason === "sync_error")
+    laneReason === "pr_blocker" ||
+    laneReason === "run_failed" ||
+    (item.kind === "delivery_attention" &&
+      (item.delivery?.reason === "delivery_exception" || item.delivery?.reason === "sync_error"))
   ) {
     return "bg-danger/15 text-danger-foreground";
   }
@@ -80,12 +92,14 @@ export function BotInboxCard({
   onOpenThread,
   onOpenLedger,
   environmentLabel,
+  environmentMachineKind = "server",
 }: {
   readonly item: BotRouterInboxItem;
   readonly inbox: MobileBotInboxCardActions;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenLedger?: () => void;
   readonly environmentLabel?: string | null | undefined;
+  readonly environmentMachineKind?: EnvironmentMachineKind | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -125,7 +139,19 @@ export function BotInboxCard({
     canDismissBotRouterInboxItem(item) &&
     item.kind !== "milestone_ready" &&
     item.kind !== "mention";
+  const kindLabel = formatBotInboxKindLabel(item, m);
+  const laneAttention = resolveBotLaneAttention(item);
+  const lanePrUrl = isSafeBotExternalUrl(laneAttention?.prUrl) ? laneAttention.prUrl : null;
+  const lanePrRef = laneAttention?.prRef?.trim() ?? "";
+  const laneHeadline = item.kind === "lane_attention" ? formatBotInboxHeadline(item, m).trim() : "";
   const summaryBody = formatBotInboxSummary(item, m).trim();
+  const recentMessages = item.recentMessages ?? [];
+  const latestRecentText = recentMessages.at(-1)?.text.trim() ?? "";
+  const showSummaryBody =
+    summaryBody !== "" &&
+    summaryBody !== laneHeadline &&
+    summaryBody !== item.targetTitle.trim() &&
+    summaryBody !== latestRecentText;
   const issueCreate = item.kind === "issue_create_confirm" ? item.issueCreate : undefined;
   const issueCreateTracker =
     issueCreate === undefined ? null : formatIssueTrackerLabel(issueCreate.tracker);
@@ -209,13 +235,21 @@ export function BotInboxCard({
     if (approval !== undefined && supportsSessionApproval) {
       menuActions.push({ id: "allow_session", title: gt`Allow for session` });
     }
-    if (openThreadId !== null) {
+    if (openThreadId !== null && item.kind !== "lane_attention") {
       menuActions.push({ id: "open_thread", title: gt`Open thread` });
     }
-    if (item.kind === "watchdog_circuit_open" && laneNotice && item.laneThreadId !== null) {
+    if (item.kind === "lane_attention" && lanePrUrl !== null) {
+      menuActions.push({ id: "open_pr", title: gt`View PR` });
+    }
+    if (
+      (item.kind === "watchdog_circuit_open" ||
+        (item.kind === "lane_attention" && item.targetThreadId !== null)) &&
+      laneNotice &&
+      item.laneThreadId !== null
+    ) {
       menuActions.push({
         id: "open_lane",
-        title: gt`Open supervision`,
+        title: item.kind === "lane_attention" ? gt`Supervision log` : gt`Open supervision`,
       });
     }
     if (
@@ -264,6 +298,9 @@ export function BotInboxCard({
       case "open_thread":
         if (openThreadId !== null) onOpenThread(openThreadId);
         return;
+      case "open_pr":
+        if (lanePrUrl !== null) void Linking.openURL(lanePrUrl);
+        return;
       case "open_lane":
         if (item.laneThreadId !== null) onOpenThread(item.laneThreadId);
         return;
@@ -307,19 +344,19 @@ export function BotInboxCard({
         onPress={() => onOpenThread(openThreadId)}
       />
     ) : item.kind === "lane_attention" ? (
-      laneNotice && item.laneThreadId !== null ? (
+      item.targetThreadId !== null ? (
+        <Button
+          label={gt`Open thread to handle`}
+          tone="primary"
+          disabled={anyBusy}
+          onPress={() => onOpenThread(item.targetThreadId!)}
+        />
+      ) : laneNotice && item.laneThreadId !== null ? (
         <Button
           label={gt`Open supervision`}
           tone="primary"
           disabled={anyBusy}
           onPress={() => onOpenThread(item.laneThreadId!)}
-        />
-      ) : item.targetThreadId !== null ? (
-        <Button
-          label={gt`Open thread`}
-          tone="primary"
-          disabled={anyBusy}
-          onPress={() => onOpenThread(item.targetThreadId!)}
         />
       ) : null
     ) : null;
@@ -406,7 +443,7 @@ export function BotInboxCard({
     ) : item.kind === "lane_attention" ? (
       canDismiss ? (
         <Button
-          label={gt`Dismiss`}
+          label={gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
           tone="secondary"
           disabled={anyBusy}
           onPress={() => void inbox.dismiss(item)}
@@ -427,30 +464,49 @@ export function BotInboxCard({
           )}
           numberOfLines={1}
         >
-          {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+          {kindLabel}
         </Text>
         {environmentLabel != null && environmentLabel.trim() !== "" ? (
-          <Text
-            data-privacy="project"
-            className="max-w-28 shrink-0 rounded-full bg-secondary px-2 py-0.5 text-2xs font-t3-medium text-foreground-muted"
-            numberOfLines={1}
-          >
-            {environmentLabel}
-          </Text>
+          <View className="max-w-32 shrink-0 flex-row items-center gap-1 rounded-md border border-border/60 bg-secondary px-1.5 py-0.5">
+            <EnvironmentMachineSymbol
+              kind={environmentMachineKind}
+              size={11}
+              tintColorClassName="text-foreground-muted"
+            />
+            <Text
+              data-privacy="project"
+              className="shrink text-2xs font-t3-medium text-foreground-muted"
+              numberOfLines={1}
+            >
+              {environmentLabel}
+            </Text>
+          </View>
         ) : null}
         <Text
           data-privacy="title"
           className="min-w-0 flex-1 text-sm font-t3-semibold text-foreground"
           numberOfLines={1}
         >
-          {item.targetTitle}
+          {laneHeadline !== "" ? laneHeadline : item.targetTitle}
         </Text>
         {age !== "" ? (
           <Text className="shrink-0 text-2xs text-foreground-muted tabular-nums">{age}</Text>
         ) : null}
       </View>
 
-      {summaryBody !== "" ? (
+      {laneHeadline !== "" ? (
+        <Text
+          data-privacy="title"
+          className="text-xs font-t3-medium text-foreground-muted"
+          numberOfLines={1}
+        >
+          {lanePrRef !== "" && !item.targetTitle.includes(lanePrRef)
+            ? `${item.targetTitle} · ${lanePrRef}`
+            : item.targetTitle}
+        </Text>
+      ) : null}
+
+      {showSummaryBody ? (
         <Text className="text-xs leading-normal text-foreground-muted" numberOfLines={2}>
           {triage !== undefined ? (
             <>
@@ -460,6 +516,25 @@ export function BotInboxCard({
           ) : null}
           {summaryBody}
         </Text>
+      ) : null}
+
+      {recentMessages.length > 0 ? (
+        <View className="gap-1.5 border-l-2 border-border pl-2.5">
+          {recentMessages.map((entry, idx) => (
+            <View key={`${entry.role}:${entry.createdAt ?? idx}`} className="gap-0.5">
+              <Text className="text-2xs font-t3-medium text-foreground-muted">
+                {entry.role === "user" ? gt`You` : gt`Agent`}
+              </Text>
+              <Text
+                data-privacy="message"
+                className="text-xs leading-normal text-foreground"
+                numberOfLines={2}
+              >
+                {entry.text}
+              </Text>
+            </View>
+          ))}
+        </View>
       ) : null}
 
       {showDeliveryMeta && delivery !== undefined ? (
@@ -720,21 +795,30 @@ export function BotInboxCard({
 export function BotSettledReceiptRow({
   receipt,
   showEnvironment = false,
+  environmentMachineKind = "server",
 }: {
   readonly receipt: MobileBotSettledReceipt;
   readonly showEnvironment?: boolean | undefined;
+  readonly environmentMachineKind?: EnvironmentMachineKind | undefined;
 }) {
   return (
     <View className="flex-row items-center gap-2 py-1.5 pl-1">
       <Text className="text-xs text-foreground-muted">✓</Text>
       {showEnvironment && receipt.environmentLabel !== undefined ? (
-        <Text
-          data-privacy="project"
-          className="max-w-24 shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-foreground-muted"
-          numberOfLines={1}
-        >
-          {receipt.environmentLabel}
-        </Text>
+        <View className="max-w-28 shrink-0 flex-row items-center gap-1 rounded-md border border-border/60 bg-secondary px-1.5 py-0.5">
+          <EnvironmentMachineSymbol
+            kind={environmentMachineKind}
+            size={10}
+            tintColorClassName="text-foreground-muted"
+          />
+          <Text
+            data-privacy="project"
+            className="shrink text-2xs text-foreground-muted"
+            numberOfLines={1}
+          >
+            {receipt.environmentLabel}
+          </Text>
+        </View>
       ) : null}
       <Text
         data-privacy="title"

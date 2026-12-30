@@ -354,7 +354,7 @@ function EmptyTagGroupHeader(props: {
   const rowContent = (
     <View className="min-h-10 flex-1 flex-row items-center gap-2 pr-2 android:min-h-[48px]">
       {tag !== null ? (
-        <TagGlyph icon={tag.icon} size={14} tintColorClassName={mutedTint} />
+        <TagGlyph icon={tag.icon} color={tag.color} size={14} tintColorClassName={mutedTint} />
       ) : props.kind === "scratch" ? (
         <SymbolView name="text.bubble" size={14} tintColorClassName={mutedTint} type="monochrome" />
       ) : (
@@ -1122,7 +1122,9 @@ export function HomeScreen(props: HomeScreenProps) {
           item.item.secondaryTagIds.length > 0
             ? item.item.secondaryTagIds.flatMap((id) => {
                 const tag = tagRegistry.activeTagsById.get(id);
-                return tag ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }] : [];
+                return tag
+                  ? [{ id: tag.id, name: tag.name, color: tag.color, icon: tag.icon ?? null }]
+                  : [];
               })
             : undefined
         }
@@ -1608,6 +1610,7 @@ export function HomeScreen(props: HomeScreenProps) {
           initialTagFilter={pickerLaunch.initialTagFilter}
           initialSelectedKeys={pickerLaunch.initialSelectedKeys}
           initialEnvironmentId={props.selectedEnvironmentId}
+          initialEnvironmentScope={pickerLaunch.initialEnvironmentScope}
           onClose={() => setPickerLaunch(null)}
           onResolved={handlePickerResolved}
         />
@@ -1625,6 +1628,7 @@ export function HomeScreen(props: HomeScreenProps) {
             preferredEnvironmentId: props.selectedEnvironmentId,
             repositoryUsage: tagEditRepositoryUsage,
           })}
+          environments={pickerEnvironments}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
           onSubmit={async ({ name, color, icon, draftScopeDefault }) => {
