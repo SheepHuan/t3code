@@ -3,12 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DaxiangApprovalError,
   EnvironmentId,
+  type DaxiangApprovalState,
   type ServerConfig as ClientConfig,
   type ServerSettings as SettingsSnapshot,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -17,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -611,4 +614,141 @@ it.effect.each([
       assert.strictEqual(closes, previousCloses + 1);
       assert.strictEqual((yield* Effect.flip(open())).reason, "disabled");
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("preserves stderr diagnostics across blank lines and backs off reconnects", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const startTime = Date.parse("2026-12-30T00:00:00Z");
+      yield* TestClock.setTime(startTime);
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "daxiang-watch-reconnect-" });
+      yield* fs.writeFileString(`${baseDir}/dumbo-web`, "#!/bin/sh\n", { mode: 0o755 });
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(
+          ServerSettings.ServerSettingsService.layerTest({
+            meituanIntegrationEnabled: true,
+            daxiang: {
+              approvalMonitor: {
+                enabled: true,
+                enhanceDumboWeb: false,
+              },
+            },
+          }),
+        ),
+      );
+      const spawnQueue = yield* Queue.unbounded<{
+        readonly at: number;
+        readonly exit: Deferred.Deferred<void>;
+      }>();
+      let spawnCount = 0;
+      const context = yield* Layer.build(Approval.layer).pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, settings),
+        Effect.provideService(Executor.DaxiangApprovalExecutor, {
+          getMcmCreatedAt: () => Effect.succeed(null),
+          execute: () => Effect.succeed({ key: "unexpected", outcome: "skipped", detail: null }),
+        }),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: ({ args }) =>
+            Effect.succeed({
+              stdout:
+                args.at(-1) === "--version"
+                  ? "v22.0.0"
+                  : JSON.stringify({ loggedIn: true, uid: "owner" }),
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(0),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            }),
+        }),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              spawnCount += 1;
+              const index = spawnCount;
+              const at = yield* Clock.currentTimeMillis;
+              const exit = yield* Deferred.make<void>();
+              yield* Queue.offer(spawnQueue, { at, exit });
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(index),
+                stdout: Stream.empty,
+                stderr:
+                  index === 1
+                    ? Stream.make(new TextEncoder().encode("not logged in\n   \n\n"))
+                    : Stream.empty,
+                all: Stream.empty,
+                exitCode: Deferred.await(exit).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+                exitStatus: Effect.never,
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                stdin: Sink.drain,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              });
+            }),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, { PATH: baseDir, NVM_DIR: baseDir }),
+        Effect.provide([
+          // Watches only the child process lifecycle; these services are never invoked.
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- unused in this watch-reconnect test.
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- unused in this watch-reconnect test.
+          Layer.mock(Messages.DaxiangMessageService)({}),
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- unused in this watch-reconnect test.
+          Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+          ServerConfig.ServerConfig.layerTest(baseDir, baseDir),
+        ]),
+      );
+      const service = Context.get(context, Approval.DaxiangApprovalService);
+      const states = yield* Queue.unbounded<DaxiangApprovalState>();
+      yield* service.subscribe().pipe(
+        Stream.runForEach((state) => Queue.offer(states, state)),
+        Effect.forkScoped,
+      );
+      const waitForStatus = (status: DaxiangApprovalState["status"]) =>
+        Effect.gen(function* () {
+          while (true) {
+            const state = yield* Queue.take(states);
+            if (state.status === status) return state;
+          }
+        });
+
+      yield* service.mutate({ type: "refresh" }, "owner");
+      const firstSpawn = yield* Queue.take(spawnQueue);
+      assert.strictEqual(firstSpawn.at, startTime);
+      yield* Deferred.succeed(firstSpawn.exit, undefined);
+      const unauthenticated = yield* waitForStatus("unauthenticated");
+      assert.isFalse(unauthenticated.loggedIn);
+      assert.strictEqual(unauthenticated.error, "not logged in");
+
+      let previousSpawnAt = firstSpawn.at;
+      for (const delay of [15_000, 30_000, 60_000, 120_000]) {
+        yield* TestClock.adjust(delay);
+        const spawn = yield* Queue.take(spawnQueue);
+        assert.strictEqual(spawn.at - previousSpawnAt, delay);
+        previousSpawnAt = spawn.at;
+        yield* Deferred.succeed(spawn.exit, undefined);
+        const state = yield* waitForStatus("error");
+        assert.isTrue(state.loggedIn);
+        assert.strictEqual(state.error, "The DaXiang listener disconnected.");
+      }
+
+      yield* TestClock.adjust(120_000);
+      const healthySpawn = yield* Queue.take(spawnQueue);
+      assert.strictEqual(healthySpawn.at - previousSpawnAt, 120_000);
+      yield* TestClock.adjust(60_000);
+      yield* Deferred.succeed(healthySpawn.exit, undefined);
+      const afterHealthy = yield* waitForStatus("error");
+      assert.strictEqual(afterHealthy.error, "The DaXiang listener disconnected.");
+      yield* TestClock.adjust(15_000);
+      const reconnected = yield* Queue.take(spawnQueue);
+      assert.strictEqual(reconnected.at - healthySpawn.at, 75_000);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
 );

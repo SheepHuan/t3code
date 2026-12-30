@@ -88,6 +88,9 @@ const DumboWatchMessage = Schema.Struct({
   extension: Schema.optional(Schema.Unknown),
 });
 type DumboWatchMessage = typeof DumboWatchMessage.Type;
+const WATCH_RECONNECT_BASE_MS = 15_000;
+const WATCH_RECONNECT_MAX_MS = 120_000;
+const WATCH_HEALTHY_SESSION_MS = 60_000;
 
 const decodeStatus = Schema.decodeEffect(Schema.fromJsonString(DumboStatus));
 const decodeWatchMessage = Schema.decodeEffect(Schema.fromJsonString(DumboWatchMessage));
@@ -495,12 +498,12 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const watchOnce = Effect.fn("DaxiangApprovalService.watchOnce")(function* (
-    invocation: CliInvocation,
-    ownUid?: string,
-  ) {
+  // Long-lived watch loop: events and CLI calls keep their own spans, and a
+  // disconnect is an expected reconnect lifecycle rather than a failed request span.
+  const watchOnce = Effect.fnUntraced(function* (invocation: CliInvocation, ownUid?: string) {
+    const startedAt = yield* Clock.currentTimeMillis;
     const lastError = yield* Ref.make("");
-    yield* Effect.scoped(
+    const stopped = yield* Effect.scoped(
       Effect.gen(function* () {
         const child = yield* spawner
           .spawn(
@@ -530,7 +533,10 @@ const make = Effect.gen(function* () {
         const stderr = child.stderr.pipe(
           Stream.decodeText(),
           Stream.splitLines,
-          Stream.runForEach((line) => Ref.set(lastError, line.slice(0, 500))),
+          Stream.runForEach((line) => {
+            const trimmed = line.trim();
+            return trimmed.length > 0 ? Ref.set(lastError, trimmed.slice(0, 500)) : Effect.void;
+          }),
         );
         yield* Effect.all([stdout, stderr, child.exitCode], { concurrency: "unbounded" });
       }),
@@ -540,31 +546,47 @@ const make = Effect.gen(function* () {
           ? error
           : cliError("process_failed", "The DaXiang listener stopped unexpectedly."),
       ),
+      Effect.result,
     );
     const detail = yield* Ref.get(lastError);
-    return yield* cliError(
-      /not logged in|login failed|missing cookies/iu.test(detail)
+    const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
+    if (stopped._tag === "Failure") {
+      return {
+        reason: stopped.failure.reason === "login_failed" ? "login_failed" : "process_failed",
+        message: stopped.failure.message.slice(0, 500),
+        durationMs,
+      } as const;
+    }
+    return {
+      reason: /not logged in|login failed|missing cookies/iu.test(detail)
         ? "login_failed"
         : "process_failed",
-      detail || "The DaXiang listener disconnected.",
-    );
+      message: (detail || "The DaXiang listener disconnected.").slice(0, 500),
+      durationMs,
+    } as const;
   });
 
   const startWatch = (invocation: CliInvocation, enhance: boolean, ownUid?: string) => {
-    const attempt = Effect.fn("DaxiangApprovalService.watchAttempt")(function* (
-      watchInvocation: CliInvocation,
-    ) {
+    let consecutiveRapidDisconnects = 0;
+    // Wraps the long-lived watch and its reconnect backoff, so each disconnect
+    // does not add a slow span to the reconnecting loop.
+    const attempt = Effect.fnUntraced(function* (watchInvocation: CliInvocation) {
       yield* publishStatus("connecting");
-      const outcome = yield* watchOnce(watchInvocation, ownUid).pipe(Effect.result);
-      if (outcome._tag === "Failure") {
-        const error = outcome.failure;
-        yield* publishCredentials({ loggedIn: error.reason !== "login_failed" });
-        yield* publishStatus(
-          error.reason === "login_failed" ? "unauthenticated" : "error",
-          error.message,
-        );
+      const outcome = yield* watchOnce(watchInvocation, ownUid);
+      yield* publishCredentials({ loggedIn: outcome.reason !== "login_failed" });
+      yield* publishStatus(
+        outcome.reason === "login_failed" ? "unauthenticated" : "error",
+        outcome.message,
+      );
+      if (outcome.durationMs >= WATCH_HEALTHY_SESSION_MS) {
+        consecutiveRapidDisconnects = 0;
       }
-      yield* Effect.sleep("15 seconds");
+      const delayMs = Math.min(
+        WATCH_RECONNECT_MAX_MS,
+        WATCH_RECONNECT_BASE_MS * 2 ** Math.min(consecutiveRapidDisconnects, 4),
+      );
+      consecutiveRapidDisconnects = Math.min(consecutiveRapidDisconnects + 1, 4);
+      yield* Effect.sleep(delayMs);
     });
     return Effect.gen(function* () {
       const enhanced = enhance
