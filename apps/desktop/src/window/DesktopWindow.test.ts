@@ -64,7 +64,7 @@ import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { SAFE_STORAGE_AVAILABLE_CHANNEL } from "../ipc/channels.ts";
+import { MENU_ACTION_CHANNEL, SAFE_STORAGE_AVAILABLE_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
@@ -111,16 +111,11 @@ function makeFakeBrowserWindow() {
       zoomLevel = level;
     }),
     isLoadingMainFrame: vi.fn(() => false),
-    navigationHistory: {
-      canGoBack: vi.fn(() => true),
-      canGoForward: vi.fn(() => true),
-      goBack: vi.fn(),
-      goForward: vi.fn(),
-    },
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
       webContentsListeners.set(eventName, listener);
     }),
     once: vi.fn<(eventName: string, listener: (...args: readonly unknown[]) => void) => void>(),
+    mainFrame: { isDestroyed: () => false, visibilityState: "visible" },
     openDevTools: vi.fn(),
     reload: vi.fn(),
     reloadIgnoringCache: vi.fn(),
@@ -184,7 +179,6 @@ function makeFakeBrowserWindow() {
     reload: webContents.reload,
     reloadIgnoringCache: webContents.reloadIgnoringCache,
     toggleDevTools: webContents.toggleDevTools,
-    navigationHistory: webContents.navigationHistory,
     setIgnoreMenuShortcuts: webContents.setIgnoreMenuShortcuts,
     send: webContents.send,
     setAlwaysOnTop: window.setAlwaysOnTop,
@@ -230,6 +224,7 @@ const layerDesktopServerExposure = Layer.succeed(DesktopServerExposure.DesktopSe
   configureFromSettings: () => Effect.die("unexpected configureFromSettings"),
   setMode: () => Effect.die("unexpected setMode"),
   setTailscaleServeEnabled: () => Effect.die("unexpected setTailscaleServeEnabled"),
+  disableRetiredTailscaleServe: Effect.void,
   getAdvertisedEndpoints: Effect.die("unexpected getAdvertisedEndpoints"),
 } satisfies DesktopServerExposure.DesktopServerExposure["Service"]);
 
@@ -237,7 +232,6 @@ const layerElectronMenu = Layer.succeed(ElectronMenu.ElectronMenu, {
   pasteAndMatchStyle: Effect.void,
   setApplicationMenu: () => Effect.void,
   popupTemplate: () => Effect.void,
-  showContextMenu: () => Effect.succeedNone,
 } satisfies ElectronMenu.ElectronMenu["Service"]);
 
 const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
@@ -390,7 +384,6 @@ function layerTest(input: {
         Layer.succeed(ElectronMenu.ElectronMenu, {
           pasteAndMatchStyle: Effect.void,
           setApplicationMenu: () => Effect.void,
-          showContextMenu: () => Effect.succeedNone,
           popupTemplate: input.onPopupTemplate ?? (() => Effect.void),
         }),
         Layer.succeed(ElectronShell.ElectronShell, {
@@ -1285,7 +1278,7 @@ describe("DesktopWindow", () => {
     }),
   );
 
-  it.effect("maps macOS horizontal swipes to available history navigation", () =>
+  it.effect("maps macOS horizontal swipes to menu navigation actions", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();
       const createCount = yield* Ref.make(0);
@@ -1298,22 +1291,16 @@ describe("DesktopWindow", () => {
         const swipe = fakeWindow.windowListeners.get("swipe");
         assert.isDefined(swipe);
         if (!swipe) return;
-        const history = fakeWindow.navigationHistory;
+        fakeWindow.send.mockClear();
 
         swipe({}, "left");
-        assert.equal(history.goBack.mock.calls.length, 1);
-        assert.equal(history.goForward.mock.calls.length, 0);
         swipe({}, "right");
-        assert.equal(history.goForward.mock.calls.length, 1);
-
         swipe({}, "up");
         swipe({}, "down");
-        history.canGoBack.mockReturnValue(false);
-        history.canGoForward.mockReturnValue(false);
-        swipe({}, "left");
-        swipe({}, "right");
-        assert.equal(history.goBack.mock.calls.length, 1);
-        assert.equal(history.goForward.mock.calls.length, 1);
+        assert.deepEqual(fakeWindow.send.mock.calls, [
+          [MENU_ACTION_CHANNEL, "navigation.back"],
+          [MENU_ACTION_CHANNEL, "navigation.forward"],
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );

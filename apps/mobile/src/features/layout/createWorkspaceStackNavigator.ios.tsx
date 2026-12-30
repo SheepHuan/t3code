@@ -45,6 +45,7 @@ import { selectedIssueKeyOf } from "../issues/issueParams";
 import { selectedPullRequestKeyOf } from "../pull-requests/pullRequestSelection";
 import { isSettingsRoute, settingsOpenIn } from "../settings/settings-navigation";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
+import { threadSelectionDeferral } from "./deferred-navigation";
 import { setNativelyPoppingWorkspaceRoute } from "./workspace/workspace-detail-selection";
 import { useCollapsedSplitColumn } from "./useCollapsedSplitColumn";
 import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
@@ -487,6 +488,16 @@ function WorkspaceColumns(
   );
 }
 
+/**
+ * Native Back takes a card off UIKit's stack when the pop starts. A selection that mounts before
+ * the pop ends makes react-native-screens drop Home in that card's place, leaving the selection
+ * with no Back, so opening a thread or a Settings page waits until UIKit finishes or cancels the
+ * pop.
+ */
+function followNativeCardPop(key: string | null) {
+  setNativelyPoppingWorkspaceRoute(key);
+  threadSelectionDeferral.hold(key !== null);
+}
 function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean }) {
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
@@ -559,7 +570,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
             <V5CardStackView
               {...props}
               onRootVisibilityChange={setPrimaryVisible}
-              onNativePopChange={setNativelyPoppingWorkspaceRoute}
+              onNativePopChange={followNativeCardPop}
               descriptors={slotDescriptors}
               state={{
                 ...props.state,

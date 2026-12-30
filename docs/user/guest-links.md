@@ -29,9 +29,7 @@ expired work again when you turn it back on.
 2. Send the copied link to one person (works in one browser and expires after 24 hours).
 3. Guest messages appear at the end of the thread (**Request** in the sidebar). Choose **Send** to run as a normal turn (in the thread's current permission mode—review text and files first) or **Dismiss**.
 
-Choose **Stop sharing** to end the link at once. Archiving the thread, creating a new link, or
-removing the origin serving the link (including unlinking T3 Connect for a tunnel-backed link) also ends it. The mobile app can send, dismiss, and stop
-sharing too.
+Choose **Stop sharing** in the thread anytime to revoke immediately. To see every thread a machine shares, open **Settings → Sharing & access** and pick the machine (on mobile: **Settings → Environments**, then the machine). **Shared threads** lists each link that has not expired, used or not, with its own **Stop sharing**. Archiving the thread, generating a new link, or unlinking T3 Connect also ends the link.
 
 ## What guests can see and attach
 

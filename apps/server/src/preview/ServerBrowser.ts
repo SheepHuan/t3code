@@ -78,6 +78,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Function from "effect/Function";
 import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import { constVoid } from "effect/Function";
@@ -436,6 +437,7 @@ const CHOOSE_SELECT_OPTION_SCRIPT = `function (index) {
 }`;
 const UNATTACHED_FILL_VIEWPORT = { width: 1280, height: 800 } as const;
 const NAVIGATION_TIMEOUT_MS = 15_000;
+const DESKTOP_SETUP_TIMEOUT_MS = 15_000;
 // Status reads run in the renderer; a busy page must not hold a status past the broker's grace.
 const STATUS_READ_MS = 250;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
@@ -686,6 +688,8 @@ const recorderCrashed = (stage: string) =>
 
 interface DialogResponse {
   readonly accept: boolean;
+  /** Older clients do not name the dialog they answer. */
+  readonly dialogId?: string | undefined;
   readonly promptText?: string | undefined;
   readonly authChallengeId?: string | undefined;
   readonly username?: string;
@@ -1031,7 +1035,12 @@ const make = Effect.gen(function* () {
   const tabs = new Map<string, ServerTab>();
   const pendingTabs = new Map<
     string,
-    { readonly agentId: string | null; promise?: Promise<ServerTab> }
+    {
+      readonly agentId: string | null;
+      promise?: Promise<ServerTab>;
+      /** Rejects once a desktop page has kept the setup waiting too long. */
+      stalled?: Promise<never>;
+    }
   >();
 
   /** Recording starts still finding their tab, which takes a while when its page is reopening. */
@@ -1146,6 +1155,7 @@ const make = Effect.gen(function* () {
   const dialogStatus = (tab: ServerTab) =>
     tab.dialog
       ? {
+          dialogId: tab.dialog.dialogId,
           type: tab.dialog.type,
           message: cutText(tab.dialog.message, 4_000),
           defaultValue: cutText(tab.dialog.defaultValue, 4_000),
@@ -1163,12 +1173,8 @@ const make = Effect.gen(function* () {
         defaultValue: "",
       };
     }
-    return {
-      dialogId: tab.dialog.dialogId,
-      ...dialogStatus(tab)!,
-    };
+    return dialogStatus(tab);
   };
-
   const updateFileChooserInterception = (tab: ServerTab) => {
     // Only agents and streamed controllers can answer intercepted uploads; native desktop views use the OS picker.
     const intercept = !tab.desktop || tab.agentOperating || tab.control.controller !== null;
@@ -1202,7 +1208,10 @@ const make = Effect.gen(function* () {
   const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
     const dialog = tab.dialog;
     if (!dialog) throw new Error("No dialog is pending.");
-    if (dialog.authChallengeId !== input.authChallengeId) {
+    if (
+      dialog.authChallengeId !== input.authChallengeId ||
+      (input.dialogId !== undefined && dialog.dialogId !== input.dialogId)
+    ) {
       throw new Error("The browser dialog has changed. Read its current status before responding.");
     }
     // A wrong password is challenged again at once, and an abandoned request cannot be answered.
@@ -1676,13 +1685,20 @@ const make = Effect.gen(function* () {
     }
   };
 
+  interface SetupDeadline {
+    readonly start: () => void;
+    readonly stalled: Promise<never>;
+    readonly abandon: boolean;
+  }
+
   const createTab = async (
     snapshot: PreviewSessionSnapshot,
     crashedUrl?: string,
+    deadline?: SetupDeadline,
   ): Promise<ServerTab> => {
     const opened: Array<() => Promise<void>> = [];
     try {
-      return await setUpTab(snapshot, opened, crashedUrl);
+      return await setUpTab(snapshot, opened, crashedUrl, deadline);
     } catch (cause) {
       // An unpublished tab is in no list, so nothing else would ever close it.
       for (const close of opened.reverse()) await close().catch(constVoid);
@@ -1694,6 +1710,7 @@ const make = Effect.gen(function* () {
     snapshot: PreviewSessionSnapshot,
     opened: Array<() => Promise<void>>,
     crashedUrl: string | undefined,
+    deadline: SetupDeadline | undefined,
   ): Promise<ServerTab> => {
     const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
     adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
@@ -1716,10 +1733,13 @@ const make = Effect.gen(function* () {
       (await desktopRenders(snapshot))
         ? await connectDesktop(snapshot)
         : null;
+    const answered = <A>(step: Promise<A>) =>
+      deadline?.abandon ? Promise.race([step, deadline.stalled]) : step;
     if (desktop) {
       opened.push(desktop.close);
+      deadline?.start();
       // Attaching over CDP emulates a light scheme; a tab on System follows the desktop's.
-      await desktop.page.emulateMedia({ colorScheme: null });
+      await answered(desktop.page.emulateMedia({ colorScheme: null }));
       await runPromise(
         manager
           .markDesktopHosted({ threadId: ThreadId.make(snapshot.threadId), tabId: snapshot.tabId })
@@ -1767,7 +1787,9 @@ const make = Effect.gen(function* () {
             isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
             createPage,
           );
-    const cdp = externalTarget ? externalTarget.cdp : await page.context().newCDPSession(page);
+    const cdp = externalTarget
+      ? externalTarget.cdp
+      : await answered(page.context().newCDPSession(page));
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     const controlListeners = new Set<() => void>();
@@ -1878,7 +1900,7 @@ const make = Effect.gen(function* () {
         manager.noiseDocumentFor(snapshot.threadId, snapshot.tabId),
       );
       if (noiseDocument) await installNoisePreviewDocument(page, noiseDocument);
-      else await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
+      else await answered(installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop }));
       // The desktop's page is already a normal browser. A popup's first request
       // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
       if (!desktop) await contextsProvider.presentAsChrome(cdp, host);
@@ -1890,7 +1912,7 @@ const make = Effect.gen(function* () {
     if (!desktop) {
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
-    await applyRendering(tab, snapshot);
+    await answered(applyRendering(tab, snapshot));
     if (desktop) {
       // The desktop resizes and zooms its webview itself; viewers map input with the new size.
       const remeasure = () => {
@@ -1916,7 +1938,7 @@ const make = Effect.gen(function* () {
         if (shown) broadcastControl(tab);
         return remeasure();
       });
-      await cdp.send("Page.enable");
+      await answered(cdp.send("Page.enable"));
     }
     // Playwright's `request.frame()` throws for a request issued before its frame exists, and a
     // throw from a page listener is uncaught, so such a request is not a main-frame navigation.
@@ -2470,7 +2492,30 @@ const make = Effect.gen(function* () {
     if (pending?.promise) return pending.promise;
     const existing = tabs.get(key);
     if (existing) return Promise.resolve(existing);
-    const opening = createTab(snapshot)
+    const stalled = Promise.withResolvers<never>();
+    void stalled.promise.catch(Function.constVoid);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const opening = createTab(snapshot, undefined, {
+      start: () => {
+        const reason = "The page stopped responding while the tab was being set up.";
+        timer = setTimeout(
+          () =>
+            stalled.reject(
+              new ServerBrowserPage.ServerBrowserOperationError({
+                tag: "PreviewAutomationTimeoutError",
+                message: reason,
+                detail: { timeoutMs: DESKTOP_SETUP_TIMEOUT_MS, reason },
+              }),
+            ),
+          DESKTOP_SETUP_TIMEOUT_MS,
+        );
+      },
+      stalled: stalled.promise,
+      // `openTab` reserves its key and closes the session on failure, so its setup must end too:
+      // Playwright never settles a session's pending commands, even once the socket closes.
+      // Any other session outlives a failed setup, so that one waits for the page to recover.
+      abandon: pending !== undefined,
+    })
       .catch((cause: unknown) => {
         runFork(
           Effect.logWarning(
@@ -2481,14 +2526,30 @@ const make = Effect.gen(function* () {
         throw cause;
       })
       .finally(() => {
+        clearTimeout(timer);
         pendingTabs.delete(key);
         closedPendingTabs.delete(key);
       });
-    pendingTabs.set(key, { agentId: snapshot.automationOwner ?? null, promise: opening });
+    pendingTabs.set(key, {
+      agentId: snapshot.automationOwner ?? null,
+      promise: opening,
+      stalled: stalled.promise,
+    });
     return opening;
   };
 
-  const findTab = Effect.fn("ServerBrowser.findTab")(function* (threadId: string, tabId: string) {
+  /** Stops waiting for a stuck desktop page, whose setup goes on for the user. */
+  const ensureTabUnlessStalled = (snapshot: PreviewSessionSnapshot) => {
+    const opening = ensureTab(snapshot);
+    const stalled = pendingTabs.get(tabKey(snapshot.threadId, snapshot.tabId))?.stalled;
+    return stalled ? Promise.race([opening, stalled]) : opening;
+  };
+
+  const findTab = Effect.fn("ServerBrowser.findTab")(function* (
+    threadId: string,
+    tabId: string,
+    ensure: (snapshot: PreviewSessionSnapshot) => Promise<ServerTab> = ensureTab,
+  ) {
     const existing = tabs.get(tabKey(threadId, tabId));
     if (existing) return existing;
     const { sessions } = yield* manager.list({ threadId: ThreadId.make(threadId) });
@@ -2497,7 +2558,7 @@ const make = Effect.gen(function* () {
     );
     if (!snapshot) return yield* new ServerBrowserTabNotFoundError({ threadId, tabId });
     return yield* Effect.tryPromise({
-      try: () => ensureTab(snapshot),
+      try: () => ensure(snapshot),
       catch: (cause) => (isTabNotFound(cause) ? cause : new ServerBrowserLaunchError({ cause })),
     });
   });
@@ -2848,6 +2909,18 @@ const make = Effect.gen(function* () {
       timer = setTimeout(() => resolve(late()), STATUS_READ_MS);
     });
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
+  };
+
+  /**
+   * Chromium answers a resize only once an open dialog or busy script is done. It still applies
+   * then, so later work need not wait for it.
+   */
+  const dropViewerSize = async (tab: ServerTab) => {
+    if (tab.closing) return;
+    await withinStatusDeadline(
+      applySetting(tab, tab.setting).catch(Function.constVoid),
+      Function.constVoid,
+    );
   };
 
   const statusUrlOf = (tab: ServerTab, loadError = loadErrorOf(tab)): string | null => {
@@ -4075,13 +4148,24 @@ const make = Effect.gen(function* () {
         );
     }
     switch (request.operation) {
-      case "status":
-        return statusWithTitle(
+      case "status": {
+        const requested =
           request.tabId === undefined
-            ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId)),
-          request.agentSessionId,
-        );
+            ? undefined
+            : tabs.get(tabKey(request.threadId, request.tabId));
+        // An implicit tabId is the broker's remembered pick, which the user may have closed since.
+        const tab =
+          requested ??
+          (request.tabIdExplicit
+            ? undefined
+            : latestThreadTab(request.threadId, request.agentSessionId));
+        // The tool icon only needs the URL. A busy renderer can hold up title and viewport reads.
+        if ((input as { urlOnly?: boolean } | undefined)?.urlOnly === true) {
+          tab?.control.assertOpen();
+          return { url: tab ? statusUrlOf(tab) : null };
+        }
+        return statusWithTitle(tab, request.agentSessionId);
+      }
       case "open": {
         if (!request.agentSessionId)
           throw new BrowserControlInterrupted({
@@ -4148,9 +4232,20 @@ const make = Effect.gen(function* () {
         const foundCandidate =
           reuse && request.tabId !== undefined
             ? await runPromise(
-                findTab(request.threadId, request.tabId).pipe(
+                findTab(request.threadId, request.tabId, (snapshot) =>
+                  // Only a tab the agent named or owns gets reused, so do not wait for another.
+                  request.tabIdExplicit || snapshot.automationOwner === request.agentSessionId
+                    ? ensureTabUnlessStalled(snapshot)
+                    : Promise.reject(new ServerBrowserTabNotFoundError(snapshot)),
+                ).pipe(
                   Effect.catchTags({
                     ServerBrowserTabNotFoundError: () => Effect.void,
+                    ServerBrowserLaunchError: (error) =>
+                      Effect.fail(
+                        ServerBrowserPage.isServerBrowserOperationError(error.cause)
+                          ? error.cause
+                          : error,
+                      ),
                   }),
                 ),
               )
@@ -4360,8 +4455,8 @@ const make = Effect.gen(function* () {
           message: "Enter HTTP sign-in credentials in the Browser panel.",
           reason: "dialogPending",
         });
-      const { accept, promptText, authChallengeId } = response;
-      await resolveDialog(tab, { accept, promptText, authChallengeId });
+      const { dialogId, accept, promptText, authChallengeId } = response;
+      await resolveDialog(tab, { dialogId, accept, promptText, authChallengeId });
       return statusWithTitle(tab, request.agentSessionId);
     }
     // Handoff must not hold the input queue: the human needs the tab while the agent waits.
@@ -5540,6 +5635,8 @@ const make = Effect.gen(function* () {
           const leaving = tab.control.disconnect(viewer.id, async () => {
             await releaseViewerInput(viewer, session);
             viewer.requestedSize = null;
+            // Without an agent, a returning viewer controls the tab at once and would resize it back.
+            if (!tab.desktop && tab.control.agentId !== null) await dropViewerSize(tab);
           });
           // This cleanup waits for the answer, so the viewers who can give it hear first.
           if (tab.dialog) {
@@ -5724,8 +5821,7 @@ const make = Effect.gen(function* () {
               const releasing = tab.control.release(viewer.id, async () => {
                 await releaseViewerInput(viewer, session);
                 viewer.requestedSize = null;
-                // The released viewer's size no longer applies to a hidden desktop tab.
-                if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
+                await dropViewerSize(tab);
               });
               broadcastControl(tab);
               await releasing;
@@ -5736,6 +5832,7 @@ const make = Effect.gen(function* () {
             ) {
               await resolveDialog(tab, {
                 accept: message.accept,
+                ...(typeof message.dialogId === "string" ? { dialogId: message.dialogId } : {}),
                 ...(typeof message.promptText === "string"
                   ? { promptText: message.promptText }
                   : {}),

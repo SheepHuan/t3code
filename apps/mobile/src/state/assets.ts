@@ -19,14 +19,18 @@ import { msg, useMessages, getMessages } from "gt-react-native";
 import { useState } from "react";
 
 import {
+  AssetWorkspaceAssetNotFoundError,
+  AssetWorkspaceContextNotFoundError,
   AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
   type AssetResource,
   type EnvironmentId,
   type WorkspaceFileResource,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { Atom, AsyncResult } from "effect/reactivity";
@@ -128,16 +132,107 @@ const openNoiseFileTransfer = Effect.fn("MobileAsset.openNoiseFileTransfer")(fun
   });
 });
 
+const NOISE_WORKSPACE_NOT_FOUND_BACKOFF_INITIAL_MS = 15_000;
+const NOISE_WORKSPACE_NOT_FOUND_BACKOFF_MAX_MS = 5 * 60_000;
+const MAX_NOISE_WORKSPACE_NOT_FOUND_BACKOFF_ENTRIES = 512;
+
+type NoiseWorkspaceNotFoundError =
+  | AssetWorkspaceAssetNotFoundError
+  | AssetWorkspaceContextNotFoundError;
+
+const isAssetWorkspaceAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
+const isAssetWorkspaceContextNotFoundError = Schema.is(AssetWorkspaceContextNotFoundError);
+const isNoiseWorkspaceNotFoundError = (error: unknown): error is NoiseWorkspaceNotFoundError =>
+  isAssetWorkspaceAssetNotFoundError(error) || isAssetWorkspaceContextNotFoundError(error);
+
+function findNoiseWorkspaceNotFoundError(
+  cause: Cause.Cause<unknown>,
+): NoiseWorkspaceNotFoundError | undefined {
+  for (const reason of cause.reasons) {
+    if (Cause.isFailReason(reason) && isNoiseWorkspaceNotFoundError(reason.error)) {
+      return reason.error;
+    }
+  }
+  return undefined;
+}
+
+interface NoiseWorkspaceNotFoundBackoffEntry {
+  readonly failures: number;
+  readonly nextAllowedAt: number;
+  readonly error: NoiseWorkspaceNotFoundError;
+}
+
+const noiseWorkspaceNotFoundBackoff = new Map<string, NoiseWorkspaceNotFoundBackoffEntry>();
+
+function noiseWorkspaceBackoffKey(
+  environmentId: EnvironmentId,
+  sessionGeneration: number,
+  file: WorkspaceFileResource,
+): string {
+  return JSON.stringify([environmentId, sessionGeneration, file]);
+}
+
+function setBoundedNoiseBackoffEntry(
+  key: string,
+  entry: NoiseWorkspaceNotFoundBackoffEntry,
+  currentTime: number,
+) {
+  noiseWorkspaceNotFoundBackoff.delete(key);
+  if (noiseWorkspaceNotFoundBackoff.size >= MAX_NOISE_WORKSPACE_NOT_FOUND_BACKOFF_ENTRIES) {
+    for (const [candidateKey, candidate] of noiseWorkspaceNotFoundBackoff) {
+      if (candidate.nextAllowedAt <= currentTime) {
+        noiseWorkspaceNotFoundBackoff.delete(candidateKey);
+      }
+    }
+  }
+  while (noiseWorkspaceNotFoundBackoff.size >= MAX_NOISE_WORKSPACE_NOT_FOUND_BACKOFF_ENTRIES) {
+    const oldest = noiseWorkspaceNotFoundBackoff.keys().next().value;
+    if (oldest === undefined) break;
+    noiseWorkspaceNotFoundBackoff.delete(oldest);
+  }
+  noiseWorkspaceNotFoundBackoff.set(key, entry);
+}
+
 const workspaceRevision = Atom.family(
   (key: { readonly environmentId: EnvironmentId; readonly file: WorkspaceFileResource }) =>
-    Atom.make((get) =>
-      openNoiseFileTransfer(get, key).pipe(
-        Effect.flatMap((transfer) =>
-          transfer.readWorkspaceChunk({ resource: key.file, offset: 0, length: 0 }),
-        ),
-        Effect.map((chunk) => chunk.revision),
-      ),
-    ).pipe(Atom.setIdleTTL(0), Atom.withLabel("noise-workspace-file-revision")),
+    Atom.make((get) => {
+      const sessionGeneration = get(environmentCatalog.sessionGenerationAtom(key.environmentId));
+      const hasAccess = get(
+        noiseFileAccess({ environmentId: key.environmentId, scope: requiredScope(key.file) }),
+      );
+      const backoffKey = noiseWorkspaceBackoffKey(key.environmentId, sessionGeneration, key.file);
+      return Effect.gen(function* () {
+        const cached = hasAccess ? noiseWorkspaceNotFoundBackoff.get(backoffKey) : undefined;
+        if (cached !== undefined && (yield* Clock.currentTimeMillis) < cached.nextAllowedAt) {
+          return yield* cached.error;
+        }
+        const transfer = yield* openNoiseFileTransfer(get, key);
+        const exit = yield* transfer
+          .readWorkspaceChunk({ resource: key.file, offset: 0, length: 0 })
+          .pipe(Effect.exit);
+        if (Exit.isSuccess(exit)) {
+          noiseWorkspaceNotFoundBackoff.delete(backoffKey);
+          return exit.value.revision;
+        }
+        const notFoundError = findNoiseWorkspaceNotFoundError(exit.cause);
+        if (notFoundError !== undefined) {
+          const failures = (cached?.failures ?? 0) + 1;
+          const delayMs = Math.min(
+            NOISE_WORKSPACE_NOT_FOUND_BACKOFF_MAX_MS,
+            NOISE_WORKSPACE_NOT_FOUND_BACKOFF_INITIAL_MS * 2 ** Math.max(0, failures - 1),
+          );
+          const recordedAt = yield* Clock.currentTimeMillis;
+          setBoundedNoiseBackoffEntry(
+            backoffKey,
+            { failures, nextAllowedAt: recordedAt + delayMs, error: notFoundError },
+            recordedAt,
+          );
+        } else if (!Cause.hasInterruptsOnly(exit.cause)) {
+          noiseWorkspaceNotFoundBackoff.delete(backoffKey);
+        }
+        return yield* Effect.failCause(exit.cause);
+      });
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel("noise-workspace-file-revision")),
 );
 
 // A mounted preview follows explicit reauthorization and rechecks the version on a new editor revision.
@@ -395,6 +490,12 @@ async function refreshAssetUrlSuccess(
     const queryOptions = { reportFailure: false, ...(signal ? { signal } : {}) };
     let revision: string | null = null;
     if (typeof source !== "string") {
+      const sessionGeneration = appAtomRegistry.get(
+        environmentCatalog.sessionGenerationAtom(environmentId),
+      );
+      noiseWorkspaceNotFoundBackoff.delete(
+        noiseWorkspaceBackoffKey(environmentId, sessionGeneration, source),
+      );
       const current = await executeAtomQuery(
         appAtomRegistry,
         workspaceRevision({ environmentId, file: source }),

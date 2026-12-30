@@ -401,6 +401,10 @@
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
     },
+    "./composerCodeFence": {
+      "types": "./src/composerCodeFence.ts",
+      "import": "./src/composerCodeFence.ts"
+    },
     "./triagePrompt": {
       "types": "./src/triagePrompt.ts",
       "import": "./src/triagePrompt.ts"
@@ -800,6 +804,10 @@
     "./codexArtifactTemplatesCopy": {
       "types": "./src/codexArtifactTemplatesCopy.ts",
       "import": "./src/codexArtifactTemplatesCopy.ts"
+    },
+    "./codexArtifactTemplatesMarkdown": {
+      "types": "./src/codexArtifactTemplatesMarkdown.ts",
+      "import": "./src/codexArtifactTemplatesMarkdown.ts"
     },
     "./toolActivityCopy": {
       "types": "./src/toolActivityCopy.ts",

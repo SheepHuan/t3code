@@ -34,7 +34,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { PdfPreview } from "../../components/PdfPreview";
 
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
-import { removeDocumentPickerCacheFiles } from "../../lib/composerImages";
+import { removePickerCacheFiles } from "../../lib/composerImages";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { usePreviewStreamAccess } from "../../state/preview";
 import { previewPromptText } from "./previewPromptText";
@@ -106,7 +106,7 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
     });
     if (!response.ok) throw new Error((await response.text()) || m(msg("The upload was refused.")));
   } finally {
-    await removeDocumentPickerCacheFiles(stagedUris);
+    await removePickerCacheFiles(stagedUris);
   }
 }
 
@@ -653,6 +653,7 @@ function PreviewStreamDocumentView({
                   onPress={() =>
                     command({
                       type: "dialog",
+                      dialogId: control.dialog?.dialogId,
                       accept: false,
                       authChallengeId: control.dialog?.authChallengeId,
                     })
@@ -664,6 +665,7 @@ function PreviewStreamDocumentView({
                   onPress={() =>
                     command({
                       type: "dialog",
+                      dialogId: control.dialog?.dialogId,
                       accept: true,
                       ...(control.dialog?.type === "prompt" ? { promptText } : {}),
                       ...(control.dialog?.type === "auth"

@@ -35,8 +35,7 @@ import {
 } from "@t3tools/contracts";
 import {
   effectiveSnoozed,
-  isIndefiniteSnooze,
-  snoozeWakeLabel,
+  snoozeRemainingLabel,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -738,22 +737,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const snoozedUntil = activeThreadShell?.snoozedUntil ?? null;
   const settledAt = activeThreadShell?.settledAt ?? null;
   // Same rounding as the sidebar's snoozed shelf, so both read the same hour.
-  const snoozeNow = `${nowMinute}:00.000Z`;
-  const snoozeWake =
-    snoozedUntil &&
-    !isIndefiniteSnooze(snoozedUntil) &&
-    Date.parse(snoozedUntil) > Date.parse(snoozeNow)
-      ? snoozeWakeLabel(snoozedUntil, { now: snoozeNow }, messages)
-      : null;
+  const snoozeLabel =
+    snoozeRemainingLabel(snoozedUntil, { now: `${nowMinute}:00.000Z` }, messages) ??
+    gt({ context: "thread status" })`Snoozed`;
   const threadStatusLine = activeThreadSnoozed ? (
     limitRecoveryHoldsSnooze ? null : (
       <ThreadStatusLine
         icon={<AlarmClockIcon />}
-        label={
-          snoozeWake
-            ? gt`Snoozed, ${{ remaining: snoozeWake }} left`
-            : gt({ context: "thread status" })`Snoozed`
-        }
+        label={snoozeLabel}
         clockMinute={nowMinute}
         actionLabel={isUnsnoozing ? gt`Waking...` : gt`Wake now`}
         actionDisabled={!canTriageThread || isUnsnoozing}

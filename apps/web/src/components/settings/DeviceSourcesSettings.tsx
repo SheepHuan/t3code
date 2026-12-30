@@ -52,6 +52,7 @@ import {
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsSection } from "./settingsLayout";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
+import { useSettingsSubsection } from "./settingsSearch";
 import { SimlockDeviceHostEditor } from "./SimlockDeviceHostEditor";
 import {
   newSimlockDeviceHost,
@@ -172,6 +173,7 @@ export function DeviceSourcesSettings(props: {
   readonly supportsApksim?: boolean;
 }) {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const gt = useGT();
   const m = useMessages();
   const { scope, environments, connectedEnvironments, environment: primary } = useSettingsScope();
@@ -678,7 +680,7 @@ export function DeviceSourcesSettings(props: {
   );
 
   return (
-    <SettingsSection id="device-sources" title={t("Device sources")} headerAction={addMenu}>
+    <SettingsSection {...subsection("device-sources")} headerAction={addMenu}>
       {rows.map((row) => (
         <DeviceSourceRow key={row.key} row={row} openCardRef={openCardRef} />
       ))}

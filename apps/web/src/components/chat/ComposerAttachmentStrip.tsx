@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { EditedImage } from "./ImageAnnotationOverlay";
 import {
   ChatAttachment,
@@ -39,6 +40,7 @@ import { cn } from "~/lib/utils";
 import { getRestingComposerImagePreviewCounts } from "../composerFooterLayout";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
+import { passFindToCode } from "../files/FilePreviewDialog";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -59,6 +61,8 @@ import {
 } from "./SnapShotAttachmentDetails";
 import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { COMPOSER_FILE_PREVIEW_DIALOG_ID } from "../../lib/previewFocus";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 
 function ComposerAttachmentUploadProgress({
   id,
@@ -491,6 +495,7 @@ export function ComposerFilePreviewDialog({
   readonly onPreviewFileIdChange: (fileId: string | null) => void;
 }) {
   const gt = useGT();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const onClose = () => onPreviewFileIdChange(null);
   return (
     <Dialog
@@ -500,6 +505,8 @@ export function ComposerFilePreviewDialog({
       }}
     >
       <DialogPopup
+        id={COMPOSER_FILE_PREVIEW_DIALOG_ID}
+        onKeyDown={(event) => passFindToCode(event, keybindings)}
         {...composerFloatingLayerProps}
         className="h-[min(85vh,52rem)] max-w-4xl overflow-hidden"
         showCloseButton={false}

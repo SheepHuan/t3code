@@ -765,7 +765,7 @@ function ProviderSubagentTierCard({
                   : selectedModel === undefined
                     ? { triggerLabel: tier.modelSelection.model }
                     : {})}
-                triggerAriaLabel={gt`Subagent model`}
+                settingLabel={gt`Subagent model`}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " h-8 w-full sm:max-w-none"}
                 lockedProvider={null}
                 instanceEntries={allEntries}

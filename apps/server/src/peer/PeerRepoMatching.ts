@@ -56,15 +56,16 @@ export const resolveMatchingRepoEnvironments = Effect.fn(
   }
 
   // Prefer live repository identity resolution over the cached project field so cold caches still match.
-  const canonicalKey =
+  const repositoryIdentity =
     (input.repositoryIdentities === undefined
       ? undefined
-      : (yield* input.repositoryIdentities
+      : ((yield* input.repositoryIdentities
           .resolve(sourceProject.workspaceRoot)
-          .pipe(Effect.orElseSucceed(() => undefined)))?.canonicalKey) ??
-    sourceProject.repositoryIdentity?.canonicalKey;
+          .pipe(Effect.orElseSucceed(() => undefined))) ?? undefined)) ??
+    sourceProject.repositoryIdentity ??
+    undefined;
 
-  if (canonicalKey === undefined) {
+  if (repositoryIdentity === undefined) {
     return EMPTY_RESOLUTION;
   }
 
@@ -87,7 +88,7 @@ export const resolveMatchingRepoEnvironments = Effect.fn(
           cursor = listed.nextCursor;
           pages += 1;
         }
-        const matches = projectsWithRepository(rows, canonicalKey);
+        const matches = projectsWithRepository(rows, repositoryIdentity);
         return matches.length === 1
           ? ({ environmentId, projectId: matches[0]!.id } as const)
           : undefined;
@@ -108,7 +109,7 @@ export const resolveMatchingRepoEnvironments = Effect.fn(
   }
 
   return {
-    canonicalKey,
+    canonicalKey: repositoryIdentity.canonicalKey,
     matchingRepoEnvironmentIds,
     remoteProjectIdByEnvironment,
   };

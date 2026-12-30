@@ -10,13 +10,12 @@ import {
   type RunAttemptId,
 } from "@t3tools/contracts";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
+export {
+  deriveThreadPendingBackgroundTasks,
+  shellPendingBackgroundTasks,
+} from "@t3tools/client-runtime/state/thread-execution";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import {
-  latestUnheldRun,
-  usageLimitRunPresentedAsLatest,
-} from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Option from "effect/Option";
 import type { SetStateAction } from "react";
 import {
@@ -93,6 +92,7 @@ import {
 } from "../composerDraftStore";
 import * as Schema from "effect/Schema";
 import { threadHasStarted } from "../lib/chatThreadActions";
+import { isEditableFocused } from "../lib/editableFocus";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadDetails } from "../state/threads";
 import {
@@ -1460,14 +1460,12 @@ export function hasServerAcknowledgedLocalDispatch(input: {
   );
 }
 
-// Window return puts the caret in the composer unless focus or a selection is deliberate: another
-// text field, a terminal, an open dialog, menu, or popup, a region, timeline, or sidebar row reached
-// from the keyboard, a region with its own keys (aria-keyshortcuts), or selected text the composer
-// would clear. A plain focused button or a clicked row yields to the composer.
+// Window return puts the caret in the composer unless focus or a selection is deliberate. A focused button or a
+// clicked row yields, as does a click in the conversation's scrolling boxes or approval text, which keep focus only
+// when reached by keyboard. The selection menu counts as deliberate: Cite's shortcut moves focus there from an HTML
+// preview's frame until key-up.
 export function shouldRefocusComposerOnWindowFocus(
-  activeElement:
-    | (Pick<Element, "tagName" | "closest" | "getAttribute"> & { isContentEditable?: boolean })
-    | null,
+  activeElement: (Element & { isContentEditable?: boolean }) | null,
   selection: Pick<Selection, "isCollapsed"> | null,
 ): boolean {
   if (selection !== null && !selection.isCollapsed) return false;
@@ -1479,13 +1477,15 @@ export function shouldRefocusComposerOnWindowFocus(
     activeElement.tagName === "IFRAME" ||
     activeElement.tagName === "WEBVIEW" ||
     activeElement.isContentEditable === true ||
-    activeElement.getAttribute("role") === "textbox"
+    activeElement.getAttribute("role") === "textbox" ||
+    // The file editor's caret is in a shadow root, so only its host is the active element.
+    (activeElement.shadowRoot !== null && isEditableFocused(activeElement))
   ) {
     return false;
   }
   return (
     activeElement.closest(
-      '[data-workspace-keyboard-focus], [data-sidebar-row]:focus-visible, [role="dialog"], [role="alertdialog"], [role="application"], [role="menu"], [role="listbox"], [data-slot$="-popup"], [data-terminal-owner], [aria-keyshortcuts]',
+      '[data-workspace-keyboard-focus], [data-sidebar-row]:focus-visible, [role="dialog"], [role="alertdialog"], [role="application"], [role="menu"], [role="listbox"], [data-slot$="-popup"], [data-terminal-owner], [aria-keyshortcuts]:not(.messages-timeline-scroll *, [data-approval-detail]), [aria-keyshortcuts]:focus-visible, [data-assistant-selection-menu]',
     ) === null
   );
 }
@@ -1964,67 +1964,6 @@ export function presentThreadShellFromProjection(
     latestRun,
     runtime,
   };
-}
-
-// Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
-const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
-
-/**
- * The shell's background work, or null while only the loaded detail can tell: the shell tracks
- * work outside the history window but suppresses the roster during a live run.
- */
-export function shellPendingBackgroundTasks(
-  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
-) {
-  return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
-    ? shell.pendingBackgroundTasks
-    : null;
-}
-
-/**
- * Background work the provider still runs after an earlier run ended. It
- * stays listed while a later run is live; that live run's own items are its
- * foreground work, so they never count as background. The provider roster is
- * not run-tied, so it drops entries naming a live run's item by native id.
- */
-export function deriveThreadPendingBackgroundTasks(
-  projection: ThreadStructure | null,
-  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
-) {
-  const tracked = shellPendingBackgroundTasks(shell);
-  if (tracked !== null) return tracked;
-  if (projection === null) return [];
-  const sessionError =
-    projection.providerSessions.findLast(
-      (session) => session.providerInstanceId === projection.thread.providerInstanceId,
-    )?.lastError ?? null;
-  const liveRunIds = new Set(
-    projection.runs.filter((run) => LIVE_RUN_STATUSES.has(run.status)).map((run) => run.id),
-  );
-  const foregroundTaskIds = new Set<string>();
-  for (const item of projection.turnItems) {
-    if (item.runId === null || !liveRunIds.has(item.runId)) continue;
-    if (item.nativeItemRef?.nativeId) foregroundTaskIds.add(item.nativeItemRef.nativeId);
-  }
-  const latestRun =
-    usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
-    latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  return derivePendingBackgroundWork({
-    latestRun,
-    providerThreads: projection.providerThreads.map((thread) => ({
-      ...thread,
-      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
-        (task) => !foregroundTaskIds.has(task.taskId),
-      ),
-    })),
-    turnItems: projection.turnItems.filter(
-      (item) => item.runId === null || !liveRunIds.has(item.runId),
-    ),
-    activeProviderThreadId: projection.thread.activeProviderThreadId,
-    hasActiveRun: false,
-    runs: projection.runs,
-    pullRequests: projection.thread.pullRequests,
-  });
 }
 
 export function hasThreadStartCheckpoint(

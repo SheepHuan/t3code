@@ -1,5 +1,6 @@
 import {
   AssetWorkspaceAssetNotFoundError,
+  AssetWorkspaceContextNotFoundError,
   AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
   EnvironmentAuthorizationError,
@@ -311,6 +312,88 @@ it("leases a workspace revision across readers and validates permission before r
     });
     await expect(get()).rejects.toThrow("access revoked");
     expect(state.assetQuery).not.toHaveBeenCalled();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it("backs off missing Noise workspace revisions across remounts until explicit refresh", async () => {
+  const realRuntime = await vi.importActual<typeof import("@t3tools/client-runtime/state/runtime")>(
+    "@t3tools/client-runtime/state/runtime",
+  );
+  state.executeQuery.mockImplementation(realRuntime.executeAtomQuery);
+  state.preparedConnectionAtom = Atom.make({
+    _tag: "Some",
+    value: { httpBaseUrl: "t3noise://environment", transport: "noise" },
+  });
+  state.noise = true;
+  state.session = { authenticated: true, scopes: [AuthFilesystemReadScope] };
+  const missingResource = {
+    _tag: "workspace-file" as const,
+    threadId: ThreadId.make("deleted-worktree-thread"),
+    path: "missing.png",
+  };
+  let failMissing = true;
+  const readWorkspaceChunk = vi.fn(() =>
+    failMissing
+      ? Effect.fail(new AssetWorkspaceContextNotFoundError({ resource: missingResource }))
+      : Effect.succeed({ data: new Uint8Array(), totalBytes: 0, revision: "restored-1" }),
+  );
+  state.openTransfer.mockReturnValue(Effect.succeed({ readWorkspaceChunk }));
+  state.materialize
+    .mockReset()
+    .mockImplementation(
+      (
+        name: string,
+        read: (offset: number) => Effect.Effect<{ readonly revision: string }>,
+        expectedRevision: string,
+      ) =>
+        Effect.as(read(0), {
+          uri: `file:///private/${expectedRevision}/${name.split("/").at(-1)}`,
+          exists: () => true,
+        }),
+    );
+
+  const probeOnce = async () => {
+    const mounted: Array<() => void> = [];
+    const seen: Array<AssetAtom> = [];
+    state.observe = (atom) => {
+      if (atom !== EMPTY_ASSET_URL_ATOM) {
+        seen.push(atom);
+        mounted.push(appAtomRegistry.mount(atom));
+      }
+      return appAtomRegistry.get(atom);
+    };
+    try {
+      useAssetUrlState(environmentId, missingResource);
+      await Promise.all(
+        seen.map((atom) =>
+          realRuntime.executeAtomQuery(appAtomRegistry, atom, { reportFailure: false }),
+        ),
+      );
+      return useAssetUrlState(environmentId, missingResource);
+    } finally {
+      for (const unmount of mounted) unmount();
+    }
+  };
+
+  expect(await probeOnce()).toEqual({ _tag: "Failure", reason: "failed" });
+  expect(readWorkspaceChunk).toHaveBeenCalledTimes(1);
+
+  // Remounting during cooldown reuses the cached failure without sending another RPC.
+  expect(await probeOnce()).toEqual({ _tag: "Failure", reason: "failed" });
+  expect(readWorkspaceChunk).toHaveBeenCalledTimes(1);
+
+  // Explicit refresh bypasses backoff and recovers once the workspace is restored.
+  failMissing = false;
+  const releases: Array<() => void> = [];
+  try {
+    await expect(
+      refreshAssetUrl(environmentId, missingResource, undefined, (release) =>
+        releases.push(release),
+      ),
+    ).resolves.toBe("file:///private/restored-1/missing.png");
+    expect(readWorkspaceChunk).toHaveBeenCalledTimes(3);
   } finally {
     for (const release of releases) release();
   }

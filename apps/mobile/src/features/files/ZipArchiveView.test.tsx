@@ -164,6 +164,7 @@ vi.mock("../../components/ui/AppBar", () => {
 vi.mock("../../components/ui/useBarInset", () => ({
   useContentTopInset: () => 0,
   useContentBottomInset: () => 0,
+  useUnadjustedBottomInset: () => 0,
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidHeaderIconButton: () => null }));

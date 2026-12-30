@@ -20,7 +20,6 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type {
-  OrchestrationV2ThreadShell,
   ProjectId,
   ServerSettings,
   ServerSettingsError,
@@ -96,6 +95,7 @@ import { type Gitlink, makeWorktreeFileInspection } from "./vcs/worktreeFileInsp
 import {
   isLinkedWorktree,
   linkedAdminDir,
+  PAUSED_OPERATION_STATES,
   REMOVAL_MARK,
   removeLinkedWorktree,
   removeWorktreeRebuildableFolders,
@@ -214,19 +214,6 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<
 }
 
 const DAY_MS = 86_400_000;
-// What Git keeps in its directory while an operation is paused. Status can be clean meanwhile,
-// with local edits only in the operation's autostash.
-const PAUSED_OPERATION_STATES = [
-  "rebase-merge",
-  "rebase-apply",
-  "MERGE_HEAD",
-  "MERGE_AUTOSTASH",
-  "CHERRY_PICK_HEAD",
-  "REVERT_HEAD",
-  // Holds the rest of a multi-commit pick or revert after `git commit` ends a conflict.
-  "sequencer",
-  "BISECT_LOG",
-];
 /** Total provider log bytes retained; older files are reclaimed above this. */
 const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 /** Recent logs stay even above the quota; above EventNdjsonLogger's idle sink window. */
@@ -394,8 +381,10 @@ type LimitRecoverySettings = Pick<
   "autoResumeLimitedThreads" | "snoozeLimitedThreads"
 >;
 
+type CleanupThreadShell = ProjectionStore.CleanupThreadShell;
+
 export function storageCleanupThreadIdle(
-  thread: OrchestrationV2ThreadShell,
+  thread: CleanupThreadShell,
   now: number,
   settings: LimitRecoverySettings,
 ): boolean {
@@ -403,7 +392,7 @@ export function storageCleanupThreadIdle(
 }
 
 function threadIdle(
-  thread: OrchestrationV2ThreadShell,
+  thread: CleanupThreadShell,
   now: number,
   settings: LimitRecoverySettings,
 ): boolean {
@@ -425,7 +414,7 @@ function threadIdle(
 // A run held for its usage-limit reset has its work still ahead of it, and a
 // fresh worktree would otherwise look unchanged and be removed before it runs.
 function heldForLimitRecovery(
-  thread: OrchestrationV2ThreadShell,
+  thread: CleanupThreadShell,
   now: number,
   settings: LimitRecoverySettings,
 ): boolean {
@@ -455,7 +444,7 @@ function heldForLimitRecovery(
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
-function storageCleanupActivityAt(thread: OrchestrationV2ThreadShell): number {
+function storageCleanupActivityAt(thread: CleanupThreadShell): number {
   return Math.max(
     ...[
       thread.createdAt,
@@ -468,7 +457,7 @@ function storageCleanupActivityAt(thread: OrchestrationV2ThreadShell): number {
 }
 
 /** Only a complete subagent or side chat chain within this worktree shares ownership. */
-function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineage">>(
+function worktreeOwner<T extends Pick<CleanupThreadShell, "id" | "lineage">>(
   threads: ReadonlyArray<T>,
 ) {
   if (threads.length === 1) return threads[0];
@@ -497,8 +486,8 @@ function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineag
 }
 
 function worktreeSettlementChain(
-  thread: OrchestrationV2ThreadShell,
-  byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  thread: CleanupThreadShell,
+  byId: ReadonlyMap<ThreadId, CleanupThreadShell>,
   now: number,
   settings: LimitRecoverySettings,
 ) {
@@ -531,15 +520,15 @@ function worktreeSettlementChain(
  * subagent and all of its ancestors are idle and the root itself has settled or archived.
  */
 function subagentRootSettledAt(
-  thread: OrchestrationV2ThreadShell,
-  byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  thread: CleanupThreadShell,
+  byId: ReadonlyMap<ThreadId, CleanupThreadShell>,
   now: number,
   settings: LimitRecoverySettings,
 ): {
-  readonly chain: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly chain: ReadonlyArray<CleanupThreadShell>;
   readonly settledAt: number;
 } | null {
-  const finishTimestamp = (member: OrchestrationV2ThreadShell) =>
+  const finishTimestamp = (member: CleanupThreadShell) =>
     member.settledAt !== null
       ? DateTime.toEpochMillis(member.settledAt)
       : member.archivedAt !== null
@@ -551,7 +540,7 @@ function subagentRootSettledAt(
     thread.pinnedAt != null
   )
     return null;
-  const chain: OrchestrationV2ThreadShell[] = [thread];
+  const chain: CleanupThreadShell[] = [thread];
   let latestSettledAt = finishTimestamp(thread);
   let current = thread;
   while (current.lineage.relationshipToParent === "subagent") {
@@ -1113,11 +1102,9 @@ const make = Effect.gen(function* () {
 
   // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
   const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
-    const snapshot = yield* projections
-      .getShellSnapshot({ archivedScope: "worktree-backed" })
-      .pipe(NodeSqliteClient.readOnly);
+    const snapshot = yield* projections.getCleanupThreadSnapshot().pipe(NodeSqliteClient.readOnly);
     const projects = yield* projectStore.listShells();
-    return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
+    return { projects, threads: snapshot.threads };
   });
   type CleanupThreadSnapshot = Effect.Success<ReturnType<typeof readThreads>>;
   type CleanupThreadSnapshotReader = Effect.Effect<
@@ -1981,7 +1968,7 @@ const make = Effect.gen(function* () {
   // The only trace in the thread of why its packages are gone: setup runs again for a recreated
   // worktree, but not here, where it could overwrite the local files the worktree was kept for.
   const noteFreed = Effect.fn("StorageCleanup.noteFreed")(
-    function* (thread: OrchestrationV2ThreadShell, names: Iterable<string>) {
+    function* (thread: CleanupThreadShell, names: Iterable<string>) {
       const runId = thread.latestRunId;
       if (runId === null) return;
       const threadId = thread.id;
@@ -2963,7 +2950,7 @@ const make = Effect.gen(function* () {
       settings: WorktreeCleanupRules,
       unchangedApplies: boolean,
       notDueReason: string,
-      settledOwner: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "projectId"> | undefined,
+      settledOwner: Pick<CleanupThreadShell, "id" | "lineage" | "projectId"> | undefined,
       detached = false,
       knownHeadSha?: string,
     ) {
@@ -3183,7 +3170,7 @@ const make = Effect.gen(function* () {
       if (finishedSubagent && !detached) {
         const defaultBranch = branch;
         const seen = new Set<ThreadId>([settledOwner.id]);
-        let child: Pick<OrchestrationV2ThreadShell, "lineage"> = settledOwner;
+        let child: Pick<CleanupThreadShell, "lineage"> = settledOwner;
         while (
           child.lineage.relationshipToParent === "subagent" &&
           child.lineage.parentThreadId !== null
@@ -3252,7 +3239,7 @@ const make = Effect.gen(function* () {
       readonly rules: WorktreeCleanupRules;
       readonly unchangedApplies: boolean;
       readonly detached: boolean;
-      readonly settledOwner: OrchestrationV2ThreadShell | undefined;
+      readonly settledOwner: CleanupThreadShell | undefined;
     };
     const sweepDetachedReachable = new Map<string, boolean>();
     const workspacePathReasonCache = yield* Cache.makeWith(
@@ -3298,11 +3285,33 @@ const make = Effect.gen(function* () {
       workspaceIntegrationInputs.set(key, input);
       return Cache.get(workspaceIntegrationCache, key);
     };
+    const workspaceLocalChangesInputs = new Map<
+      string,
+      {
+        readonly resourcePath: string;
+        readonly rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">;
+      }
+    >();
+    const workspaceLocalChangesCache = yield* Cache.makeWith(
+      (key: string) => {
+        const input = workspaceLocalChangesInputs.get(key)!;
+        return localChangesReason(input.resourcePath, input.rules);
+      },
+      { capacity: 512, timeToLive: successOnlyTtl },
+    );
+    const checkWorkspaceLocalChanges = (
+      resourcePath: string,
+      rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">,
+    ) => {
+      const key = `${resourcePath}\0${rules.worktreeKeepWhen}`;
+      workspaceLocalChangesInputs.set(key, { resourcePath, rules });
+      return Cache.get(workspaceLocalChangesCache, key);
+    };
     type WorkspaceGroupMemberCheck = {
-      readonly member: OrchestrationV2ThreadShell;
+      readonly member: CleanupThreadShell;
       readonly rules: WorktreeCleanupRules;
-      readonly settlement: OrchestrationV2ThreadShell | undefined;
-      readonly settlementChain: ReadonlyArray<OrchestrationV2ThreadShell>;
+      readonly settlement: CleanupThreadShell | undefined;
+      readonly settlementChain: ReadonlyArray<CleanupThreadShell>;
       readonly subagentSettled: ReturnType<typeof subagentRootSettledAt>;
       readonly old: boolean;
       readonly settled: boolean;
@@ -3452,6 +3461,8 @@ const make = Effect.gen(function* () {
             });
             if (!integrated.eligible) return;
           }
+          const changes = yield* checkWorkspaceLocalChanges(resource.path, rules);
+          if (changes !== null) return;
         }
       }
     });
@@ -3492,9 +3503,7 @@ const make = Effect.gen(function* () {
     });
     // Cheap per-thread checks that need no worktree inventory. Anything kept or skipped here
     // never reaches `managedWorktrees.list`, which inspects every checkout with git.
-    const precheckWorkspaceThread = Effect.fnUntraced(function* (
-      member: OrchestrationV2ThreadShell,
-    ) {
+    const precheckWorkspaceThread = Effect.fnUntraced(function* (member: CleanupThreadShell) {
       const workspace = member.workspace!;
       const present = yield* Effect.forEach(workspace.resources, (resource) =>
         fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => false)),
@@ -3550,7 +3559,7 @@ const make = Effect.gen(function* () {
       return null;
     });
     // Only idle, eligible, managed, unoccupied groups need the expensive worktree inspection.
-    const automaticCandidates: OrchestrationV2ThreadShell[] = [];
+    const automaticCandidates: CleanupThreadShell[] = [];
     const workspacePrechecks = new Map<
       ThreadId,
       { readonly kind: "missing" } | { readonly kind: "keep"; readonly reason: string }
@@ -3844,26 +3853,11 @@ const make = Effect.gen(function* () {
             const prepared = yield* prepareWorkspaceGroup(workspaceGroup);
             if (typeof prepared === "string") return prepared;
             const { keepWhen, memberChecks, bindings } = prepared;
-            const cached = Effect.fnUntraced(function* <K, A, E, R>(
-              cache: Map<K, A>,
-              key: K,
-              compute: () => Effect.Effect<A, E, R>,
-            ) {
-              const existing = cache.get(key);
-              if (existing !== undefined) return existing;
-              const value = yield* compute();
-              cache.set(key, value);
-              return value;
-            });
             let reason = "";
-            const observed = new Map<ThreadId, OrchestrationV2ThreadShell>();
+            const observed = new Map<ThreadId, CleanupThreadShell>();
             const settlementChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const subagentSettledChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const detachedChecks = new Map<string, string | undefined>();
-            const localChangesCache = new Map<
-              string,
-              Effect.Success<ReturnType<typeof localChangesReason>>
-            >();
             for (const {
               member,
               rules,
@@ -3931,11 +3925,7 @@ const make = Effect.gen(function* () {
                     );
                   reason = integrated.reason!;
                 }
-                const changes = yield* cached(
-                  localChangesCache,
-                  `${resource.path}\0${rules.worktreeKeepWhen}`,
-                  () => localChangesReason(resource.path, rules),
-                );
+                const changes = yield* checkWorkspaceLocalChanges(resource.path, rules);
                 if (changes !== null) return changes;
               }
               if (old) reason = "inactive retention expired";
@@ -3957,7 +3947,7 @@ const make = Effect.gen(function* () {
             }
             const beforeRemove = Effect.gen(function* () {
               const currentSettings = yield* settingsService.getSettings;
-              const latest = new Map<ThreadId, OrchestrationV2ThreadShell>();
+              const latest = new Map<ThreadId, CleanupThreadShell>();
               for (const previous of observed.values()) {
                 const current = yield* projections.getThreadShell(previous.id);
                 if (
@@ -4616,6 +4606,9 @@ const make = Effect.gen(function* () {
           reason: string,
           /** The commit that passed the rules. */
           checkedHead: string,
+          /** As `branchChanged` takes them. */
+          branch: string | null | undefined,
+          mergedHead?: string,
         ) {
           const blocked = Effect.fnUntraced(function* () {
             return (
@@ -4637,6 +4630,7 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 // The walk takes time: a turn may have started, or a file may have entered Git.
                 if (yield* blocked()) return null;
+                if (yield* branchChanged(root, branch, mergedHead)) return "changed";
                 const head = yield* git.resolveCommit({ cwd: root, revision: "HEAD" });
                 if (head.commitSha !== checkedHead) return null;
                 const current = new Set((yield* rebuildableFolders(root, retention)).flat());
@@ -4675,6 +4669,10 @@ const make = Effect.gen(function* () {
           }
           if (freed.success === null) {
             entries.push(keptEntry);
+            return;
+          }
+          if (freed.success === "changed") {
+            entries.push({ ...keptEntry, reason: sentence("repository or branch changed") });
             return;
           }
           const names = new Set(freed.success.folders.map((folder) => path.basename(folder)));
@@ -4750,6 +4748,7 @@ const make = Effect.gen(function* () {
                 root: taskFolder.root,
                 force: false,
                 forget: deleted,
+                resumeBranch: deleted ? undefined : thread.branch,
                 projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
                 inspect: (checkout, phase) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
@@ -4801,7 +4800,13 @@ const make = Effect.gen(function* () {
               for (const keptCheckout of result.kept) {
                 const checkedHead = freeableCheckouts.get(keptCheckout.path);
                 if (checkedHead !== undefined) {
-                  keptChanged.push([keptCheckout.path, keptCheckout.reason, checkedHead]);
+                  keptChanged.push([
+                    keptCheckout.path,
+                    keptCheckout.reason,
+                    checkedHead,
+                    undefined,
+                    keptCheckout.path === taskFolder.projectPath ? mergedHead : undefined,
+                  ]);
                   continue;
                 }
                 entries.push({
@@ -4880,8 +4885,7 @@ const make = Effect.gen(function* () {
         if (!eligible) return yield* keepNotDue(notDueReason);
         const mergedHead = detached ? head.commitSha : undefined;
         if (taskFolder !== null)
-          if (taskFolder !== null)
-            return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead);
+          return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead);
         const forceDeletedWorktree = deleted && !scratch;
         // Its missing files would count as local changes and keep it forever.
         const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
@@ -4897,7 +4901,7 @@ const make = Effect.gen(function* () {
         if (!forceDeletedWorktree) {
           const changes = yield* localChangesReason(worktreePath, retention);
           if (changes !== null) {
-            yield* keepAndFree(worktreePath, changes, head.commitSha);
+            yield* keepAndFree(worktreePath, changes, head.commitSha, thread.branch, mergedHead);
             return yield* noteFreedInThread;
           }
         }
@@ -4954,7 +4958,7 @@ const make = Effect.gen(function* () {
               ? yield* readCheckedOutBranch(worktreePath)
               : null;
             const adminDir = yield* worktreeAdminDir(worktreePath);
-            yield* removeLinkedWorktree({
+            const removal = removeLinkedWorktree({
               stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
@@ -4965,6 +4969,9 @@ const make = Effect.gen(function* () {
               execute: git.execute,
               run: cleanupGit,
             }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry, worktreePath)));
+            yield* deleted
+              ? removal
+              : git.removeKeepingHead({ path: worktreePath, branch: thread.branch }, removal);
             if (forceDeletedWorktree && checkedOutBranch !== null) {
               removedDeletedBranches.push({
                 commonDir: repository,
@@ -4977,7 +4984,7 @@ const make = Effect.gen(function* () {
             }
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
-            // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
+            // The thread's branch and path, and the head kept above, let a resume recreate it.
             yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
           }),
         );
@@ -5231,7 +5238,6 @@ const make = Effect.gen(function* () {
   });
 
   const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
-
   const cleanMergedBranches = Effect.fn("StorageCleanup.cleanMergedBranches")(function* (
     settings: ServerSettings,
     now: number,
@@ -6848,10 +6854,11 @@ const make = Effect.gen(function* () {
           WITH RECURSIVE deleted_candidates AS MATERIALIZED (
             SELECT t.thread_id,
               t.project_id,
-              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
-                AS "worktreePath"
+              json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
             FROM orchestration_v2_projection_threads t
             WHERE t.deleted_at IS NOT NULL
+              -- One unreadable row must not fail the sweep for every other deleted thread.
+              AND json_valid(t.payload_json)
               AND ${sql.in("t.project_id", [...projectIds])}
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_effect_outbox e
@@ -6868,12 +6875,17 @@ const make = Effect.gen(function* () {
               AND CASE WHEN json_valid(t.payload_json)
                 THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
             UNION
-            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN CASE WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+              -- A damaged fork row no longer names its source, but the transfer that made the fork does.
+              ELSE (
+                SELECT transfer.source_thread_id
+                FROM orchestration_v2_projection_context_transfers AS transfer
+                WHERE transfer.type = 'fork' AND transfer.target_thread_id = t.thread_id
+              ) END
             FROM orchestration_v2_projection_threads t
             JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-            WHERE json_valid(t.payload_json)
-              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
           ), cleanup_scopes AS MATERIALIZED (
           SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
             d."worktreePath" AS "worktreePath",
@@ -6884,8 +6896,11 @@ const make = Effect.gen(function* () {
               AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
           FROM deleted_candidates d
           LEFT JOIN projection_projects p ON p.project_id = d.project_id
-          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
-          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s
+            ON s.thread_id = d.thread_id AND json_valid(s.payload_json)
+          WHERE d.thread_id NOT IN (
+            SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
+          )
           )
           SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
             NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
@@ -6901,10 +6916,11 @@ const make = Effect.gen(function* () {
           WITH RECURSIVE deleted_candidates AS MATERIALIZED (
             SELECT t.thread_id,
               t.project_id,
-              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
-                AS "worktreePath"
+              json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
             FROM orchestration_v2_projection_threads t
             WHERE t.deleted_at IS NOT NULL
+              -- One unreadable row must not fail the sweep for every other deleted thread.
+              AND json_valid(t.payload_json)
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_effect_outbox e
                 WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
@@ -6920,12 +6936,17 @@ const make = Effect.gen(function* () {
               AND CASE WHEN json_valid(t.payload_json)
                 THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
             UNION
-            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN CASE WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+              -- A damaged fork row no longer names its source, but the transfer that made the fork does.
+              ELSE (
+                SELECT transfer.source_thread_id
+                FROM orchestration_v2_projection_context_transfers AS transfer
+                WHERE transfer.type = 'fork' AND transfer.target_thread_id = t.thread_id
+              ) END
             FROM orchestration_v2_projection_threads t
             JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-            WHERE json_valid(t.payload_json)
-              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
           ), cleanup_scopes AS MATERIALIZED (
           SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
             d."worktreePath" AS "worktreePath",
@@ -6936,8 +6957,11 @@ const make = Effect.gen(function* () {
               AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
           FROM deleted_candidates d
           LEFT JOIN projection_projects p ON p.project_id = d.project_id
-          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
-          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s
+            ON s.thread_id = d.thread_id AND json_valid(s.payload_json)
+          WHERE d.thread_id NOT IN (
+            SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
+          )
           )
           SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
             NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
@@ -7154,7 +7178,9 @@ const make = Effect.gen(function* () {
             const ordinalStart = ref.lastIndexOf("/") + 1;
             return (
               prefixes.has(ref.slice(0, ordinalStart)) &&
-              /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart))
+              (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
+                (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
+                  /^[1-9]\d*-(?:refused-)?start$/.test(ref.slice(ordinalStart))))
             );
           });
           if (refs.length > 0) {
@@ -7247,7 +7273,7 @@ const make = Effect.gen(function* () {
         readonly threadId: ThreadId;
         readonly threadTitle: string;
       }>,
-      liveThreads: ReadonlyArray<OrchestrationV2ThreadShell>,
+      liveThreads: ReadonlyArray<CleanupThreadShell>,
       projects: ReadonlyArray<{ readonly id: ProjectId; readonly workspaceRoot: string }>,
       projectIds?: ReadonlySet<ProjectId>,
     ) {

@@ -1330,6 +1330,7 @@ function PullRequestCodeTab({
           kind="draft"
           rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
           submitLabel={canCommentOnLines ? t("Add to review") : t("Add to agent")}
+          submitTarget={canCommentOnLines ? "review" : "draft"}
           completionScope={canCommentOnLines ? completionScope : null}
           {...(canCommentOnLines && onAddToAgentSelection
             ? {
@@ -1932,6 +1933,7 @@ function PullRequestCodeTab({
           {/* The viewer must own its scroll element to position virtual rows within it. */}
           <FileViewedToggleContext value={fileViewedToggle}>
             <StyledDiffCodeView<ReviewAnnotationGroup>
+              key={scopeKey}
               className="@container h-full overflow-auto [scrollbar-gutter:stable]"
               containerRef={(node) => {
                 // Pierre sets tabIndex -1 on this root and forwards no data attributes.

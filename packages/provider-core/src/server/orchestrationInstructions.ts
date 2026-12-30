@@ -320,12 +320,13 @@ Ordinary coding needs no T3 tools.
 - Reviews/re-checks: new \`delegate_task\` with brief/findings/objections, never \`t3_thread_send\`. Fix small findings yourself. "Just ship": cancel stale reviews; no extra round unless requested. Fewer/no delegates: \`task_cancel\` extras; no replacement.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - Subagent or child: do the work yourself. No subagents unless your task says to.`,
-  `- \`t3_thread_launch\`/\`create_threads\` make top-level threads only when asked. "Subagent"/"delegate"/"parallel" never mean one. Worktree: set \`workspaceStrategy\`; honor requested base, else independent work uses default as \`remote/branch\` (\`startFromOrigin:true\`) or local default; dependent/unpublished work uses local base. Shell worktrees don't bind it; no checkout setup in prompt. No \`workspaceStrategy\`: project root.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. Past a compaction: \`t3_thread_read\` this thread (id: \`t3_thread_list\`), not transcripts. Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
-- User-only login/token/PIN/pairing code/sudo password, even in a child: \`request_secret\`, not chat or parent/manual-login handoff. Not for access you have. If \`sudo -n <cmd>\` needs a password: \`delivery:"file"\`, then \`sudo -S -p '' <cmd> < "$file"\`; stdin holds the password, so give other input as a file. Schedule-only: \`schedule_task\`, don't run its prompt.
+  `- \`t3_thread_launch\`/\`create_threads\` make top-level threads only when asked. "Subagent"/"delegate"/"parallel" never mean one. Worktree: set \`workspaceStrategy\` (omitted: project root); base as asked, dependent/unpublished uses local branch, else default as \`remote/branch\` (\`startFromOrigin:true\`) or local default; no setup in prompt.
+- "New worktree for X" moves this thread: \`t3_worktree_handoff\`, not \`git worktree add\` (only if in one or extra checkout).
+- Given a thread id, \`t3_thread_read\` it before answering. Past compaction: \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never transcripts even if named. Settle a thread (this one too): \`t3_thread_organize\`.
+- Another machine: \`t3_environment_links\` lists them; pass \`environmentId\` & \`threadId\` to T3 tools. Continue this thread there: \`t3_thread_handoff\`, not a delegate.
+- Unlinked ("delegate to my vps"): \`t3_environment_link\` with user \`hint\`, never a pairing code in chat.
+- In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
+- User-only login/token/PIN/pairing code/sudo password, even in a child: \`request_secret\`, not chat or handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery:"file"\`; \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Schedule-only: \`schedule_task\`, don't run its prompt.
 - Before a question, \`send_to_user\` the full draft; progress may be summarized.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${themeRouting ? THEME_ROUTING : ""}- ${

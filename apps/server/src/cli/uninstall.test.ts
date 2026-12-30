@@ -151,7 +151,7 @@ it.layer(layerTest)("t3 uninstall command", (it) => {
 
       assert.equal(result._tag, "Failure");
       if (result._tag === "Failure") {
-        assert.equal(result.failure._tag, "CliUninstallError");
+        assert.equal(result.failure._tag, "UserError");
         assert.include(result.failure.message, "Not a terminal");
       }
       assert.isTrue(yield* fs.exists(runtimeDir));

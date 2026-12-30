@@ -9,6 +9,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -23,7 +24,7 @@ import {
   openAssistantCitation,
   useSideChatParentId,
 } from "../../lib/assistantCitationNavigation";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { isHTMLElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
@@ -57,13 +58,17 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
   };
 }
 
-function resolveCommentAnchorRect(anchor: AssistantCitationSourceAnchor): DOMRect {
-  const rects = anchor.range.getClientRects();
-  const rect = rects.item(rects.length - 1) ?? anchor.range.getBoundingClientRect();
+/** Where the comment popup attaches; its in-view check must use the same rect. */
+function resolveCommentAnchorRect({ source, range, clickedAt }: AssistantCitationSourceAnchor) {
+  const bounds = source.getBoundingClientRect();
+  if (clickedAt) {
+    return new DOMRect(bounds.left + clickedAt.x, bounds.top + clickedAt.y, 0, 0);
+  }
+  const rects = "frame" in range ? null : range.getClientRects();
+  const rect = rects?.item(rects.length - 1) ?? range.getBoundingClientRect();
   // Code blocks and tables scroll sideways inside the message, so the cited
   // text can end in their hidden overflow. Base UI only shifts the popup while
   // it still touches the anchor, so clamp the anchor to the message's width.
-  const bounds = anchor.source.getBoundingClientRect();
   const left = Math.min(Math.max(rect.left, bounds.left), bounds.right);
   const right = Math.max(Math.min(rect.right, bounds.right), left);
   return new DOMRect(left, rect.top, right - left, rect.height);
@@ -229,6 +234,8 @@ export function AssistantCitationChip({
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const focusMovedToControlRef = useRef(false);
+  const anchorName = `--citation-${useId()}`;
   const [pencil, setPencil] = useState<{
     source: AssistantCitationSourceAnchor | null;
     contextElement: HTMLButtonElement;
@@ -305,6 +312,7 @@ export function AssistantCitationChip({
     const { viewport, range, source: message } = source;
     const stopObserving = observeAssistantCitationCommentSource({
       anchor: source,
+      anchorName,
       citation,
       onUnavailable: () => setPencil({ ...fallback, source: null }),
     });
@@ -343,7 +351,7 @@ export function AssistantCitationChip({
       stopResize();
       stopObserving();
     };
-  }, [citation, commentOpen, source, sourceAnchor, view]);
+  }, [anchorName, citation, commentOpen, source, sourceAnchor, view]);
   const popupAnchor = activeSourceAnchor
     ? {
         contextElement: activeSourceAnchor.source,
@@ -379,6 +387,13 @@ export function AssistantCitationChip({
               eventDetails.cancel();
               return;
             }
+            // The popup closes during focusout, while the document's active element is still the body.
+            const focusTarget =
+              eventDetails.reason === "focus-out" && "relatedTarget" in eventDetails.event
+                ? eventDetails.event.relatedTarget
+                : null;
+            focusMovedToControlRef.current =
+              isHTMLElementOfAnyWindow(focusTarget) && focusTarget.tabIndex >= 0;
             commentEditor.onOpenChange(open);
           }}
         >
@@ -429,6 +444,9 @@ export function AssistantCitationChip({
                 return Math.max(4, anchor.top - quote.top + 4);
               }}
               anchor={popupAnchor}
+              scrollAnchor={
+                activeSourceAnchor && { element: activeSourceAnchor.source, name: anchorName }
+              }
               initialFocus={() => {
                 const input = commentInputRef.current;
                 if (input) {
@@ -442,6 +460,9 @@ export function AssistantCitationChip({
               finalFocus={
                 commentEditor.onRestoreFocus
                   ? () => {
+                      const focusMovedToControl = focusMovedToControlRef.current;
+                      focusMovedToControlRef.current = false;
+                      if (focusMovedToControl) return false;
                       const ownerDoc = commentPopupRef.current?.ownerDocument ?? view.document;
                       const activeElement = ownerDoc.activeElement;
                       if (

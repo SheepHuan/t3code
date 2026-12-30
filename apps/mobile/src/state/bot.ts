@@ -157,6 +157,25 @@ export const activeBotTargetsAtom = Atom.make((get): ReadonlyArray<ActiveBotTarg
   return targets;
 }).pipe(Atom.withLabel("mobile:active-bot-targets"));
 
+/** Every enabled environment with Bot enabled (regardless of live connection phase), in listing order. */
+export const configuredBotTargetsAtom = Atom.make((get): ReadonlyArray<ActiveBotTarget> => {
+  const environments = get(workspaceConnections.environmentsAtom);
+  const configs = get(environmentServerConfigsAtom);
+  const targets: ActiveBotTarget[] = [];
+  for (const environment of environments) {
+    if (!environment.isEnabled) continue;
+    const config = configs.get(environment.environmentId);
+    if (config?.settings.botEnabled === true) {
+      targets.push({
+        environmentId: environment.environmentId,
+        label: config.environment.label,
+        settings: config.settings,
+      });
+    }
+  }
+  return targets;
+}).pipe(Atom.withLabel("mobile:configured-bot-targets"));
+
 /**
  * The Bot tab's workspace target: the live Home filter once set, otherwise the persisted one,
  * and `undefined` while preferences are still loading so the Bot screen can release its fallback.
@@ -311,6 +330,10 @@ export const allConnectedBotPendingCountAtom = Atom.make((get): number => {
 
 export function useActiveBotTargets(enabled = true): ReadonlyArray<ActiveBotTarget> {
   return useAtomValue(enabled ? activeBotTargetsAtom : EMPTY_ACTIVE_BOT_TARGETS_ATOM);
+}
+
+export function useConfiguredBotTargets(enabled = true): ReadonlyArray<ActiveBotTarget> {
+  return useAtomValue(enabled ? configuredBotTargetsAtom : EMPTY_ACTIVE_BOT_TARGETS_ATOM);
 }
 
 export function useActiveBotTarget(): ActiveBotTarget | null {

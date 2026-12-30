@@ -10,6 +10,7 @@ import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/enti
 import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
+  resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatusInput,
   waitsOnlyOnUserAction,
@@ -18,7 +19,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { hasArmedAutoMergePullRequest } from "@t3tools/shared/threadPullRequests";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
 import * as React from "react";
-import { msg, mSource, type M } from "gt-react";
+import { msg, mSource, type M, type Msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
   isAtomCommandInterrupted,
@@ -35,7 +36,7 @@ import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/c
 import type { AsyncResult } from "effect/reactivity";
 import {
   effectiveSnoozed,
-  hasUnseenRunFailure,
+  hasUnseenPermissionDenial,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -839,8 +840,8 @@ export function buildBulkUnpinContextMenuItem(
 }
 
 export interface ThreadStatusPill {
-  /** A `msg()` string; render it through `useMessages()`. */
-  label: string;
+  /** A `msg()` message; render it through `useMessages()`. */
+  label: string | Msg;
   colorClass: string;
   dotClass: string;
   pulse: boolean;
@@ -856,6 +857,7 @@ type ThreadStatusInput = Pick<
   | "interactionMode"
   | "latestRun"
   | "runtime"
+  | "blockedOnThreadWait"
   | "connectionPhase"
   | "remoteWorking"
 > & {
@@ -865,10 +867,9 @@ type ThreadStatusInput = Pick<
   source?:
     | Pick<
         SidebarThreadSummary["source"],
-        "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt"
+        "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt" | "latestRunPermissionDenied"
       >
     | undefined;
-  blockedOnThreadWait?: boolean | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -1245,8 +1246,9 @@ export function resolveWorkingStartedAt(
 
 export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
+  goal?: boolean | undefined;
 }): ThreadStatusPill | null {
-  const { thread } = input;
+  const { thread, goal } = input;
 
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return {
@@ -1257,13 +1259,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  const needsYou = {
+    label: msg("Needs you"),
+    colorClass: "text-indigo-600 dark:text-indigo-300/90",
+    dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
+    pulse: false,
+  };
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return {
-      label: waitsOnlyOnUserAction(thread) ? msg("Needs you") : msg("Awaiting Input"),
-      colorClass: "text-indigo-600 dark:text-indigo-300/90",
-      dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
-      pulse: false,
-    };
+    return waitsOnlyOnUserAction(thread) ? needsYou : { ...needsYou, label: msg("Awaiting Input") };
   }
 
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
@@ -1290,42 +1293,54 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
-  if (
-    thread.remoteWorking ||
-    (thread.runtime?.status === "running" && thread.blockedOnThreadWait !== true) ||
-    thread.runtime?.status === "waiting"
-  ) {
+  const status = resolveThreadListRowStatus(thread);
+  if (status === "preparing" || status === "working") {
     return {
-      label: msg("Working"),
+      label:
+        status === "preparing"
+          ? msg("Setting up")
+          : goal === true
+            ? msg({ context: "thread status: working on a goal" })`Goal`
+            : msg("Working"),
       colorClass: "text-sky-600 dark:text-sky-300/80",
       dotClass: "bg-sky-500 dark:bg-sky-300/80",
       pulse: true,
     };
   }
 
-  if (
-    thread.runtime?.status === "preparing" ||
-    thread.runtime?.status === "starting" ||
-    thread.runtime?.status === "queued"
-  ) {
+  if (status === "limited") {
     return {
-      label: msg("Connecting"),
-      colorClass: "text-sky-600 dark:text-sky-300/80",
-      dotClass: "bg-sky-500 dark:bg-sky-300/80",
-      pulse: true,
+      label: msg({ context: "thread status: usage limited" })`Limited`,
+      colorClass: "text-warning-foreground",
+      dotClass: "bg-warning",
+      pulse: false,
     };
   }
 
+  const autoMerge = {
+    label: msg("Auto-merge"),
+    colorClass: "text-violet-600 dark:text-violet-300/90",
+    dotClass: "bg-violet-500 dark:bg-violet-300/90",
+    pulse: false,
+  };
   const waiting = {
     label: msg("Waiting"),
     colorClass: "text-sidebar-muted-foreground",
     dotClass: "bg-sidebar-muted-foreground",
     pulse: false,
   };
-  if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) return waiting;
+  if (status === "waiting") {
+    if (
+      !(thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) &&
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
+      hasArmedAutoMergePullRequest(thread.pullRequests)
+    ) {
+      return autoMerge;
+    }
+    return waiting;
+  }
 
-  // A failed run goes to the inbox even while background work holds the thread.
-  if (hasUnseenRunFailure(thread)) {
+  if (status === "failed") {
     return {
       label: msg("Failed"),
       colorClass: "text-red-600 dark:text-red-300/90",
@@ -1334,14 +1349,11 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  if (hasUnseenPermissionDenial(thread)) return needsYou;
+
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) {
     if (hasArmedAutoMergePullRequest(thread.pullRequests)) {
-      return {
-        label: msg("Auto-merge"),
-        colorClass: "text-violet-600 dark:text-violet-300/90",
-        dotClass: "bg-violet-500 dark:bg-violet-300/90",
-        pulse: false,
-      };
+      return autoMerge;
     }
     return waiting;
   }

@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  ComposerContextId,
   EventId,
   type ChatAttachment,
   ChatAttachmentId,
@@ -13,14 +14,17 @@ import {
   NodeId,
   OrchestratorMcpFailure,
   OrchestrationMessageContext,
+  type OrchestrationV2Run,
   OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
+  PlanId,
   type Project,
   type TaskFolder,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -33,6 +37,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -195,6 +200,27 @@ const seedProjects = (projects: ReadonlyArray<Project>) =>
             updatedAt: project.updatedAt,
           },
         }),
+      );
+      yield* Effect.forEach(
+        projects.filter((project) => project.archivedAt != null),
+        (project, index) =>
+          store.apply({
+            sequence: projects.length + index + 1,
+            eventId: EventId.make(`archive-project:${project.id}`),
+            aggregateKind: "project",
+            aggregateId: project.id,
+            occurredAt: project.updatedAt,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            type: "project.meta-updated",
+            payload: {
+              projectId: project.id,
+              archivedAt: project.archivedAt,
+              updatedAt: project.updatedAt,
+            },
+          }),
       );
     }),
   ).pipe(Layer.provide(ProjectStore.layer));
@@ -359,6 +385,8 @@ const makeLaptop = (
   dropImportRequests?: Ref.Ref<number>,
   // Records every import call's arguments, so a test can read what the move actually sent.
   capturedImportInputs?: Ref.Ref<ReadonlyArray<unknown>>,
+  // An import argument the box is too old to know.
+  unknownImportArgument?: string,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -374,6 +402,7 @@ const makeLaptop = (
       lostImportReplies === undefined &&
       dropImportRequests === undefined &&
       capturedImportInputs === undefined &&
+      unknownImportArgument === undefined &&
       !suppressImportRun
         ? PeerForwarding.layer
         : Layer.effect(
@@ -383,20 +412,31 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) =>
-                  (dropImportRequests !== undefined && tool.name === "t3_thread_import"
-                    ? Ref.getAndUpdate(dropImportRequests, (count) => Math.max(0, count - 1)).pipe(
-                        Effect.flatMap((count) =>
-                          count > 0
-                            ? Effect.fail(
-                                new OrchestratorMcpFailure({
-                                  code: "orchestration_error",
-                                  message: "The linked environment stopped answering.",
-                                }),
-                              )
-                            : peer.call(scope, tool, environmentId, input),
-                        ),
+                  (tool.name === "t3_thread_import" &&
+                  unknownImportArgument !== undefined &&
+                  Predicate.hasProperty(input, unknownImportArgument)
+                    ? Effect.fail(
+                        new OrchestratorMcpFailure({
+                          code: "invalid_request",
+                          message: `Invalid parameters for tool 't3_thread_import': Unknown argument "${unknownImportArgument}". Accepted arguments: source, messages.`,
+                        }),
                       )
-                    : peer.call(scope, tool, environmentId, input)
+                    : dropImportRequests !== undefined && tool.name === "t3_thread_import"
+                      ? Ref.getAndUpdate(dropImportRequests, (count) =>
+                          Math.max(0, count - 1),
+                        ).pipe(
+                          Effect.flatMap((count) =>
+                            count > 0
+                              ? Effect.fail(
+                                  new OrchestratorMcpFailure({
+                                    code: "orchestration_error",
+                                    message: "The linked environment stopped answering.",
+                                  }),
+                                )
+                              : peer.call(scope, tool, environmentId, input),
+                          ),
+                        )
+                      : peer.call(scope, tool, environmentId, input)
                   ).pipe(
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && capturedImportInputs !== undefined
@@ -411,6 +451,7 @@ const makeLaptop = (
                         ? { ...result, runId: null }
                         : result,
                     ),
+                    Effect.result,
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && lostImportReplies !== undefined
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
@@ -429,6 +470,7 @@ const makeLaptop = (
                           )
                         : Effect.void,
                     ),
+                    Effect.flatMap(Effect.fromResult),
                   ),
               });
             }),
@@ -867,26 +909,66 @@ const appendHistoryMessage = (
     readonly context?: OrchestrationMessageContext;
   },
 ) =>
-  env.projections.apply({
-    id: EventId.make(`event:${input.id}`),
-    type: "message.updated",
-    threadId,
-    occurredAt: input.at,
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
-      id: MessageId.make(input.id),
-      threadId,
-      runId: null,
-      nodeId: null,
-      role: "user",
-      text: input.text,
-      ...(input.context === undefined ? {} : { context: input.context }),
-      attachments: input.attachments ?? [],
-      streaming: false,
-      createdAt: input.at,
-      updatedAt: input.at,
-    },
+  Effect.gen(function* () {
+    const projection = yield* env.orchestrator.getThreadProjection(threadId);
+    const nextOrdinal =
+      projection.turnItems.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
+    const messageId = MessageId.make(input.id);
+    yield* env.sink.write({
+      events: [
+        {
+          id: EventId.make(`event:${input.id}`),
+          type: "message.updated",
+          threadId,
+          occurredAt: input.at,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: messageId,
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            text: input.text,
+            ...(input.context === undefined ? {} : { context: input.context }),
+            attachments: input.attachments ?? [],
+            streaming: false,
+            createdAt: input.at,
+            updatedAt: input.at,
+          },
+        },
+        {
+          id: EventId.make(`event:turn-item:${input.id}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: input.at,
+          payload: {
+            id: TurnItemId.make(`turn-item:${input.id}`),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: nextOrdinal,
+            type: "user_message",
+            status: "completed",
+            title: null,
+            createdBy: "user",
+            creationSource: "web",
+            messageId,
+            inputIntent: "turn_start",
+            text: input.text,
+            ...(input.context === undefined ? {} : { context: input.context }),
+            attachments: input.attachments ?? [],
+            startedAt: input.at,
+            completedAt: input.at,
+            updatedAt: input.at,
+          },
+        },
+      ],
+    });
   });
 
 /** Writes a source attachment where the move reads it. */
@@ -1133,7 +1215,7 @@ it.live("packs before uploading history attachments, so a failed pack uploads no
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("converts structured composer context to text when a thread moves", () =>
+it.live("preserves structured composer context when a thread moves", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
@@ -1177,9 +1259,236 @@ it.live("converts structured composer context to text when a thread moves", () =
       if (moved.state !== "departed") return;
       const there = yield* idle(destination.orchestrator, moved.threadId);
       const history = there.messages.find((message) => message.text.includes("CONTEXT_MARKER"));
-      expect(history?.text).toContain("name: t3-fork-sync");
-      expect(history?.text).toContain("path: src/login.ts");
-      expect(history?.text).not.toContain("ctx-skill");
+      expect(history?.context).toEqual(context);
+      expect(
+        there.turnItems.find(
+          (item) => item.type === "user_message" && item.text.includes("CONTEXT_MARKER"),
+        ),
+      ).toMatchObject({ context });
+      expect(history?.text).toBe("CONTEXT_MARKER: use these.");
+      const firstTurn = (yield* Ref.get(turns)).at(-1);
+      expect(firstTurn?.text).toContain("CONTEXT_MARKER: use these.");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("picks the active clone of the fork over its upstream and an archived clone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+      const oldRepo = path.join(root, "old");
+      yield* git(root, ["clone", "--quiet", origin, oldRepo]);
+      yield* git(oldRepo, ["remote", "set-url", "origin", forgeUrl]);
+      const upstream = path.join(root, "upstream");
+      const upstreamUrl = "https://github.com/company/handoff-app.git";
+      yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
+      yield* git(root, ["clone", "--quiet", origin, upstream]);
+      yield* git(upstream, ["remote", "set-url", "origin", upstreamUrl]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const active = projectAt("project:box", boxRepo);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
+        projectAt("project:upstream", upstream),
+        active,
+        { ...projectAt("project:old", oldRepo), title: "old", archivedAt: active.updatedAt },
+      ]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopRepo);
+
+      expect(yield* a.handoff.options(threadId)).toEqual([
+        {
+          environmentId: box.environmentId,
+          label: "Box",
+          projectId: "project:box",
+          reason: null,
+        },
+      ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move to an older machine leaves the context behind, not the messages", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        laptopTurns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "messageContext",
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      const seeded = yield* a.orchestrator.getThreadProjection(threadId);
+      const asked = seeded.turnItems.find((item) => item.type === "user_message")!;
+      const lastOrdinal = Math.max(...seeded.turnItems.map((item) => item.ordinal));
+      const now = yield* DateTime.now;
+      // All of the text fits in a move, but not together with the excerpt.
+      const messages = [
+        ...Array.from({ length: 207 }, (_, index) => ({
+          text: `HISTORY_${index} `.padEnd(20_000, "a"),
+        })),
+        {
+          text: "Explain [Terminal](t3-context://v1/terminal/excerpt)",
+          context: {
+            version: 1 as const,
+            records: [
+              {
+                version: 1 as const,
+                kind: "terminal" as const,
+                contextId: ComposerContextId.make("excerpt"),
+                label: "Terminal",
+                terminalId: "terminal",
+                terminalLabel: "Terminal",
+                lineStart: 1,
+                lineEnd: 1,
+                text: "x".repeat(64_000),
+              },
+            ],
+          },
+        },
+      ];
+      yield* a.sink.write({
+        events: messages.map((message, index) => ({
+          type: "turn-item.updated" as const,
+          id: EventId.make(`event:older:${index}`),
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...asked,
+            ...message,
+            id: TurnItemId.make(`turn-item:older:${index}`),
+            messageId: MessageId.make(`message:older:${index}`),
+            ordinal: lastOrdinal + index + 1,
+          },
+        })),
+      });
+
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      if (moved.state !== "departed") return yield* Effect.die("the thread did not move");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      const arrived = new Set(there.messages.map(({ text }) => text));
+      expect(messages.filter(({ text }) => !arrived.has(text))).toEqual([]);
+      const [firstTurn] = yield* Ref.get(boxTurns);
+      expect(firstTurn?.text).toContain("T3 Code on this machine is older");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a thread moves with the conversation it shows, across forks and rewinds", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      const forkId = ThreadId.make("thread:laptop-login:fork");
+      const send = Effect.fnUntraced(function* (id: ThreadId, text: string) {
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:send:${text}`),
+          threadId: id,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        return (yield* idle(a.orchestrator, id)).runs.at(-1)!;
+      });
+      // What "Edit from here" records for each turn it takes back.
+      const rewind = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`event:rewind:${run.id}`),
+              threadId: run.threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "rolled_back", completedAt: now },
+            },
+          ],
+        });
+      });
+      const moved = Effect.fnUntraced(function* (id: ThreadId) {
+        const handoff = yield* a.handoff.start({ threadId: id, environmentId: box.environmentId });
+        if (handoff.state !== "departed") return yield* Effect.die("the thread did not move");
+        const { messages } = yield* idle(b.orchestrator, handoff.threadId);
+        return messages.flatMap((message) =>
+          message.runId === null ? [`${message.role}: ${message.text}`] : [],
+        );
+      });
+
+      yield* createThread(a, laptopRepo);
+      yield* send(threadId, "BEFORE_FORK");
+      const later = yield* send(threadId, "REWOUND_AFTER_FORK");
+      yield* a.orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("command:fork:laptop-login"),
+        sourceThreadId: threadId,
+        targetThreadId: forkId,
+        sourcePoint: { type: "run", runId: later.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* rewind(later);
+      yield* send(forkId, "IN_FORK");
+      const planTime = yield* DateTime.now;
+      const projection = yield* a.orchestrator.getThreadProjection(forkId);
+      const replied = projection.turnItems.find((item) => item.type === "assistant_message")!;
+      const lastOrdinal = Math.max(...projection.turnItems.map((item) => item.ordinal));
+      yield* a.sink.write({
+        events: Array.from({ length: 1_995 }, (_, index) => ({
+          type: "turn-item.updated" as const,
+          id: EventId.make(`event:plan:${index}`),
+          threadId: forkId,
+          occurredAt: planTime,
+          payload: {
+            ...replied,
+            id: TurnItemId.make(`turn-item:plan:${index}`),
+            nativeItemRef: null,
+            ordinal: lastOrdinal + index + 1,
+            type: "proposed_plan" as const,
+            planId: PlanId.make(`plan:${index}`),
+            markdown: "A plan that is not part of the conversation.",
+            streaming: false,
+            startedAt: planTime,
+            completedAt: planTime,
+            updatedAt: planTime,
+          },
+        })),
+      });
+      yield* rewind(yield* send(forkId, "REWOUND_IN_FORK"));
+
+      const reply = "assistant: laptop replied.";
+      // A fork keeps showing a turn its source rewound later, so that turn moves too.
+      expect(yield* moved(forkId)).toEqual([
+        "user: BEFORE_FORK",
+        reply,
+        "user: REWOUND_AFTER_FORK",
+        reply,
+        "user: IN_FORK",
+        reply,
+      ]);
+      expect(yield* moved(threadId)).toEqual(["user: BEFORE_FORK", reply]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

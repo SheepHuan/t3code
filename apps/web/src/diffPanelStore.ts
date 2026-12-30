@@ -23,9 +23,9 @@ import {
 } from "@t3tools/contracts";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 
-import { resolveStorage } from "./lib/storage";
+import { createTabMergedStorage } from "./lib/storage";
 
 export interface ToolCallDiffTarget {
   readonly threadId: ThreadId;
@@ -136,6 +136,17 @@ function withScope(
   };
 }
 
+const diffPanelStorage = createTabMergedStorage();
+
+/** Saves all of the thread's picks: a commit or base ref means nothing in another repository. */
+function setThread(
+  ref: ScopedThreadRef,
+  update: (state: DiffPanelStoreState) => Partial<DiffPanelStoreState>,
+): void {
+  diffPanelStorage.claim(scopedThreadKey(ref));
+  useDiffPanelStore.setState(update);
+}
+
 export const useDiffPanelStore = create<DiffPanelStoreState>()(
   persist(
     (set, get) => ({
@@ -151,11 +162,15 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
-      selectGitScope: (ref, scope) => set((state) => withScope(state, ref, scope)),
-      selectDefaultScope: (ref) => set((state) => withScope(state, ref, state.defaultScope)),
-      setDefaultScope: (defaultScope) => set({ defaultScope }),
+      selectGitScope: (ref, scope) => setThread(ref, (state) => withScope(state, ref, scope)),
+      selectDefaultScope: (ref) =>
+        setThread(ref, (state) => withScope(state, ref, state.defaultScope)),
+      setDefaultScope: (defaultScope) => {
+        diffPanelStorage.claim("defaultScope");
+        set({ defaultScope });
+      },
       selectBranchBaseRef: (ref, baseRef) =>
-        set((state) => {
+        setThread(ref, (state) => {
           const threadKey = repositoryDiffKey(
             ref,
             state.selectedRepositoryByThreadKey[scopedThreadKey(ref)],
@@ -173,7 +188,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           };
         }),
       selectToolCall: (ref, target) =>
-        set((state) => ({
+        setThread(ref, (state) => ({
           byThreadKey: {
             ...state.byThreadKey,
             [repositoryDiffKey(ref, state.selectedRepositoryByThreadKey[scopedThreadKey(ref)])]: {
@@ -183,7 +198,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           },
         })),
       selectTurn: (ref, turnId, filePath) =>
-        set((state) => {
+        setThread(ref, (state) => {
           const threadKey = repositoryDiffKey(
             ref,
             state.selectedRepositoryByThreadKey[scopedThreadKey(ref)],
@@ -210,7 +225,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           };
         }),
       selectTurnRepository: (ref, turnId, repository) =>
-        set((state) => {
+        setThread(ref, (state) => {
           const threadKey = repositoryDiffKey(
             ref,
             state.selectedRepositoryByThreadKey[scopedThreadKey(ref)],
@@ -230,7 +245,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           };
         }),
       selectCommit: (ref, sha, options: Parameters<DiffPanelStoreState["selectCommit"]>[2]) =>
-        set((state) => {
+        setThread(ref, (state) => {
           const threadKey = repositoryDiffKey(
             ref,
             state.selectedRepositoryByThreadKey[scopedThreadKey(ref)],
@@ -255,7 +270,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
           };
         }),
       selectGitRepository: (ref, repositoryPath) =>
-        set((state) => ({
+        setThread(ref, (state) => ({
           gitRepositoryPathByThreadKey: withGitRepositoryPath(
             state.gitRepositoryPathByThreadKey,
             scopedThreadKey(ref),
@@ -270,22 +285,20 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         );
         const previous = state.byThreadKey[threadKey];
         const latestTurnId = availableTurnIds[0];
-        if (
-          previous?.kind !== "turn" ||
-          latestTurnId === undefined ||
-          availableTurnIds.includes(previous.turnId)
-        ) {
+        if (previous?.kind !== "turn" || availableTurnIds.includes(previous.turnId)) return;
+        if (latestTurnId === undefined) {
+          setThread(ref, () => withScope(state, ref, state.defaultScope));
           return;
         }
-        set({
+        setThread(ref, () => ({
           byThreadKey: {
             ...state.byThreadKey,
             [threadKey]: { ...previous, turnId: latestTurnId },
           },
-        });
+        }));
       },
       removeThread: (ref) =>
-        set((state) => {
+        setThread(ref, (state) => {
           const threadKey = scopedThreadKey(ref);
           const belongsToThread = (key: string) =>
             key === threadKey || key.startsWith(`${threadKey}:repository:`);
@@ -312,9 +325,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
     {
       name: "t3code:diff-panel-state:v1",
       version: 2,
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
+      storage: diffPanelStorage,
       partialize: (state) => ({
         selectedRepositoryByThreadKey: state.selectedRepositoryByThreadKey,
         byThreadKey: state.byThreadKey,
@@ -330,13 +341,22 @@ interface DiffPanelSessionStoreState {
   // Null follows the diffIgnoreWhitespace setting until the panel toggle is used.
   ignoreWhitespace: boolean | null;
   setIgnoreWhitespace: (ignoreWhitespace: boolean) => void;
+  previewPathByScopeKey: Record<string, string>;
+  setPreviewPath: (scopeKey: string, path: string) => void;
 }
 
-// Session-only so the whitespace toggle survives right-panel switches without
-// changing reload defaults.
+// Session-only so the whitespace toggle and selected preview file survive right-panel switches
+// without changing reload defaults.
 export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((set) => ({
   ignoreWhitespace: null,
   setIgnoreWhitespace: (ignoreWhitespace) => set({ ignoreWhitespace }),
+  previewPathByScopeKey: {},
+  setPreviewPath: (scopeKey, path) =>
+    set((state) =>
+      state.previewPathByScopeKey[scopeKey] === path
+        ? state
+        : { previewPathByScopeKey: { ...state.previewPathByScopeKey, [scopeKey]: path } },
+    ),
 }));
 
 export function selectThreadDiffPanelSelection(

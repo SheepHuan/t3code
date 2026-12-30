@@ -1,12 +1,15 @@
 import { assert, it } from "@effect/vitest";
 import {
+  MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   TextGenerationError,
   ThreadId,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -352,6 +355,7 @@ it.effect("reads capabilities from the loaded adapter once it has loaded", () =>
     const adapter = yield* makeLazyProviderAdapter({
       instanceId: INSTANCE_ID,
       driver: DRIVER,
+      hasReadSteers: true,
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => Promise.resolve(),
       create: () =>
@@ -362,12 +366,23 @@ it.effect("reads capabilities from the loaded adapter once it has loaded", () =>
             driver: DRIVER,
             getCapabilities: () => Effect.succeed(loadedCapabilities),
             planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+            readSteers: ({ steers }) => Effect.succeed(steers.map((steer) => steer.messageId)),
             openSession: () => Effect.succeed({} as ProviderAdapterSessionRuntime),
           });
         }),
     });
 
     assert.strictEqual(loadAttempts, 0);
+    // A restarted server asks before any session has loaded the adapter.
+    const messageId = MessageId.make("steer");
+    assert.deepStrictEqual(
+      yield* adapter.readSteers!({
+        cwd: null,
+        providerThread: {} as OrchestrationV2ProviderThread,
+        steers: [{ providerTurnId: ProviderTurnId.make("turn"), messageId }],
+      }),
+      [messageId],
+    );
     assert.deepStrictEqual(yield* adapter.getCapabilities(), loadedCapabilities);
     assert.deepStrictEqual(yield* adapter.getCapabilities(), loadedCapabilities);
     assert.strictEqual(loadAttempts, 1);

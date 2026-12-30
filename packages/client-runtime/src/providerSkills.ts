@@ -122,10 +122,8 @@ function addSkillNamesAndAliases(target: Set<string>, skill: SlashMenuProviderSk
 }
 
 /**
- * Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are.
- * Disabled or out-of-scope managed skills also hide stale external-export slash commands unless an enabled
- * skill claims the same name. Providers whose same-named commands run natively keep enabled ones, and
- * `dedupeSlashMenuItems` drops the skill instead.
+ * Hides Claude Code's skill-backed native commands and stale disabled managed-skill commands unless
+ * an enabled skill claims the name; deduplicates repeated Pi command names (first wins).
  */
 export function getProviderSlashCommandsForSlashMenu(
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
@@ -133,6 +131,13 @@ export function getProviderSlashCommandsForSlashMenu(
   driver: ServerProvider["driver"],
   showSkillsInSlashMenu = true,
 ): ReadonlyArray<ServerProviderSlashCommand> {
+  const seenNames = new Set<string>();
+  const commands = slashCommands.filter(({ name }) => {
+    if (seenNames.has(name)) return false;
+    seenNames.add(name);
+    return true;
+  });
+
   const enabledSkillNames = new Set<string>();
   for (const skill of skills) {
     if (skill.enabled) {
@@ -157,9 +162,9 @@ export function getProviderSlashCommandsForSlashMenu(
 
   if (showSkillsInSlashMenu && getProviderClient(driver)?.nativeCommandsShadowSkills) {
     if (blockedManagedCommandNames.size === 0) {
-      return slashCommands;
+      return commands;
     }
-    return slashCommands.filter(
+    return commands.filter(
       (command) => !blockedManagedCommandNames.has(command.name.trim().toLowerCase()),
     );
   }
@@ -170,9 +175,7 @@ export function getProviderSlashCommandsForSlashMenu(
       addSkillNamesAndAliases(hiddenCommandNames, skill);
     }
   }
-  return slashCommands.filter(
-    (command) => !hiddenCommandNames.has(command.name.trim().toLowerCase()),
-  );
+  return commands.filter((command) => !hiddenCommandNames.has(command.name.trim().toLowerCase()));
 }
 
 export function dedupeSlashMenuItems<
@@ -260,8 +263,22 @@ function hasCurrentProviderWorkspaceSnapshot(
 // The agent reloads skills on these, but the composer's per-cwd skill list is cached separately.
 const SKILL_RELOAD_COMMANDS = new Set(["/reload-skills", "/reload-plugins"]);
 
-export function isSkillReloadCommand(prompt: string): boolean {
+function isSkillReloadCommand(prompt: string): boolean {
   return SKILL_RELOAD_COMMANDS.has(prompt.trim().toLowerCase());
+}
+
+/** The provider refresh a sent message calls for, or null when it does not reload skills. */
+export function skillReloadRefresh(sent: {
+  readonly prompt: string;
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId | null | undefined;
+  readonly cwd: string | null | undefined;
+}) {
+  const { environmentId, instanceId, cwd } = sent;
+  if (!instanceId || !cwd || !isSkillReloadCommand(sent.prompt)) {
+    return null;
+  }
+  return { environmentId, input: { instanceId, cwd, fresh: true } };
 }
 
 export function resolveProviderSkillsForCwd(

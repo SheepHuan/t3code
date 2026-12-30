@@ -330,7 +330,7 @@ export function buildComposerModelItems(
     driverKind: option.providerDriver,
     providerDisplayName: option.providerLabel,
     ...(environmentLabel ? { environmentLabel } : {}),
-  })).map(({ option, environmentId, environmentLabel }) => {
+  })).map(({ candidate: { option, environmentId, environmentLabel }, searchText }) => {
     const providerDetail = option.subtitle
       ? `${option.providerLabel} · ${option.subtitle}`
       : option.providerLabel;
@@ -345,6 +345,7 @@ export function buildComposerModelItems(
       option,
       label: option.label,
       description: environmentLabel ? `${environmentLabel} · ${providerDetail}` : providerDetail,
+      modelSearchText: searchText,
     };
   });
 }

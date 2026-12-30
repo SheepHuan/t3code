@@ -56,7 +56,7 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
             ],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Fallback model"
         onInstanceModelChange={(_, selected) => setModel(selected)}
       />
     </>
@@ -131,7 +131,7 @@ function MultiSelectPicker() {
             ],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Choose model"
         onInstanceModelChange={(_, selected) => {
           setSelectedModels(undefined);
           setModel(selected);
@@ -143,7 +143,7 @@ function MultiSelectPicker() {
 
 it("toggles multiple models with Shift, Command, or Control on click and Enter", async () => {
   await using screen = await render(<MultiSelectPicker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Original model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   const selected = screen.getByRole("status", { name: "Selected models" });
   const originalOption = page.getByRole("option", { name: /Original model/ });
@@ -206,7 +206,7 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
   await expect.element(search).not.toBeInTheDocument();
 
   // A disabled model cannot join the multi-selection.
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Target model" }).click();
   await expect.element(search).toBeVisible();
   await search.fill("Disabled");
   await expect.element(disabledOption).toBeVisible();
@@ -223,7 +223,7 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
 
 it("keeps composition keys out of model selection and dismissal", async () => {
   await using screen = await render(<Picker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   await search.fill("Target");
   await expect.element(page.getByRole("option", { name: /Target model/ })).toBeVisible();
@@ -250,7 +250,7 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect
     .element(screen.getByRole("status", { name: "Selected model" }))
     .toHaveTextContent("target");
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Target model" }).click();
   await expect.element(search).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
@@ -309,14 +309,14 @@ it("keeps docked model rows horizontally stable without spurious overflow on 6 r
             [secondInstanceId, tenModels],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Choose model"
         onInstanceModelChange={() => {}}
       />
     );
   }
 
   await using _screen = await render(<DockedPicker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Choose model: Codex Model 1" }).click();
   const firstCodexOption = page.getByRole("option", { name: /Codex Model 1\b/ });
   await expect.element(firstCodexOption).toBeVisible();
   const listbox = page.getByRole("listbox").element();
@@ -390,7 +390,7 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
 
   const trigger = popout.document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Choose model"]',
+    'button[aria-label="Fallback model: Original model"]',
   );
   if (trigger === null) throw new Error("expected model picker trigger in pop-out");
   await act(() => trigger.click());

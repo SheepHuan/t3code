@@ -26,4 +26,25 @@ it("tells when the only matching active threads are on other environments", () =
   expect(search("deploy")).toEqual({ candidates: [], matchesElsewhere: true });
   expect(search("old plan")).toEqual({ candidates: [], matchesElsewhere: false });
   expect(search("release")).toEqual({ candidates: [threads[0]], matchesElsewhere: false });
+  expect(threadLinkMatcher("demo redirect login")("Fix login redirect demo")).toBeTruthy();
+});
+
+it("lists a phrase match before a newer thread that only shares the words", () => {
+  const environmentId = EnvironmentId.make("environment-here");
+  const phrase = {
+    environmentId,
+    title: "Fix login",
+    archivedAt: null,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const words = {
+    environmentId,
+    title: "Login fix",
+    archivedAt: null,
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  };
+  const matches = threadLinkMatcher("fix login");
+  expect(
+    threadLinkCandidates([words, phrase], environmentId, ({ title }) => matches(title)).candidates,
+  ).toEqual([phrase, words]);
 });

@@ -18,6 +18,7 @@ import {
 } from "./presentation";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { relayEnvironmentDiscovery } from "./relay";
+import { uncheckedProvidersByEnvironmentAtom } from "./server";
 import { usePreparedConnection } from "./session";
 
 export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
@@ -62,6 +63,10 @@ export function useEnvironmentProviders() {
   return useAtomValue(environmentPresentations.providersByEnvironmentAtom);
 }
 
+/** Providers T3 Code could update, by environment, whose latest version it could not look up. */
+export function useUncheckedProviders() {
+  return useAtomValue(uncheckedProvidersByEnvironmentAtom);
+}
 export function readEnvironmentProviders(environmentId: EnvironmentId) {
   return appAtomRegistry
     .get(environmentPresentations.providersByEnvironmentAtom)

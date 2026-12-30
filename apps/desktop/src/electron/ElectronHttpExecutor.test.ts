@@ -74,7 +74,7 @@ function startDownload(onDisk: string, release = RELEASE) {
     ]);
     return request as { request: FakeRequest; headers: Record<string, string> };
   };
-  const interruptAfterWriting = async (body: string, error?: string) => {
+  const interruptAfterWriting = async (body: string, failure?: Error) => {
     const [{ request }] = await first;
     const response = startResponse(request, 200, { "content-length": String(release.length) });
     const fileOut = createWriteStream.mock.results[0]!.value as NodeFS.WriteStream;
@@ -83,11 +83,8 @@ function startDownload(onDisk: string, release = RELEASE) {
     await committed;
     const closed = NodeEvents.EventEmitter.once(fileOut, "close");
     const retry = nextRequest();
-    if (error) {
-      response.emit("error", new Error(error));
-    } else {
-      await vi.advanceTimersByTimeAsync(60_000);
-    }
+    if (failure) response.emit("error", failure);
+    else await vi.advanceTimersByTimeAsync(60_000);
     await closed;
     await vi.advanceTimersByTimeAsync(2_000);
     return retry;
@@ -174,25 +171,30 @@ describe("ElectronHttpExecutor idle timeout", () => {
   it.each([
     {
       name: "resumes a stalled download from the bytes already written",
-      error: undefined,
+      failure: undefined,
       retry: { status: 206, headers: { "content-range": RESUMED_RANGE }, body: "world" },
     },
     {
       name: "resumes after Electron closes the connection mid-download",
-      error: "net::ERR_CONNECTION_CLOSED",
+      failure: new Error("net::ERR_CONNECTION_CLOSED"),
       retry: { status: 206, headers: { "content-range": RESUMED_RANGE }, body: "world" },
     },
     {
       name: "replaces partial bytes when the server ignores Range after a reset",
-      error: "net::ERR_CONNECTION_RESET",
+      failure: new Error("net::ERR_CONNECTION_RESET"),
       retry: { status: 200, headers: {}, body: LARGE_RELEASE },
     },
-  ])("$name", async ({ error, retry: { status, headers, body } }) => {
+    {
+      name: "resumes a truncated response from the bytes already written",
+      failure: new Error("net::ERR_CONTENT_LENGTH_MISMATCH"),
+      retry: { status: 206, headers: { "content-range": RESUMED_RANGE }, body: "world" },
+    },
+  ])("$name", async ({ failure, retry: { status, headers, body } }) => {
     using download = startDownload("", LARGE_RELEASE);
 
     const { request: unanswered, headers: first } = await download.interruptAfterWriting(
       PREFIX,
-      error,
+      failure,
     );
     expect(first.Range).toBe(`bytes=${PREFIX.length}-`);
     // A retry that fails before any response still resumes after the bytes the first one wrote.

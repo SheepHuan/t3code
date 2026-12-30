@@ -24,6 +24,7 @@ import {
   captureAssistantTextSelection,
   captureSelectedLinkRange,
   resolveSelectedLinkUrl,
+  withCiteClick,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -66,7 +67,7 @@ export function AssistantSelectionToolbar({
       Parameters<typeof resolveSelectionToolbarPosition>[0],
       "bounds" | "selection" | "anchorLeft"
     >;
-    sourceAnchor: AssistantCitationSourceAnchor | null;
+    sourceAnchor: (AssistantCitationSourceAnchor & { range: Range }) | null;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -250,12 +251,12 @@ export function AssistantSelectionToolbar({
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = () => {
+  const cite = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (
       tooLong ||
       !selection.citation ||
       !selection.sourceAnchor ||
-      !onCite?.(selection.citation, selection.sourceAnchor)
+      !onCite?.(selection.citation, withCiteClick(selection.sourceAnchor, event))
     ) {
       return false;
     }

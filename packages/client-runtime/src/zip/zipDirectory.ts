@@ -65,16 +65,27 @@ export function checkZipDirectory(bytes: ArrayBuffer, entryLimit = 2048) {
     throw new ZipError({ code: "zip-unreadable" });
   let records = 0;
   let encrypted = false;
+  // Windows PowerShell's Compress-Archive separates folders with `\`. In other archives it can be
+  // part of a file name, or half of a Shift JIS or GBK character.
+  let backslashPaths = true;
   for (let offset = directoryEnd - directorySize; offset < directoryEnd;) {
     if (offset + 46 > directoryEnd || view.getUint32(offset, true) !== 0x02014b50)
       throw new ZipError({ code: "zip-directory-damaged" });
     if (++records > entryLimit) throw new ZipError({ code: "archive-too-many-entries" });
-    encrypted ||= (view.getUint16(offset + 8, true) & 1) !== 0;
+    const flags = view.getUint16(offset + 8, true);
+    encrypted ||= (flags & 1) !== 0;
     const nameLength = view.getUint16(offset + 28, true);
     if (nameLength > 1024) throw new ZipError({ code: "archive-path-too-long" });
-    offset +=
-      46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
-    if (offset > directoryEnd) throw new ZipError({ code: "zip-directory-damaged" });
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const nextOffset = offset + 46 + nameLength + extraLength + commentLength;
+    if (nextOffset > directoryEnd) throw new ZipError({ code: "zip-directory-damaged" });
+    const name = new Uint8Array(bytes, offset + 46, nameLength);
+    backslashPaths &&=
+      view.getUint8(offset + 5) === 0 &&
+      !name.includes(0x2f) &&
+      ((flags & 0x0800) !== 0 || name.every((byte) => byte < 0x80));
+    offset = nextOffset;
   }
-  return { encrypted };
+  return { encrypted, backslashPaths };
 }

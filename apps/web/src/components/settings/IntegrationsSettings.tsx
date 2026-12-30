@@ -124,7 +124,7 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { ApksimBetaRow } from "./LabsSettingsPanel";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -1977,6 +1977,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
 
 export function BrowserSettingsPanel() {
   const t = useUiTranslation();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const desktopOnly = !isElectron;
@@ -1987,7 +1988,7 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser-agent-access" title={t("Agent access")}>
         <AgentBrowserAccessSetting />
       </SettingsSection>
-      <SettingsSection id="browser" title={t("Browsing")}>
+      <SettingsSection {...subsection("browser")}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
@@ -2014,7 +2015,7 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser-connected-browsers" title={gt`Connected browsers`}>
         <ConnectedBrowsersSettings />
       </SettingsSection>
-      <SettingsSection id="browser-recordings" title={t("Recordings")}>
+      <SettingsSection {...subsection("browser-recordings")}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
           <BrowserRecordingInputSettings disabled={desktopOnly} />

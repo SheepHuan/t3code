@@ -1,5 +1,6 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomValue } from "@effect/atom-react";
+import { modelMentionSlugCandidates } from "@t3tools/client-runtime/composer-model-mentions";
 import type { EnvironmentId, PeerModelCatalogEntry, ProviderDriverKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -13,6 +14,8 @@ import { ProviderInstanceIcon, providerLogoColor } from "./ProviderInstanceIcon"
 import { getDisplayModelName } from "./providerIconUtils";
 
 interface ModelMentionPresentation {
+  /** The known model the mention names, which may leave a closing quote or `’s` of it as text. */
+  readonly slug: string;
   readonly label: string;
   readonly providerLabel: string;
   readonly environmentLabel?: string;
@@ -24,6 +27,7 @@ interface ModelMentionPresentation {
 
 function presentationsEqual(left: ModelMentionPresentation, right: ModelMentionPresentation) {
   return (
+    left.slug === right.slug &&
     left.label === right.label &&
     left.providerLabel === right.providerLabel &&
     left.environmentLabel === right.environmentLabel &&
@@ -41,7 +45,10 @@ const modelMentionPresentationAtom = Atom.family((key: string) =>
     if (!environmentId) return null;
     const config = get(serverEnvironment.configValueAtom(environmentId as EnvironmentId));
     const provider = config?.providers.find((candidate) => candidate.instanceId === instanceId);
-    const option = provider?.models.find((candidate) => candidate.slug === model);
+    const slugs = modelMentionSlugCandidates(model);
+    const option = slugs
+      .map((slug) => provider?.models.find((candidate) => candidate.slug === slug))
+      .find((candidate) => candidate !== undefined);
     if (!config || !provider || !option) return null;
     const [entry] = brandProviderInstanceEntries(
       deriveProviderInstanceEntries([provider]),
@@ -49,6 +56,7 @@ const modelMentionPresentationAtom = Atom.family((key: string) =>
     );
     if (!entry) return null;
     const next: ModelMentionPresentation = {
+      slug: option.slug,
       label: getDisplayModelName(option),
       providerLabel: option.subProvider ?? entry.displayName,
       driverKind: entry.driverKind,
@@ -119,10 +127,14 @@ function remotePresentationFromCatalog(
 ): ModelMentionPresentation | null {
   const peer = peerCatalogs.find((entry) => entry.environmentId === targetEnvironmentId);
   const provider = peer?.providers.find((entry) => entry.providerInstanceId === instanceId);
-  const option = provider?.models.find((entry) => entry.slug === model);
+  const slugs = modelMentionSlugCandidates(model);
+  const option = slugs
+    .map((slug) => provider?.models.find((entry) => entry.slug === slug))
+    .find((entry) => entry !== undefined);
   if (!peer || !provider || !option) return null;
   const providerDisplayName = provider.displayName?.trim() || provider.providerInstanceId;
   return {
+    slug: option.slug,
     label: getDisplayModelName({
       slug: option.slug,
       name: option.name,
@@ -181,6 +193,8 @@ export function ModelMentionChip(props: {
 
   if (!presentation) return props.source;
   const accent = logoAccent(presentation.driverKind);
+  const tail = props.model.slice(presentation.slug.length);
+  const source = props.source.slice(0, props.source.length - tail.length);
   const chipLabelText = presentation.environmentLabel
     ? `${presentation.label} · ${presentation.environmentLabel}`
     : presentation.label;
@@ -193,7 +207,7 @@ export function ModelMentionChip(props: {
   ) : (
     presentation.label
   );
-  return (
+  const chip = (
     <ContextChipPopover
       kind="neutral"
       accent={accent}
@@ -210,7 +224,7 @@ export function ModelMentionChip(props: {
       label={chipLabel}
       accessibleLabel={t("Model {name}", { name: chipLabelText })}
       triggerLabel={t("Model {name}. Show details", { name: chipLabelText })}
-      copyMarkdown={props.source}
+      copyMarkdown={source}
     >
       <div className="space-y-1 p-2 text-sm">
         <p className="font-medium">{presentation.label}</p>
@@ -229,9 +243,17 @@ export function ModelMentionChip(props: {
           className="font-mono text-xs text-muted-foreground"
           data-privacy={isRemote ? "project" : undefined}
         >
-          {props.source}
+          {source}
         </p>
       </div>
     </ContextChipPopover>
+  );
+  return tail ? (
+    <>
+      {chip}
+      {tail}
+    </>
+  ) : (
+    chip
   );
 }

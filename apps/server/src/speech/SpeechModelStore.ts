@@ -19,7 +19,15 @@ import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "../os-jank.ts";
 import type { SpeechModel } from "./model.ts";
 
-type ModelFile = Pick<SpeechModel, "id" | "filename" | "revision" | "size" | "sha256">;
+type ModelFile = Pick<
+  SpeechModel,
+  "id" | "filename" | "revision" | "size" | "sha256" | "superseded"
+>;
+
+const fileVersion = (model: ModelFile, size: number) =>
+  size === model.size
+    ? { size: model.size, sha256: model.sha256 }
+    : model.superseded?.find((entry) => entry.size === size);
 
 class SpeechModelDownloadError extends Schema.TaggedError<
   SpeechModelDownloadError,
@@ -115,9 +123,9 @@ const make = Effect.gen(function* () {
   // Files whose digest failed, by identity, so status polls stop calling them ready.
   const corrupt = new Map<string, string>();
 
-  const identity = (model: ModelFile, info: FileSystem.File.Info) =>
+  const identity = (sha256: string, info: FileSystem.File.Info) =>
     [
-      model.sha256,
+      sha256,
       info.size,
       Option.getOrUndefined(info.mtime)?.getTime(),
       info.dev,
@@ -128,18 +136,20 @@ const make = Effect.gen(function* () {
 
   const expectedFile = (model: ModelFile, file: string) =>
     statFile(file).pipe(
-      Effect.map((info) =>
-        info?.type === "File" && Number(info.size) === model.size ? info : undefined,
-      ),
+      Effect.map((info) => {
+        if (info?.type !== "File") return undefined;
+        const version = fileVersion(model, Number(info.size));
+        return version ? { info, version } : undefined;
+      }),
     );
 
   const digestMatches = Effect.fn("SpeechModelStore.digest")(
-    function* (model: ModelFile, file: string) {
+    function* (sha256: string, file: string) {
       const hash = NodeCrypto.createHash("sha256");
       yield* fs
         .stream(file)
         .pipe(Stream.runForEach((chunk) => Effect.sync(() => void hash.update(chunk))));
-      return hash.digest("hex") === model.sha256;
+      return hash.digest("hex") === sha256;
     },
     Effect.orElseSucceed(() => false),
   );
@@ -150,19 +160,20 @@ const make = Effect.gen(function* () {
     file: string,
     onVerificationStart?: () => void,
   ) {
-    const info = yield* expectedFile(model, file);
-    if (!info) return undefined;
-    const marker = identity(model, info);
+    const matched = yield* expectedFile(model, file);
+    if (!matched) return undefined;
+    const marker = identity(matched.version.sha256, matched.info);
     if (corrupt.get(file) === marker) return undefined;
     const recorded = yield* fs
       .readFileString(`${file}.verified`)
       .pipe(Effect.orElseSucceed(() => undefined));
     if (recorded === marker) return file;
     onVerificationStart?.();
-    const valid = yield* digestMatches(model, file);
+    const valid = yield* digestMatches(matched.version.sha256, file);
     if (!valid) corrupt.set(file, marker);
     const current = yield* expectedFile(model, file);
-    if (!valid || !current || identity(model, current) !== marker) return undefined;
+    if (!valid || !current || identity(current.version.sha256, current.info) !== marker)
+      return undefined;
     yield* fs.writeFileString(`${file}.verified`, marker, { mode: 0o600 }).pipe(Effect.ignore);
     return file;
   });
@@ -252,13 +263,14 @@ const make = Effect.gen(function* () {
       const linked: string[] = [];
       for (const { file, size } of yield* filesUnder(root)) {
         for (const model of models) {
-          if (model.size !== size || linked.includes(model.id)) continue;
+          const version = fileVersion(model, size);
+          if (!version || linked.includes(model.id)) continue;
           const finalPath = modelPath(model);
           // Pointing at T3 Code's own model folder must not replace a file with a link to itself.
           if ((yield* realPath(file)) === (yield* realPath(finalPath))) continue;
           if (yield* verifiedPath(model, finalPath)) continue;
           const hashed = yield* expectedFile(model, file);
-          if (!hashed || !(yield* digestMatches(model, file))) continue;
+          if (!hashed || !(yield* digestMatches(version.sha256, file))) continue;
           // Staged then renamed, so a failed link never removes the file already installed.
           const staged = `${finalPath}.${yield* random.uuidV4()}.part`;
           // A hard link can also share the model bytes if the filesystem refuses symlinks.
@@ -267,8 +279,8 @@ const make = Effect.gen(function* () {
             Effect.catch(() => fs.link(file, staged).pipe(Effect.as(true))),
           );
           const current = yield* expectedFile(model, staged);
-          const marker = identity(model, hashed);
-          if (!current || identity(model, current) !== marker) {
+          const marker = identity(hashed.version.sha256, hashed.info);
+          if (!current || identity(current.version.sha256, current.info) !== marker) {
             yield* fs.remove(staged, { force: true });
             continue;
           }
@@ -329,14 +341,14 @@ const make = Effect.gen(function* () {
         }
         progress.onVerificationStart?.();
         const complete = yield* expectedFile(model, partialPath);
-        if (!complete || !(yield* digestMatches(model, partialPath)))
+        if (!complete || !(yield* digestMatches(model.sha256, partialPath)))
           return yield* new SpeechModelDownloadError({ modelId: model.id, reason: "verification" });
         yield* fs.rename(partialPath, finalPath);
         yield* fs.remove(`${finalPath}.source`, { force: true }).pipe(Effect.ignore);
         // Rename changes file metadata, so record the verified file's final identity.
         const info = yield* fs.stat(finalPath);
         yield* fs
-          .writeFileString(`${finalPath}.verified`, identity(model, info), { mode: 0o600 })
+          .writeFileString(`${finalPath}.verified`, identity(model.sha256, info), { mode: 0o600 })
           .pipe(Effect.ignore);
         return finalPath;
       }).pipe(
@@ -361,7 +373,9 @@ const make = Effect.gen(function* () {
     isReady: Effect.fn("SpeechModelStore.isReady")((model) =>
       expectedFile(model, modelPath(model)).pipe(
         Effect.map(
-          (info) => info !== undefined && corrupt.get(modelPath(model)) !== identity(model, info),
+          (matched) =>
+            matched !== undefined &&
+            corrupt.get(modelPath(model)) !== identity(matched.version.sha256, matched.info),
         ),
       ),
     ),

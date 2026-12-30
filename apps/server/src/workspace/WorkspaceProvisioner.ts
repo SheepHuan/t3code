@@ -444,17 +444,20 @@ export const layer = Layer.effect(
                           : []),
                         ...(carryBinding?.launchBranch ? [carryBinding.launchBranch] : []),
                       ];
+                      const savedWorktreeHead = yield* git
+                        .findSavedWorktreeHead({ cwd: root.sourcePath, path: carryCwd })
+                        .pipe(Effect.orElseSucceed(() => null));
                       const fallback = yield* resolveMissingCarryBase({
                         sourcePath: root.sourcePath,
                         defaultBaseRef: root.defaultBaseRef,
                         verifiedSourceBranches,
                         snapshotResource,
+                        savedWorktreeHead,
                         git: missingCarryGitOps,
                       });
                       baseRef = fallback.baseRef;
                       recordedBaseRef = fallback.recordedBaseRef;
-                      inheritedSourceBase =
-                        fallback.source === "snapshot" || fallback.source === "source-branch";
+                      inheritedSourceBase = fallback.source !== "default-fallback";
                     }
                   }
                   if (

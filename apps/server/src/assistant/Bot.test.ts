@@ -2425,6 +2425,7 @@ describe("Cross-project delegate_task", () => {
                 Effect.succeed(threadId === childThreadId ? childProjection : parentProjection),
               hasReceipt: () => Effect.succeed(false),
               isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              recoveredQuestionPending: () => Effect.succeed(false),
               dispatch: (command) =>
                 Effect.sync(() => {
                   dispatched.push(command as OrchestrationV2Command);
